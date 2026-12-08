@@ -134,6 +134,29 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * historical one, untouched.
      */
     private static final boolean LOGICAL_REGIONS = TerrainSectionStore.LOGICAL_REGIONS;
+    /**
+     * Final-form Step 6: the region hierarchy switch, owned by the store
+     * ({@code -Dfacet.debug.probes=facet.terrain.regionHierarchy=true}, default off). On the
+     * CPU side it arms the draw stage's two-tier region walk; on this side it is one of the
+     * arming inputs of the two-stage GPU cull below.
+     */
+    private static final boolean REGION_HIERARCHY = TerrainSectionStore.REGION_HIERARCHY;
+    /**
+     * Final-form Step 6 probe ({@code -Dfacet.debug.probes=facet.terrain.twoStageGpuCull=true},
+     * default off): the main cull runs as two dispatches - a region cull that compacts the
+     * frustum-surviving region blocks into a survivor list and sizes the section cull's
+     * indirect dispatch - instead of the flat span-wide dispatch. Arming is resolved per
+     * frontend by {@link #facet$twoStageCullArmed}; the shadow cull keeps the PR-4 form.
+     */
+    private static final boolean TWO_STAGE_GPU_CULL =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.twoStageGpuCull");
+    /** Survivor list bytes: one count word plus one block index per region block. */
+    private static final long SURVIVOR_BYTES =
+            (1L + RegionSlotAllocator.MAX_BLOCKS) * Integer.BYTES;
+    /** Indirect dispatch args of the two-stage section cull: one VkDispatchIndirectCommand. */
+    private static final long DISPATCH_ARGS_BYTES = 3L * Integer.BYTES;
+    /** Workgroups of the region cull dispatch: one invocation per region block. */
+    private static final int REGION_CULL_GROUPS = (RegionSlotAllocator.MAX_BLOCKS + 63) / 64;
     private static final int FACE_COUNTS_PER_SECTION = 12;
     private static final long FACE_COUNTS_BYTES = (long) MAX_SECTIONS * FACE_COUNTS_PER_SECTION * Integer.BYTES;
     /**
@@ -223,6 +246,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return new boolean[]{
                 facet$gpuFeatureDefault(gpuCullExplicit, deviceType, packActive),
                 facet$gpuFeatureDefault(hiZExplicit, deviceType, packActive)};
+    }
+
+    /**
+     * Whether the two-stage GPU cull (final-form Step 6) may arm: every probe in its chain
+     * is on - the store's region hierarchy, the logical-region slot layout the region
+     * records describe, and the two-stage probe itself - and the device is not an
+     * integrated GPU. The integrated exclusion is a hardware gate in the PC-5 sense, not a
+     * fallback: on Gen9.5 parts the two-tier CPU region cull is the primary design and the
+     * compute cull machinery (this stage included) stays off, exactly as the K3 retreat
+     * resolved gpuCull / hiZ above - a resolution this gate never touches.
+     */
+    static boolean facet$twoStageCullArmed(boolean regionHierarchy, boolean twoStageProbe,
+                                           boolean logicalRegions, int deviceType) {
+        return regionHierarchy && twoStageProbe && logicalRegions
+                && deviceType != VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+    }
+
+    /** The two-stage cull's arming for this frontend's probes and device, resolved once per call from final inputs. */
+    private boolean twoStageCullArmed() {
+        return facet$twoStageCullArmed(REGION_HIERARCHY, TWO_STAGE_GPU_CULL, LOGICAL_REGIONS,
+                resolutionDeviceType);
     }
 
     // Not final (B-2, bug-scout2-2026-12-06): the pack axis of the resolution
@@ -445,6 +489,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private ComputeProgram cullProgram;
     private ComputeProgram boxCullProgram;
     private ComputeProgram shadowCullProgram;
+    /** Step 6: the region cull (stage 1) and the two-stage section cull (stage 2) programs. */
+    private ComputeProgram regionCullProgram;
+    private ComputeProgram sectionCullProgram;
     private ComputeProgram hiZProgram;
     private ComputeProgram hiZSpdProgram;
     /**
@@ -488,6 +535,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final long[] syncedCullFaceSeq = new long[]{-1L, -1L, -1L};
     /** PR-4: the region record table per frame slot, bound by both cull variants. */
     private final VulkanHostBuffer[] cullRegionRecords = new VulkanHostBuffer[FRAME_SLOTS];
+    /** Step 6: the two-stage cull's survivor list and indirect dispatch args per frame slot. */
+    private final GpuOrHostBuffer[] cullSurvivors = new GpuOrHostBuffer[FRAME_SLOTS];
+    private final GpuOrHostBuffer[] cullDispatchArgs = new GpuOrHostBuffer[FRAME_SLOTS];
+    /** The pyramid image the two-stage section cull's set was last written against, per slot. */
+    private final HiZImage[] twoStageCullImages = new HiZImage[FRAME_SLOTS];
+    /** Whether the region cull's (stable) descriptor set was written, per frame slot. */
+    private final boolean[] regionCullSetWritten = new boolean[FRAME_SLOTS];
     /** Last store generation synced into each frame slot's region table (-1 = never). */
     private final long[] syncedRegionGen = new long[]{-1L, -1L, -1L};
     /** PR-4 A/B readings: workgroup counts of the most recent cull dispatches, and their sums. */
@@ -495,6 +549,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private int lastShadowCullGroups;
     private long totalMainCullGroups;
     private long totalShadowCullGroups;
+    /** Step 6 A/B reading: cumulative two-stage main cull dispatches (its group count is GPU-derived). */
+    private long totalTwoStageCullDispatches;
     private final boolean[] shadowCullSetBound = new boolean[FRAME_SLOTS];
     private long shadowIndirectCommandBuffer;
     private int shadowIndirectSlot = -1;
@@ -1780,6 +1836,108 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /**
+     * Step 6: records the two-stage main cull inside {@code recordCullDispatch} - stage 1
+     * ({@link Lane1Shaders#REGION_CULL_COMPUTE}) frustum-tests the region blocks against
+     * the frame's region record table and compacts the survivors, growing the indirect
+     * dispatch args by four workgroups per surviving block; stage 2
+     * ({@link Lane1Shaders#CULL_COMPUTE_TWO_STAGE}) then runs the flat section cull's body
+     * over the survivors only, via {@code vkCmdDispatchIndirect}. The caller has already
+     * zero-filled the survivor list and the args and barriered both for compute access;
+     * the stage boundary below makes stage 1's writes visible to stage 2's reads and to
+     * the indirect dispatch. The emitted command set is the flat cull's set (stage 2's
+     * per-section tests are the flat program's own), so TP-3 conservativeness rests on the
+     * region AABB test being the PR-4 pre-test's formula, which never culls a block holding
+     * a frustum-visible section.
+     */
+    private void recordTwoStageCullDispatch(VkCommandBuffer commandBuffer, MemoryStack stack,
+                                            int slot, HiZImage source, long commands,
+                                            long counters, long visibleBits, int descCount) {
+        if (!regionCullSetWritten[slot]) {
+            long regionSet = regionCullProgram.sets[slot];
+            VkWriteDescriptorSet.Buffer regionWrites = VkWriteDescriptorSet.calloc(3, stack);
+            regionWrites.put(0, bufferWrite(stack, regionSet, 0, cullRegionRecords[slot].buffer(),
+                    RegionSlotAllocator.TABLE_BYTES));
+            regionWrites.put(1, bufferWrite(stack, regionSet, 1, cullSurvivors[slot].buffer(),
+                    SURVIVOR_BYTES));
+            regionWrites.put(2, bufferWrite(stack, regionSet, 2, cullDispatchArgs[slot].buffer(),
+                    DISPATCH_ARGS_BYTES));
+            VK10.vkUpdateDescriptorSets(context.device(), regionWrites, null);
+            regionCullSetWritten[slot] = true;
+        }
+        regionCullProgram.bind(commandBuffer, slot, stack);
+        ByteBuffer regionPush = stack.malloc(PUSH_BYTES);
+        for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+            for (int component = 0; component < 4; component++) {
+                regionPush.putFloat(frustum.coefficient(plane, component));
+            }
+        }
+        regionPush.putInt(cameraSection.x()).putInt(cameraSection.y()).putInt(cameraSection.z())
+                .putInt(RegionSlotAllocator.MAX_BLOCKS);
+        regionPush.putFloat(cameraSection.fracX()).putFloat(cameraSection.fracY())
+                .putFloat(cameraSection.fracZ());
+        regionPush.putInt(store.regionOverflowSections()).flip();
+        VK10.vkCmdPushConstants(commandBuffer, regionCullProgram.layout,
+                VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, regionPush);
+        VK10.vkCmdDispatch(commandBuffer, REGION_CULL_GROUPS, 1, 1);
+
+        VkBufferMemoryBarrier2.Buffer stageBoundary = VkBufferMemoryBarrier2.calloc(2, stack);
+        bufferBarrier2(stageBoundary.get(0), cullSurvivors[slot].buffer(), SURVIVOR_BYTES,
+                VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_READ_BIT);
+        bufferBarrier2(stageBoundary.get(1), cullDispatchArgs[slot].buffer(), DISPATCH_ARGS_BYTES,
+                VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+        recordBufferBarriers2(commandBuffer, stack, stageBoundary);
+
+        if (twoStageCullImages[slot] != source) {
+            long stageSet = sectionCullProgram.sets[slot];
+            VkWriteDescriptorSet.Buffer stageWrites = VkWriteDescriptorSet.calloc(11, stack);
+            stageWrites.put(0, bufferWrite(stack, stageSet, 0, frameDescs[slot].buffer(), DESC_BYTES));
+            stageWrites.put(1, bufferWrite(stack, stageSet, 1, commands, CULL_COMMAND_BYTES));
+            stageWrites.put(2, bufferWrite(stack, stageSet, 2, counters, COUNTER_BYTES));
+            imageWrite(stack, stageWrites.get(3), stageSet, 3,
+                    VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, source.fullView, hiZSampler);
+            stageWrites.put(4, bufferWrite(stack, stageSet, 4, frameRanges[slot].buffer(), RANGES_BYTES));
+            stageWrites.put(5, uniformBufferWrite(stack, stageSet, 5, cullHiZParams[slot].buffer(),
+                    HIZ_PARAMS_BYTES));
+            stageWrites.put(6, bufferWrite(stack, stageSet, 6, visibleBits, SECTION_BITS_BYTES));
+            stageWrites.put(7, bufferWrite(stack, stageSet, 7, cullFaceCounts[slot].buffer(),
+                    FACE_COUNTS_BYTES));
+            stageWrites.put(8, bufferWrite(stack, stageSet, 8, cullVisMask[slot].buffer(),
+                    SECTION_BITS_BYTES));
+            stageWrites.put(9, bufferWrite(stack, stageSet, 9, cullRegionRecords[slot].buffer(),
+                    RegionSlotAllocator.TABLE_BYTES));
+            stageWrites.put(10, bufferWrite(stack, stageSet, 10, cullSurvivors[slot].buffer(),
+                    SURVIVOR_BYTES));
+            VK10.vkUpdateDescriptorSets(context.device(), stageWrites, null);
+            source.retain();
+            if (twoStageCullImages[slot] != null) {
+                twoStageCullImages[slot].release();
+            }
+            twoStageCullImages[slot] = source;
+        }
+        sectionCullProgram.bind(commandBuffer, slot, stack);
+        ByteBuffer stagePush = stack.malloc(PUSH_BYTES);
+        for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+            for (int component = 0; component < 4; component++) {
+                stagePush.putFloat(frustum.coefficient(plane, component));
+            }
+        }
+        stagePush.putInt(cameraSection.x()).putInt(cameraSection.y()).putInt(cameraSection.z())
+                .putInt(descCount);
+        stagePush.putFloat(cameraSection.fracX()).putFloat(cameraSection.fracY())
+                .putFloat(cameraSection.fracZ());
+        stagePush.putInt(MAX_SECTIONS).flip();
+        VK10.vkCmdPushConstants(commandBuffer, sectionCullProgram.layout,
+                VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, stagePush);
+        VK10.vkCmdDispatchIndirect(commandBuffer, cullDispatchArgs[slot].buffer(), 0L);
+        // The section dispatch's group count is derived on the GPU (survivors x 4), so the
+        // host-side reading reports the sentinel instead of the flat span-derived value.
+        lastMainCullGroups = -1;
+        totalTwoStageCullDispatches++;
+    }
+
+    /**
      * PR-4: syncs one frame slot's region record table from the store's block
      * directory, gated on the store generation (the currency the descriptor sync
      * above uses). No-op while the probe is off or the slot's table is not created
@@ -1800,9 +1958,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
-    /** PR-4 A/B reading: workgroups of the most recent main cull dispatch. */
+    /** PR-4 A/B reading: workgroups of the most recent main cull dispatch (-1 when the two-stage cull derived it on the GPU). */
     public int lastMainCullDispatchGroups() {
         return lastMainCullGroups;
+    }
+
+    /** Step 6 A/B reading: cumulative two-stage main cull dispatches. */
+    public long totalTwoStageCullDispatches() {
+        return totalTwoStageCullDispatches;
     }
 
     /** PR-4 A/B reading: workgroups of the most recent shadow cull dispatch. */
@@ -1973,8 +2136,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkCmdFillBuffer(commandBuffer, boxCullBits[slot].buffer(), 0,
                         OcclusionCullManager.BOX_BITS_BYTES, 0);
             }
+            boolean twoStage = twoStageCullArmed();
+            if (twoStage) {
+                // The two-stage cull's per-frame state starts zeroed: an empty survivor
+                // list and zeroed indirect args (stage 1 grows them; a frame whose region
+                // cull never ran would dispatch zero section workgroups, never stale ones).
+                VK10.vkCmdFillBuffer(commandBuffer, cullSurvivors[slot].buffer(), 0,
+                        SURVIVOR_BYTES, 0);
+                VK10.vkCmdFillBuffer(commandBuffer, cullDispatchArgs[slot].buffer(), 0,
+                        DISPATCH_ARGS_BYTES, 0);
+            }
             VkBufferMemoryBarrier2.Buffer reset = VkBufferMemoryBarrier2.calloc(
-                    1 + (this.hiZ ? 1 : 0) + (boxCount > 0 ? 1 : 0), stack);
+                    1 + (this.hiZ ? 1 : 0) + (boxCount > 0 ? 1 : 0) + (twoStage ? 2 : 0), stack);
             int resetIdx = 0;
             bufferBarrier2(reset.get(resetIdx++), counters, COUNTER_BYTES,
                     VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -1987,7 +2160,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
             }
             if (boxCount > 0) {
-                bufferBarrier2(reset.get(resetIdx), boxCullBits[slot].buffer(), OcclusionCullManager.BOX_BITS_BYTES,
+                bufferBarrier2(reset.get(resetIdx++), boxCullBits[slot].buffer(), OcclusionCullManager.BOX_BITS_BYTES,
+                        VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
+            }
+            if (twoStage) {
+                bufferBarrier2(reset.get(resetIdx++), cullSurvivors[slot].buffer(), SURVIVOR_BYTES,
+                        VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
+                bufferBarrier2(reset.get(resetIdx), cullDispatchArgs[slot].buffer(), DISPATCH_ARGS_BYTES,
                         VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
                         VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
@@ -2003,44 +2186,49 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         | VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
             }
             source.toGeneral(commandBuffer, stack);
-            if (cullImages[slot] != source) {
-                long set = cullProgram.sets[slot];
-                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(LOGICAL_REGIONS ? 10 : 9, stack);
-                writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
-                writes.put(1, bufferWrite(stack, set, 1, commands, CULL_COMMAND_BYTES));
-                writes.put(2, bufferWrite(stack, set, 2, counters, COUNTER_BYTES));
-                imageWrite(stack, writes.get(3), set, 3, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                        source.fullView, hiZSampler);
-                writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), RANGES_BYTES));
-                writes.put(5, uniformBufferWrite(stack, set, 5, cullHiZParams[slot].buffer(), HIZ_PARAMS_BYTES));
-                writes.put(6, bufferWrite(stack, set, 6, visibleBits, SECTION_BITS_BYTES));
-                writes.put(7, bufferWrite(stack, set, 7, cullFaceCounts[slot].buffer(), FACE_COUNTS_BYTES));
-                writes.put(8, bufferWrite(stack, set, 8, cullVisMask[slot].buffer(), SECTION_BITS_BYTES));
-                if (LOGICAL_REGIONS) {
-                    writes.put(9, bufferWrite(stack, set, 9, cullRegionRecords[slot].buffer(),
-                            RegionSlotAllocator.TABLE_BYTES));
+            if (twoStage) {
+                recordTwoStageCullDispatch(commandBuffer, stack, slot, source, commands, counters,
+                        visibleBits, descCount);
+            } else {
+                if (cullImages[slot] != source) {
+                    long set = cullProgram.sets[slot];
+                    VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(LOGICAL_REGIONS ? 10 : 9, stack);
+                    writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
+                    writes.put(1, bufferWrite(stack, set, 1, commands, CULL_COMMAND_BYTES));
+                    writes.put(2, bufferWrite(stack, set, 2, counters, COUNTER_BYTES));
+                    imageWrite(stack, writes.get(3), set, 3, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            source.fullView, hiZSampler);
+                    writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), RANGES_BYTES));
+                    writes.put(5, uniformBufferWrite(stack, set, 5, cullHiZParams[slot].buffer(), HIZ_PARAMS_BYTES));
+                    writes.put(6, bufferWrite(stack, set, 6, visibleBits, SECTION_BITS_BYTES));
+                    writes.put(7, bufferWrite(stack, set, 7, cullFaceCounts[slot].buffer(), FACE_COUNTS_BYTES));
+                    writes.put(8, bufferWrite(stack, set, 8, cullVisMask[slot].buffer(), SECTION_BITS_BYTES));
+                    if (LOGICAL_REGIONS) {
+                        writes.put(9, bufferWrite(stack, set, 9, cullRegionRecords[slot].buffer(),
+                                RegionSlotAllocator.TABLE_BYTES));
+                    }
+                    VK10.vkUpdateDescriptorSets(context.device(), writes, null);
+                    source.retain();
+                    if (cullImages[slot] != null) {
+                        cullImages[slot].release();
+                    }
+                    cullImages[slot] = source;
                 }
-                VK10.vkUpdateDescriptorSets(context.device(), writes, null);
-                source.retain();
-                if (cullImages[slot] != null) {
-                    cullImages[slot].release();
+                cullProgram.bind(commandBuffer, slot, stack);
+                ByteBuffer push = stack.malloc(PUSH_BYTES);
+                for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+                    for (int component = 0; component < 4; component++) {
+                        push.putFloat(frustum.coefficient(plane, component));
+                    }
                 }
-                cullImages[slot] = source;
+                push.putInt(cameraSection.x()).putInt(cameraSection.y()).putInt(cameraSection.z()).putInt(descCount);
+                push.putFloat(cameraSection.fracX()).putFloat(cameraSection.fracY()).putFloat(cameraSection.fracZ());
+                push.putInt(MAX_SECTIONS).flip();
+                VK10.vkCmdPushConstants(commandBuffer, cullProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
+                lastMainCullGroups = (descCount + 63) / 64;
+                totalMainCullGroups += lastMainCullGroups;
+                VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             }
-            cullProgram.bind(commandBuffer, slot, stack);
-            ByteBuffer push = stack.malloc(PUSH_BYTES);
-            for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
-                for (int component = 0; component < 4; component++) {
-                    push.putFloat(frustum.coefficient(plane, component));
-                }
-            }
-            push.putInt(cameraSection.x()).putInt(cameraSection.y()).putInt(cameraSection.z()).putInt(descCount);
-            push.putFloat(cameraSection.fracX()).putFloat(cameraSection.fracY()).putFloat(cameraSection.fracZ());
-            push.putInt(MAX_SECTIONS).flip();
-            VK10.vkCmdPushConstants(commandBuffer, cullProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
-            lastMainCullGroups = (descCount + 63) / 64;
-            totalMainCullGroups += lastMainCullGroups;
-            VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             cullRecorded[slot] = true;
 
             if (boxCount > 0) {
@@ -3155,6 +3343,40 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         if (boxCullKeys[slot] == null) {
             boxCullKeys[slot] = new long[OcclusionCullManager.MAX_OCCLUSION_BOXES];
+        }
+        if (twoStageCullArmed()) {
+            ensureTwoStageCullResources(slot, deviceLocalCull);
+        }
+    }
+
+    /**
+     * Step 6: lazily creates the two-stage cull's programs and per-slot buffers. Only ever
+     * called while {@link #twoStageCullArmed()} holds, so the resources exist exactly on the
+     * devices and probe combinations that can dispatch them (PC-5: nothing here is created,
+     * let alone bound, on an integrated GPU).
+     */
+    private void ensureTwoStageCullResources(int slot, boolean deviceLocalCull) {
+        int storage = VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        int ubo = VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        int sampler = VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        if (regionCullProgram == null) {
+            regionCullProgram = new ComputeProgram(Lane1Shaders.REGION_CULL_COMPUTE, PUSH_BYTES,
+                    FRAME_SLOTS, storage, storage, storage);
+        }
+        if (sectionCullProgram == null) {
+            sectionCullProgram = new ComputeProgram(Lane1Shaders.CULL_COMPUTE_TWO_STAGE, PUSH_BYTES,
+                    FRAME_SLOTS, storage, storage, storage, sampler, storage, ubo, storage,
+                    storage, storage, storage, storage);
+        }
+        int storageTransfer = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (cullSurvivors[slot] == null) {
+            cullSurvivors[slot] = new GpuOrHostBuffer(context, SURVIVOR_BYTES, storageTransfer,
+                    deviceLocalCull);
+        }
+        if (cullDispatchArgs[slot] == null) {
+            cullDispatchArgs[slot] = new GpuOrHostBuffer(context, DISPATCH_ARGS_BYTES,
+                    storageTransfer | VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, deviceLocalCull);
         }
     }
 
@@ -4398,6 +4620,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (shadowCullProgram != null) {
             shadowCullProgram.delete();
         }
+        if (regionCullProgram != null) {
+            regionCullProgram.delete();
+        }
+        if (sectionCullProgram != null) {
+            sectionCullProgram.delete();
+        }
         if (hiZProgram != null) {
             hiZProgram.delete();
         }
@@ -4459,6 +4687,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             if (cullRegionRecords[slot] != null) {
                 cullRegionRecords[slot].delete();
+            }
+            if (cullSurvivors[slot] != null) {
+                cullSurvivors[slot].delete();
+            }
+            if (cullDispatchArgs[slot] != null) {
+                cullDispatchArgs[slot].delete();
+            }
+            regionCullSetWritten[slot] = false;
+            if (twoStageCullImages[slot] != null) {
+                twoStageCullImages[slot].release();
+                twoStageCullImages[slot] = null;
             }
             if (shadowCullParams[slot] != null) {
                 shadowCullParams[slot].delete();

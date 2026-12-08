@@ -74,10 +74,20 @@ public final class FrustumPlanes {
      * {@link #coefficients} without per-plane bounds checks or redundant array reads.
      */
     public boolean intersectsSectionAabb(double minX, double minY, double minZ) {
+        return intersectsAabb(minX, minY, minZ, minX + 16.0, minY + 16.0, minZ + 16.0);
+    }
+
+    /**
+     * Conservative AABB/frustum intersection test for an arbitrary camera-relative box: the
+     * p-vertex of the box against each plane. The box is culled only when its p-vertex - the
+     * corner farthest along the plane normal - is outside some plane, which proves every point
+     * of the box outside that plane. The test is monotone in the box: enlarging the box can
+     * only turn a cull into a keep, so a coarse box that contains finer boxes never culls when
+     * a contained box would have kept (the property the two-tier region cull relies on).
+     */
+    public boolean intersectsAabb(double minX, double minY, double minZ,
+                                  double maxX, double maxY, double maxZ) {
         float[] c = this.coefficients;
-        double maxX = minX + 16.0;
-        double maxY = minY + 16.0;
-        double maxZ = minZ + 16.0;
         for (int base = 0; base < FLOAT_COUNT; base += 4) {
             float a = c[base];
             float b = c[base + 1];

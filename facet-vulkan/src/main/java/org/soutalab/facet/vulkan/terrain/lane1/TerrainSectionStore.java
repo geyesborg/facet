@@ -174,6 +174,18 @@ public final class TerrainSectionStore {
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.logicalRegions");
     private final RegionSlotAllocator regionSlots = new RegionSlotAllocator();
 
+    /**
+     * Final-form Step 6 probe ({@code -Dfacet.debug.probes=facet.terrain.regionHierarchy=true},
+     * default off): the slab byte ledgers are {@link RegionArena} page pools instead of
+     * {@link SlabRegion} run maps, and the cull side gains its two-tier forms (the GPU
+     * two-stage cull is gated separately by {@code facet.terrain.twoStageGpuCull} and by
+     * hardware in the frontend; the CPU two-tier walk in the draw stage reads this flag).
+     * Read once at class load, like the other redesign probes; while off, the ledgers are
+     * the historical SlabRegions and no cull path changes.
+     */
+    public static final boolean REGION_HIERARCHY =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.regionHierarchy");
+
     private int[] activeSlots = new int[INITIAL_SLOT_CAP];
     private int[] slotToActiveIdx = new int[INITIAL_SLOT_CAP];
     private int activeCount;
@@ -225,9 +237,9 @@ public final class TerrainSectionStore {
     private final SlabSpace axisSpace;
     private final SlabSpace generalSpace;
     private final SlabSpace auxSpace;
-    private final SlabRegion axisRegion;
-    private final SlabRegion generalRegion;
-    private final SlabRegion auxRegion;
+    private final SlabAllocator axisRegion;
+    private final SlabAllocator generalRegion;
+    private final SlabAllocator auxRegion;
     private final Map<Long, Resident> sections = new HashMap<>();
     private TerrainVertexRequirements requirements = TerrainVertexRequirements.NONE;
     /** Upload refusals split by the region that could not fit (D11-a instrument). */
@@ -244,9 +256,14 @@ public final class TerrainSectionStore {
         this.axisSpace = axisSpace;
         this.generalSpace = generalSpace;
         this.auxSpace = auxSpace;
-        this.axisRegion = new SlabRegion(axisSpace.capacity());
-        this.generalRegion = new SlabRegion(generalSpace.capacity());
-        this.auxRegion = new SlabRegion(auxSpace.capacity());
+        this.axisRegion = newSlabLedger(axisSpace.capacity());
+        this.generalRegion = newSlabLedger(generalSpace.capacity());
+        this.auxRegion = newSlabLedger(auxSpace.capacity());
+    }
+
+    /** The slab byte ledger for one slab kind: the Step 6 page pool under its probe, else the historical run map. */
+    private static SlabAllocator newSlabLedger(long capacityBytes) {
+        return REGION_HIERARCHY ? new RegionArena(capacityBytes) : new SlabRegion(capacityBytes);
     }
 
     public static long sectionKey(int sectionX, int sectionY, int sectionZ) {

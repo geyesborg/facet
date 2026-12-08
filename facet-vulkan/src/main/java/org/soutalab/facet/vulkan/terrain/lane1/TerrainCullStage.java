@@ -65,6 +65,27 @@ public final class TerrainCullStage {
     }
 
     /**
+     * The coarse tier of the two-tier region cull (final-form Step 6): whether the whole
+     * 8x4x8 logical region whose minimum-corner section is {@code (originSectionX,
+     * originSectionY, originSectionZ)} can hold any frustum-visible section. The region box
+     * is the union of its 256 section boxes, expanded by 1.0 on every side - the same
+     * conservative margin the GPU region pre-test (PR-4) and the two-stage region cull use -
+     * so the p-vertex monotonicity of {@link FrustumPlanes#intersectsAabb} proves the tier
+     * conservative: a region is culled only when every member section is culled by the
+     * per-section test (TP-3 - a visible section near the camera or under a third-person
+     * pull-back can never be lost to the coarse tier). The per-section test still runs for
+     * every section of a surviving region.
+     */
+    public static boolean regionVisible(FrustumPlanes frustum, CameraPose pose,
+                                        int originSectionX, int originSectionY, int originSectionZ) {
+        double minX = originSectionX * 16.0 - pose.x() - 1.0;
+        double minY = originSectionY * 16.0 - pose.y() - 1.0;
+        double minZ = originSectionZ * 16.0 - pose.z() - 1.0;
+        return frustum.intersectsAabb(minX, minY, minZ,
+                minX + 130.0, minY + 66.0, minZ + 130.0);
+    }
+
+    /**
      * The shadow distance gate (issue #442): whether the section's centre lies within
      * {@code maxDistance} of the view origin, in double precision like the frustum
      * test. The boundary is inclusive - a section centred exactly at the gate
