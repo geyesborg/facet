@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 
 import org.joml.Matrix4d;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 
@@ -37,6 +38,12 @@ public final class FrustumExtractor {
             ThreadLocal.withInitial(() -> new Matrix4f[]{new Matrix4f(), new Matrix4f(), new Matrix4f()});
     private static final ThreadLocal<Matrix4d> DETERMINANT_SCRATCH =
             ThreadLocal.withInitial(Matrix4d::new);
+    /** Per-thread array scratch for the JOML {@link #extract} form: the view-projection
+     * dump and the plane coefficients are consumed inside the call (the {@link View}
+     * constructor and {@link FrustumPlanes#of} both copy), so reused arrays yield
+     * identical values without the per-frame allocations. */
+    private static final ThreadLocal<float[][]> ARRAY_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[][]{new float[16], new float[FrustumPlanes.FLOAT_COUNT]});
 
     /**
      * Combines column-major projection and model-view matrices, each with 16 floats.
