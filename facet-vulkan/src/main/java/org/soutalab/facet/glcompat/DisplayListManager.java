@@ -29,7 +29,10 @@ import org.soutalab.facet.glcompat.recording.commands.DisplayListCommand;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatch;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatchBuilder;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawCapture;
+import org.soutalab.facet.glcompat.hooks.GLSMConfig;
 import org.soutalab.facet.vulkan.GlsmImmediateState;
+import it.unimi.dsi.fastutil.ints.Int2IntMap;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.joml.Matrix4f;
@@ -121,6 +124,12 @@ public final class DisplayListManager {
     private static final int DLREC_EMPTY_PRINT_LIMIT = 16;
     private static int dlrecFormatPrints;
     private static final int DLREC_FORMAT_PRINT_LIMIT = 256;
+
+    // FACET_DLREC_BRIGHT: last packedLastBrightness() value printed per list id at playback,
+    // so the line repeats only when the value a list is about to replay under changes.
+    private static final Int2IntMap dlrecBrightLastPrinted = new Int2IntOpenHashMap();
+    private static int dlrecBrightPrints;
+    private static final int DLREC_BRIGHT_PRINT_LIMIT = 4096;
 
     // Debug logging: track sources of MULT_MATRIX commands and draw origins; only populated when LOG_DISPLAY_LIST_COMPILATION is true
     private static List<String> pendingTransformOps = null;  // Ops accumulated since last flush
@@ -1223,6 +1232,27 @@ public final class DisplayListManager {
     private static void executeDisplayList(int list) {
         final CompiledDisplayList compiled = getDisplayList(list);
         if (compiled != null) {
+            // FACET_DLREC_BRIGHT: the packedLastBrightness() value in effect at the moment
+            // this list replays, paired with the list id. Playback of a list whose recorded
+            // draws carry no BRIGHTNESS_BIT fills the lightmap attribute from this residual
+            // global (TessellatorStreamingDrawer), so pairing it with the list id at the
+            // replay point is what separates "the gun replayed under a stale/night
+            // brightness" from "the gun's own brightness was baked wrong" (play-report
+            // item 29(b)/30; FACET_DLREC_FORMAT reads the record-time side of the pair).
+            // Printed only when the value for this list changes, capped like the other
+            // FACET_DLREC_* instruments.
+            if (dlrecBrightPrints < DLREC_BRIGHT_PRINT_LIMIT) {
+                final int packed = GLSMConfig.packedLastBrightness();
+                if (!dlrecBrightLastPrinted.containsKey(list)
+                        || dlrecBrightLastPrinted.get(list) != packed) {
+                    dlrecBrightLastPrinted.put(list, packed);
+                    dlrecBrightPrints++;
+                    System.out.println("[Facet] FACET_DLREC_BRIGHT list=" + list
+                        + " packed=" + packed
+                        + " x=" + (packed & 0xFFFF)
+                        + " y=" + ((packed >> 16) & 0xFFFF));
+                }
+            }
             final int prevList = currentRenderingList;
             currentRenderingList = list;
             compiled.render();
