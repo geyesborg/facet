@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * The S2-b-perf CPU-1/CPU-2 pieces of the terrain driver that are testable without a world:
@@ -997,6 +998,10 @@ class FacetTerrainDriverTest {
 
     @Test
     void markAreaExpandedFullColumnResendForAKnownColumnExpandsToNeighbours() {
+        // Diff-mode seat shape: in event mode (the default since final-form
+        // Step 1) a full-column box is a chunk notification the residency
+        // events already applied, and the seat suppresses it instead.
+        assumeFalse(FacetTerrainDriver.EVENT_RESIDENCY, "probe on: the diff seat does not run");
         FacetTerrainDriver driver = driverWithPresentShell();
         longSet(driver, "loadedChunkColumns")
                 .add(net.minecraft.util.math.ChunkPos.asLong(0, 0));
@@ -1011,6 +1016,8 @@ class FacetTerrainDriverTest {
 
     @Test
     void markAreaFullColumnResendForAKnownColumnExpandsToNeighbours() {
+        // Diff-mode seat shape, like the expanded form above.
+        assumeFalse(FacetTerrainDriver.EVENT_RESIDENCY, "probe on: the diff seat does not run");
         // W1-1: a full-column call for a column the diff already knows (a
         // re-send, not an arrival) keeps the expansion exactly as before.
         FacetTerrainDriver driver = driverWithPresentShell();
