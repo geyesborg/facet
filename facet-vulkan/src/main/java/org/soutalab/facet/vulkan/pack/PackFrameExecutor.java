@@ -286,6 +286,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     private int lane1BindTargetHeight;
     /** Whether front-face / viewport / scissor were already issued for the current Lane 1 stream (prodscan18). */
     private boolean lane1DynamicStateSet;
+    /**
+     * Executor-owned heap viewport/scissor for the Lane 1 dynamic-state issue
+     * (prodwave24 C4). vkCmdSetViewport / vkCmdSetScissor copy the values at
+     * record time, so one reusable pair replaces the per-stream MemoryStack
+     * push + two callocs; the values are rewritten on every issue.
+     */
+    private org.lwjgl.vulkan.VkViewport.Buffer lane1ViewportScratch;
+    private org.lwjgl.vulkan.VkRect2D.Buffer lane1ScissorScratch;
     /** The single capture-free binder every lane-1 stream shares (C-6). */
     private final Consumer<TerrainStageProgram> lane1Binder = program ->
             bindTerrainProgram(lane1BindCmd, program, lane1BindSlot, lane1BindEnv,
@@ -2672,10 +2680,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         float clearDepth = 1.0f;
         int colorIndex = 0;
         for (String output : outputs) {
-            if (!attachments.has(output)) {
+            var spec = attachments.specOrNull(output);
+            if (spec == null) {
                 continue;
             }
-            var spec = attachments.spec(output);
             if (PackAttachments.isDepth(spec)) {
                 clearDepth = staticClearColorOf(spec)[0];
             } else {
@@ -2884,18 +2892,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
         if (!lane1DynamicStateSet) {
             lane1DynamicStateSet = true;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                org.lwjgl.vulkan.VkViewport.Buffer viewport =
-                        org.lwjgl.vulkan.VkViewport.malloc(1, stack);
-                viewport.get(0).x(0f).y(0f).width(targetWidth).height(targetHeight)
-                        .minDepth(0f).maxDepth(1f);
-                vkCmdSetViewport(cmd, 0, viewport);
-                org.lwjgl.vulkan.VkRect2D.Buffer scissor =
-                        org.lwjgl.vulkan.VkRect2D.malloc(1, stack);
-                scissor.get(0).offset().set(0, 0);
-                scissor.get(0).extent().set(targetWidth, targetHeight);
-                vkCmdSetScissor(cmd, 0, scissor);
+            if (lane1ViewportScratch == null) {
+                lane1ViewportScratch = org.lwjgl.vulkan.VkViewport.malloc(1);
+                lane1ScissorScratch = org.lwjgl.vulkan.VkRect2D.malloc(1);
             }
+            lane1ViewportScratch.get(0).x(0f).y(0f).width(targetWidth).height(targetHeight)
+                    .minDepth(0f).maxDepth(1f);
+            vkCmdSetViewport(cmd, 0, lane1ViewportScratch);
+            lane1ScissorScratch.get(0).offset().set(0, 0);
+            lane1ScissorScratch.get(0).extent().set(targetWidth, targetHeight);
+            vkCmdSetScissor(cmd, 0, lane1ScissorScratch);
         }
     }
 
@@ -3145,7 +3151,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         int colorCount = 0;
         for (String output : outputs) {
-            if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
+            var spec = attachments.specOrNull(output);
+            if (spec != null && !PackAttachments.isDepth(spec)) {
                 colorCount++;
             }
         }
@@ -4044,11 +4051,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         int colorIndex = 0;
         for (String output : outputs) {
-            if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
+            var spec = attachments.specOrNull(output);
+            if (spec != null && !PackAttachments.isDepth(spec)) {
                 if (clearColors[colorIndex] == null) {
                     clearColors[colorIndex] = new float[4];
                 }
-                resolvedClearColor(attachments.spec(output), clearColors[colorIndex]);
+                resolvedClearColor(spec, clearColors[colorIndex]);
                 colorIndex++;
             }
         }

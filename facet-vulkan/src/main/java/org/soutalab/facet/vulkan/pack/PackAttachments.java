@@ -1218,6 +1218,18 @@ final class PackAttachments implements AutoCloseable {
         return targets.get(name).spec;
     }
 
+    /**
+     * The spec for {@code name}, or {@code null} when the target is absent - the
+     * single-lookup form of the {@code has(name)} + {@code spec(name)} pair
+     * (prodwave24 C3). {@code targets} is not structurally modified while a
+     * frame records (beginFrame only touches values), so one {@code get}
+     * answers both questions with the same result.
+     */
+    PackExecutionPlan.RenderTargetSpec specOrNull(String name) {
+        PackAttachments.Target target = targets.get(name);
+        return target == null ? null : target.spec;
+    }
+
     /** The image view sampled by later passes (the read side of a ping-pong pair). */
     long readView(String name) {
         return readTarget(name).read().sampledView;
