@@ -3,8 +3,7 @@ package org.soutalab.facet.forge.terrain;
 import net.minecraft.init.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-
-import java.lang.reflect.Field;
+import org.soutalab.facet.vulkan.TestInstances;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -251,11 +250,8 @@ class RawSectionCacheContractTest {
      */
     private static ForgeBlockFaceData allocateTable() {
         try {
-            Field theUnsafe = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-            theUnsafe.setAccessible(true);
-            sun.misc.Unsafe unsafe = (sun.misc.Unsafe) theUnsafe.get(null);
-            return (ForgeBlockFaceData) unsafe.allocateInstance(ForgeBlockFaceData.class);
-        } catch (Throwable ignored) {
+            return TestInstances.allocate(ForgeBlockFaceData.class);
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
             return null;
         }
     }
