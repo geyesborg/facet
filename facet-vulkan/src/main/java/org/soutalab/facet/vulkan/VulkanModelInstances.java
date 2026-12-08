@@ -589,10 +589,11 @@ final class VulkanModelInstances {
     /** {@return the pipeline for these attachments and state}, creating it on first use. */
     Pipeline pipelineFor(long targetKey, int[] state, VulkanColorBlendState blend, boolean depthTest,
             boolean depthWrite, int cull, int depthCompareOp) {
+        boolean noDiscard = state.length > 14 && state[14] == 0;
         PipelineKey key = new PipelineKey(facet$pipelineStateKey(state), targetKey);
         Pipeline pipeline = this.pipelines.get(key);
         if (pipeline == null) {
-            pipeline = new Pipeline(createPipeline(targetKey, blend, depthTest, depthWrite, cull, depthCompareOp),
+            pipeline = new Pipeline(createPipeline(targetKey, blend, depthTest, depthWrite, cull, depthCompareOp, noDiscard),
                     targetKey, VulkanCullState.vkFrontFace(cull));
             this.pipelines.put(key, pipeline);
         }
@@ -879,10 +880,12 @@ final class VulkanModelInstances {
     }
 
     private long createPipeline(long targetKey, VulkanColorBlendState colorBlend, boolean depthTest,
-            boolean depthWrite, int cull, int depthCompareOp) {
+            boolean depthWrite, int cull, int depthCompareOp, boolean noDiscard) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            boolean depthOnly = noDiscard && colorBlend.writeMask() == 0;
             ByteBuffer vertexCode = SpirvShaders.load(SpirvShaders.MODEL_INSTANCE_VERTEX);
-            ByteBuffer fragmentCode = SpirvShaders.load(SpirvShaders.MODEL_INSTANCE_FRAGMENT);
+            ByteBuffer fragmentCode = depthOnly ? null : SpirvShaders.load(
+                    noDiscard ? SpirvShaders.MODEL_INSTANCE_OPAQUE_FRAGMENT : SpirvShaders.MODEL_INSTANCE_FRAGMENT);
             long vertexModule = VK_NULL_HANDLE;
             long fragmentModule = VK_NULL_HANDLE;
             try {
@@ -891,14 +894,19 @@ final class VulkanModelInstances {
                 moduleInfo.pCode(vertexCode);
                 check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle), "model instance vertex");
                 vertexModule = handle.get(0);
-                moduleInfo.pCode(fragmentCode);
-                check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle), "model instance fragment");
-                fragmentModule = handle.get(0);
-                VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+                if (!depthOnly) {
+                    moduleInfo.pCode(fragmentCode);
+                    check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle), "model instance fragment");
+                    fragmentModule = handle.get(0);
+                }
+                VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(
+                        depthOnly ? 1 : 2, stack);
                 stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT).module(vertexModule)
                         .pName(stack.UTF8("main"));
-                stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(fragmentModule)
-                        .pName(stack.UTF8("main"));
+                if (!depthOnly) {
+                    stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(fragmentModule)
+                            .pName(stack.UTF8("main"));
+                }
                 // The ITEM layout the model cache builds: position, colour, texture, normal (VulkanImmediateItemRecordsPipeline).
                 VkVertexInputBindingDescription.Buffer binding = VkVertexInputBindingDescription.calloc(1, stack);
                 binding.get(0).binding(0).stride(VERTEX_BYTES).inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
@@ -959,7 +967,9 @@ final class VulkanModelInstances {
                     vkDestroyShaderModule(this.context.device(), fragmentModule, null);
                 }
                 MemoryUtil.memFree(vertexCode);
-                MemoryUtil.memFree(fragmentCode);
+                if (fragmentCode != null) {
+                    MemoryUtil.memFree(fragmentCode);
+                }
             }
         }
     }

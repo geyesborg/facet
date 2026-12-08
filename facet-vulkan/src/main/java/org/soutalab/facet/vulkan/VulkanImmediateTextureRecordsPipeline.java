@@ -305,7 +305,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * lit vertex stage, and a lit record drawn through it would lose its lighting silently.
      */
     /** Package-private factory that propagates the pipeline key's alpha-test-disabled flag for Early-Z / depth-only specialization. */
-    static VulkanImmediateTextureRecordsPipeline createWithNoDiscard(
+    static VulkanImmediateTextureRecordsPipeline create(
             VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
             boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, long recordsSetLayout,
             int colorAttachments, boolean positionOnly, boolean positionNoTexture, boolean lit,

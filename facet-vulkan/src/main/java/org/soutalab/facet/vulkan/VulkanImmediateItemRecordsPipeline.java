@@ -261,6 +261,7 @@ public final class VulkanImmediateItemRecordsPipeline {
     /** Set 0 layout of the bindless texture array, when this variant samples through it instead of one texture. */
     private long arrayLayout = VK_NULL_HANDLE;
     private boolean arrayRecords;
+    private boolean noDiscard;
     private final boolean depthTest;
     private final boolean depthWrite;
     private final int cull;
@@ -330,6 +331,26 @@ public final class VulkanImmediateItemRecordsPipeline {
      * the unlit nor the lit array twin declares a push-constant block (all fragment terms arrive
      * as flat varyings off the record).
      */
+    static VulkanImmediateItemRecordsPipeline create(
+            VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
+            boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, boolean lit,
+            boolean lightmapOnly, long recordsSetLayout, int colorAttachments, boolean noDiscard) {
+        VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(
+                context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite,
+                cull, depthCompareOp, lit, lightmapOnly, recordsSetLayout);
+        result.colorAttachments = Math.max(1, colorAttachments);
+        result.noDiscard = noDiscard;
+        try {
+            result.createPipelineLayout();
+            result.createPipeline();
+        } catch (RuntimeException | LinkageError error) {
+            VulkanImmediateTextureRecordsPipeline.BUILD_ROLLBACKS.incrementAndGet();
+            result.delete();
+            throw error;
+        }
+        return result;
+    }
+
     public static VulkanImmediateItemRecordsPipeline createArrayLike(
             VulkanImmediateItemRecordsPipeline like, long arraySetLayout) {
         if (like == null || arraySetLayout == VK_NULL_HANDLE) {
@@ -339,6 +360,7 @@ public final class VulkanImmediateItemRecordsPipeline {
                 like.context, like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite,
                 like.cull, like.depthCompareOp, like.lit, like.lightmapOnly, like.recordsLayout);
         result.colorAttachments = like.colorAttachments;
+        result.noDiscard = like.noDiscard;
         result.arrayRecords = true;
         result.arrayLayout = arraySetLayout;
         try {
@@ -955,9 +977,13 @@ public final class VulkanImmediateItemRecordsPipeline {
             // refused every lit ITEM/id9 batch, i.e. entities, the held item and TESR models).
             // The lightmap-only variant shares the lit fragment: its vertex emits exactly that
             // fragment's varyings, with the light-map sample in place of the lighting eval.
-            ByteBuffer fragmentCode = SpirvShaders.load(this.arrayRecords
+            boolean depthOnly = this.noDiscard && this.colorBlend.writeMask() == 0;
+            String litArrayFrag = this.noDiscard
+                    ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_ARRAY_OPAQUE_FRAGMENT
+                    : SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT;
+            ByteBuffer fragmentCode = depthOnly ? null : SpirvShaders.load(this.arrayRecords
                     ? (this.lit || this.lightmapOnly
-                            ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT
+                            ? litArrayFrag
                             : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT)
                     : (this.lit || this.lightmapOnly
                             ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_FRAGMENT
@@ -971,16 +997,21 @@ public final class VulkanImmediateItemRecordsPipeline {
                 check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle),
                         "vkCreateShaderModule(immediate vertex)");
                 vertexModule = handle.get(0);
-                moduleInfo.pCode(fragmentCode);
-                check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle),
-                        "vkCreateShaderModule(immediate fragment)");
-                fragmentModule = handle.get(0);
+                if (!depthOnly) {
+                    moduleInfo.pCode(fragmentCode);
+                    check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle),
+                            "vkCreateShaderModule(immediate fragment)");
+                    fragmentModule = handle.get(0);
+                }
 
-                VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+                VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(
+                        depthOnly ? 1 : 2, stack);
                 stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT).module(vertexModule)
                         .pName(stack.UTF8("main"));
-                stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(fragmentModule)
-                        .pName(stack.UTF8("main"));
+                if (!depthOnly) {
+                    stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(fragmentModule)
+                            .pName(stack.UTF8("main"));
+                }
 
                 VkVertexInputBindingDescription.Buffer binding = VkVertexInputBindingDescription.calloc(1, stack);
                 binding.get(0).binding(0).stride(VERTEX_BYTES).inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
@@ -1086,7 +1117,9 @@ public final class VulkanImmediateItemRecordsPipeline {
                     vkDestroyShaderModule(this.context.device(), fragmentModule, null);
                 }
                 MemoryUtil.memFree(vertexCode);
-                MemoryUtil.memFree(fragmentCode);
+                if (fragmentCode != null) {
+                    MemoryUtil.memFree(fragmentCode);
+                }
             }
         }
     }

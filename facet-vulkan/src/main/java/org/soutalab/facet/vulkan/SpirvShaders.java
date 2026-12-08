@@ -126,6 +126,8 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_TEX_COLOR_LIT_ARRAY_VERTEX = "immediate_tex_color_lit_array.vert";
     /** Bindless array form of {@link #IMMEDIATE_TEX_COLOR_LIT_FRAGMENT} (ITEM lit, no push constants). */
     public static final String IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT = "immediate_tex_color_lit_array.frag";
+    /** Early-Z opaque form of {@link #IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT} (alpha test disabled). */
+    public static final String IMMEDIATE_TEX_COLOR_LIT_ARRAY_OPAQUE_FRAGMENT = "immediate_tex_color_lit_array_opaque.frag";
 
     /**
      * The lightmap-only form of {@link #IMMEDIATE_TEX_COLOR_RECORDS_VERTEX} (ITEM, item 29 (b)):
@@ -210,6 +212,8 @@ public final class SpirvShaders {
     public static final String MODEL_INSTANCE_VERTEX = "model_instance.vert";
     /** The model instance fragment stage. */
     public static final String MODEL_INSTANCE_FRAGMENT = "model_instance.frag";
+    /** Early-Z opaque form of {@link #MODEL_INSTANCE_FRAGMENT} (alpha test disabled). */
+    public static final String MODEL_INSTANCE_OPAQUE_FRAGMENT = "model_instance_opaque.frag";
 
     /** POSITION_COLOR under texture-coordinate generation (NativeTexGen): the end portal and end gateway. */
     public static final String IMMEDIATE_TEXGEN_VERTEX = "immediate_texgen.vert";
