@@ -157,6 +157,8 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * to read a record that lacks one, nor an unlit one a record that carries one.
      */
     private boolean lit;
+    /** Whether GL alpha testing is disabled (or GL_ALWAYS) for every batch on this pipeline: enables Early-Z opaque shaders and depth-only vertex-only prepasses. */
+    private boolean noDiscard;
 
     /**
      * Every descriptor pool this pipeline has allocated sets from, oldest first, all destroyed in {@link #delete()}.
@@ -302,6 +304,24 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * passed here: {@link #facet$bindlessArrayEligible} refuses it - the array pair has no
      * lit vertex stage, and a lit record drawn through it would lose its lighting silently.
      */
+    /** Package-private factory that propagates the pipeline key's alpha-test-disabled flag for Early-Z / depth-only specialization. */
+    static VulkanImmediateTextureRecordsPipeline createWithNoDiscard(
+            VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
+            boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, long recordsSetLayout,
+            int colorAttachments, boolean positionOnly, boolean positionNoTexture, boolean lit,
+            int extraTrailingElementBytes, int explicitStride, boolean noDiscard) {
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend,
+                depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout);
+        pipeline.colorAttachments = colorAttachments;
+        pipeline.positionOnly = positionOnly;
+        pipeline.positionNoTexture = positionNoTexture;
+        pipeline.lit = lit;
+        pipeline.extraTrailingElementBytes = extraTrailingElementBytes;
+        pipeline.explicitStride = explicitStride;
+        pipeline.noDiscard = noDiscard;
+        return pipeline.build();
+    }
+
     public static VulkanImmediateTextureRecordsPipeline createArrayLike(
             VulkanImmediateTextureRecordsPipeline like, long arraySetLayout) {
         VulkanImmediateTextureRecordsPipeline pipeline = allocate(like.context, like.colorFormat, like.depthFormat,
@@ -309,6 +329,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 like.recordsLayout);
         pipeline.colorAttachments = like.colorAttachments;
         pipeline.lit = like.lit;
+        pipeline.noDiscard = like.noDiscard;
         pipeline.texGen = like.texGen;
         pipeline.combine4 = like.combine4;
         pipeline.positionOnly = like.positionOnly;
@@ -1538,6 +1559,15 @@ public final class VulkanImmediateTextureRecordsPipeline {
             boolean arrayFallback = this.arrayRecords && this.context.facet$pushConstantFallback();
             String vertexName;
             String fragmentName;
+            String posFrag = this.noDiscard
+                    ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_OPAQUE_FRAGMENT
+                    : SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT;
+            String posTexArrayFrag = this.noDiscard
+                    ? SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_OPAQUE_FRAGMENT
+                    : SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT;
+            String texColorArrayFrag = this.noDiscard
+                    ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_OPAQUE_FRAGMENT
+                    : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT;
             if (this.arrayRecords) {
                 if (this.combine4) {
                     vertexName = SpirvShaders.IMMEDIATE_COMBINE4_ARRAY_VERTEX;
@@ -1548,25 +1578,25 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 } else if (this.lit) {
                     if (this.positionNoTexture) {
                         vertexName = SpirvShaders.IMMEDIATE_POSITION_NORMAL_LIT_ARRAY_VERTEX;
-                        fragmentName = SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT;
+                        fragmentName = posFrag;
                     } else if (this.positionOnly) {
                         vertexName = SpirvShaders.IMMEDIATE_POSITION_TEX_NORMAL_LIT_ARRAY_VERTEX;
-                        fragmentName = SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT;
+                        fragmentName = posTexArrayFrag;
                     } else {
                         vertexName = SpirvShaders.IMMEDIATE_TEX_COLOR_NORMAL_LIT_ARRAY_VERTEX;
                         fragmentName = SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT;
                     }
                 } else if (this.positionNoTexture) {
                     vertexName = SpirvShaders.IMMEDIATE_POSITION_RECORDS_VERTEX;
-                    fragmentName = SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT;
+                    fragmentName = posFrag;
                 } else if (this.positionOnly) {
                     vertexName = SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_VERTEX;
-                    fragmentName = SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT;
+                    fragmentName = posTexArrayFrag;
                 } else {
                     vertexName = arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX
                             : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_VERTEX;
                     fragmentName = arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT
-                            : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT;
+                            : texColorArrayFrag;
                 }
             } else {
                 vertexName = this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_VERTEX
@@ -1583,12 +1613,13 @@ public final class VulkanImmediateTextureRecordsPipeline {
                         : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_VERTEX;
                 fragmentName = this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_FRAGMENT
                         : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_FRAGMENT
-                        : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT
+                        : this.positionNoTexture ? posFrag
                         : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT
                         : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_FRAGMENT;
             }
+            boolean depthOnly = this.noDiscard && this.colorBlend.writeMask() == 0;
             ByteBuffer vertexCode = SpirvShaders.load(vertexName);
-            ByteBuffer fragmentCode = SpirvShaders.load(fragmentName);
+            ByteBuffer fragmentCode = depthOnly ? null : SpirvShaders.load(fragmentName);
             long vertexModule = VK_NULL_HANDLE;
             long fragmentModule = VK_NULL_HANDLE;
             try {
@@ -1598,16 +1629,21 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle),
                         "vkCreateShaderModule(immediate vertex)");
                 vertexModule = handle.get(0);
-                moduleInfo.pCode(fragmentCode);
-                check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle),
-                        "vkCreateShaderModule(immediate fragment)");
-                fragmentModule = handle.get(0);
+                if (!depthOnly) {
+                    moduleInfo.pCode(fragmentCode);
+                    check(vkCreateShaderModule(this.context.device(), moduleInfo, null, handle),
+                            "vkCreateShaderModule(immediate fragment)");
+                    fragmentModule = handle.get(0);
+                }
 
-                VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
+                VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(
+                        depthOnly ? 1 : 2, stack);
                 stages.get(0).sType$Default().stage(VK_SHADER_STAGE_VERTEX_BIT).module(vertexModule)
                         .pName(stack.UTF8("main"));
-                stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(fragmentModule)
-                        .pName(stack.UTF8("main"));
+                if (!depthOnly) {
+                    stages.get(1).sType$Default().stage(VK_SHADER_STAGE_FRAGMENT_BIT).module(fragmentModule)
+                            .pName(stack.UTF8("main"));
+                }
 
                 VkVertexInputBindingDescription.Buffer binding = VkVertexInputBindingDescription.calloc(1, stack);
                 binding.get(0).binding(0).stride(vertexStride()).inputRate(VK_VERTEX_INPUT_RATE_VERTEX);
@@ -1739,7 +1775,9 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     vkDestroyShaderModule(this.context.device(), fragmentModule, null);
                 }
                 MemoryUtil.memFree(vertexCode);
-                MemoryUtil.memFree(fragmentCode);
+                if (fragmentCode != null) {
+                    MemoryUtil.memFree(fragmentCode);
+                }
             }
         }
     }
