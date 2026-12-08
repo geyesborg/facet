@@ -3748,3 +3748,23 @@ stale world frame because vanilla's panorama (GuiMainMenu.renderSkybox, the
 spinning 6-face cube map + blur + gradient overlays) is never drawn in
 javagpu mode; needs a Java port rendering into the menu frame behind the
 widgets, (3) stock Cleanroom compat, (4) 0.8.0 pre-splash verify.
+
+### Java splash — state (2026-12-07 evening)
+
+Implemented and committed: JavaSplash renders the loading splash through the
+probe surface in javagpu mode (bars, memory bar, ascii-font text, vanilla
+colors, 640x480 virtual layout centered at 1:1 pixels). Rendering is
+client-thread-only (LoadingScreen.onClientThread) — the daemon-thread variant
+poisoned JavaGpuProbe through the Foundation class-loading race (crash fixed).
+Splash pass needs the depth attachment even for depth-off pipelines; surface
+configured through ensureSurfaceConfigured. Matthew verdict so far: splash
+RENDERS (bars, text, memory all visible) but centering is wrong — first the
+in-bar progress text was left-of-center (fixed: subtract width/2 not width),
+then "not fixed" with the second screenshot. Open visual defects visible in
+his screenshots: (1) bars can overflow the window bottom on tall bar stacks —
+the fixed 480-tall virtual layout does not scale to the window; (2) text
+glyph advance/spacing unverified; (3) labels are left-aligned at bar edge
+(vanilla behavior unconfirmed). Missing entirely: mojang + rotating forge
+logo, splash.properties parsing. Panorama not started: vanilla renderSkybox
+is FBO-heavy (256x256 offscreen + 7 blur passes + fullscreen sample quad);
+port needs offscreen pipeline or a no-blur approximation.

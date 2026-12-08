@@ -252,10 +252,12 @@ public final class JavaSplash {
         }
     }
 
-    /** The progress text centered inside the bar track, matching loading.rs. */
+    /** The progress text centered inside the bar track: loading.rs subtracts
+     * the width in unscaled glyph units, which in scaled pixels is exactly
+     * width/2 — half the visual width, i.e. true centering. */
     private static void centered(String value, float barX, float trackY) {
         int width = textWidth(value, 2.0F);
-        text(value, barX + 1 + (BAR_WIDTH - 2) / 2.0F - width, trackY + 3.0F, 2.0F, FONT);
+        text(value, barX + 1 + (BAR_WIDTH - 2) / 2.0F - width / 2.0F, trackY + 3.0F, 2.0F, FONT);
     }
 
     /** One progress bar at (x, y): border, background track, optional marker,
