@@ -20,9 +20,14 @@ class Prodwave27bGlyphCaptureArraysContractTest {
 
     @Test
     void glyphPathsAssignCaptureArraysDirectly() throws Exception {
-        String source = Files.readString(
-                Path.of("forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontGlyphCapture.java"),
-                StandardCharsets.UTF_8);
+        Path file = Path.of("forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontGlyphCapture.java");
+        if (!Files.exists(file)) {
+            file = Path.of("../forge122/src/main/java/org/soutalab/facet/impl/font/FacetFontGlyphCapture.java");
+        }
+        if (!Files.exists(file)) {
+            file = Path.of("src/main/java/org/soutalab/facet/impl/font/FacetFontGlyphCapture.java");
+        }
+        String source = Files.readString(file, StandardCharsets.UTF_8);
         assertFalse(source.contains("float[] xs ="), "no throwaway xs array may remain");
         assertFalse(source.contains("float[] ys ="), "no throwaway ys array may remain");
         assertFalse(source.contains("float[] us ="), "no throwaway us array may remain");
