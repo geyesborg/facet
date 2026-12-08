@@ -1656,6 +1656,13 @@ final class CopyReadSide {
                 // 0), not this call. With the producer fixed, an announcement-only run measures the same band as the
                 // readback did - 102.4/63.9/58.5 - so the readback detour is gone and the image has one owner again.
                 funnel.facet$establishAtlasImage(lightmapId, funnel.lightmapTexture, "lightmap");
+                // The establishment above only re-registers the mirror; it never re-uploads
+                // content (q-facet-v040-0891: a mirror established from an all-zero owner
+                // array stayed at those zeros while full announcements arrived every tick,
+                // because the announcement bookkeeping - not the device content - is what
+                // the skip arms read). The refresh's own promise is per-frame content, so
+                // the owner's current pixels are re-supplied here, unconditionally.
+                funnel.facet$refreshLightmapContent();
                 funnel.lightmapSourceGlId = lightmapId;
                 int[] lightmapSize = textureSize(lightmapId);
                 // Record on identity/size change only (prodwave26 candidate 8): this
