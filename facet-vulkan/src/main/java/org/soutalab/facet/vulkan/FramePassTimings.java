@@ -408,6 +408,8 @@ public final class FramePassTimings {
     private static final long[][] topLevel = new long[TOP_LEVEL.length][CAPACITY];
     private static final long[][] inside = new long[INSIDE.length][CAPACITY];
     private static final long[] residuals = new long[CAPACITY];
+    /** Whether each ring slot's frame was a tick frame (a client tick ended since the previous frame). */
+    private static final boolean[] tickFrameRing = new boolean[CAPACITY];
     private static int written;
 
     private static final long[] starts = new long[TOP_LEVEL.length + INSIDE.length];
@@ -875,6 +877,7 @@ public final class FramePassTimings {
         residuals[slot] = residual;
         for (int i = 0; i < TOP_LEVEL.length; i++) topLevel[i][slot] = currentTopLevel[i];
         for (int i = 0; i < INSIDE.length; i++) inside[i][slot] = currentInside[i];
+        tickFrameRing[slot] = tickSinceLastFrame;
         // Before fileTickSplit(), which consumes the tick flag this reads.
         fileTickPercentiles();
         fileTickSplit();
@@ -1349,6 +1352,7 @@ public final class FramePassTimings {
         lastReportedFrames = written;
         reportWindows++;
         System.out.println("[Facet] FACET_FRAME_PASS_SPLIT " + summary());
+        System.out.println("[Facet] FACET_FRAME_PASS_SPLIT_TICK " + tickSplitSummary());
         // Item 695 (E2): the gl-draw window census rides the same cadence, on the same terms.
         GlDrawWindowCensus.reportWindow(windowFrames);
         if (ACCEPT_FLUSH) {
@@ -1615,6 +1619,73 @@ public final class FramePassTimings {
                     .append(" worst=").append(ms(worst(inside[i], n))).append(']');
         }
         return text.toString();
+    }
+
+    /**
+     * The setupTerrain family whose tick-frame split {@link #tickSplitSummary()} reports: the parent
+     * bracket, its first level and its second level, in table order.
+     */
+    private static final String[] SETUP_TICK_SPLIT = {"setupTerrain", "stGraph", "stEvents", "stAsync",
+            "stPrepare", "stUpload", "stUpdate", "stVisible", "stReclaim", "stLightFingerprint",
+            "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut"};
+
+    /**
+     * {@return the ring window's setupTerrain brackets split by tick frame against plain frame}, as
+     * tick p50/p95 beside plain p50 per bracket, plus the per-frame {@code stAsync + stEvents} sum in
+     * the same three numbers.
+     * <p>
+     * Why this exists (q-facet-v040-0819, the neonverify-1208 handover): the pass split's window
+     * percentiles mix tick and plain frames, and the tick-percentile buffer
+     * ({@code FACET_FRAME_TICK_PERCENTILES}) files a different, 4 096-frame population, so neither
+     * could answer the dissection's seat-#3 criterion - whether {@code stAsync + stEvents} reaches
+     * 0.6 ms <em>on tick frames</em> - on the same window basis (W windows, warm ticks) the split's
+     * own verdicts use. This line keeps that basis: it reads the same 512-frame ring {@link #summary()}
+     * reads, classified by the tick flag {@link #endFrame()} filed with each frame. The combined sum
+     * is summed per frame before its percentiles are taken, so its p50/p95 describe frames that
+     * happened, never a sum of two brackets' separate percentiles.
+     */
+    public static String tickSplitSummary() {
+        int n = Math.min(written, CAPACITY);
+        int tickCount = 0;
+        for (int s = 0; s < n; s++) {
+            if (tickFrameRing[s]) tickCount++;
+        }
+        StringBuilder text = new StringBuilder("windowFrames=").append(n)
+                .append(" tickFrames=").append(tickCount)
+                .append(" plainFrames=").append(n - tickCount)
+                .append(" unit=").append(unit());
+        if (tickCount == 0 || tickCount == n) {
+            return text.append(" (no tick/plain split in this window)").toString();
+        }
+        long[] tickValues = new long[tickCount];
+        long[] plainValues = new long[n - tickCount];
+        for (String name : SETUP_TICK_SPLIT) {
+            int insideIndex = indexOfName(name) - TOP_LEVEL.length;
+            if (insideIndex < 0) continue;
+            appendTickSplit(text, name, inside[insideIndex], null, tickValues, plainValues, n);
+        }
+        int asyncIndex = indexOfName("stAsync") - TOP_LEVEL.length;
+        int eventsIndex = indexOfName("stEvents") - TOP_LEVEL.length;
+        if (asyncIndex >= 0 && eventsIndex >= 0) {
+            appendTickSplit(text, "stAsyncPlusEvents", inside[asyncIndex], inside[eventsIndex],
+                    tickValues, plainValues, n);
+        }
+        return text.toString();
+    }
+
+    /** Appends one bracket's {@code name[tickP50=.. tickP95=.. plainP50=..]} to a tick-split line. */
+    private static void appendTickSplit(StringBuilder text, String name, long[] values, long[] added,
+                                        long[] tickValues, long[] plainValues, int n) {
+        int t = 0;
+        int p = 0;
+        for (int s = 0; s < n; s++) {
+            long value = values[s] + (added == null ? 0L : added[s]);
+            if (tickFrameRing[s]) tickValues[t++] = value;
+            else plainValues[p++] = value;
+        }
+        text.append(' ').append(name).append("[tickP50=").append(ms(percentile(tickValues, t, 0.50)))
+                .append(" tickP95=").append(ms(percentile(tickValues, t, 0.95)))
+                .append(" plainP50=").append(ms(percentile(plainValues, p, 0.50))).append(']');
     }
 
     /**
