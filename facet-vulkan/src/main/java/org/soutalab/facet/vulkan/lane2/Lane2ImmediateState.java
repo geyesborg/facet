@@ -1237,6 +1237,11 @@ public final class Lane2ImmediateState {
         // only moved by the explicit syncs (here, the unit setter and the Lane 3 entry
         // adoption), because the GlStateManager route no longer calls this class at all.
         int unit = this.table != null ? this.table.activeTextureUnit() : this.textures.activeUnit();
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            // The GUI texture trace's funnel seat: the unit this state model resolved for
+            // the name, beside the registry's own unit at the same moment.
+            org.soutalab.facet.vulkan.GuiTexTrace.funnelBind(glTextureId, unit, this.textures.activeUnit());
+        }
         if (unit == 0) {
             bindsOnUnitZero++;
         } else {
@@ -1417,6 +1422,9 @@ public final class Lane2ImmediateState {
     }
 
     public void activeTextureUnit(int unit) {
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            org.soutalab.facet.vulkan.GuiTexTrace.funnelUnit(unit);
+        }
         if (this.table != null) {
             this.table.setActiveTextureUnit(unit);
         }

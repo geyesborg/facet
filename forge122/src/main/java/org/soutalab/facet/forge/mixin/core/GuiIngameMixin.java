@@ -29,6 +29,11 @@ public abstract class GuiIngameMixin {
         org.soutalab.facet.vulkan.FramePassTimings.begin("gui");
         this.facet$guiHeadNanos = System.nanoTime();
         org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameHead();
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            // The GUI texture trace's window: the overlay call itself is the boundary the
+            // trace records inside, so the HUD's bind sequence is captured whole.
+            org.soutalab.facet.vulkan.GuiTexTrace.windowBegin();
+        }
     }
 
     /**
@@ -59,5 +64,8 @@ public abstract class GuiIngameMixin {
         org.soutalab.facet.vulkan.FramePassTimings.end("gui");
         org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameEnd(
                 System.nanoTime() - this.facet$guiHeadNanos);
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            org.soutalab.facet.vulkan.GuiTexTrace.windowEnd();
+        }
     }
 }

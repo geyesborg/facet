@@ -11840,9 +11840,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.groupChange.facet$textureAffineMoved(), this.groupChange.facet$fogMoved(), lightParamsMoved));
                 // A new matrix pair means a new group: mixing them is what placed geometry off-screen.
                 closeCurrentImmediateGroup();
-                if (GuiDrawCensus.ENABLED) {
+                if (GuiDrawCensus.ENABLED || GuiTexTrace.ENABLED) {
                     // The R-118 census's caller stack for the group opening here: this offer is its
                     // first batch, so the stack above the accept path names the drawing caller.
+                    // The GUI texture trace reads the same capture at the close seat below.
                     this.currentGroupCensusStack = GuiDrawCensus.callerStack();
                 }
                 long groupCreateStart = BATCH_TIMINGS ? System.nanoTime() : 0;
@@ -17194,6 +17195,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // framebuffer composite, the model replays) are examined here instead.
             GuiDrawCensus.noteGroup("lane2q", this.frame.frameId, group, null);
         }
+        if (GuiTexTrace.ENABLED) {
+            GuiTexTrace.group("lane2q", this.frame.frameId, group.texture, group.drawMode,
+                    group.formatId, group.mesh == null ? 0 : group.mesh.vertexCount(), null,
+                    this.immediateState.boundTextureName(), this.immediateState.boundTextureName(1));
+        }
     }
 
 
@@ -18499,6 +18505,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // The R-118 census's accept-path seat: every group the immediate path closes is
                 // examined here, with the caller stack captured where the group opened.
                 GuiDrawCensus.noteGroup("lane2", this.frame.frameId, group, this.currentGroupCensusStack);
+            }
+            if (GuiTexTrace.ENABLED) {
+                // The GUI texture trace's accept-path seat: the group's resolved texture
+                // beside the funnel's unit names at close time, inside the overlay window.
+                GuiTexTrace.group("lane2", this.frame.frameId, group.texture, group.drawMode,
+                        group.formatId, group.mesh == null ? 0 : group.mesh.vertexCount(),
+                        this.currentGroupCensusStack, this.immediateState.boundTextureName(),
+                        this.immediateState.boundTextureName(1));
             }
         } else if (this.currentGeometryLease != null) {
             this.currentGeometryLease.close();

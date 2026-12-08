@@ -367,6 +367,11 @@ public abstract class GlStateManagerMixin {
 
     @Inject(method = "func_179144_i", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$bindTexture(int glTextureId, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            // The GUI texture trace's manager-route seat: at the head, before any store
+            // below is written, so the line carries the state the bind arrived against.
+            org.soutalab.facet.vulkan.GuiTexTrace.gsmBind(glTextureId);
+        }
         // The API owns this binding even before backend/device creation; mod GL is only another writer.
         // The binding registry is written in every mode for the same reason: it is the native path's
         // name-to-texture registry (the callList draw reads the bound name from it), not a state mirror.
@@ -674,6 +679,9 @@ public abstract class GlStateManagerMixin {
      */
     @Inject(method = "func_179138_g", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facet$setActiveTexture(int texture, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            org.soutalab.facet.vulkan.GuiTexTrace.gsmUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
+        }
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             try {
                 facet$table().setActiveTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);

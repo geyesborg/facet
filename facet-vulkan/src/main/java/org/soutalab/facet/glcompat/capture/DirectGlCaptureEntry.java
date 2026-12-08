@@ -2888,6 +2888,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * execution; COMPILE_AND_EXECUTE executes, and the write stands.
      */
     public static void bindTextureRoute(int target, int texture) {
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            // The GUI texture trace's raw-route seat: before the note below files the name.
+            org.soutalab.facet.vulkan.GuiTexTrace.rawBind(target, texture);
+        }
         NativeTextureBindings.current().noteBoundTexture(target, texture);
         if (target == 0x0DE1 // GL_TEXTURE_2D
                 && org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
@@ -2931,6 +2935,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * seeded unit while the guest's binds land on another.
      */
     public static void activeTextureRoute(int unit) {
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            org.soutalab.facet.vulkan.GuiTexTrace.rawUnit(unit - 0x84C0);
+        }
         NativeTextureBindings.current().activeUnit(unit - 0x84C0);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             // The table's active unit is the one the entry adoption imposes on the
