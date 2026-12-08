@@ -1214,6 +1214,20 @@ final class PresentSwapchain {
      */
     private boolean publishedCacheHasFrameImage;
 
+    // Sampling-side published-walk deduplication (prodscan18): when a window's sampling walk
+    // has already run on this command buffer and neither any foreign layout, publication set,
+    // chain-pair generation, frame target image (if published), nor pass-attached target has
+    // changed since, repeating the 38-name loop is a pure no-op.
+    private boolean sampledWalkValid;
+    private long sampledWalkCmdAddr;
+    private long sampledWalkFrameId = Long.MIN_VALUE;
+    private long sampledWalkLayoutEpoch = Long.MIN_VALUE;
+    private long sampledWalkVersion = Long.MIN_VALUE;
+    private long sampledWalkPairs = Long.MIN_VALUE;
+    private long sampledWalkFrameImage = Long.MIN_VALUE;
+    private long sampledWalkAttachedColor;
+    private long sampledWalkAttachedDepth;
+
 
     private int[] cachedNames = new int[0];
     private VulkanGlTexture[] cachedWrappers = new VulkanGlTexture[0];
@@ -1602,6 +1616,35 @@ final class PresentSwapchain {
                 || (hasFrameImage && frameColorImage != cachedFrameImage);
     }
 
+    /**
+     * Pure deduplication predicate for the sampling-side ({@code general == false}) walk of
+     * {@link #facet$transitionPublishedFrameTextures}: returns {@code true} only when every
+     * input that can change a published texture's layout or attach-skip decision stands
+     * unchanged on the same command buffer and frame.
+     */
+    static boolean facet$sampledWalkStillValid(
+            boolean valid,
+            long cmdAddr, long lastCmdAddr,
+            long frameId, long lastFrameId,
+            long layoutEpoch, long lastLayoutEpoch,
+            long publications, long lastVersion,
+            long pairs, long lastPairs,
+            boolean hasFrameImage, long frameColorImage, long lastFrameImage,
+            long attachedColor, long lastAttachedColor,
+            long attachedDepth, long lastAttachedDepth,
+            boolean hasMultiAttach) {
+        return valid
+                && !hasMultiAttach
+                && cmdAddr == lastCmdAddr
+                && frameId == lastFrameId
+                && layoutEpoch == lastLayoutEpoch
+                && publications == lastVersion
+                && pairs == lastPairs
+                && (!hasFrameImage || frameColorImage == lastFrameImage)
+                && attachedColor == lastAttachedColor
+                && attachedDepth == lastAttachedDepth;
+    }
+
     private void facet$rebuildPublishedCache(long frameColorImage) {
         int size = funnel.publishedTextures.publishedCount();
         GllessFrameTarget pairOwner = funnel.offTargetTarget();
@@ -1697,8 +1740,30 @@ final class PresentSwapchain {
         GllessFrameTarget cachePairsOwner = funnel.offTargetTarget();
         long pairs = cachePairsOwner == null ? -1L : cachePairsOwner.chainPairGenerationTotal();
         long frameColorImage = funnel.frameTarget == null ? 0L : funnel.frameTarget.colorImage();
+        long cmdAddr = frame.commandBuffer.address();
+        long layoutEpoch = VulkanGlTexture.foreignLayoutEpoch();
+        long attachedColor = funnel.passAttachedColorImage;
+        long attachedDepth = funnel.passAttachedDepthImage;
+        boolean hasMultiAttach = funnel.passAttachedColorImages != null;
+        if (!general && facet$sampledWalkStillValid(
+                this.sampledWalkValid,
+                cmdAddr, this.sampledWalkCmdAddr,
+                frame.frameId, this.sampledWalkFrameId,
+                layoutEpoch, this.sampledWalkLayoutEpoch,
+                publications, this.sampledWalkVersion,
+                pairs, this.sampledWalkPairs,
+                this.publishedCacheHasFrameImage, frameColorImage, this.sampledWalkFrameImage,
+                attachedColor, this.sampledWalkAttachedColor,
+                attachedDepth, this.sampledWalkAttachedDepth,
+                hasMultiAttach)) {
+            return;
+        }
+        if (general) {
+            this.sampledWalkValid = false;
+        }
         if (publications != this.publishedCacheVersion || pairs != this.publishedCachePairs
                 || (this.publishedCacheHasFrameImage && frameColorImage != this.publishedCacheFrameImage)) {
+            this.sampledWalkValid = false;
             // The prune re-publishes a name whose pair image was recreated; it is the reason a stale resolution cannot
             // simply be cached forever, and the generation is part of the key for exactly that case. The frame
             // image is part of the key for the twin case: a name published over it goes stale when the image
@@ -1820,6 +1885,17 @@ final class PresentSwapchain {
                 }
                 pairOwner.noteSharedDepthLayoutIfChanged(depthKey, depthDestination);
             }
+        }
+        if (!general && !hasMultiAttach) {
+            this.sampledWalkCmdAddr = cmdAddr;
+            this.sampledWalkFrameId = frame.frameId;
+            this.sampledWalkLayoutEpoch = VulkanGlTexture.foreignLayoutEpoch();
+            this.sampledWalkVersion = this.publishedCacheVersion;
+            this.sampledWalkPairs = pairs;
+            this.sampledWalkFrameImage = frameColorImage;
+            this.sampledWalkAttachedColor = attachedColor;
+            this.sampledWalkAttachedDepth = attachedDepth;
+            this.sampledWalkValid = true;
         }
     }
 

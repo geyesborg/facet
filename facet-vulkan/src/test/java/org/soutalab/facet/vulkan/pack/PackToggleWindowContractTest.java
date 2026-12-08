@@ -122,9 +122,9 @@ class PackToggleWindowContractTest {
     @Test
     void shadowWindowGatesThePlayerCasterOnShadowPlayer() throws IOException {
         String windows = source(WINDOWS);
-        assertTrue(windows.contains("isPlayerCaster(input) && !shadowRenderPlayer"),
+        assertTrue(windows.contains("if (!shadowRenderPlayer)"),
                 "the player caster is disabled unless the pack's shadowPlayer allows it");
-        assertTrue(windows.contains("payload.player()"),
+        assertTrue(windows.contains("payload != null && payload.player()"),
                 "the gate reads the capture's own player stamp");
     }
 

@@ -36,9 +36,76 @@ public final class LightGridBuilder {
     public static final int CLUSTER_MASK_BYTES = CLUSTER_COUNT * 8; // 16384
     public static final int CELL_BLOCKS = 16;
 
-    /** One dynamic point light in world space. */
-    public record PointLight(double x, double y, double z, float radius,
-                             float red, float green, float blue, float intensity) {
+    /**
+     * One dynamic point light in world space. A mutable carrier with the record's
+     * accessor shape and value equality: the per-frame caller (VulkanBackendAdapter)
+     * pools instances and rewrites them through {@link #set} each frame, and the
+     * builder only reads the accessors synchronously inside {@link #build}, so a
+     * pooled instance yields byte-identical UBO/mask output without the per-light
+     * per-frame allocation the record form paid.
+     */
+    public static final class PointLight {
+        private double x;
+        private double y;
+        private double z;
+        private float radius;
+        private float red;
+        private float green;
+        private float blue;
+        private float intensity;
+
+        public PointLight(double x, double y, double z, float radius,
+                          float red, float green, float blue, float intensity) {
+            set(x, y, z, radius, red, green, blue, intensity);
+        }
+
+        public void set(double x, double y, double z, float radius,
+                        float red, float green, float blue, float intensity) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.radius = radius;
+            this.red = red;
+            this.green = green;
+            this.blue = blue;
+            this.intensity = intensity;
+        }
+
+        public double x() { return this.x; }
+        public double y() { return this.y; }
+        public double z() { return this.z; }
+        public float radius() { return this.radius; }
+        public float red() { return this.red; }
+        public float green() { return this.green; }
+        public float blue() { return this.blue; }
+        public float intensity() { return this.intensity; }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof PointLight that)) {
+                return false;
+            }
+            return Double.compare(this.x, that.x) == 0 && Double.compare(this.y, that.y) == 0
+                    && Double.compare(this.z, that.z) == 0 && Float.compare(this.radius, that.radius) == 0
+                    && Float.compare(this.red, that.red) == 0 && Float.compare(this.green, that.green) == 0
+                    && Float.compare(this.blue, that.blue) == 0 && Float.compare(this.intensity, that.intensity) == 0;
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(this.x, this.y, this.z, this.radius,
+                    this.red, this.green, this.blue, this.intensity);
+        }
+
+        @Override
+        public String toString() {
+            return "PointLight[x=" + this.x + ", y=" + this.y + ", z=" + this.z
+                    + ", radius=" + this.radius + ", red=" + this.red + ", green=" + this.green
+                    + ", blue=" + this.blue + ", intensity=" + this.intensity + "]";
+        }
     }
 
     /** The build result: how many lights were placed, and the grid origin (block coordinates). */

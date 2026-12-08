@@ -450,6 +450,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
 
     /** The open capture session of this frame, or null outside a capture zone. */
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession captureSession;
+    private org.soutalab.facet.vulkan.pack.Lane2CaptureSession reusableCaptureSession;
 
     /** The ordered hold queue of the open capture (clears, Lane 1, Lane 2 markers, Lane 3). */
     private final List<HeldEntry> heldEntries = new ArrayList<>();
@@ -541,7 +542,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lane2CaptureSettleMismatch++;
             return null;
         }
-        this.captureSession = new org.soutalab.facet.vulkan.pack.Lane2CaptureSession(captureFrameId);
+        if (this.reusableCaptureSession == null) {
+            this.reusableCaptureSession = new org.soutalab.facet.vulkan.pack.Lane2CaptureSession(captureFrameId);
+        } else {
+            this.reusableCaptureSession.reset(captureFrameId);
+        }
+        this.captureSession = this.reusableCaptureSession;
         this.lane2CapturesOpened++;
         return this.captureSession;
     }
