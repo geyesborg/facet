@@ -94,6 +94,22 @@ public class RenderManagerEntityIdMixin {
         }
     }
 
+    /**
+     * Memo of the last settings instance's per-class resolutions. The key an
+     * entity resolves through is a pure function of its class
+     * ({@code EntityList.getKey} is a class registry lookup and a live
+     * entity's type cannot change), and the resolved id is a pure function of
+     * that key under one settings instance - so a class hit under the same
+     * settings instance is the identical int, including the -1 unmapped path.
+     * A different settings instance (pack load/unload) drops the memo.
+     */
+    @Unique
+    private static org.soutalab.facet.shader.block_rendering.BlockRenderingSettings facet$idMemoSettings;
+
+    @Unique
+    private static final java.util.Map<Class<?>, Integer> facet$idMemoByClass =
+            new java.util.HashMap<>();
+
     @Unique
     private static int facet$resolveEntityId(Entity entity) {
         try {
@@ -102,13 +118,21 @@ public class RenderManagerEntityIdMixin {
             if (settings == null || entity == null) {
                 return -1;
             }
-            ResourceLocation key = EntityList.getKey(entity);
-            if (key == null) {
-                return -1;
+            if (settings != facet$idMemoSettings) {
+                facet$idMemoByClass.clear();
+                facet$idMemoSettings = settings;
+            } else {
+                Integer memo = facet$idMemoByClass.get(entity.getClass());
+                if (memo != null) {
+                    return memo;
+                }
             }
-            return settings.resolveEntityId(
+            ResourceLocation key = EntityList.getKey(entity);
+            int resolved = key == null ? -1 : settings.resolveEntityId(
                     new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
                             key.getNamespace(), key.getPath()));
+            facet$idMemoByClass.put(entity.getClass(), resolved);
+            return resolved;
         } catch (RuntimeException | LinkageError ignored) {
             return -1;
         }

@@ -48,7 +48,10 @@ public class NamespacedId {
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(namespace, name);
+		// Bit-identical to Objects.hash(namespace, name) (31 * (31 + ns) + name)
+		// without the per-call Object[] the varargs form allocates: this hash
+		// runs on every material-map lookup, several times per frame.
+		return 31 * (31 + namespace.hashCode()) + name.hashCode();
 	}
 
 	@Override

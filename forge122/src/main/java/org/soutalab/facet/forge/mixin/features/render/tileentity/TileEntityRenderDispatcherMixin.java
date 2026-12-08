@@ -98,6 +98,21 @@ public class TileEntityRenderDispatcherMixin {
         }
     }
 
+    /**
+     * Memo of the last settings instance's per-(block, metadata) resolutions.
+     * A block's registry name is fixed for the block's lifetime, so the
+     * resolved id is a pure function of (block identity, metadata) under one
+     * settings instance - a memo hit is the identical int, including the -1
+     * unmapped path. A different settings instance (pack load/unload) drops
+     * the memo.
+     */
+    @Unique
+    private static org.soutalab.facet.shader.block_rendering.BlockRenderingSettings facet$idMemoSettings;
+
+    @Unique
+    private static final java.util.Map<net.minecraft.block.Block, java.util.Map<Integer, Integer>>
+            facet$idMemoByBlockMeta = new java.util.IdentityHashMap<>();
+
     @Unique
     private static int facet$resolveBlockEntityId(TileEntity tileEntity) {
         try {
@@ -107,15 +122,31 @@ public class TileEntityRenderDispatcherMixin {
                 return -1;
             }
             net.minecraft.block.Block block = tileEntity.getBlockType();
-            net.minecraft.util.ResourceLocation name =
-                    block != null ? block.getRegistryName() : null;
-            if (name == null) {
+            if (block == null) {
                 return -1;
             }
-            return settings.resolveBlockId(
+            int meta = tileEntity.getBlockMetadata();
+            if (settings != facet$idMemoSettings) {
+                facet$idMemoByBlockMeta.clear();
+                facet$idMemoSettings = settings;
+            } else {
+                java.util.Map<Integer, Integer> byMeta = facet$idMemoByBlockMeta.get(block);
+                if (byMeta != null) {
+                    Integer memo = byMeta.get(meta);
+                    if (memo != null) {
+                        return memo;
+                    }
+                }
+            }
+            net.minecraft.util.ResourceLocation name = block.getRegistryName();
+            int resolved = name == null ? -1 : settings.resolveBlockId(
                     new org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId(
                             name.getNamespace(), name.getPath()),
-                    tileEntity.getBlockMetadata());
+                    meta);
+            facet$idMemoByBlockMeta
+                    .computeIfAbsent(block, b -> new java.util.HashMap<>())
+                    .put(meta, resolved);
+            return resolved;
         } catch (RuntimeException | LinkageError ignored) {
             return -1;
         }
