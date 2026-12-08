@@ -417,7 +417,7 @@ public final class FacetTerrainDriver {
      * a runtime toggle. Off, the event entry points return at their head and every set
      * is diff-maintained exactly as before.
      */
-    static final boolean EVENT_RESIDENCY =
+    public static final boolean EVENT_RESIDENCY =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency");
     /** The parity audit's probe; only meaningful while {@link #EVENT_RESIDENCY} is on. */
     private static final boolean EVENT_RESIDENCY_PARITY =
