@@ -453,7 +453,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession reusableCaptureSession;
 
     /** The ordered hold queue of the open capture (clears, Lane 1, Lane 2 markers, Lane 3). */
-    private final List<HeldEntry> heldEntries = new ArrayList<>();
+    private List<HeldEntry> heldEntries = new ArrayList<>();
+
+    /** The drained settle list, kept empty as the next settle's live queue (swap, no copy). */
+    private List<HeldEntry> heldEntriesSpare = new ArrayList<>();
 
     /** Captures opened (one per pack-attempted world pass). */
     private long lane2CapturesOpened;
@@ -637,8 +640,13 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return;
         }
         session.seal();
-        List<HeldEntry> entries = new ArrayList<>(this.heldEntries);
-        this.heldEntries.clear();
+        // Swap the live queue for the spare instead of copying it: entries a settle
+        // callback adds land in the (empty) spare-turned-live queue, exactly as they
+        // landed in the cleared queue before, and the settled list is drained at the
+        // end of this method and becomes the next spare.
+        List<HeldEntry> entries = this.heldEntries;
+        this.heldEntries = this.heldEntriesSpare;
+        this.heldEntriesSpare = entries;
         if (packSucceeded) {
             for (HeldEntry entry : entries) {
                 try {
@@ -692,6 +700,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lastSucceededCaptureShadowBeGathered = this.lastCaptureShadowBeGathered;
             this.lastSucceededCaptureShadowBeDrawn = this.lastCaptureShadowBeDrawn;
         }
+        entries.clear();
         session.close();
         this.captureSession = null;
     }

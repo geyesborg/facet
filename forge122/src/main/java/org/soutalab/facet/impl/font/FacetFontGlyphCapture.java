@@ -570,20 +570,28 @@ public final class FacetFontGlyphCapture {
             }
         }
         {
-            float[] xs = {posX + (float) k, posX - (float) k, posX + f - 1.0F + (float) k,
-                    posX + f - 1.0F - (float) k};
-            float[] ys = {posY, posY + 7.99F, posY, posY + 7.99F};
-            float[] us = {(float) i / 128.0F, (float) i / 128.0F, ((float) i + f - 1.0F) / 128.0F,
-                    ((float) i + f - 1.0F) / 128.0F};
-            float[] vs = {(float) j / 128.0F, ((float) j + 7.99F) / 128.0F, (float) j / 128.0F,
-                    ((float) j + 7.99F) / 128.0F};
-            for (int n = 0; n < MAX_VERTICES; n++) {
-                positionX[n] = xs[n];
-                positionY[n] = ys[n];
-                positionZ[n] = 0.0F;
-                textureU[n] = us[n];
-                textureV[n] = vs[n];
-            }
+            // Direct assignment into the capture arrays: the four throwaway arrays
+            // this block used to build existed only to be copied straight back out.
+            positionX[0] = posX + (float) k;
+            positionX[1] = posX - (float) k;
+            positionX[2] = posX + f - 1.0F + (float) k;
+            positionX[3] = posX + f - 1.0F - (float) k;
+            positionY[0] = posY;
+            positionY[1] = posY + 7.99F;
+            positionY[2] = posY;
+            positionY[3] = posY + 7.99F;
+            positionZ[0] = 0.0F;
+            positionZ[1] = 0.0F;
+            positionZ[2] = 0.0F;
+            positionZ[3] = 0.0F;
+            textureU[0] = (float) i / 128.0F;
+            textureU[1] = (float) i / 128.0F;
+            textureU[2] = ((float) i + f - 1.0F) / 128.0F;
+            textureU[3] = ((float) i + f - 1.0F) / 128.0F;
+            textureV[0] = (float) j / 128.0F;
+            textureV[1] = ((float) j + 7.99F) / 128.0F;
+            textureV[2] = (float) j / 128.0F;
+            textureV[3] = ((float) j + 7.99F) / 128.0F;
         }
         submit();
         armed = false;
@@ -716,17 +724,27 @@ public final class FacetFontGlyphCapture {
             }
         }
         {
-            float[] xs = {posX + f5, posX - f5, posX + f4 / 2.0F + f5, posX + f4 / 2.0F - f5};
-            float[] ys = {posY, posY + 7.99F, posY, posY + 7.99F};
-            float[] us = {f2 / 256.0F, f2 / 256.0F, (f2 + f4) / 256.0F, (f2 + f4) / 256.0F};
-            float[] vs = {f3 / 256.0F, (f3 + 15.98F) / 256.0F, f3 / 256.0F, (f3 + 15.98F) / 256.0F};
-            for (int n = 0; n < MAX_VERTICES; n++) {
-                positionX[n] = xs[n];
-                positionY[n] = ys[n];
-                positionZ[n] = 0.0F;
-                textureU[n] = us[n];
-                textureV[n] = vs[n];
-            }
+            // Direct assignment into the capture arrays, as in the default-char path.
+            positionX[0] = posX + f5;
+            positionX[1] = posX - f5;
+            positionX[2] = posX + f4 / 2.0F + f5;
+            positionX[3] = posX + f4 / 2.0F - f5;
+            positionY[0] = posY;
+            positionY[1] = posY + 7.99F;
+            positionY[2] = posY;
+            positionY[3] = posY + 7.99F;
+            positionZ[0] = 0.0F;
+            positionZ[1] = 0.0F;
+            positionZ[2] = 0.0F;
+            positionZ[3] = 0.0F;
+            textureU[0] = f2 / 256.0F;
+            textureU[1] = f2 / 256.0F;
+            textureU[2] = (f2 + f4) / 256.0F;
+            textureU[3] = (f2 + f4) / 256.0F;
+            textureV[0] = f3 / 256.0F;
+            textureV[1] = (f3 + 15.98F) / 256.0F;
+            textureV[2] = f3 / 256.0F;
+            textureV[3] = (f3 + 15.98F) / 256.0F;
         }
         submit();
         armed = false;
