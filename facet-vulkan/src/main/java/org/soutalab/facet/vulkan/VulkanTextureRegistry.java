@@ -1123,17 +1123,13 @@ public final class VulkanTextureRegistry {
             AtlasWriteJournal.watch(entry.texture, glTextureId);
             return entry.texture;
         }
-        VulkanGlTexture adopted = facet$tryAdopt(glTextureId, width, height, nearestFilter);
-        if (adopted != null) {
-            AtlasWriteJournal.watch(adopted, glTextureId);
-            this.entries.put((int) (glTextureId), new Entry(glTextureId, width, height, adopted));
-            this.mutations++;
-            facet$dropMemoFor(glTextureId);
-            this.mirrorCount++;
-            facet$bindlessRegister(glTextureId, adopted);
-            return adopted;
+        // A re-created name whose filed content is identical to a retired mirror's adopts that mirror
+        // instead of creating an empty one (item 17); the adopted image then goes through the same
+        // watch/register flow as a creation, because from this door's callers it is the same event.
+        VulkanGlTexture texture = facet$tryAdopt(glTextureId, width, height, nearestFilter);
+        if (texture == null) {
+            texture = VulkanGlTexture.create(this.context, width, height, nearestFilter);
         }
-        VulkanGlTexture texture = VulkanGlTexture.create(this.context, width, height, nearestFilter);
         AtlasWriteJournal.watch(texture, glTextureId);
         this.entries.put((int) (glTextureId), new Entry(glTextureId, width, height, texture));
         this.mutations++;
