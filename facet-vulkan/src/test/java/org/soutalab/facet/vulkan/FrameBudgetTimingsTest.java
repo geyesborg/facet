@@ -241,6 +241,35 @@ class FrameBudgetTimingsTest {
     }
 
     @Test
+    void otherSplitWorldOuterIsWorldMinusWorldPassAndPackFinish() {
+        // Synthetic indices in the window layout: world is top-level 0, packFinish any INSIDE slot.
+        long[] means = new long[40];
+        means[0 + 1] = 6_000_000L;
+        means[WORLD_PASS + 1] = 4_000_000L;
+        means[30 + 1] = 1_200_000L;
+        long[] split = FrameBudgetTimings.otherSplit(5_800_000L, 0L, means, 0L,
+                BUCKETS, WORLD_PASS, WORLD_MEMBERS, FLUSH, 0L, 0, 30);
+        assertEquals(800_000L, split[14],
+                "worldOuter keeps only what world holds beyond worldPass and the pack finish");
+        assertEquals(5_800_000L - 800_000L, split[11],
+                "worldOuter is explained, so it leaves unexplained");
+    }
+
+    @Test
+    void otherSplitPassHeadAndScreenGetTheirOwnSlots() {
+        int[][] buckets = {{TERRAIN}, {SETUP}, {ENTITIES}, {PARTICLES, PARTICLES_LIT}, {SKY},
+                {16, 17}, {18, 19}, {22}, {23, 24}};
+        long[] means = new long[40];
+        means[22 + 1] = 300_000L;
+        means[23 + 1] = 200_000L;
+        means[24 + 1] = 100_000L;
+        long[] split = FrameBudgetTimings.otherSplit(5_800_000L, 0L, means, 0L,
+                buckets, WORLD_PASS, WORLD_MEMBERS, FLUSH, 0L);
+        assertEquals(300_000L, split[12], "the screen bucket is printed, not silently lumped");
+        assertEquals(300_000L, split[13], "lightmap and mouseOver are one passHead bucket");
+    }
+
+    @Test
     void otherSplitWorldRestExcludesTheFlushToo() {
         long[] means = meansWith(WORLD_PASS, 4_000_000L);
         means[TERRAIN + 1] = 1_500_000L;
