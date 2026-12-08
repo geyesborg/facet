@@ -43,6 +43,13 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     private final int maxPooledSnapshots;
     private final java.util.concurrent.ConcurrentLinkedQueue<RawSectionNeighborhood> rawPool =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
+    /**
+     * The optional post-mesh staging hook (final-form Step 5): invoked on the mesh
+     * worker after the face buckets and translucent metadata are prepared, before
+     * the future completes, so the drain can take the build's staged form. The
+     * hook must never throw; a build it declines simply travels unstaged.
+     */
+    private volatile java.util.function.Consumer<MeshBuffers> buildStager;
     private final ThreadLocal<byte[][]> lightRuleScratch = ThreadLocal.withInitial(() ->
             new byte[][]{new byte[WorldSectionSnapshot.VOLUME], new byte[WorldSectionSnapshot.VOLUME]});
     private final int meshThreads;
@@ -157,6 +164,10 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 meshers.get().mesh(snapshot, data, options, out);
                 out.prepareFaceBuckets();
                 out.prepareTranslucentMeta();
+                java.util.function.Consumer<MeshBuffers> stager = buildStager;
+                if (stager != null) {
+                    stager.accept(out);
+                }
             } catch (RuntimeException | Error failure) {
                 // A build that throws after the checkout returns its buffers here
                 // (BH7-2): the future completes exceptionally and the drain has no
@@ -182,6 +193,9 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     /** Returns buffers to the pool after the consumer has copied the geometry out, bounded by {@link #maxPooledBuffers}. */
     public void releaseBuffers(MeshBuffers buffers) {
         if (buffers != null) {
+            // A staged form the drain never consumed (a refused or cancelled build)
+            // returns its chunk here; a consumed one is a no-op (Step 5, UO-2).
+            buffers.discardStagedUpload();
             buffers.clearTranslucentMeta();
             if (pooledBuffers.incrementAndGet() <= maxPooledBuffers) {
                 bufferPool.offer(buffers);
@@ -189,6 +203,14 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 pooledBuffers.decrementAndGet();
             }
         }
+    }
+
+    /**
+     * Installs the post-mesh staging hook (final-form Step 5); see the field doc.
+     * Set once by the driver before builds start flowing.
+     */
+    public void setBuildStager(java.util.function.Consumer<MeshBuffers> stager) {
+        this.buildStager = stager;
     }
 
     /** Runs cache/texture I/O on the virtual-thread executor (blocking is free there). */

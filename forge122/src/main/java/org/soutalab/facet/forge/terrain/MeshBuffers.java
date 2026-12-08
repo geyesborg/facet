@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.terrain;
 
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
+import org.soutalab.facet.vulkan.terrain.lane1.StagedSectionUpload;
 import org.soutalab.facet.vulkan.terrain.lane1.TerrainSectionStore;
 
 import java.util.Arrays;
@@ -468,6 +469,38 @@ public final class MeshBuffers {
 
     void clearTranslucentMeta() {
         translucentMeta = null;
+    }
+
+    // The zero-copy staged form of this build (final-form Step 5): the same bytes,
+    // already written into a staging chunk by the worker that meshed them. Null on
+    // the legacy path. Ownership travels with the buffers: the drain takes it (and
+    // the frontend settles the chunk), or the pool return discards it.
+    private StagedSectionUpload stagedUpload;
+
+    /** The staged form of this build, or null when the build was not staged. */
+    public StagedSectionUpload stagedUpload() {
+        return stagedUpload;
+    }
+
+    /** Attaches the staged form (worker side, once per build). */
+    public void setStagedUpload(StagedSectionUpload stagedUpload) {
+        this.stagedUpload = stagedUpload;
+    }
+
+    /** Takes the staged form out (drain side); the buffers no longer reference it. */
+    public StagedSectionUpload takeStagedUpload() {
+        StagedSectionUpload taken = stagedUpload;
+        stagedUpload = null;
+        return taken;
+    }
+
+    /** Discards the staged form if one is still attached, returning its chunk to the pool. */
+    public void discardStagedUpload() {
+        StagedSectionUpload staged = stagedUpload;
+        stagedUpload = null;
+        if (staged != null) {
+            staged.discard();
+        }
     }
 
     /** One layer's packed general quads, in slab word order. */

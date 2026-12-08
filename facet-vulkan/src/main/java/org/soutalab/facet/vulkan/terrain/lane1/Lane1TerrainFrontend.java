@@ -282,6 +282,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final SlabSpace axisSpace;
     private final SlabSpace generalSpace;
     private final SlabSpace auxSpace;
+    /**
+     * The zero-copy staging chunk pool (final-form Step 5): created only when the
+     * slabs are device-local (the staged path's whole point) and the
+     * {@code facet.terrain.zeroCopyStaging} probe is on; {@code null} otherwise,
+     * in which case every build takes the legacy raw path. Workers acquire chunks
+     * through the backend seat; this frontend owns the pool's lifecycle and its
+     * timeline retirement (contract UO-2).
+     */
+    private final StagingChunkPool stagingPool;
     private final Lane1QuadIndices axisIndices;
     private final Lane1QuadIndices generalIndices;
     private TerrainSectionStore store;
@@ -636,6 +645,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         buildPrograms();
         rebuildDrawStage();
         writeBufferDescriptors(sets, false);
+        // Final-form Step 5: the staging pool exists only for device-local slabs
+        // (on UMA the legacy path already writes the final memory) and only with
+        // the probe on; a creation failure degrades to the legacy path, never to
+        // a broken frontend.
+        StagingChunkPool pool = null;
+        if (stagedDeviceLocal
+                && org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.zeroCopyStaging")) {
+            try {
+                pool = StagingChunkPool.create(context);
+            } catch (RuntimeException | LinkageError failure) {
+                System.err.println("[facet] zero-copy staging pool unavailable, legacy uploads stay: "
+                        + failure);
+                pool = null;
+            }
+        }
+        this.stagingPool = pool;
     }
 
     private void rebuildDrawStage() {
@@ -778,6 +803,60 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return outcome == TerrainSectionStore.UPLOAD_OK;
     }
 
+    /**
+     * The staged counterpart of {@link #uploadSectionRaw} (final-form Step 5): the
+     * payload already sits in a worker-filled {@link StagingChunk}; the store
+     * records its runs as buffer-to-buffer copies into the fresh slab ranges.
+     * The chunk's disposition is settled here in every outcome (contract UO-2):
+     * uploaded sections retire it under this frame's submit sequence - it returns
+     * to the pool only once that submit has completed - and refused sections hand
+     * it straight back, because a refusal recorded no copy that reads it.
+     */
+    public boolean uploadSectionStaged(int x, int y, int z, StagedSectionUpload staged, long timeline) {
+        if (stagingPool == null) {
+            staged.discard();
+            return false;
+        }
+        // The retirement stamp (contract UO-2): the drain-time sequence names the
+        // newest submission so far; this frame's copies travel in the upload
+        // submission flushUploads makes next - sequence timeline + 1 - ahead of the
+        // frame's draw submission (the OPT-07 ordering). The chunk may be handed
+        // to another build only once THAT submission has completed, because the
+        // next owner's writes are CPU host writes, which no queue order covers.
+        // (The store's own range releases can use the bare timeline: their reuse
+        // writes are GPU copies, ordered by the queue itself.)
+        long retireStamp = timeline + 1L;
+        int outcome;
+        try {
+            outcome = store.uploadStagedCapped(x, y, z, staged, timeline, MAX_SECTIONS);
+        } catch (RuntimeException failure) {
+            // The store refused by contract (IllegalStateException) or failed
+            // midway; copies may already be recorded against the chunk, so the
+            // conservative disposition is retirement, never immediate reuse.
+            staged.markConsumed();
+            stagingPool.retire(staged.chunk(), retireStamp);
+            throw failure;
+        }
+        staged.markConsumed();
+        if (outcome == TerrainSectionStore.UPLOAD_OK) {
+            stagingPool.retire(staged.chunk(), retireStamp);
+        } else {
+            stagingPool.releaseUnused(staged.chunk());
+            if (outcome == TerrainSectionStore.UPLOAD_REFUSED_CAP) {
+                refusedUploads.incrementAndGet();
+                refusedCap.incrementAndGet();
+            } else if (outcome == TerrainSectionStore.UPLOAD_REFUSED_FIT) {
+                refusedUploads.incrementAndGet();
+            }
+        }
+        return outcome == TerrainSectionStore.UPLOAD_OK;
+    }
+
+    /** The staging pool workers stage into through the backend seat; null when the path is off. */
+    public StagingChunkPool stagingPool() {
+        return stagingPool;
+    }
+
     public synchronized void removeSection(int x, int y, int z, long timeline) {
         store.remove(x, y, z, timeline);
         occlusionManager.removeSection(x, y, z);
@@ -793,6 +872,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     public void collectCompleted(long completedSubmitWatermark) {
         store.collectCompleted(completedSubmitWatermark);
+        if (stagingPool != null) {
+            // UO-2: retired staging chunks return only at or below the completed
+            // submit watermark - the same watermark the store's ranges retire by.
+            stagingPool.collectCompleted(completedSubmitWatermark);
+        }
     }
 
     /**
@@ -4434,6 +4518,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         generalIndices.delete();
         lightBuffer.delete();
         maskBuffer.delete();
+        if (stagingPool != null) {
+            // The frontend close runs after the device has drained (the backend
+            // seat's teardown contract), so no retired chunk can still be read.
+            stagingPool.close();
+        }
         closeSlabSpace(axisSpace);
         closeSlabSpace(generalSpace);
         closeSlabSpace(auxSpace);
