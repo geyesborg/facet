@@ -2888,17 +2888,28 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * execution; COMPILE_AND_EXECUTE executes, and the write stands.
      */
     public static void bindTextureRoute(int target, int texture) {
+        NativeTextureBindings.current().noteBoundTexture(target, texture);
+        if (target == 0x0DE1 // GL_TEXTURE_2D
+                && org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            // In single-table mode the entry adoption (RenderStateTable.syncToHousehold)
+            // republishes the table's per-unit names over the Native ledger, so a raw
+            // bind the table never heard of was overwritten by the table's older name
+            // before the excursion body ran. The table is the state store every route
+            // writes in this mode - the manager route writes it in its mixin - so the
+            // raw bind lands there too, on the raw route's own active unit, the unit
+            // the note above filed the name under (the table holds 16 units; a name
+            // on a higher unit has no table slot and the adoption never covered it).
+            // The note itself stays before entry: the excursion seeds from the
+            // household registers, and a note that lands after the seeding leaves the
+            // excursion's draws keyed by the previous bind (measured: GUI icon/widget
+            // batches sampling the wrong texture).
+            int unit = NativeTextureBindings.current().activeUnit();
+            if (unit < 16) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().bindTexture(unit, texture);
+            }
+        }
         DirectGlDispatcher.enterLane3();
         try {
-            // The Native record is written inside the excursion, not before it: in
-            // single-table mode the entry adoption (RenderStateTable.syncToHousehold)
-            // republishes the table's per-unit names over the Native ledger, so a bind
-            // noted before entry was overwritten by the table's older name before the
-            // excursion body ran - and the upload/param paths then read the stale name
-            // this route exists to publish. The raw caller's bind is the newest fact;
-            // noting it after the adoption also leaves the adoption's glyph flush
-            // reading the previous material's name, which is the name it belongs to.
-            NativeTextureBindings.current().noteBoundTexture(target, texture);
             GLSMTextures.glBindTexture(target, texture);
             if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
                 DirectGlExecutor.EXECUTOR.bindTexture(target, texture);
@@ -2921,6 +2932,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      */
     public static void activeTextureRoute(int unit) {
         NativeTextureBindings.current().activeUnit(unit - 0x84C0);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            // The table's active unit is the one the entry adoption imposes on the
+            // ledger, so a raw unit selection the table never heard of left the two
+            // stores pointing at different units and the next routed bind landed on
+            // the wrong slot of one of them. The manager route keeps the table's
+            // unit current in its mixin; the raw route does the same here (the
+            // table holds 16 units; a higher selection has no table seat).
+            int index = unit - 0x84C0;
+            if (index >= 0 && index < 16) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setActiveTextureUnit(index);
+            }
+        }
         DirectGlDispatcher.enterLane3();
         try {
             GLSMTextures.glActiveTexture(unit);
