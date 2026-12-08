@@ -57,6 +57,10 @@ import static org.lwjgl.vulkan.VK10.*;
  */
 public final class VulkanBackendAdapter implements VulkanRenderer {
 
+    // Enum values() clones the array on every call; this lookup runs once per terrain layer.
+    private static final org.soutalab.facet.core.shader.TerrainPassKind[] TERRAIN_PASS_KINDS =
+            org.soutalab.facet.core.shader.TerrainPassKind.values();
+
     final BackendDiagnostics reports;
     final VulkanContext context;
     final FrameCoordinator frameCoordinator;
@@ -806,7 +810,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                                     org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
                             this.funnel.targetWidth, this.funnel.targetHeight);
             org.soutalab.facet.core.shader.TerrainPassKind kind =
-                    org.soutalab.facet.core.shader.TerrainPassKind.values()[layerOrdinal];
+                    TERRAIN_PASS_KINDS[layerOrdinal];
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
             // Item 359's pipeline-statistics bracket, wired at last (q-facet-v040-0318): the
             // instrument's begin/end existed in FrameCoordinator with no caller anywhere in the

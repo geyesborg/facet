@@ -1253,14 +1253,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         long vertexSum = 0L;
         int index = offset;
         int limit = offset + commandCount;
+        // The run scan reads each command's general flag exactly once: the flag that ends
+        // one run is carried into the next run instead of being re-read from packed[].
+        boolean nextGeneral = commandCount > 0 && packed[offset * 4 + 3] != 0;
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrologue");
         while (index < limit) {
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkScan");
-            boolean general = packed[index * 4 + 3] != 0;
+            boolean general = nextGeneral;
             int largestIndexCount = packed[index * 4];
             vertexSum += largestIndexCount;
             int end = index + 1;
-            while (end < limit && (packed[end * 4 + 3] != 0) == general) {
+            while (end < limit) {
+                boolean endGeneral = packed[end * 4 + 3] != 0;
+                if (endGeneral != general) {
+                    nextGeneral = endGeneral;
+                    break;
+                }
                 int indexCount = packed[end * 4];
                 largestIndexCount = Math.max(largestIndexCount, indexCount);
                 vertexSum += indexCount;

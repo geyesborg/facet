@@ -217,7 +217,7 @@ public abstract class RenderGlobalMixin implements RenderGlobalDriverHolder {
         // renderBlockLayer by name, and yet the terrain draws. Either this entry point is alive (and only the entity
         // and TESR injections are dead) or the terrain comes in somewhere else - and one number settles which.
         facet$blockLayerCalls++;
-        if (facet$blockLayersSeen.add(String.valueOf(blockLayerIn))) {
+        if (facet$blockLayersSeen.add(blockLayerIn.name())) {
             System.out.println("[Facet] FACET_BLOCKLAYER layer=" + blockLayerIn
                     + " name=" + blockLayerIn.name() + " pass=" + pass
                     + " calls=" + facet$blockLayerCalls + " layers=" + facet$blockLayersSeen.size());
