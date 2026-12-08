@@ -193,6 +193,9 @@ class CompiledPackGraphEquivalenceTest {
 
     private static String read(String repoRelative) throws IOException {
         Path path = Paths.get(repoRelative);
+        for (int i = 0; i < 6 && !Files.exists(path); i++) {
+            path = Paths.get("..").resolve(path);
+        }
         assertTrue(Files.exists(path), "missing source file: " + repoRelative);
         return Files.readString(path);
     }
