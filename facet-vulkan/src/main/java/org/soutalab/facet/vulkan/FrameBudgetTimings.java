@@ -724,7 +724,7 @@ public final class FrameBudgetTimings {
     static long[] otherSplit(long otherMean, long outsideMean, long[] bracketMeans, long passResidualMean,
             int[][] bucketIndex, int worldPassIndex, int[] worldPassMembers, int flushIndex, long recordMean) {
         return otherSplit(otherMean, outsideMean, bracketMeans, passResidualMean, bucketIndex, worldPassIndex,
-                worldPassMembers, flushIndex, recordMean, -1, -1);
+                worldPassMembers, flushIndex, recordMean, -1, -1, new int[0]);
     }
 
     /**
@@ -732,13 +732,16 @@ public final class FrameBudgetTimings {
      * holds beyond {@code worldPass} and beyond {@code packFinish}. The pack finish runs at renderWorld's
      * return, inside {@code world} but outside {@code worldPass}, and the budget already subtracts its
      * record span as {@code packRecord} - so netting packFinish out here keeps worldOuter disjoint from
-     * both the budget's accounted sum and worldRest (q-facet-v040-0816). The return keeps the historical
+     * both the budget's accounted sum and worldRest (q-facet-v040-0816). The {@code worldHeadMembers}
+     * (lightmap, mouseOver) are netted out for the same reason: they sit inside {@code world} but before
+     * {@code worldPass} opens, so leaving them in would count them twice - once in worldOuter and once
+     * in the passHead bucket that already names them. The return keeps the historical
      * indices 0-11 and appends screen (bucket 7), passHead (bucket 8) and worldOuter at 12-14; screen and
      * passHead were already summed into {@code explained} before, screen just never had a printed slot.
      */
     static long[] otherSplit(long otherMean, long outsideMean, long[] bracketMeans, long passResidualMean,
             int[][] bucketIndex, int worldPassIndex, int[] worldPassMembers, int flushIndex, long recordMean,
-            int worldIndex, int packFinishIndex) {
+            int worldIndex, int packFinishIndex, int[] worldHeadMembers) {
         long[] buckets = new long[bucketIndex.length];
         for (int b = 0; b < bucketIndex.length; b++) {
             long sum = 0L;
@@ -769,6 +772,11 @@ public final class FrameBudgetTimings {
             long outer = bracketMeans[worldIndex + 1] - bracketMeans[worldPassIndex + 1];
             if (packFinishIndex >= 0 && packFinishIndex + 1 < bracketMeans.length) {
                 outer -= bracketMeans[packFinishIndex + 1];
+            }
+            for (int member : worldHeadMembers) {
+                if (member >= 0 && member + 1 < bracketMeans.length) {
+                    outer -= bracketMeans[member + 1];
+                }
             }
             worldOuter = Math.max(0L, outer);
         }
@@ -815,12 +823,13 @@ public final class FrameBudgetTimings {
         long otherMean = ringMean(otherRing, written);
         long recordMean = ringMean(recordRing, written);
         int flush = FramePassTimings.indexOfName("flush");
+        int lightmap = FramePassTimings.indexOfName("lightmap");
+        int mouseOver = FramePassTimings.indexOfName("mouseOver");
         long[] split = otherSplit(otherMean, Math.max(0L, outsideMean), means,
                 FramePassTimings.windowResidualMeanNanos(), otherBucketIndex(), worldPassIndex(),
                 worldPassMemberIndex(), flush, recordMean,
-                FramePassTimings.indexOfName("world"), FramePassTimings.indexOfName("packFinish"));
-        int lightmap = FramePassTimings.indexOfName("lightmap");
-        int mouseOver = FramePassTimings.indexOfName("mouseOver");
+                FramePassTimings.indexOfName("world"), FramePassTimings.indexOfName("packFinish"),
+                new int[] {lightmap, mouseOver});
         int winRecord = FramePassTimings.indexOfName("winRecord");
         System.out.println("[Facet] FACET_OTHER_SPLIT frames=" + written
                 + " passFrames=" + FramePassTimings.windowFrameCount()
