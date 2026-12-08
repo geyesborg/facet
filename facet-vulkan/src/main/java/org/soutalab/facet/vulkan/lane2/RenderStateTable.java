@@ -1,0 +1,1344 @@
+package org.soutalab.facet.vulkan.lane2;
+
+import org.soutalab.facet.core.FacetDebugFlags;
+import org.soutalab.facet.core.state.RenderStateKey;
+import org.soutalab.facet.vulkan.ImmediateFogState;
+import org.soutalab.facet.vulkan.NativeRasterState;
+
+/**
+ * The single render-state table of the final form (NEON-FINALFORM-2026-12-08, convergence
+ * Step 2): the one store the {@code GlStateManager} route and the Lane 3 (direct GL11)
+ * route both write, replacing the multi-mirror household in which
+ * {@link Lane2StateMirror} (plus its {@code LightStateRegister}), {@link Lane2ImmediateState}
+ * and {@code NativeRasterState} each kept their own copy of overlapping fixed-function state
+ * and every {@code GlStateManager} call paid three to four writes plus the LWJGL trampoline.
+ *
+ * <p>Shape, as the design fixes it: primitive state in plain fields, the matrix stacks in
+ * fixed-length {@code float[32 * 16]} arrays (modelview, projection, and the two texture-unit
+ * stacks the fixed pipeline actually uses), and a {@code long dirtyMask} naming the state
+ * groups a write actually moved. All values are kept in GL's own encodings, like the mirror
+ * household before it, so a value read here is the value a {@code glGet*} would answer.
+ *
+ * <p>What this table deliberately does <em>not</em> own:
+ * <ul>
+ *   <li>the cull pair. The C-4 single-ledger ruling (pinned by
+ *   {@code CullSingleLedgerContractTest}) keeps it in {@link NativeRasterState} alone; this
+ *   table's cull accessors delegate to that ledger exactly as the mirror's do, and the key
+ *   projection derives from it, so no second copy can drift (SM-1).</li>
+ *   <li>the converter-owned key bits (stencil / scissor / logic-op / polygon mode). Between
+ *   excursions their only holder is the register key the converter publishes; this table's
+ *   {@link #key()} projection carries the fields this table owns and leaves those bits at
+ *   their defaults, the same split the mirror's {@code publishKey} documents.</li>
+ * </ul>
+ *
+ * <p>Flush order (SM-2): a setter that actually changes a value runs the deferred-glyph flush
+ * <em>before</em> the value moves, through the same single callback owner the legacy routes
+ * use ({@link NativeRasterState#flushBeforeChange()}), and only in authoritative mode
+ * (below) - in parity mode the legacy route has already flushed under the old state by the
+ * time this table is written, and a second flush would find nothing pending.
+ *
+ * <p>Modes, both read once from the probe list like every other redesign probe:
+ * {@code facet.state.singleTable} makes this table authoritative - the GlStateManager mixin
+ * writes only here and cancels the original body. {@code facet.state.singleTableParity}
+ * leaves the legacy route authoritative and keeps this table written alongside it so
+ * {@link StateParityAudit} can hash-compare the two at every draw. With both off, nothing
+ * in the game writes this table and its behaviour is exactly the legacy household's.
+ *
+ * <p>Threading: render thread only, like every store it succeeds.
+ */
+public final class RenderStateTable {
+
+    // GL constants, as ABI values: like the mirror, this class takes no LWJGL dependency
+    // for a dozen stable numbers.
+    public static final int GL_ZERO = 0;
+    public static final int GL_ONE = 1;
+    public static final int GL_LESS = 513;
+    public static final int GL_ALWAYS = 519;
+    public static final int GL_FRONT = 1028;
+    public static final int GL_BACK = 1029;
+    public static final int GL_FRONT_AND_BACK = 1032;
+    public static final int GL_MODELVIEW = 5888;
+    public static final int GL_PROJECTION = 5889;
+    public static final int GL_TEXTURE = 5890;
+    public static final int GL_SMOOTH = 7425;
+    public static final int GL_FUNC_ADD = 0x8006;
+    public static final int GL_EXP = 2048;
+
+    /** Matrix stack depth: the fixed-function stacks go this deep at most (the register's own bound). */
+    public static final int MAX_MATRIX_DEPTH = 32;
+    /** Floats per matrix: a 4x4, column-major. */
+    public static final int MATRIX_FLOATS = 16;
+    /** Texture units whose binding this table records; the game's own range, as the mirror's. */
+    public static final int TEXTURE_UNITS = 16;
+
+    // dirtyMask groups: a bit is set only by a write that actually changed the group's values.
+    public static final long DIRTY_BLEND = 1L << 0;
+    public static final long DIRTY_DEPTH = 1L << 1;
+    public static final long DIRTY_ALPHA = 1L << 2;
+    public static final long DIRTY_COLOR = 1L << 3;
+    public static final long DIRTY_TEXTURE = 1L << 4;
+    public static final long DIRTY_MATRIX = 1L << 5;
+    public static final long DIRTY_LIGHT = 1L << 6;
+    public static final long DIRTY_FOG = 1L << 7;
+    /** The cull pair moved in its ledger (this table's own cull writes; see the class doc). */
+    public static final long DIRTY_CULL = 1L << 8;
+    /** Any key-carried field moved, so {@link #key()} republishes a different value. */
+    public static final long DIRTY_KEY = 1L << 9;
+
+    /** {@code facet.state.singleTable}: the mixin writes only this table and cancels the body. */
+    public static final boolean SINGLE_TABLE =
+            FacetDebugFlags.probeBool("facet.state.singleTable");
+    /** {@code facet.state.singleTableParity}: the legacy route stays authoritative; this table shadows it. */
+    public static final boolean PARITY =
+            FacetDebugFlags.probeBool("facet.state.singleTableParity");
+
+    private static final RenderStateTable CURRENT = new RenderStateTable();
+
+    // -- blend ----------------------------------------------------------------
+    private boolean blendEnabled;
+    private int blendSrcRgb = GL_ONE;
+    private int blendDstRgb = GL_ZERO;
+    private int blendSrcAlpha = GL_ONE;
+    private int blendDstAlpha = GL_ZERO;
+    private int blendEquationRgb = GL_FUNC_ADD;
+    private int blendEquationAlpha = GL_FUNC_ADD;
+
+    // -- depth / alpha ----------------------------------------------------------
+    private boolean depthTestEnabled = true;
+    private boolean depthWriteEnabled = true;
+    // GL's initial depth function is GL_LESS (513), as in GlStateManager's own DepthState (SM-3).
+    private int depthFunc = GL_LESS;
+    private boolean alphaTestEnabled;
+    // GL's initial alpha function is GL_ALWAYS with reference 0 (SM-3); the funnel's separate
+    // 0.1 starting reference is a recorder-side override, not GL state, and stays there.
+    private int alphaFunc = GL_ALWAYS;
+    private float alphaRef;
+
+    // -- colour -------------------------------------------------------------------
+    private int colorWriteMask = 0xF;
+    private float colorRed = 1.0f;
+    private float colorGreen = 1.0f;
+    private float colorBlue = 1.0f;
+    private float colorAlpha = 1.0f;
+
+    // -- texture --------------------------------------------------------------------
+    // The mirror keeps one texture-2D flag for the household; GL keeps the enable per unit, but
+    // the only consumer distinction the household ever made is the active unit's, so the table
+    // keeps the mirror's single flag and per-unit bindings.
+    private boolean texture2dEnabled = true;
+    private int activeTextureUnit;
+    private final int[] boundTextureIds = new int[TEXTURE_UNITS];
+
+    // -- lighting ---------------------------------------------------------------------
+    private int shadeModel = GL_SMOOTH;
+    private boolean lightingEnabled;
+    private int lightsEnabledMask;
+    // Eye-space directions, three floats per light for lights 0 and 1. GL's default position is
+    // (0, 0, 1, 0) - a directional light down +z - for every light (SM-3).
+    private final float[] lightDirections = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f};
+    // GL's diffuse defaults: light 0 is (1, 1, 1), every other light (0, 0, 0) (SM-3).
+    private final float[] lightDiffuse = {1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f};
+    // GL_LIGHT_MODEL_AMBIENT's default is (0.2, 0.2, 0.2) (SM-3).
+    private final float[] lightAmbient = {0.2f, 0.2f, 0.2f};
+    /** Bumped by every lighting-payload change; the table's analogue of the funnel's lightGeneration. */
+    private long lightGeneration;
+
+    // -- fog ----------------------------------------------------------------------------
+    // The ImmediateFogState defaults, carried here so the table can be the fog's single owner
+    // under the cutover; the fog owner itself is untouched while the legacy route runs.
+    private boolean fogEnabled;
+    private int fogGlMode = GL_EXP;
+    private float fogDensity = 1.0f;
+    private float fogStart;
+    private float fogEnd = 1.0f;
+    private float fogRed;
+    private float fogGreen;
+    private float fogBlue;
+    private float fogAlpha = 1.0f;
+    private boolean fogRadialRequested;
+
+    // -- matrices ---------------------------------------------------------------------------
+    private int matrixMode = GL_MODELVIEW;
+    private final float[] modelviewStack = new float[MAX_MATRIX_DEPTH * MATRIX_FLOATS];
+    private int modelviewDepth = 1;
+    private final float[] projectionStack = new float[MAX_MATRIX_DEPTH * MATRIX_FLOATS];
+    private int projectionDepth = 1;
+    // Per-unit texture stacks for the two units the fixed pipeline uses (SM-1: textureStack0 /
+    // textureStack1 have exactly one owner). A texture-mode write addressed to any other unit
+    // lands on unit 0's stack, the funnel's own clamp.
+    private final float[] textureStack0 = new float[MAX_MATRIX_DEPTH * MATRIX_FLOATS];
+    private int textureDepth0 = 1;
+    private final float[] textureStack1 = new float[MAX_MATRIX_DEPTH * MATRIX_FLOATS];
+    private int textureDepth1 = 1;
+
+    private long dirtyMask;
+    /**
+     * Whether this instance's writes run the before-change flush. The production singleton is
+     * authoritative exactly when the single-table probe is on; in parity mode the legacy route
+     * flushes first and this table's writes must not flush again (see the class doc).
+     */
+    private boolean flushOnChange = SINGLE_TABLE;
+
+    private final float[] scratchTop = new float[MATRIX_FLOATS];
+    private final float[] scratchOut = new float[MATRIX_FLOATS];
+
+    public RenderStateTable() {
+        writeIdentity(this.modelviewStack, 0);
+        writeIdentity(this.projectionStack, 0);
+        writeIdentity(this.textureStack0, 0);
+        writeIdentity(this.textureStack1, 0);
+    }
+
+    public static RenderStateTable current() {
+        return CURRENT;
+    }
+
+    /** Whether the single-table cutover is in force for this process. */
+    public static boolean singleTable() {
+        return SINGLE_TABLE;
+    }
+
+    /** Whether the parity shadow is in force for this process. */
+    public static boolean parity() {
+        return PARITY;
+    }
+
+    /** Test and audit seat: whether this instance flushes before a change (SM-2). */
+    public void setFlushOnChange(boolean flush) {
+        this.flushOnChange = flush;
+    }
+
+    public boolean flushOnChange() {
+        return this.flushOnChange;
+    }
+
+    /**
+     * The SM-2 flush: pending deferred glyphs are submitted under the state in force
+     * <em>before</em> this write, through the one callback owner every route shares.
+     */
+    private void flushBeforeChange() {
+        if (this.flushOnChange) {
+            NativeRasterState.current().flushBeforeChange();
+        }
+    }
+
+    // -- dirty mask -----------------------------------------------------------------
+
+    /** The groups a write has moved since the last {@link #consumeDirtyMask()}. */
+    public long dirtyMask() {
+        return this.dirtyMask;
+    }
+
+    /** Reads and clears the dirty mask: the consumer's per-draw acknowledgement. */
+    public long consumeDirtyMask() {
+        long mask = this.dirtyMask;
+        this.dirtyMask = 0L;
+        return mask;
+    }
+
+    private void markDirty(long bits) {
+        this.dirtyMask |= bits;
+    }
+
+    // -- blend -------------------------------------------------------------------------
+
+    public void setBlendEnabled(boolean enabled) {
+        if (this.blendEnabled == enabled) {
+            return;
+        }
+        flushBeforeChange();
+        this.blendEnabled = enabled;
+        markDirty(DIRTY_BLEND | DIRTY_KEY);
+    }
+
+    public boolean blendEnabled() {
+        return this.blendEnabled;
+    }
+
+    /** {@code GlStateManager.blendFunc}: one factor pair for RGB and alpha alike. */
+    public void setBlendFunc(int srcFactor, int dstFactor) {
+        setBlendFuncSeparate(srcFactor, dstFactor, srcFactor, dstFactor);
+    }
+
+    public void setBlendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (this.blendSrcRgb == srcRgb && this.blendDstRgb == dstRgb
+                && this.blendSrcAlpha == srcAlpha && this.blendDstAlpha == dstAlpha) {
+            return;
+        }
+        flushBeforeChange();
+        this.blendSrcRgb = srcRgb;
+        this.blendDstRgb = dstRgb;
+        this.blendSrcAlpha = srcAlpha;
+        this.blendDstAlpha = dstAlpha;
+        markDirty(DIRTY_BLEND);
+    }
+
+    public int blendSrcRgb() {
+        return this.blendSrcRgb;
+    }
+
+    public int blendDstRgb() {
+        return this.blendDstRgb;
+    }
+
+    public int blendSrcAlpha() {
+        return this.blendSrcAlpha;
+    }
+
+    public int blendDstAlpha() {
+        return this.blendDstAlpha;
+    }
+
+    public void setBlendEquation(int rgb, int alpha) {
+        if (this.blendEquationRgb == rgb && this.blendEquationAlpha == alpha) {
+            return;
+        }
+        flushBeforeChange();
+        this.blendEquationRgb = rgb;
+        this.blendEquationAlpha = alpha;
+        markDirty(DIRTY_BLEND);
+    }
+
+    public int blendEquationRgb() {
+        return this.blendEquationRgb;
+    }
+
+    public int blendEquationAlpha() {
+        return this.blendEquationAlpha;
+    }
+
+    // -- depth / alpha ----------------------------------------------------------------------
+
+    public void setDepthTestEnabled(boolean enabled) {
+        if (this.depthTestEnabled == enabled) {
+            return;
+        }
+        flushBeforeChange();
+        this.depthTestEnabled = enabled;
+        markDirty(DIRTY_DEPTH | DIRTY_KEY);
+    }
+
+    public boolean depthTestEnabled() {
+        return this.depthTestEnabled;
+    }
+
+    public void setDepthWriteEnabled(boolean enabled) {
+        if (this.depthWriteEnabled == enabled) {
+            return;
+        }
+        flushBeforeChange();
+        this.depthWriteEnabled = enabled;
+        markDirty(DIRTY_DEPTH | DIRTY_KEY);
+    }
+
+    public boolean depthWriteEnabled() {
+        return this.depthWriteEnabled;
+    }
+
+    public void setDepthFunc(int glFunc) {
+        if (this.depthFunc == glFunc) {
+            return;
+        }
+        flushBeforeChange();
+        this.depthFunc = glFunc;
+        markDirty(DIRTY_DEPTH);
+    }
+
+    public int depthFunc() {
+        return this.depthFunc;
+    }
+
+    public void setAlphaTestEnabled(boolean enabled) {
+        if (this.alphaTestEnabled == enabled) {
+            return;
+        }
+        flushBeforeChange();
+        this.alphaTestEnabled = enabled;
+        markDirty(DIRTY_ALPHA);
+    }
+
+    public boolean alphaTestEnabled() {
+        return this.alphaTestEnabled;
+    }
+
+    public void setAlphaFunc(int glFunc, float reference) {
+        if (this.alphaFunc == glFunc && this.alphaRef == reference) {
+            return;
+        }
+        flushBeforeChange();
+        this.alphaFunc = glFunc;
+        this.alphaRef = reference;
+        markDirty(DIRTY_ALPHA);
+    }
+
+    public int alphaFunc() {
+        return this.alphaFunc;
+    }
+
+    public float alphaRef() {
+        return this.alphaRef;
+    }
+
+    // -- cull: the NativeRasterState ledger's projection, never a copy (C-4 / SM-1) -------------
+
+    public void setCullEnabled(boolean enabled) {
+        NativeRasterState raster = NativeRasterState.current();
+        if (raster.cullEnabled() == enabled) {
+            return;
+        }
+        // The ledger's own setter runs the glyph flush before its value moves; this table
+        // adds only its dirty bookkeeping, so the flush still happens exactly once.
+        raster.cullEnabled(enabled);
+        markDirty(DIRTY_CULL | DIRTY_KEY);
+    }
+
+    public void setCullFace(int glFace) {
+        switch (glFace) {
+            case GL_FRONT:
+            case GL_BACK:
+            case GL_FRONT_AND_BACK:
+                break;
+            default:
+                throw new IllegalArgumentException("not a cull face: " + glFace);
+        }
+        NativeRasterState raster = NativeRasterState.current();
+        if (raster.cullFace() == glFace) {
+            return;
+        }
+        raster.cullFace(glFace);
+        markDirty(DIRTY_CULL | DIRTY_KEY);
+    }
+
+    public boolean cullEnabled() {
+        return NativeRasterState.current().cullEnabled();
+    }
+
+    public int cullFace() {
+        return NativeRasterState.current().cullFace();
+    }
+
+    /** The key's cull mode, derived from the ledger's (enabled, face) pair, as the mirror derives it. */
+    public int cullMode() {
+        NativeRasterState raster = NativeRasterState.current();
+        if (!raster.cullEnabled()) {
+            return RenderStateKey.CULL_OFF;
+        }
+        return switch (raster.cullFace()) {
+            case GL_FRONT -> RenderStateKey.CULL_FRONT;
+            case GL_FRONT_AND_BACK -> RenderStateKey.CULL_FRONT_AND_BACK;
+            default -> RenderStateKey.CULL_BACK;
+        };
+    }
+
+    // -- colour --------------------------------------------------------------------------------
+
+    public void setColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        int mask = (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0);
+        setColorMask(mask);
+    }
+
+    public void setColorMask(int mask) {
+        if (this.colorWriteMask == mask) {
+            return;
+        }
+        flushBeforeChange();
+        this.colorWriteMask = mask;
+        markDirty(DIRTY_COLOR | DIRTY_KEY);
+    }
+
+    public int colorWriteMask() {
+        return this.colorWriteMask;
+    }
+
+    public void setColor(float red, float green, float blue, float alpha) {
+        if (this.colorRed == red && this.colorGreen == green
+                && this.colorBlue == blue && this.colorAlpha == alpha) {
+            return;
+        }
+        flushBeforeChange();
+        this.colorRed = red;
+        this.colorGreen = green;
+        this.colorBlue = blue;
+        this.colorAlpha = alpha;
+        markDirty(DIRTY_COLOR);
+    }
+
+    public float colorRed() {
+        return this.colorRed;
+    }
+
+    public float colorGreen() {
+        return this.colorGreen;
+    }
+
+    public float colorBlue() {
+        return this.colorBlue;
+    }
+
+    public float colorAlpha() {
+        return this.colorAlpha;
+    }
+
+    // -- texture ---------------------------------------------------------------------------------
+
+    public void setTexture2dEnabled(boolean enabled) {
+        if (this.texture2dEnabled == enabled) {
+            return;
+        }
+        flushBeforeChange();
+        this.texture2dEnabled = enabled;
+        markDirty(DIRTY_TEXTURE);
+    }
+
+    public boolean texture2dEnabled() {
+        return this.texture2dEnabled;
+    }
+
+    public void setActiveTextureUnit(int unit) {
+        if (unit < 0 || unit >= TEXTURE_UNITS) {
+            throw new IllegalArgumentException("activeTextureUnit must be 0..15");
+        }
+        if (this.activeTextureUnit == unit) {
+            return;
+        }
+        flushBeforeChange();
+        this.activeTextureUnit = unit;
+        markDirty(DIRTY_TEXTURE | DIRTY_KEY);
+    }
+
+    public int activeTextureUnit() {
+        return this.activeTextureUnit;
+    }
+
+    /** {@code GlStateManager.bindTexture}: the name lands on the active unit's slot. */
+    public void bindTexture(int glTextureId) {
+        bindTexture(this.activeTextureUnit, glTextureId);
+    }
+
+    public void bindTexture(int unit, int glTextureId) {
+        if (unit < 0 || unit >= TEXTURE_UNITS) {
+            throw new IllegalArgumentException("texture unit must be 0..15");
+        }
+        if (this.boundTextureIds[unit] == glTextureId) {
+            return;
+        }
+        flushBeforeChange();
+        this.boundTextureIds[unit] = glTextureId;
+        markDirty(DIRTY_TEXTURE);
+    }
+
+    /** The GL name bound on {@code unit}, or 0 when nothing is bound there. */
+    public int boundTextureId(int unit) {
+        return this.boundTextureIds[unit];
+    }
+
+    /** The GL name bound on the active unit. */
+    public int boundTextureId() {
+        return this.boundTextureIds[this.activeTextureUnit];
+    }
+
+    // -- lighting ----------------------------------------------------------------------------------
+
+    public void setShadeModel(int glMode) {
+        if (this.shadeModel == glMode) {
+            return;
+        }
+        flushBeforeChange();
+        this.shadeModel = glMode;
+        markDirty(DIRTY_LIGHT);
+    }
+
+    public int shadeModel() {
+        return this.shadeModel;
+    }
+
+    public void setLightingEnabled(boolean enabled) {
+        if (this.lightingEnabled == enabled) {
+            return;
+        }
+        flushBeforeChange();
+        this.lightingEnabled = enabled;
+        this.lightGeneration++;
+        markDirty(DIRTY_LIGHT);
+    }
+
+    public boolean lightingEnabled() {
+        return this.lightingEnabled;
+    }
+
+    public void setLightEnabled(int index, boolean enabled) {
+        if (index < 0 || index >= 2) {
+            return;
+        }
+        int previous = this.lightsEnabledMask;
+        if (enabled) {
+            this.lightsEnabledMask |= 1 << index;
+        } else {
+            this.lightsEnabledMask &= ~(1 << index);
+        }
+        if (this.lightsEnabledMask == previous) {
+            return;
+        }
+        flushBeforeChange();
+        this.lightGeneration++;
+        markDirty(DIRTY_LIGHT);
+    }
+
+    public boolean lightEnabled(int index) {
+        return index >= 0 && index < 2 && (this.lightsEnabledMask & (1 << index)) != 0;
+    }
+
+    public int lightsEnabledMask() {
+        return this.lightsEnabledMask;
+    }
+
+    /**
+     * {@code glLight(GL_POSITION)}: the position is stored the way GL stores it - multiplied by
+     * the modelview in force at the call. Only the direction components are kept, the funnel's
+     * own reduction (a {@code w} of zero is the only case vanilla's item lighting produces).
+     */
+    public void setLightPosition(int index, float x, float y, float z) {
+        if (index < 0 || index >= 2) {
+            return;
+        }
+        float[] m = this.modelviewStack;
+        int top = (this.modelviewDepth - 1) * MATRIX_FLOATS;
+        float nx = m[top] * x + m[top + 4] * y + m[top + 8] * z;
+        float ny = m[top + 1] * x + m[top + 5] * y + m[top + 9] * z;
+        float nz = m[top + 2] * x + m[top + 6] * y + m[top + 10] * z;
+        int base = index * 3;
+        if (nx == this.lightDirections[base] && ny == this.lightDirections[base + 1]
+                && nz == this.lightDirections[base + 2]) {
+            return;
+        }
+        flushBeforeChange();
+        this.lightDirections[base] = nx;
+        this.lightDirections[base + 1] = ny;
+        this.lightDirections[base + 2] = nz;
+        this.lightGeneration++;
+        markDirty(DIRTY_LIGHT);
+    }
+
+    public void setLightDiffuse(int index, float r, float g, float b) {
+        if (index < 0 || index >= 2) {
+            return;
+        }
+        int base = index * 3;
+        if (r == this.lightDiffuse[base] && g == this.lightDiffuse[base + 1]
+                && b == this.lightDiffuse[base + 2]) {
+            return;
+        }
+        flushBeforeChange();
+        this.lightDiffuse[base] = r;
+        this.lightDiffuse[base + 1] = g;
+        this.lightDiffuse[base + 2] = b;
+        this.lightGeneration++;
+        markDirty(DIRTY_LIGHT);
+    }
+
+    public void setLightAmbient(float r, float g, float b) {
+        if (r == this.lightAmbient[0] && g == this.lightAmbient[1] && b == this.lightAmbient[2]) {
+            return;
+        }
+        flushBeforeChange();
+        this.lightAmbient[0] = r;
+        this.lightAmbient[1] = g;
+        this.lightAmbient[2] = b;
+        this.lightGeneration++;
+        markDirty(DIRTY_LIGHT);
+    }
+
+    /**
+     * Restores a lighting snapshot taken at {@code glPushAttrib(GL_LIGHTING_BIT)}: the values
+     * are already eye-space, so - unlike {@link #setLightPosition} - no modelview is folded in.
+     * The funnel's restore contract, carried here so a Lane 3 attribute pop has one table to
+     * land on.
+     *
+     * @param directions six floats, light 0 then light 1, eye-space
+     * @param diffuse    six floats, light 0 then light 1
+     * @param ambient    three floats, {@code GL_LIGHT_MODEL_AMBIENT}
+     * @param shadeModel {@code GL_SHADE_MODEL}
+     * @return whether any value moved
+     */
+    public boolean restoreLightState(float[] directions, float[] diffuse, float[] ambient, int shadeModel) {
+        boolean changed = false;
+        for (int i = 0; i < 6; i++) {
+            if (directions[i] != this.lightDirections[i] || diffuse[i] != this.lightDiffuse[i]) {
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) {
+            for (int i = 0; i < 3; i++) {
+                if (ambient[i] != this.lightAmbient[i]) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed && shadeModel == this.shadeModel) {
+            return false;
+        }
+        flushBeforeChange();
+        System.arraycopy(directions, 0, this.lightDirections, 0, 6);
+        System.arraycopy(diffuse, 0, this.lightDiffuse, 0, 6);
+        System.arraycopy(ambient, 0, this.lightAmbient, 0, 3);
+        this.shadeModel = shadeModel;
+        this.lightGeneration++;
+        markDirty(DIRTY_LIGHT);
+        return true;
+    }
+
+    /** The eye-space light directions, six floats (light 0 then light 1). The array is the table's own. */
+    public float[] lightDirections() {
+        return this.lightDirections;
+    }
+
+    public float[] lightDiffuse() {
+        return this.lightDiffuse;
+    }
+
+    public float[] lightAmbient() {
+        return this.lightAmbient;
+    }
+
+    public long lightGeneration() {
+        return this.lightGeneration;
+    }
+
+    // -- fog ----------------------------------------------------------------------------------------
+
+    public void setFogEnabled(boolean enabled) {
+        if (this.fogEnabled == enabled) {
+            return;
+        }
+        flushBeforeChange();
+        this.fogEnabled = enabled;
+        markDirty(DIRTY_FOG);
+    }
+
+    public boolean fogEnabled() {
+        return this.fogEnabled;
+    }
+
+    /** A {@code glFog} parameter by pname, the fog mixin's own routing (0x0B65 mode, 0x0B62 density, 0x0B63 start, 0x0B64 end, 0x855A fog-distance mode). */
+    public void setFogParameter(int pname, float value) {
+        switch (pname) {
+            case 0x0B65:
+                if (this.fogGlMode == (int) value) {
+                    return;
+                }
+                flushBeforeChange();
+                this.fogGlMode = (int) value;
+                break;
+            case 0x0B62:
+                if (this.fogDensity == value) {
+                    return;
+                }
+                flushBeforeChange();
+                this.fogDensity = value;
+                break;
+            case 0x0B63:
+                if (this.fogStart == value) {
+                    return;
+                }
+                flushBeforeChange();
+                this.fogStart = value;
+                break;
+            case 0x0B64:
+                if (this.fogEnd == value) {
+                    return;
+                }
+                flushBeforeChange();
+                this.fogEnd = value;
+                break;
+            case 0x855A: {
+                boolean radial = (int) value == 0x855B;
+                if (this.fogRadialRequested == radial) {
+                    return;
+                }
+                flushBeforeChange();
+                this.fogRadialRequested = radial;
+                break;
+            }
+            default:
+                return;
+        }
+        markDirty(DIRTY_FOG);
+    }
+
+    public void setFogColor(float r, float g, float b, float a) {
+        if (this.fogRed == r && this.fogGreen == g && this.fogBlue == b && this.fogAlpha == a) {
+            return;
+        }
+        flushBeforeChange();
+        this.fogRed = r;
+        this.fogGreen = g;
+        this.fogBlue = b;
+        this.fogAlpha = a;
+        markDirty(DIRTY_FOG);
+    }
+
+    public int fogGlMode() {
+        return this.fogGlMode;
+    }
+
+    public float fogDensity() {
+        return this.fogDensity;
+    }
+
+    public float fogStart() {
+        return this.fogStart;
+    }
+
+    public float fogEnd() {
+        return this.fogEnd;
+    }
+
+    public float fogRed() {
+        return this.fogRed;
+    }
+
+    public float fogGreen() {
+        return this.fogGreen;
+    }
+
+    public float fogBlue() {
+        return this.fogBlue;
+    }
+
+    public float fogAlpha() {
+        return this.fogAlpha;
+    }
+
+    public boolean fogRadialRequested() {
+        return this.fogRadialRequested;
+    }
+
+    // -- matrices --------------------------------------------------------------------------------------
+
+    public void setMatrixMode(int glMode) {
+        if (glMode != GL_MODELVIEW && glMode != GL_PROJECTION && glMode != GL_TEXTURE) {
+            throw new IllegalArgumentException("not a matrix mode: " + glMode);
+        }
+        if (this.matrixMode == glMode) {
+            return;
+        }
+        this.matrixMode = glMode;
+        markDirty(DIRTY_MATRIX);
+    }
+
+    public int matrixMode() {
+        return this.matrixMode;
+    }
+
+    /** The stack the current mode addresses: modelview, projection, or the active unit's texture stack. */
+    private float[] activeStack() {
+        return switch (this.matrixMode) {
+            case GL_PROJECTION -> this.projectionStack;
+            case GL_TEXTURE -> this.activeTextureUnit == 1 ? this.textureStack1 : this.textureStack0;
+            default -> this.modelviewStack;
+        };
+    }
+
+    private int activeDepth() {
+        return switch (this.matrixMode) {
+            case GL_PROJECTION -> this.projectionDepth;
+            case GL_TEXTURE -> this.activeTextureUnit == 1 ? this.textureDepth1 : this.textureDepth0;
+            default -> this.modelviewDepth;
+        };
+    }
+
+    private void setActiveDepth(int depth) {
+        switch (this.matrixMode) {
+            case GL_PROJECTION -> this.projectionDepth = depth;
+            case GL_TEXTURE -> {
+                if (this.activeTextureUnit == 1) {
+                    this.textureDepth1 = depth;
+                } else {
+                    this.textureDepth0 = depth;
+                }
+            }
+            default -> this.modelviewDepth = depth;
+        }
+    }
+
+    public void pushMatrix() {
+        float[] stack = activeStack();
+        int depth = activeDepth();
+        if (depth >= MAX_MATRIX_DEPTH) {
+            throw new IllegalStateException("matrix stack overflow at depth " + MAX_MATRIX_DEPTH);
+        }
+        System.arraycopy(stack, (depth - 1) * MATRIX_FLOATS, stack, depth * MATRIX_FLOATS, MATRIX_FLOATS);
+        setActiveDepth(depth + 1);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    public void popMatrix() {
+        int depth = activeDepth();
+        if (depth <= 1) {
+            throw new IllegalStateException("matrix stack underflow: the base matrix cannot be popped");
+        }
+        setActiveDepth(depth - 1);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    public void loadIdentity() {
+        float[] stack = activeStack();
+        writeIdentity(stack, (activeDepth() - 1) * MATRIX_FLOATS);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    /** Replaces the active stack's top with the given 16 floats (column-major). */
+    public void setCurrentMatrix(float[] matrix) {
+        if (matrix == null || matrix.length != MATRIX_FLOATS) {
+            throw new IllegalArgumentException("a matrix is exactly " + MATRIX_FLOATS + " floats");
+        }
+        float[] stack = activeStack();
+        System.arraycopy(matrix, 0, stack, (activeDepth() - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    /** Copies the active stack's top into {@code out} (16 floats, column-major). */
+    public void currentMatrix(float[] out) {
+        if (out == null || out.length != MATRIX_FLOATS) {
+            throw new IllegalArgumentException("out must hold exactly " + MATRIX_FLOATS + " floats");
+        }
+        float[] stack = activeStack();
+        System.arraycopy(stack, (activeDepth() - 1) * MATRIX_FLOATS, out, 0, MATRIX_FLOATS);
+    }
+
+    /** Post-multiplies the active top by the given column-major 4x4 ({@code glMultMatrix}). */
+    public void multMatrix(float[] matrix) {
+        if (matrix == null || matrix.length != MATRIX_FLOATS) {
+            throw new IllegalArgumentException("a matrix is exactly " + MATRIX_FLOATS + " floats");
+        }
+        float[] stack = activeStack();
+        int top = (activeDepth() - 1) * MATRIX_FLOATS;
+        System.arraycopy(stack, top, this.scratchTop, 0, MATRIX_FLOATS);
+        multiplyInto(this.scratchTop, matrix, this.scratchOut);
+        System.arraycopy(this.scratchOut, 0, stack, top, MATRIX_FLOATS);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    public void translate(float x, float y, float z) {
+        float[] stack = activeStack();
+        int top = (activeDepth() - 1) * MATRIX_FLOATS;
+        for (int row = 0; row < 4; row++) {
+            float m0 = stack[top + row];
+            float m4 = stack[top + 4 + row];
+            float m8 = stack[top + 8 + row];
+            float m12 = stack[top + 12 + row];
+            stack[top + 12 + row] = (m0 * x) + (m4 * y) + (m8 * z) + m12;
+        }
+        markDirty(DIRTY_MATRIX);
+    }
+
+    public void scale(float x, float y, float z) {
+        float[] stack = activeStack();
+        int top = (activeDepth() - 1) * MATRIX_FLOATS;
+        for (int row = 0; row < 4; row++) {
+            stack[top + row] *= x;
+            stack[top + 4 + row] *= y;
+            stack[top + 8 + row] *= z;
+        }
+        markDirty(DIRTY_MATRIX);
+    }
+
+    /** {@code GlStateManager.rotate}: angle in degrees around the (unnormalised) axis. */
+    public void rotate(float angleDegrees, float x, float y, float z) {
+        float[] stack = activeStack();
+        int top = (activeDepth() - 1) * MATRIX_FLOATS;
+        rotateTopInPlace(stack, top, angleDegrees, x, y, z);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    /** {@code GlStateManager.ortho}: replaces the active top with the projection. */
+    public void ortho(double left, double right, double bottom, double top,
+                      double near, double far) {
+        float[] m = this.scratchOut;
+        java.util.Arrays.fill(m, 0.0f);
+        m[0] = (float) (2.0 / (right - left));
+        m[5] = (float) (2.0 / (top - bottom));
+        m[10] = (float) (-2.0 / (far - near));
+        m[12] = (float) (-(right + left) / (right - left));
+        m[13] = (float) (-(top + bottom) / (top - bottom));
+        m[14] = (float) (-(far + near) / (far - near));
+        m[15] = 1.0f;
+        float[] stack = activeStack();
+        System.arraycopy(m, 0, stack, (activeDepth() - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    // Named-stack accessors, for the audit, the converter bridge and tests: the mode-selected
+    // accessors above are the game-facing ones; these name their stack outright.
+
+    public int modelviewDepth() {
+        return this.modelviewDepth;
+    }
+
+    public int projectionDepth() {
+        return this.projectionDepth;
+    }
+
+    public int textureDepth(int unit) {
+        return unit == 1 ? this.textureDepth1 : this.textureDepth0;
+    }
+
+    public void modelviewMatrix(float[] out) {
+        copyTop(this.modelviewStack, this.modelviewDepth, out);
+    }
+
+    public void projectionMatrix(float[] out) {
+        copyTop(this.projectionStack, this.projectionDepth, out);
+    }
+
+    /** The named unit's texture-stack top (unit 1 has its own stack; every other unit reads unit 0's, the funnel's clamp). */
+    public void textureMatrix(int unit, float[] out) {
+        if (unit == 1) {
+            copyTop(this.textureStack1, this.textureDepth1, out);
+        } else {
+            copyTop(this.textureStack0, this.textureDepth0, out);
+        }
+    }
+
+    /** Replaces the modelview top outright: the converter's excursion write-back seat. */
+    public void setModelviewMatrix(float[] matrix) {
+        if (matrix == null || matrix.length != MATRIX_FLOATS) {
+            throw new IllegalArgumentException("a matrix is exactly " + MATRIX_FLOATS + " floats");
+        }
+        System.arraycopy(matrix, 0, this.modelviewStack, (this.modelviewDepth - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    /** Replaces the projection top outright: the converter's excursion write-back seat. */
+    public void setProjectionMatrix(float[] matrix) {
+        if (matrix == null || matrix.length != MATRIX_FLOATS) {
+            throw new IllegalArgumentException("a matrix is exactly " + MATRIX_FLOATS + " floats");
+        }
+        System.arraycopy(matrix, 0, this.projectionStack, (this.projectionDepth - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        markDirty(DIRTY_MATRIX);
+    }
+
+    private static void copyTop(float[] stack, int depth, float[] out) {
+        if (out == null || out.length != MATRIX_FLOATS) {
+            throw new IllegalArgumentException("out must hold exactly " + MATRIX_FLOATS + " floats");
+        }
+        System.arraycopy(stack, (depth - 1) * MATRIX_FLOATS, out, 0, MATRIX_FLOATS);
+    }
+
+    // -- key projection ----------------------------------------------------------------------------------
+
+    /**
+     * This table's fields in the shared {@link RenderStateKey} encoding. The converter-owned
+     * bits (stencil / scissor / logic-op / polygon mode) stay at their defaults here: between
+     * excursions the register key is their only holder (see the class doc), and folding them
+     * in would give this projection a second, divergent copy of them.
+     */
+    public RenderStateKey key() {
+        return RenderStateKey.builder()
+                .blendEnabled(this.blendEnabled)
+                .depthTestEnabled(this.depthTestEnabled)
+                .depthWriteEnabled(this.depthWriteEnabled)
+                .cullMode(cullMode())
+                .colorWriteMask(this.colorWriteMask)
+                .activeTextureUnit(this.activeTextureUnit)
+                .build();
+    }
+
+    // -- whole-state operations ----------------------------------------------------------------------------
+
+    /** Restores the GL default state (SM-3). For tests and world-unload resets. */
+    public void reset() {
+        this.blendEnabled = false;
+        this.blendSrcRgb = GL_ONE;
+        this.blendDstRgb = GL_ZERO;
+        this.blendSrcAlpha = GL_ONE;
+        this.blendDstAlpha = GL_ZERO;
+        this.blendEquationRgb = GL_FUNC_ADD;
+        this.blendEquationAlpha = GL_FUNC_ADD;
+        this.depthTestEnabled = true;
+        this.depthWriteEnabled = true;
+        this.depthFunc = GL_LESS;
+        this.alphaTestEnabled = false;
+        this.alphaFunc = GL_ALWAYS;
+        this.alphaRef = 0.0f;
+        this.colorWriteMask = 0xF;
+        this.colorRed = 1.0f;
+        this.colorGreen = 1.0f;
+        this.colorBlue = 1.0f;
+        this.colorAlpha = 1.0f;
+        this.texture2dEnabled = true;
+        this.activeTextureUnit = 0;
+        java.util.Arrays.fill(this.boundTextureIds, 0);
+        this.shadeModel = GL_SMOOTH;
+        this.lightingEnabled = false;
+        this.lightsEnabledMask = 0;
+        this.lightDirections[0] = 0.0f;
+        this.lightDirections[1] = 0.0f;
+        this.lightDirections[2] = 1.0f;
+        this.lightDirections[3] = 0.0f;
+        this.lightDirections[4] = 0.0f;
+        this.lightDirections[5] = 1.0f;
+        this.lightDiffuse[0] = 1.0f;
+        this.lightDiffuse[1] = 1.0f;
+        this.lightDiffuse[2] = 1.0f;
+        this.lightDiffuse[3] = 0.0f;
+        this.lightDiffuse[4] = 0.0f;
+        this.lightDiffuse[5] = 0.0f;
+        this.lightAmbient[0] = 0.2f;
+        this.lightAmbient[1] = 0.2f;
+        this.lightAmbient[2] = 0.2f;
+        this.fogEnabled = false;
+        this.fogGlMode = GL_EXP;
+        this.fogDensity = 1.0f;
+        this.fogStart = 0.0f;
+        this.fogEnd = 1.0f;
+        this.fogRed = 0.0f;
+        this.fogGreen = 0.0f;
+        this.fogBlue = 0.0f;
+        this.fogAlpha = 1.0f;
+        this.fogRadialRequested = false;
+        this.matrixMode = GL_MODELVIEW;
+        this.modelviewDepth = 1;
+        this.projectionDepth = 1;
+        this.textureDepth0 = 1;
+        this.textureDepth1 = 1;
+        writeIdentity(this.modelviewStack, 0);
+        writeIdentity(this.projectionStack, 0);
+        writeIdentity(this.textureStack0, 0);
+        writeIdentity(this.textureStack1, 0);
+        this.dirtyMask = 0L;
+    }
+
+    /**
+     * Adopts the legacy household's current values wholesale: the Lane 3 bridge. The converter
+     * publishes an excursion's outcome into the household at {@code syncToRegister}; this pull
+     * is how that outcome - and, in parity mode, the seed the next excursion starts from -
+     * reaches this table, at exactly the dispatcher's two boundary points and nowhere else.
+     * Canonical sources, one per field group, matching {@link StateParityAudit}'s legacy walk:
+     * the mirror for the GlStateManager-carried state, the raster ledger for the blend
+     * equations, the funnel's immediate state for the lighting payload, shade model and texture
+     * tops, the fog owner for fog, the register for the bound texture and the modelview top.
+     * Direct field writes, not the setters: an adoption is not a game state change, so it runs
+     * no glyph flush; it does mark every group dirty, because from a consumer's seat the
+     * table's values may all have moved.
+     */
+    public void syncFromHousehold() {
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        Lane2ImmediateState immediate = mirror.immediate();
+        NativeRasterState raster = NativeRasterState.current();
+        ImmediateFogState fog = ImmediateFogState.current();
+
+        this.blendEnabled = mirror.blendEnabled();
+        this.blendSrcRgb = mirror.blendSrcRgb();
+        this.blendDstRgb = mirror.blendDstRgb();
+        this.blendSrcAlpha = mirror.blendSrcAlpha();
+        this.blendDstAlpha = mirror.blendDstAlpha();
+        this.blendEquationRgb = raster.blendEquationRgb();
+        this.blendEquationAlpha = raster.blendEquationAlpha();
+        // The mirror publishes its depth pair only through the register key (it has no
+        // field getters for them), so the key is the canonical read for those two.
+        this.depthTestEnabled = mirror.register().key().depthTestEnabled();
+        this.depthWriteEnabled = mirror.register().key().depthWriteEnabled();
+        this.depthFunc = mirror.depthFunc();
+        this.alphaTestEnabled = immediate.alphaTestEnabled();
+        this.alphaFunc = mirror.alphaFunc();
+        this.alphaRef = mirror.alphaRef();
+        this.colorWriteMask = mirror.colorWriteMask();
+        this.colorRed = mirror.colorRed();
+        this.colorGreen = mirror.colorGreen();
+        this.colorBlue = mirror.colorBlue();
+        this.colorAlpha = mirror.colorAlpha();
+        this.texture2dEnabled = mirror.texture2dEnabled();
+        this.activeTextureUnit = mirror.activeTextureUnit();
+        this.boundTextureIds[this.activeTextureUnit] = mirror.register().boundTextureId();
+        this.shadeModel = glShadeModel(immediate.shadeModel());
+        this.lightingEnabled = immediate.lightingEnabled();
+        this.lightsEnabledMask = immediate.lightsEnabledMask();
+        System.arraycopy(immediate.lightDirections(), 0, this.lightDirections, 0, 6);
+        System.arraycopy(immediate.lightDiffuse(), 0, this.lightDiffuse, 0, 6);
+        System.arraycopy(immediate.lightAmbient(), 0, this.lightAmbient, 0, 3);
+        this.fogEnabled = fog.enabled();
+        this.fogGlMode = fog.glMode();
+        this.fogDensity = fog.getFogDensity();
+        this.fogStart = fog.getFogStart();
+        this.fogEnd = fog.getFogEnd();
+        float[] fogColor = fog.getFogColor();
+        this.fogRed = fogColor[0];
+        this.fogGreen = fogColor[1];
+        this.fogBlue = fogColor[2];
+        this.fogAlpha = fog.colorAlpha();
+        this.fogRadialRequested = fog.radialRequested();
+        this.matrixMode = mirror.matrixMode();
+        mirror.register().currentMatrix(this.scratchTop);
+        System.arraycopy(this.scratchTop, 0, this.modelviewStack,
+                (this.modelviewDepth - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        mirror.projectionMatrix(this.scratchTop);
+        System.arraycopy(this.scratchTop, 0, this.projectionStack,
+                (this.projectionDepth - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        float[] tex0 = immediate.textureMatrix(0);
+        System.arraycopy(tex0, 0, this.textureStack0,
+                (this.textureDepth0 - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        float[] tex1 = immediate.textureMatrix(1);
+        System.arraycopy(tex1, 0, this.textureStack1,
+                (this.textureDepth1 - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        this.dirtyMask = DIRTY_BLEND | DIRTY_DEPTH | DIRTY_ALPHA | DIRTY_COLOR | DIRTY_TEXTURE
+                | DIRTY_MATRIX | DIRTY_LIGHT | DIRTY_FOG | DIRTY_KEY;
+    }
+
+    /** The funnel stores the shade model as its own ordinal; GL (and this table) keep the enum. */
+    static int glShadeModel(int funnelOrdinal) {
+        return funnelOrdinal == Lane2ImmediateState.SHADE_FLAT ? 7424 : GL_SMOOTH;
+    }
+
+    // -- parity hash -----------------------------------------------------------------------------------------
+
+    /**
+     * A deterministic hash over the whole table, in the canonical field order
+     * {@link StateParityAudit} walks on the legacy side. Covers every value a draw can read:
+     * the primitive groups, the four stack tops, the modelview depth and the key projection.
+     */
+    public long stateHash() {
+        long h = 0xcbf29ce484222325L;
+        h = mix(h, this.blendEnabled ? 1 : 0);
+        h = mix(h, this.blendSrcRgb);
+        h = mix(h, this.blendDstRgb);
+        h = mix(h, this.blendSrcAlpha);
+        h = mix(h, this.blendDstAlpha);
+        h = mix(h, this.blendEquationRgb);
+        h = mix(h, this.blendEquationAlpha);
+        h = mix(h, this.depthTestEnabled ? 1 : 0);
+        h = mix(h, this.depthWriteEnabled ? 1 : 0);
+        h = mix(h, this.depthFunc);
+        h = mix(h, this.alphaTestEnabled ? 1 : 0);
+        h = mix(h, this.alphaFunc);
+        h = mix(h, Float.floatToIntBits(this.alphaRef));
+        h = mix(h, cullMode());
+        h = mix(h, this.colorWriteMask);
+        h = mix(h, Float.floatToIntBits(this.colorRed));
+        h = mix(h, Float.floatToIntBits(this.colorGreen));
+        h = mix(h, Float.floatToIntBits(this.colorBlue));
+        h = mix(h, Float.floatToIntBits(this.colorAlpha));
+        h = mix(h, this.texture2dEnabled ? 1 : 0);
+        h = mix(h, this.activeTextureUnit);
+        h = mix(h, boundTextureId());
+        h = mix(h, this.shadeModel);
+        h = mix(h, this.lightingEnabled ? 1 : 0);
+        h = mix(h, this.lightsEnabledMask);
+        for (float v : this.lightDirections) {
+            h = mix(h, Float.floatToIntBits(v));
+        }
+        for (float v : this.lightDiffuse) {
+            h = mix(h, Float.floatToIntBits(v));
+        }
+        for (float v : this.lightAmbient) {
+            h = mix(h, Float.floatToIntBits(v));
+        }
+        h = mix(h, this.fogEnabled ? 1 : 0);
+        h = mix(h, this.fogGlMode);
+        h = mix(h, Float.floatToIntBits(this.fogDensity));
+        h = mix(h, Float.floatToIntBits(this.fogStart));
+        h = mix(h, Float.floatToIntBits(this.fogEnd));
+        h = mix(h, Float.floatToIntBits(this.fogRed));
+        h = mix(h, Float.floatToIntBits(this.fogGreen));
+        h = mix(h, Float.floatToIntBits(this.fogBlue));
+        h = mix(h, Float.floatToIntBits(this.fogAlpha));
+        h = mix(h, this.fogRadialRequested ? 1 : 0);
+        h = mix(h, this.matrixMode);
+        h = mix(h, this.modelviewDepth);
+        h = mixStackTop(h, this.modelviewStack, this.modelviewDepth);
+        h = mixStackTop(h, this.projectionStack, this.projectionDepth);
+        h = mixStackTop(h, this.textureStack0, this.textureDepth0);
+        h = mixStackTop(h, this.textureStack1, this.textureDepth1);
+        h = mix(h, key().value());
+        return h;
+    }
+
+    /** The parity hash's mixing step, shared with {@link StateParityAudit} so the two walks cannot diverge. */
+    static long mix(long h, long value) {
+        h ^= value;
+        h *= 0x100000001b3L;
+        return h;
+    }
+
+    static long mixStackTop(long h, float[] stack, int depth) {
+        int top = (depth - 1) * MATRIX_FLOATS;
+        for (int i = 0; i < MATRIX_FLOATS; i++) {
+            h = mix(h, Float.floatToIntBits(stack[top + i]));
+        }
+        return h;
+    }
+
+    // -- matrix helpers -------------------------------------------------------------------------------------------
+
+    private static void writeIdentity(float[] stack, int offset) {
+        for (int i = 0; i < MATRIX_FLOATS; i++) {
+            stack[offset + i] = (i % 5 == 0) ? 1.0f : 0.0f;
+        }
+    }
+
+    /** Column-major {@code a * b} into {@code out}: the composite that applies {@code b} first, then {@code a}. */
+    private static void multiplyInto(float[] a, float[] b, float[] out) {
+        for (int col = 0; col < 4; col++) {
+            int colBase = col * 4;
+            float b0 = b[colBase];
+            float b1 = b[colBase + 1];
+            float b2 = b[colBase + 2];
+            float b3 = b[colBase + 3];
+            for (int row = 0; row < 4; row++) {
+                out[colBase + row] = a[row] * b0 + a[4 + row] * b1 + a[8 + row] * b2 + a[12 + row] * b3;
+            }
+        }
+    }
+
+    /** The register's in-place rotation, carried onto a plain array top. */
+    private static void rotateTopInPlace(float[] m, int top, float angleDegrees, float x, float y, float z) {
+        int axis = x == 1.0f && y == 0.0f && z == 0.0f ? 0
+                : x == 0.0f && y == 1.0f && z == 0.0f ? 1
+                : x == 0.0f && y == 0.0f && z == 1.0f ? 2 : -1;
+        if (axis >= 0) {
+            double radians = Math.toRadians(angleDegrees);
+            float c = (float) Math.cos(radians);
+            float s = (float) Math.sin(radians);
+            int a = top + (axis == 0 ? 4 : axis == 1 ? 8 : 0);
+            int b = top + (axis == 0 ? 8 : axis == 1 ? 0 : 4);
+            for (int row = 0; row < 4; row++) {
+                float ma = m[a + row];
+                float mb = m[b + row];
+                m[a + row] = (ma * c) + (mb * s);
+                m[b + row] = (mb * c) - (ma * s);
+            }
+            return;
+        }
+        double length = Math.sqrt((double) x * x + (double) y * y + (double) z * z);
+        if (length == 0.0) {
+            return;
+        }
+        double invLen = 1.0 / length;
+        double nx = x * invLen;
+        double ny = y * invLen;
+        double nz = z * invLen;
+        double radians = Math.toRadians(angleDegrees);
+        double c = Math.cos(radians);
+        double s = Math.sin(radians);
+        double t = 1.0 - c;
+        float r00 = (float) (t * nx * nx + c);
+        float r01 = (float) (t * nx * ny + s * nz);
+        float r02 = (float) (t * nx * nz - s * ny);
+        float r10 = (float) (t * nx * ny - s * nz);
+        float r11 = (float) (t * ny * ny + c);
+        float r12 = (float) (t * ny * nz + s * nx);
+        float r20 = (float) (t * nx * nz + s * ny);
+        float r21 = (float) (t * ny * nz - s * nx);
+        float r22 = (float) (t * nz * nz + c);
+        for (int row = 0; row < 4; row++) {
+            float x0 = m[top + row];
+            float x1 = m[top + 4 + row];
+            float x2 = m[top + 8 + row];
+            m[top + row] = (x0 * r00) + (x1 * r01) + (x2 * r02);
+            m[top + 4 + row] = (x0 * r10) + (x1 * r11) + (x2 * r12);
+            m[top + 8 + row] = (x0 * r20) + (x1 * r21) + (x2 * r22);
+        }
+    }
+}

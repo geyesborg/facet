@@ -13437,6 +13437,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * or its alpha comparison a different pipeline <em>and</em> a different group.
      */
     int[] facet$captureState() {
+        // Final-form Step 2's parity seat: this capture is the per-draw state read, so it is where the
+        // single table and the legacy household are hash-compared. A no-op unless the parity probe is on.
+        org.soutalab.facet.vulkan.lane2.StateParityAudit.checkDraw("captureState");
         int[] signature = this.facet$stateSignature;
         facet$stateSignature(signature);
         int[] state = this.facet$stateScratch;

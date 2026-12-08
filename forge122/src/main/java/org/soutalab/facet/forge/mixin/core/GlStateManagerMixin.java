@@ -29,6 +29,16 @@ import java.util.function.Consumer;
  * blend, {@code func_179132_a} sets the depth mask, {@code func_179097_i}/{@code func_179126_j} disable and enable
  * the depth test, {@code func_179131_c} sets the colour, {@code func_179094_E}/{@code func_179121_F} push and pop the
  * matrix, and {@code func_187428_a} sets the separate blend factors.
+ * <p>
+ * Final-form Step 2 (NEON-FINALFORM-2026-12-08) adds the single {@code RenderStateTable} beside this mirroring,
+ * behind two probes. With {@code facet.state.singleTableParity} the state injectors below write the table
+ * <em>after</em> the legacy writes, so {@code StateParityAudit} can hash-compare the two households at every draw.
+ * With {@code facet.state.singleTable} the same injectors become the cutover rehearsal: they write only the table,
+ * cancel the original body (hence {@code cancellable = true} on every state injector - the annotation shape and the
+ * {@code require} values are otherwise unchanged, LT-2), and the legacy mirrors keep whatever values they last held.
+ * With both probes off, nothing here behaves differently from the household this class has always maintained. Two
+ * writes stay in every mode because they are not GL state mirrors: the font capture's current colour (a consumer
+ * of the call, not a copy of the state) and the {@code FacetGllessHint} matrix-call marks.
  */
 @Mixin(GlStateManager.class)
 public abstract class GlStateManagerMixin {
@@ -150,9 +160,17 @@ public abstract class GlStateManagerMixin {
     // Mixin rejects a non-private method in a mixin class ("contains non-private static method"), and that rejection
     // is a hard crash at class-load time, not a warning.
 
-    @Inject(method = "func_179147_l", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179147_l", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$enableBlend(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setBlendEnabled(true);
+            info.cancel();
+            return;
+        }
         facet$lane2().setBlendEnabled(true);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setBlendEnabled(true);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -162,9 +180,17 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179084_k", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179084_k", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableBlend(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setBlendEnabled(false);
+            info.cancel();
+            return;
+        }
         facet$lane2().setBlendEnabled(false);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setBlendEnabled(false);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -174,9 +200,17 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179132_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179132_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$depthMask(boolean mask, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setDepthWriteEnabled(mask);
+            info.cancel();
+            return;
+        }
         facet$lane2().setDepthWriteEnabled(mask);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setDepthWriteEnabled(mask);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -188,24 +222,58 @@ public abstract class GlStateManagerMixin {
         // the trampoline), so a second note here would only duplicate it (E4-b1).
     }
 
-    @Inject(method = "func_179089_o", at = @At("HEAD"), require = 0)
+    // The cull pair's one ledger is NativeRasterState (C-4): the mirror's setters and the table's both
+    // delegate to it, so the parity-mode double write below lands on the same value and flushes once.
+    @Inject(method = "func_179089_o", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$enableCull(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setCullEnabled(true);
+            info.cancel();
+            return;
+        }
         facet$lane2().setCullEnabled(true);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setCullEnabled(true);
+        }
     }
 
-    @Inject(method = "func_179129_p", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179129_p", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableCull(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setCullEnabled(false);
+            info.cancel();
+            return;
+        }
         facet$lane2().setCullEnabled(false);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setCullEnabled(false);
+        }
     }
 
-    @Inject(method = "func_179107_e", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179107_e", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$cullFace(int face, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setCullFace(face);
+            info.cancel();
+            return;
+        }
         facet$lane2().setCullFace(face);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setCullFace(face);
+        }
     }
 
-    @Inject(method = "func_179097_i", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179097_i", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableDepth(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setDepthTestEnabled(false);
+            info.cancel();
+            return;
+        }
         facet$lane2().setDepthTestEnabled(false);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setDepthTestEnabled(false);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -215,9 +283,17 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179126_j", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179126_j", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$enableDepth(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setDepthTestEnabled(true);
+            info.cancel();
+            return;
+        }
         facet$lane2().setDepthTestEnabled(true);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setDepthTestEnabled(true);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -227,9 +303,17 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179092_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179092_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$alphaFunc(int glFunc, float reference, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setAlphaFunc(glFunc, reference);
+            info.cancel();
+            return;
+        }
         facet$lane2().setAlphaFunc(glFunc, reference);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setAlphaFunc(glFunc, reference);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -239,9 +323,17 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179098_w", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179098_w", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$enableTexture2d(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setTexture2dEnabled(true);
+            info.cancel();
+            return;
+        }
         facet$lane2().setTexture2dEnabled(true);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setTexture2dEnabled(true);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -251,9 +343,17 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179090_x", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179090_x", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableTexture2d(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setTexture2dEnabled(false);
+            info.cancel();
+            return;
+        }
         facet$lane2().setTexture2dEnabled(false);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setTexture2dEnabled(false);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -265,16 +365,37 @@ public abstract class GlStateManagerMixin {
 
     /** Bounded caller census for BH-06: which code binds, and whether it is the light-map id. */
 
-    @Inject(method = "func_179144_i", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179144_i", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$bindTexture(int glTextureId, CallbackInfo info) {
         // The API owns this binding even before backend/device creation; mod GL is only another writer.
+        // The binding registry is written in every mode for the same reason: it is the native path's
+        // name-to-texture registry (the callList draw reads the bound name from it), not a state mirror.
         org.soutalab.facet.vulkan.NativeTextureBindings.current().bindTexture2d(glTextureId);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().bindTexture(glTextureId);
+            info.cancel();
+            return;
+        }
         facet$lane2().bindTexture(glTextureId);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().bindTexture(glTextureId);
+        }
     }
 
-    @Inject(method = "func_179131_c", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179131_c", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$color(float red, float green, float blue, float alpha, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setColor(red, green, blue, alpha);
+            // The font capture's current colour is a consumer of this call, not a state mirror:
+            // it is written in every mode, or deferred glyphs would flush in the wrong colour.
+            FacetFontGlyphCapture.currentColor(red, green, blue, alpha);
+            info.cancel();
+            return;
+        }
         facet$lane2().setColor(red, green, blue, alpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setColor(red, green, blue, alpha);
+        }
         FacetFontGlyphCapture.currentColor(red, green, blue, alpha);
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
@@ -286,9 +407,17 @@ public abstract class GlStateManagerMixin {
     }
 
     /** The depth comparison, which the pipelines baked as LESS_OR_EQUAL until the state model carried it. */
-    @Inject(method = "func_179143_c", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179143_c", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$depthFunc(int func, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setDepthFunc(func);
+            info.cancel();
+            return;
+        }
         facet$lane2().setDepthFunc(func);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setDepthFunc(func);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -298,13 +427,30 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179094_E", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179094_E", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$pushMatrix(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            try {
+                facet$table().pushMatrix();
+            } catch (Throwable ignored) {
+                // The table's stack is bounded at the same depth; same rule as the mirror's below.
+            }
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
+                    org.soutalab.facet.core.FacetGllessHint.MATRIX_PUSH;
+            info.cancel();
+            return;
+        }
         try {
             facet$lane2().pushMatrix();
         } catch (Throwable ignored) {
             // The mirror's stack is bounded at the register's depth; a deeper vanilla stack
             // is a state the mirror reports by its absence, never a rendering failure.
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            try {
+                facet$table().pushMatrix();
+            } catch (Throwable ignored) {
+            }
         }
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_PUSH;
         FacetBackend backend = facet$backendOrNull();
@@ -316,14 +462,31 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179121_F", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179121_F", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$popMatrix(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            try {
+                facet$table().popMatrix();
+            } catch (Throwable ignored) {
+                // Same rule as the mirror's below: an underflow keeps the base matrix.
+            }
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
+                    org.soutalab.facet.core.FacetGllessHint.MATRIX_POP;
+            info.cancel();
+            return;
+        }
         try {
             facet$lane2().popMatrix();
         } catch (Throwable ignored) {
             // An underflowing pop means the mirror and vanilla disagree about the depth;
             // the mirror keeps its base matrix and the disagreement stays observable in
             // the depth the register reports.
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            try {
+                facet$table().popMatrix();
+            } catch (Throwable ignored) {
+            }
         }
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_POP;
         FacetBackend backend = facet$backendOrNull();
@@ -336,7 +499,7 @@ public abstract class GlStateManagerMixin {
     }
 
     /** Blend factors arrive as enum ordinals, which is what the backend's state model records. */
-    @Inject(method = "func_187428_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_187428_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$tryBlendFuncSeparate(GlStateManager.SourceFactor sourceRgb,
                                                     GlStateManager.DestFactor destRgb,
                                                     GlStateManager.SourceFactor sourceAlpha,
@@ -345,7 +508,15 @@ public abstract class GlStateManagerMixin {
         int dst = facet$glFactor(DEST_FACTORS, destRgb);
         int srcAlpha = facet$glFactor(SOURCE_FACTORS, sourceAlpha);
         int dstAlpha = facet$glFactor(DEST_FACTORS, destAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setBlendFuncSeparate(src, dst, srcAlpha, dstAlpha);
+            info.cancel();
+            return;
+        }
         facet$lane2().setBlendFuncSeparate(src, dst, srcAlpha, dstAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setBlendFuncSeparate(src, dst, srcAlpha, dstAlpha);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -357,12 +528,29 @@ public abstract class GlStateManagerMixin {
 
     // Matrix *contents* matter as much as the stack: without them an immediate draw uses identities and lands in
     // the wrong place (which is exactly what the first end-to-end attempt measured).
-    @Inject(method = "func_179128_n", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179128_n", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$matrixMode(int mode, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            try {
+                facet$table().setMatrixMode(mode);
+            } catch (Throwable ignored) {
+                // An unknown mode value is vanilla's own business; the table keeps its mode.
+            }
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
+                    org.soutalab.facet.core.FacetGllessHint.MATRIX_MODE;
+            info.cancel();
+            return;
+        }
         try {
             facet$lane2().setMatrixMode(mode);
         } catch (Throwable ignored) {
             // An unknown mode value is vanilla's own business; the mirror keeps its mode.
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            try {
+                facet$table().setMatrixMode(mode);
+            } catch (Throwable ignored) {
+            }
         }
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_MODE;
         FacetBackend backend = facet$backendOrNull();
@@ -374,9 +562,19 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179096_D", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179096_D", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$loadIdentity(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().loadIdentity();
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
+                    org.soutalab.facet.core.FacetGllessHint.MATRIX_IDENTITY;
+            info.cancel();
+            return;
+        }
         facet$lane2().loadIdentity();
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().loadIdentity();
+        }
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_IDENTITY;
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
@@ -387,10 +585,20 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179130_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179130_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$ortho(double left, double right, double bottom, double top, double near, double far,
                                       CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().ortho(left, right, bottom, top, near, far);
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
+                    org.soutalab.facet.core.FacetGllessHint.MATRIX_ORTHO;
+            info.cancel();
+            return;
+        }
         facet$lane2().ortho(left, right, bottom, top, near, far);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().ortho(left, right, bottom, top, near, far);
+        }
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_ORTHO;
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
@@ -401,10 +609,12 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179137_b", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179137_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$translate(double x, double y, double z, CallbackInfo info) {
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_TRANSLATE;
-        facet$translate((float) x, (float) y, (float) z);
+        if (facet$translate((float) x, (float) y, (float) z)) {
+            info.cancel();
+        }
     }
 
     /**
@@ -417,20 +627,24 @@ public abstract class GlStateManagerMixin {
      * compiling with a zero translation. The mirror has to see what GL sees, or every model - the enchanting table's
      * book is the reported case - is drawn at the camera origin instead of where its block is.
      */
-    @Inject(method = "func_179109_b", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179109_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$translateFloat(float x, float y, float z, CallbackInfo info) {
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_TRANSLATE;
-        facet$translate((float) x, (float) y, (float) z);
+        if (facet$translate((float) x, (float) y, (float) z)) {
+            info.cancel();
+        }
     }
 
     /**
      * The double scale, the counterpart of the already hooked float scale. The mirror keeps float components, so the
      * cast is where the two overloads meet - the values Minecraft scales models by are small and exact in float.
      */
-    @Inject(method = "func_179139_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179139_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$scaleDouble(double x, double y, double z, CallbackInfo info) {
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_SCALE;
-        facet$scale((float) x, (float) y, (float) z);
+        if (facet$scale((float) x, (float) y, (float) z)) {
+            info.cancel();
+        }
     }
 
     /**
@@ -445,13 +659,28 @@ public abstract class GlStateManagerMixin {
      * {@code GlStateManager.setActiveTexture(I)V} per {@code scripts/mc-sources.sh --srg setActiveTexture}, and
      * {@code require = 1} now fails loudly if a future mapping moves it rather than silently dropping the hook.
      */
-    @Inject(method = "func_179138_g", at = @At("HEAD"), require = 1)
+    @Inject(method = "func_179138_g", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facet$setActiveTexture(int texture, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            try {
+                facet$table().setActiveTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
+            } catch (Throwable ignored) {
+                // A unit outside 0..15 is not one the table can hold either.
+            }
+            info.cancel();
+            return;
+        }
         try {
             facet$lane2().setActiveTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
         } catch (Throwable ignored) {
             // A unit outside 0..15 is not one the register can hold; the backend call below
             // remains the only mirror of it, as before this stage.
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            try {
+                facet$table().setActiveTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
+            } catch (Throwable ignored) {
+            }
         }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
@@ -468,10 +697,12 @@ public abstract class GlStateManagerMixin {
         if (backend != null) backend.viewport(x, y, width, height);
     }
 
-    @Inject(method = "func_179114_b", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179114_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$rotate(float angle, float x, float y, float z, CallbackInfo info) {
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_ROTATE;
-        facet$rotate(angle, x, y, z);
+        if (facet$rotate(angle, x, y, z)) {
+            info.cancel();
+        }
     }
 
     /**
@@ -487,9 +718,17 @@ public abstract class GlStateManagerMixin {
         if (backend != null) backend.flushBeforeClear(mask); // ordering failure must not be swallowed as a state hint
     }
 
-    @Inject(method = "func_179112_b", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179112_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$blendFunc(int sourceFactor, int destinationFactor, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setBlendFunc(sourceFactor, destinationFactor);
+            info.cancel();
+            return;
+        }
         facet$lane2().setBlendFunc(sourceFactor, destinationFactor);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setBlendFunc(sourceFactor, destinationFactor);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -499,10 +738,18 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179120_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179120_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$tryBlendFuncSeparateInt(int sourceRgb, int destRgb, int sourceAlpha, int destAlpha,
                                                         CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setBlendFuncSeparate(sourceRgb, destRgb, sourceAlpha, destAlpha);
+            info.cancel();
+            return;
+        }
         facet$lane2().setBlendFuncSeparate(sourceRgb, destRgb, sourceAlpha, destAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setBlendFuncSeparate(sourceRgb, destRgb, sourceAlpha, destAlpha);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -512,8 +759,16 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_187398_d", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_187398_d", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$blendEquation(int equation, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setBlendEquation(equation, equation);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setBlendEquation(equation, equation);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -523,9 +778,17 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179135_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179135_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$colorMask(boolean red, boolean green, boolean blue, boolean alpha, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setColorMask(red, green, blue, alpha);
+            info.cancel();
+            return;
+        }
         facet$lane2().setColorMask(red, green, blue, alpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setColorMask(red, green, blue, alpha);
+        }
         int mask = (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0);
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
@@ -536,15 +799,19 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179152_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179152_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$scale(float x, float y, float z, CallbackInfo info) {
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_SCALE;
-        facet$scale(x, y, z);
+        if (facet$scale(x, y, z)) {
+            info.cancel();
+        }
     }
 
-    @Inject(method = "func_179110_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179110_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$multiplyMatrix(java.nio.FloatBuffer buffer, CallbackInfo info) {
-        facet$multMatrix(buffer);
+        if (facet$multMatrix(buffer)) {
+            info.cancel();
+        }
     }
 
     @Inject(method = "glTexEnvi", at = @At("HEAD"), cancellable = true, require = 0)
@@ -621,8 +888,16 @@ public abstract class GlStateManagerMixin {
      * other {@code @Inject} in this class was audited the same way in the same pass and resolved to the method its
      * handler claims (the audit and its result are in the task report).
      */
-    @Inject(method = "func_179141_d", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179141_d", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$enableAlpha(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setAlphaTestEnabled(true);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setAlphaTestEnabled(true);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -632,8 +907,16 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179118_c", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179118_c", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableAlpha(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setAlphaTestEnabled(false);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setAlphaTestEnabled(false);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -643,8 +926,16 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179145_e", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179145_e", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$enableLighting(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setLightingEnabled(true);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setLightingEnabled(true);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -654,8 +945,16 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179140_f", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179140_f", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableLighting(CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setLightingEnabled(false);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setLightingEnabled(false);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -665,8 +964,16 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179085_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179085_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$enableLight(int index, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setLightEnabled(index, true);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setLightEnabled(index, true);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -676,8 +983,16 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179122_b", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179122_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableLight(int index, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setLightEnabled(index, false);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setLightEnabled(index, false);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -687,7 +1002,7 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_187438_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_187438_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$glLight(int light, int pname, java.nio.FloatBuffer params, CallbackInfo info) {
         int index = light - 16384; // GL_LIGHT0
         if (index < 0 || index >= 2 || params == null || params.remaining() < 3) {
@@ -697,6 +1012,24 @@ public abstract class GlStateManagerMixin {
         float x = params.get(pos);
         float y = params.get(pos + 1);
         float z = params.get(pos + 2);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            // The table folds the modelview in force at the call, as GL does - its own modelview,
+            // which in this mode is the only one being written.
+            if (pname == 4611) { // GL_POSITION
+                facet$table().setLightPosition(index, x, y, z);
+            } else if (pname == 4609) { // GL_DIFFUSE
+                facet$table().setLightDiffuse(index, x, y, z);
+            }
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            if (pname == 4611) { // GL_POSITION
+                facet$table().setLightPosition(index, x, y, z);
+            } else if (pname == 4609) { // GL_DIFFUSE
+                facet$table().setLightDiffuse(index, x, y, z);
+            }
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -710,7 +1043,7 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_187424_a", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_187424_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$glLightModel(int pname, java.nio.FloatBuffer params, CallbackInfo info) {
         // 2899 is GL_LIGHT_MODEL_AMBIENT - the scene ambient term the lit eval multiplies the vertex colour by.
         if (pname != 2899 || params == null || params.remaining() < 3) {
@@ -720,6 +1053,14 @@ public abstract class GlStateManagerMixin {
         float r = params.get(pos);
         float g = params.get(pos + 1);
         float b = params.get(pos + 2);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setLightAmbient(r, g, b);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setLightAmbient(r, g, b);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -729,8 +1070,16 @@ public abstract class GlStateManagerMixin {
         }
     }
 
-    @Inject(method = "func_179103_j", at = @At("HEAD"), require = 0)
+    @Inject(method = "func_179103_j", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$shadeModel(int mode, CallbackInfo info) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().setShadeModel(mode);
+            info.cancel();
+            return;
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().setShadeModel(mode);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -792,7 +1141,12 @@ public abstract class GlStateManagerMixin {
     @Inject(method = {"matrixMode", "func_179128_n"}, at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$skipRedundantMatrixMode(int mode, CallbackInfo info) {
         try {
-            if (facet$lane2().matrixMode() == mode) {
+            // Under the single-table cutover the table is the mode's holder, so it is the authority
+            // consulted here; in every other mode the mirror is, for the reasons in the doc above.
+            int current = org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
+                    ? facet$table().matrixMode()
+                    : facet$lane2().matrixMode();
+            if (current == mode) {
                 info.cancel();
             }
         } catch (Throwable ignored) {
@@ -824,56 +1178,107 @@ public abstract class GlStateManagerMixin {
         return org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current();
     }
 
-    private static void facet$translate(float x, float y, float z) {
+    /** The single state table of final-form Step 2: written beside the mirror in parity mode, instead of it in single-table mode. */
+    private static org.soutalab.facet.vulkan.lane2.RenderStateTable facet$table() {
+        return org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+    }
+
+    /**
+     * The hot transforms' Step 2 routing, shared by every overload injector: the return value says
+     * whether the single-table mode consumed the call, in which case the injector cancels the body.
+     * In parity mode the legacy writes run first and the table write follows, as everywhere in this
+     * class; with both probes off this is exactly the pre-Step-2 helper.
+     */
+    private static boolean facet$translate(float x, float y, float z) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().translate(x, y, z);
+            return true;
+        }
         facet$lane2().translate(x, y, z);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().translate(x, y, z);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend == null) {
-            return;
+            return false;
         }
         try {
             backend.translate(x, y, z);
         } catch (Throwable ignored) {
             // The backend records its own diagnostics; nothing here may break vanilla rendering.
         }
+        return false;
     }
 
-    private static void facet$scale(float x, float y, float z) {
+    private static boolean facet$scale(float x, float y, float z) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().scale(x, y, z);
+            return true;
+        }
         facet$lane2().scale(x, y, z);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().scale(x, y, z);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend == null) {
-            return;
+            return false;
         }
         try {
             backend.scale(x, y, z);
         } catch (Throwable ignored) {
         }
+        return false;
     }
 
-    private static void facet$rotate(float angle, float x, float y, float z) {
+    private static boolean facet$rotate(float angle, float x, float y, float z) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            facet$table().rotate(angle, x, y, z);
+            return true;
+        }
         facet$lane2().rotate(angle, x, y, z);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            facet$table().rotate(angle, x, y, z);
+        }
         FacetBackend backend = facet$backendOrNull();
         if (backend == null) {
-            return;
+            return false;
         }
         try {
             backend.rotate(angle, x, y, z);
         } catch (Throwable ignored) {
         }
+        return false;
     }
 
     private static final float[] facet$multMatrixScratch = new float[16];
 
-    private static void facet$multMatrix(java.nio.FloatBuffer buffer) {
+    private static boolean facet$multMatrix(java.nio.FloatBuffer buffer) {
         // The Lane 2 mirror reads the same sixteen floats the backend reads, off a reusable
         // render-thread scratch so the caller's buffer position is untouched and zero heap
         // arrays are allocated per call.
+        float[] matrix = null;
         if (buffer != null && buffer.remaining() >= 16) {
-            float[] matrix = facet$multMatrixScratch;
+            matrix = facet$multMatrixScratch;
             int position = buffer.position();
             for (int i = 0; i < 16; i++) {
                 matrix[i] = buffer.get(position + i);
             }
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            if (matrix != null) {
+                facet$table().multMatrix(matrix);
+            }
+            // The native glMultMatrixf route applies mod-originated multiplies; this one is vanilla's, already
+            // recorded here, so it marks itself and the route skips exactly one call.
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
+                    org.soutalab.facet.core.FacetGllessHint.MATRIX_MULT;
+            return true;
+        }
+        if (matrix != null) {
             facet$lane2().multMatrix(matrix);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+                facet$table().multMatrix(matrix);
+            }
         }
         // The native glMultMatrixf route applies mod-originated multiplies; this one is vanilla's, already mirrored
         // here, so it marks itself and the route skips exactly one call.
@@ -881,12 +1286,13 @@ public abstract class GlStateManagerMixin {
                 org.soutalab.facet.core.FacetGllessHint.MATRIX_MULT;
         FacetBackend backend = facet$backendOrNull();
         if (backend == null) {
-            return;
+            return false;
         }
         try {
             backend.multiplyMatrix(buffer);
         } catch (Throwable ignored) {
         }
+        return false;
     }
 
     private static void facet$mirror(Consumer<FacetBackend> action) {
