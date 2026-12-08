@@ -58,6 +58,12 @@ public final class JavaSplash {
     private static MemorySegment fontTexture = MemorySegment.NULL;
     private static MemorySegment fontView = MemorySegment.NULL;
     private static MemorySegment fontGroup = MemorySegment.NULL;
+    private static MemorySegment logoTexture = MemorySegment.NULL;
+    private static MemorySegment logoView = MemorySegment.NULL;
+    private static MemorySegment logoGroup = MemorySegment.NULL;
+    private static int logoW;
+    private static int logoFrames = 1;
+    private static int angle;
     private static int[] charWidth;
     private static int fontW;
     private static int fontH;
@@ -136,6 +142,9 @@ public final class JavaSplash {
         if (fontGroup.equals(MemorySegment.NULL) && !fontView.equals(MemorySegment.NULL)) {
             fontGroup = texRects.bindGroupFor(0x70000001, fontView);
         }
+        if (logoGroup.equals(MemorySegment.NULL) && !logoView.equals(MemorySegment.NULL)) {
+            logoGroup = texRects.bindGroupFor(0x70000002, logoView);
+        }
         probe.ensureSurfaceConfigured(width, height);
         try (Arena frameArena = Arena.ofConfined();
                 GpuSurfaceFrame frame = GpuSurfaceFrame.acquire(probe.probeSurface(), frameArena)) {
@@ -177,11 +186,19 @@ public final class JavaSplash {
                 pass = WebGPU.wgpuCommandEncoderBeginRenderPass(encoder, passDescriptor);
 
                 emit(width, height);
+                angle++;
                 long offsets = rects.upload(width, height);
                 rects.draw(pass, offsets, 0, rects.rectCount());
-                if (texRects != null && texRects.rectCount() > 0 && !fontGroup.equals(MemorySegment.NULL)) {
+                if (texRects != null && texRects.rectCount() > 0) {
                     long texOffsets = texRects.upload(width, height);
-                    texRects.draw(pass, texOffsets, fontGroup, 0, texRects.rectCount());
+                    int total = texRects.rectCount();
+                    int fontCount = Math.min(logoSplit, total);
+                    if (fontCount > 0 && !fontGroup.equals(MemorySegment.NULL)) {
+                        texRects.draw(pass, texOffsets, fontGroup, 0, fontCount);
+                    }
+                    if (total > fontCount && !logoGroup.equals(MemorySegment.NULL)) {
+                        texRects.draw(pass, texOffsets, logoGroup, fontCount, total - fontCount);
+                    }
                 }
 
                 WebGPU.wgpuRenderPassEncoderEnd(pass);
@@ -238,18 +255,50 @@ public final class JavaSplash {
         String memLabel = String.format("%4d MB / %4d MB", used / 1048576, max / 1048576);
         centered(memLabel, barX, memY + TEXT_HEIGHT);
 
+        // Vanilla's SplashProgress draws at most three bars: the first, the
+        // penultimate and the last — the stack never overflows the window.
         List<String[]> bars = LoadingScreen.snapshotBars();
-        for (int i = 0; i < bars.size(); i++) {
-            String[] bar = bars.get(i);
-            int step = Integer.parseInt(bar[2]);
-            int steps = Integer.parseInt(bar[3]);
-            long barFill = inner * (step + 1) / Math.max(1, steps + 1);
-            float barY = cy + 310.0F + BAR_OFFSET * i;
-            String label = bar[1] == null || bar[1].isEmpty() ? bar[0] : bar[0] + " - " + bar[1];
-            text(label, barX, barY, 2.0F, FONT);
-            bar(barX, barY, barFill, BAR, -1);
-            centered(step + "/" + steps, barX, barY + TEXT_HEIGHT);
+        if (!bars.isEmpty()) {
+            String[] first = bars.get(0);
+            String[] penult = bars.size() > 2 ? bars.get(bars.size() - 2) : null;
+            String[] last = bars.size() > 1 ? bars.get(bars.size() - 1) : null;
+            float barY = cy + 310.0F;
+            barY = emitBar(first, barX, barY, inner);
+            if (penult != null) {
+                barY = emitBar(penult, barX, barY, inner);
+            }
+            if (last != null) {
+                emitBar(last, barX, barY, inner);
+            }
         }
+
+        // The forge logo bottom-right, frame-animated like vanilla: the frame
+        // advances every five rendered frames; the strip's v range selects it.
+        logoSplit = texRects == null ? 0 : texRects.rectCount();
+        if (texRects != null && !logoView.equals(MemorySegment.NULL)) {
+            float fw = logoW / 2.0F;
+            float centerX = width - fw;
+            float centerY = height - fw;
+            int frame = logoFrames > 1 ? (angle / 5) % logoFrames : 0;
+            float v0 = (float) frame / logoFrames;
+            float v1 = (float) (frame + 1) / logoFrames;
+            int white = pack(0xFFFFFF);
+            texRects.rect(centerX - fw, centerY - fw, centerX + fw, centerY + fw,
+                    0, v0, 1, v1, white, 1, 0, 0, 1, 0, 0);
+        }
+    }
+
+    private static int logoSplit;
+
+    private static float emitBar(String[] bar, float barX, float barY, long inner) {
+        int step = Integer.parseInt(bar[2]);
+        int steps = Integer.parseInt(bar[3]);
+        long barFill = inner * (step + 1) / Math.max(1, steps + 1);
+        String label = bar[1] == null || bar[1].isEmpty() ? bar[0] : bar[0] + " - " + bar[1];
+        text(label, barX, barY, 2.0F, FONT);
+        bar(barX, barY, barFill, BAR, -1);
+        centered(step + "/" + steps, barX, barY + TEXT_HEIGHT);
+        return barY + BAR_OFFSET;
     }
 
     /** The progress text centered inside the bar track: loading.rs subtracts
@@ -309,17 +358,43 @@ public final class JavaSplash {
                 charWidth[c] = (int) (0.5 + right * scale) + 1;
             }
             charWidth[32] = 4;
-            uploadFont(probe, argb);
+            MemorySegment[] uploaded = uploadTexture(probe, argb, fontW, fontH);
+            fontTexture = uploaded[0];
+            fontView = uploaded[1];
         } catch (Throwable t) {
             System.err.println("[rustvulkan] java splash font unavailable: " + t);
         }
+        loadForgeLogo(probe);
     }
 
-    private static void uploadFont(JavaGpuProbe probe, int[] argb) {
+    /** The animated forge logo strip (the hammer-and-anvil) from the classpath,
+     * exactly vanilla's {@code fml:textures/gui/forge.png}: a vertical strip of
+     * square frames when the height is a multiple of the width. */
+    private static void loadForgeLogo(JavaGpuProbe probe) {
+        try (java.io.InputStream in = JavaSplash.class.getClassLoader()
+                .getResourceAsStream("assets/fml/textures/gui/forge.png")) {
+            if (in == null) {
+                return;
+            }
+            java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(in);
+            logoW = image.getWidth();
+            int h = image.getHeight();
+            logoFrames = h > logoW && h % logoW == 0 ? h / logoW : 1;
+            int[] argb = image.getRGB(0, 0, logoW, h, null, 0, logoW);
+            MemorySegment[] uploaded = uploadTexture(probe, argb, logoW, h);
+            logoTexture = uploaded[0];
+            logoView = uploaded[1];
+        } catch (Throwable t) {
+            System.err.println("[rustvulkan] java splash forge logo unavailable: " + t);
+        }
+    }
+
+    /** RGBA pixels into a new texture; returns [texture, view]. */
+    private static MemorySegment[] uploadTexture(JavaGpuProbe probe, int[] argb, int w, int h) {
         Arena arena = probe.probeArena();
         MemorySegment extent = arena.allocate(WGPUExtent3D.layout()).fill((byte) 0);
-        WGPUExtent3D.width(extent, fontW);
-        WGPUExtent3D.height(extent, fontH);
+        WGPUExtent3D.width(extent, w);
+        WGPUExtent3D.height(extent, h);
         WGPUExtent3D.depthOrArrayLayers(extent, 1);
         MemorySegment descriptor = arena.allocate(WGPUTextureDescriptor.layout()).fill((byte) 0);
         WGPUTextureDescriptor.usage(descriptor, Wgpu.TEXTURE_USAGE_COPY_DST | Wgpu.TEXTURE_USAGE_TEXTURE_BINDING);
@@ -328,15 +403,15 @@ public final class JavaSplash {
         WGPUTextureDescriptor.format(descriptor, WebGPU.WGPUTextureFormat_RGBA8Unorm());
         WGPUTextureDescriptor.mipLevelCount(descriptor, 1);
         WGPUTextureDescriptor.sampleCount(descriptor, 1);
-        fontTexture = WebGPU.wgpuDeviceCreateTexture(probe.probeDevice(), descriptor);
-        fontView = WebGPU.wgpuTextureCreateView(fontTexture, MemorySegment.NULL);
-        int stride = fontW * 4;
+        MemorySegment texture = WebGPU.wgpuDeviceCreateTexture(probe.probeDevice(), descriptor);
+        MemorySegment view = WebGPU.wgpuTextureCreateView(texture, MemorySegment.NULL);
+        int stride = w * 4;
         int paddedStride = (stride + 255) & ~255;
         try (Arena scratch = Arena.ofConfined()) {
-            MemorySegment data = scratch.allocate((long) paddedStride * fontH);
-            for (int y = 0; y < fontH; y++) {
-                for (int x = 0; x < fontW; x++) {
-                    int c = argb[y * fontW + x];
+            MemorySegment data = scratch.allocate((long) paddedStride * h);
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int c = argb[y * w + x];
                     long at = (long) y * paddedStride + x * 4;
                     data.set(java.lang.foreign.ValueLayout.JAVA_BYTE, at, (byte) (c >> 16));
                     data.set(java.lang.foreign.ValueLayout.JAVA_BYTE, at + 1, (byte) (c >> 8));
@@ -345,7 +420,7 @@ public final class JavaSplash {
                 }
             }
             MemorySegment destination = scratch.allocate(WGPUTexelCopyTextureInfo.layout()).fill((byte) 0);
-            WGPUTexelCopyTextureInfo.texture(destination, fontTexture);
+            WGPUTexelCopyTextureInfo.texture(destination, texture);
             WGPUTexelCopyTextureInfo.mipLevel(destination, 0);
             WGPUTexelCopyTextureInfo.aspect(destination, WebGPU.WGPUTextureAspect_All());
             MemorySegment origin = scratch.allocate(WGPUOrigin3D.layout()).fill((byte) 0);
@@ -353,14 +428,15 @@ public final class JavaSplash {
             MemorySegment dataLayout = scratch.allocate(WGPUTexelCopyBufferLayout.layout()).fill((byte) 0);
             WGPUTexelCopyBufferLayout.offset(dataLayout, 0);
             WGPUTexelCopyBufferLayout.bytesPerRow(dataLayout, paddedStride);
-            WGPUTexelCopyBufferLayout.rowsPerImage(dataLayout, fontH);
+            WGPUTexelCopyBufferLayout.rowsPerImage(dataLayout, h);
             MemorySegment writeExtent = scratch.allocate(WGPUExtent3D.layout()).fill((byte) 0);
-            WGPUExtent3D.width(writeExtent, fontW);
-            WGPUExtent3D.height(writeExtent, fontH);
+            WGPUExtent3D.width(writeExtent, w);
+            WGPUExtent3D.height(writeExtent, h);
             WGPUExtent3D.depthOrArrayLayers(writeExtent, 1);
-            WebGPU.wgpuQueueWriteTexture(probe.probeQueue(), destination, data, (long) paddedStride * fontH,
+            WebGPU.wgpuQueueWriteTexture(probe.probeQueue(), destination, data, (long) paddedStride * h,
                     dataLayout, writeExtent);
         }
+        return new MemorySegment[] { texture, view };
     }
 
     /** Splash text at virtual-space pixel position (x, y), scale 2 like
@@ -380,12 +456,18 @@ public final class JavaSplash {
             if (c != 32) {
                 int cx = c % 16;
                 int cy = c / 16;
+                // Vanilla crops the glyph to the advance width minus one
+                // column (in 8px-cell units) instead of drawing the whole
+                // cell — otherwise every glyph is padded out to 8 pixels.
+                double cellScale = 8.0 / cellW;
+                int drawn = Math.max(1, (int) ((charWidth[c] - 1) / cellScale));
+                drawn = Math.min(drawn, cellW);
                 float u0 = (float) (cx * cellW) / fontW;
                 float v0 = (float) (cy * cellH) / fontH;
-                float u1 = (float) (cx * cellW + cellW) / fontW;
+                float u1 = (float) (cx * cellW + drawn) / fontW;
                 float v1 = (float) (cy * cellH + cellH) / fontH;
                 float gx = x + pen;
-                float size = cellW * scale;
+                float size = drawn * scale;
                 texRects.rect(gx, y, gx + size, y + cellH * scale, u0, v0, u1, v1, packed, 1, 0, 0, 1, 0, 0);
             }
             pen += charWidth[c] * scale;
