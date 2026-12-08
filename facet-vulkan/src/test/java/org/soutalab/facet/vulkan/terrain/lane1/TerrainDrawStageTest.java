@@ -429,7 +429,10 @@ class TerrainDrawStageTest {
                 12, 3, 1, 1,
                 12, 0, 0, 1
         }, drawn.copy);
-        int[] buffer = drawn.packed;
+        // The opaque pass above took the plan path, which hands the layer's
+        // plan array itself to the sink (prodwave30, q-facet-v040-0834), so
+        // drawn.packed here is the plan array, not the shared command buffer.
+        // Buffer reuse across view changes is pinned on the walk path below.
 
         stage.prepareMainView(new CameraPose(1, 0, 0, 0, 0), allInside(), 2L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets);
@@ -445,6 +448,10 @@ class TerrainDrawStageTest {
                 6, 5, 1, 1,
                 6, 7, 1, 0
         }, drawn.copy);
+        int[] buffer = drawn.packed;
+
+        stage.prepareMainView(new CameraPose(0, 0, 0, 0, 0), allInside(), 3L);
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets);
         assertSame(buffer, drawn.packed, "a view change reuses the command buffer");
     }
 

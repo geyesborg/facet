@@ -193,6 +193,7 @@ public final class PatchGroups {
               "terrain.BlockColorsAccessor",
               "terrain.BlockColorsRegistrationMixin",
               "core.terrain.ChunkProviderClientAccessor",
+              "core.terrain.ChunkProviderClientResidencyMixin",
               "core.terrain.ChunkEntityMembershipMixin",
               "core.BufferBuilderAccessor",
               "core.EntityRendererLightmapAccessor",

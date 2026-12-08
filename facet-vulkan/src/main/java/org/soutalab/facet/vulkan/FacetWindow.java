@@ -227,6 +227,31 @@ public final class FacetWindow {
         }
     }
 
+    /**
+     * Pumps SDL's event queue, so the size {@link #sdlPixelSize} reports follows the compositor.
+     * <p>
+     * SDL folds a Wayland configure (a tiling compositor handing the window a different size than the
+     * one it asked for, a fullscreen change) into its stored window size only while its event queue is
+     * being pumped. The game loop gets that pump from the loader's own frame loop, but the FML loading
+     * phase has no such loop: the loading present's extent following (play report item 5, the
+     * post-#737 remainder) asks {@code sdlPixelSize} on every splash frame and kept being answered the
+     * size the window was created at - measured on the user's FTB launch (2026-12-08), where the
+     * swapchain stayed at the requested 854x480 for the first 32 s of the load and only rebuilt to the
+     * tiled 626x1018 right after a {@code drawSplashScreen} call pumped the queue. The loading present
+     * entries therefore pump once per splash frame before they ask for the size. A no-op off the SDL
+     * line, and a failed pump must not stop a splash frame from being presented.
+     */
+    public static void sdlPumpEvents() {
+        if (!sdl()) {
+            return;
+        }
+        try {
+            org.lwjgl.sdl.SDLEvents.SDL_PumpEvents();
+        } catch (RuntimeException | LinkageError ignored) {
+            // Pumping is not worth failing a loading frame over.
+        }
+    }
+
     /** {@return whether the compositor resized the window since the last call}, consuming the flag. */
     public static boolean sdlConsumeResized() {
         if (WINDOW_CONSUME_RESIZED == null) {
