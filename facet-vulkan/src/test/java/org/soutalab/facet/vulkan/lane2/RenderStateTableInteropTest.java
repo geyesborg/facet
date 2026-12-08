@@ -162,17 +162,30 @@ class RenderStateTableInteropTest {
         this.mirror.popMatrix();
         this.table.popMatrix();
 
-        // The texture stacks: unit 1's stack is written on both owners, unit 0's on neither.
+        // The texture stacks: unit 1's stack is written, unit 0's on neither. Which
+        // store a funnel texture op lands on depends on the cutover: the legacy funnel
+        // keeps its own per-unit stacks (selected by the bindings ledger's unit),
+        // while under the single-table cutover the funnel delegates, so its ops land
+        // on the table's stack for the table's active unit - the unit the
+        // GlStateManager route last selected. Write unit 1 in the shape each mode
+        // gives it: through both owners where they are separate stores, through the
+        // funnel alone (aimed by the table's unit) where they are one.
         Lane2ImmediateState immediate = this.mirror.immediate();
         NativeTextureBindings bindings = NativeTextureBindings.current();
         int unitBefore = bindings.activeUnit();
         try {
             bindings.activeUnit(1);
-            immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
-            immediate.translate(7.0, 0.0, 0.0);
-            this.table.setActiveTextureUnit(1);
-            this.table.setMatrixMode(RenderStateTable.GL_TEXTURE);
-            this.table.translate(7.0f, 0.0f, 0.0f);
+            if (RenderStateTable.SINGLE_TABLE) {
+                this.table.setActiveTextureUnit(1);
+                immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
+                immediate.translate(7.0, 0.0, 0.0);
+            } else {
+                immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
+                immediate.translate(7.0, 0.0, 0.0);
+                this.table.setActiveTextureUnit(1);
+                this.table.setMatrixMode(RenderStateTable.GL_TEXTURE);
+                this.table.translate(7.0f, 0.0f, 0.0f);
+            }
             float[] tableUnit1 = new float[16];
             float[] tableUnit0 = new float[16];
             this.table.textureMatrix(1, tableUnit1);
@@ -315,6 +328,18 @@ class RenderStateTableInteropTest {
         this.table.pushMatrix();
         this.mirror.translate(3.0f, 4.0f, 5.0f);
         this.table.translate(3.0f, 4.0f, 5.0f);
+
+        if (RenderStateTable.SINGLE_TABLE) {
+            // Under the cutover the household is a projection of the table, adopted
+            // at the Lane 3 boundary (DirectGlDispatcher.enterLane3): funnel-routed
+            // writes above (the blend factors are the measured case) land in the
+            // table alone and reach the household's ledgers only at that adoption.
+            // The parity contract in this mode is that the adoption is faithful, so
+            // run it before comparing the hashes. In the legacy/parity configuration
+            // the dual writes above already keep the two stores in step and no
+            // adoption is part of the route.
+            this.table.syncToHousehold();
+        }
 
         assertEquals(StateParityAudit.legacyHash(), this.table.stateHash(),
                 "every field group written on both routes hashes identically");
