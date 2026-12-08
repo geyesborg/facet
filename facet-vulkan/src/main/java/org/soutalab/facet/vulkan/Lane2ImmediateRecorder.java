@@ -528,43 +528,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final boolean SKY_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skyCensus");
 
     /**
-     * The vanilla linear ring's switch (final-form Step 4,
-     * {@code -Dfacet.debug.probes=facet.lane2.linearRing=true}): while on, every
-     * batch the accept path takes appends its command - state key, linear stream
-     * span, format, draw mode, vertex count - to {@link #linearRing}'s SoA
-     * stream, and the ring's two window marks are taken at the world pass' end
-     * and the frame boundary. Off, the ring is never touched and the accept path
-     * is exactly as before.
-     * <p>
-     * Default off again since the ddd22d0 audit: the ring still has no drawing
-     * consumer (only the diagnostics readout reads it), so the Step 1 promotion
-     * to default-on bought a per-batch append on the vanilla path and nothing
-     * else. The switch returns to default-on when the ring-driven record path
-     * lands and the appends have a reader.
-     */
-    static final boolean LINEAR_RING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane2.linearRing", false);
-
-    /**
-     * The linear ring's stream for this backend (Step 4); written only under
-     * {@link #LINEAR_RING}. Not final: {@link #facet$linearRing()} re-creates it
-     * for instances allocated without a constructor (the test harness's
-     * TestInstances form), which the probe's promotion to default-on in
-     * final-form Step 1 made reachable at the window seats.
-     */
-    org.soutalab.facet.vulkan.lane2.FrameLinearRing linearRing =
-            new org.soutalab.facet.vulkan.lane2.FrameLinearRing();
-
-    /** The ring, created on first use when this instance never ran a constructor. */
-    org.soutalab.facet.vulkan.lane2.FrameLinearRing facet$linearRing() {
-        org.soutalab.facet.vulkan.lane2.FrameLinearRing ring = this.linearRing;
-        if (ring == null) {
-            ring = new org.soutalab.facet.vulkan.lane2.FrameLinearRing();
-            this.linearRing = ring;
-        }
-        return ring;
-    }
-
-    /**
      * {@code -Dfacet.vulkan.skyPoison=true}: draws the sky plane's group in magenta.
      * <p>
      * The plane is offered, closed and drawn every frame with the same matrices, fog and colour, and the picture still
@@ -9646,15 +9609,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * is a no-op when the bracket was balanced.
      */
     public void facet$frameBoundary() {
-        if (LINEAR_RING) {
-            // The ring's GUI window closes and its frame turns over here
-            // (final-form Step 4): this boundary is the ring's frame hinge -
-            // the coordinator's frame id advances mid-frame at the world
-            // snapshot, but the GUI stage the second window belongs to ends
-            // here, with the frame.
-            this.facet$linearRing().markGuiEnd();
-            this.facet$linearRing().beginFrame(this.frame.frameId);
-        }
         this.worldPassActive = false;
         this.derivedProjectionPending = false;
         // Retained glyph runs must not survive into this frame: updateCameraAndRender runs in menus too, where
@@ -9758,14 +9712,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // the picture at the isolation leg's coordinates.
                 this.terrainStatistics.noteWorldPassBoundaryFlushes();
             }
-        }
-        if (LINEAR_RING) {
-            // The ring's world window closes at this same boundary (final-form
-            // Step 4): the flush above is the ordering act (SM-4) and the mark
-            // is its reading in the ring's two-window model - every command the
-            // world pass took is in the stream, and what is appended from here
-            // belongs to the GUI window.
-            this.facet$linearRing().markWorldEnd();
         }
         if (this.nativeSolidStageFrame != this.frame.frameId) {
             this.nativeSolidStageFrame = this.frame.frameId;
@@ -12326,26 +12272,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // nothing to order against. The helper keeps the flush for the switch that does hand it to GL.
                 facet$flushBeforeRefusal();
                 return false;
-            }
-            if (LINEAR_RING && retained == null) {
-                // The linear ring's command for this batch (final-form Step 4):
-                // appended to the SoA stream in accept order - the stream the final
-                // form's recording reads. The append seat is the one place every taken
-                // transient batch passes exactly once. A retained draw is excluded: it
-                // appends no vertices here (its mesh is sealed as its own group), so
-                // its bytes are not part of the linear stream this ring lays end to
-                // end. The ring's frame is the frame boundary's interval (see
-                // facet$frameBoundary), so nothing opens or resets here.
-                // Step 4's RenderStateTable connection, closed at final-form
-                // integration: while the single table is authoritative, the command
-                // is keyed from the table itself - the state SSOT's canonical-order
-                // hash at the accept point - instead of the offer path's legacy
-                // signature key, so the stream the record phase consumes is keyed
-                // by the one state store both routes now write.
-                long ringStateKey = org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
-                        ? org.soutalab.facet.vulkan.lane2.RenderStateTable.current().stateHash()
-                        : stateKey;
-                this.facet$linearRing().append(ringStateKey, formatId, drawMode, vertexCount, vertexStride);
             }
             if (this.currentGroupPreTransformed) {
                 this.immediateStatistics.notePreTransformedBatches();

@@ -324,13 +324,6 @@ final class BackendDiagnostics {
                 // the layout id, which is exactly the shape that misses on a format alternation. Printed here so the
                 // next leg answers it with a number instead of a reading of the code.
                 + " stateKeyCache=hit" + funnel.facet$stateKeyCacheSummary()
-                // The linear ring's last finished frame (final-form Step 4): its
-                // command count, byte total and closed windows, read from the
-                // boundary snapshot. All zero while the probe is off - the ring
-                // is never written then, which is itself the off-state's proof.
-                + " linearRing=[lastCmds=" + funnel.facet$linearRing().lastFrameSize()
-                + ",lastBytes=" + funnel.facet$linearRing().lastFrameByteSize()
-                + ",lastWindows=" + funnel.facet$linearRing().lastFrameClosedWindows() + "]"
                 + " orderPreservingFlushes=" + funnel.immediateStatistics.orderPreservingFlushes()
                 + " actualFlushes=" + funnel.immediateStatistics.actualFlushes()
                 + " actualFlushMillis=" + (funnel.immediateStatistics.actualFlushNanos() / 1000000L)
