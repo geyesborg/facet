@@ -6692,6 +6692,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Records one depth-only main clear's route and value, printing the first few individually. */
     void facet$noteDepthOnlyMainClear(String route, double depth) {
         boolean zero = depth == 0.0D;
+        if (zero && this.jmBracketFrame != this.frame.frameId) {
+            // A 0.0 depth-plane clear opens the JM bracket for this frame: the groups that close
+            // from here on are the mask, tile and grid draws the plane exists to confine, and the
+            // bracket notes below stamp and print them in close order (q-facet-v040-0777).
+            this.jmBracketFrame = this.frame.frameId;
+            this.jmBracketSeq = 0;
+        }
         switch (route) {
             case "queued" -> {
                 if (zero) this.depthOnlyMainClearsQueuedZero++; else this.depthOnlyMainClearsQueuedNonZero++;
@@ -6823,6 +6830,145 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " refusedNoGroup=" + this.handClearsRefusedNoGroup
                 + " refusedForeign=" + this.handClearsRefusedForeign
                 + " refusedOther=" + this.handClearsRefusedOther;
+    }
+
+
+    /*
+     * JM bracket group/window attribution (q-facet-v040-0777, item 20-継2 successor).
+     * <p>
+     * The depth-clear census above proved the 0.0 plane clear itself now reaches the pass
+     * (PR #805), yet JourneyMap's grid still escaped the minimap circle in the acceptance leg:
+     * a second seat on the grid side, unseparated. The candidates are (i) the grid group is
+     * recorded or drawn before the mask group / in a window the 0.0 application never reached,
+     * (ii) the grid group is drawn in a form the depth confinement does not govern (depth test
+     * off, or an ALWAYS func of its own), and (iii) the mask group never lands on the main
+     * depth image the grid tests against (another target, or a window whose depth is reset to
+     * 1.0 at begin and discarded at end). These notes separate them in one leg: a depth-only
+     * 0.0 main clear opens a bracket for its frame ({@link #facet$noteDepthOnlyMainClear});
+     * every group that closes in that frame is stamped with its bracket sequence and printed
+     * with the state its pipeline will use ({@code FACET_JM_GROUP}); every window that begins
+     * while the bracket frame is current prints its depth image and whether its depth load
+     * resets the plane to 1.0 ({@code FACET_JM_WINDOW}); and a bracket group that is drawn
+     * prints the window and depth image it drew into ({@code FACET_JM_DRAW}). All prints are
+     * bounded; the census in {@link #jmBracketSummary()} is the unbounded record.
+     */
+
+    /** Frame the current JM bracket belongs to; -1 before the first 0.0 depth-plane clear. */
+    long jmBracketFrame = -1L;
+    /** Bracket sequence of the last group stamped in the bracket frame. */
+    int jmBracketSeq;
+    /** Bounded print budgets for the three JM bracket lines. */
+    long jmGroupPrints;
+    long jmWindowPrints;
+    long jmDrawPrints;
+    /** How many individual {@code FACET_JM_*} lines print before only the census remains. */
+    static final int JM_GROUP_PRINT_LIMIT = 192;
+    static final int JM_WINDOW_PRINT_LIMIT = 32;
+    static final int JM_DRAW_PRINT_LIMIT = 192;
+    /** Census: groups stamped in bracket frames, split by the shapes that decide confinement. */
+    long jmBracketGroups;
+    /** Bracket groups that write depth and no colour: the mask shape. */
+    long jmMaskLikeGroups;
+    /** Bracket groups drawn with the depth test off: outside the confinement by construction. */
+    long jmDepthTestOffGroups;
+    /** Bracket groups whose depth func is ALWAYS (519): they pass whatever the plane holds. */
+    long jmDepthAlwaysGroups;
+    /** Windows begun in bracket frames, and how many of them reset the depth plane at begin. */
+    long jmBracketWindows;
+    long jmBracketWindowsDepthReset;
+    /** Windows begun since this recorder started; the window a JM draw line names. */
+    long jmWindowSeq;
+    /** The depth-reset flags of the window currently being recorded, for the draw lines. */
+    boolean jmWindowDiscardDepth;
+    boolean jmWindowClearTarget;
+
+    /** {@return whether a decoded group state is the mask shape: depth written, no colour written}. */
+    static boolean facet$jmMaskLike(int[] state) {
+        return state != null && state.length > 11 && state[11] == 0 && state[4] != 0;
+    }
+
+    /**
+     * Stamps and prints one group closing inside the bracket frame. Called at group close, so
+     * the sequence is the queue order the window flush will draw in.
+     */
+    void facet$noteJmBracketGroup(ImmediateGroup group, int vertices) {
+        if (this.jmBracketFrame < 0L || group.stamp == null || group.stamp.frameId != this.jmBracketFrame) {
+            return;
+        }
+        int[] state = group.state;
+        if (state == null || state.length < 15) {
+            return;
+        }
+        group.jmSeq = ++this.jmBracketSeq;
+        this.jmBracketGroups++;
+        boolean maskLike = facet$jmMaskLike(state);
+        if (maskLike) {
+            this.jmMaskLikeGroups++;
+        }
+        if (state[3] == 0) {
+            this.jmDepthTestOffGroups++;
+        }
+        if (state[7] == 519) {
+            this.jmDepthAlwaysGroups++;
+        }
+        if (this.jmGroupPrints < JM_GROUP_PRINT_LIMIT) {
+            this.jmGroupPrints++;
+            System.out.println("[Facet] FACET_JM_GROUP frame=" + group.stamp.frameId
+                    + " seq=" + group.jmSeq + " mode=" + group.drawMode + " fmt=" + group.formatId
+                    + " tex=" + group.texture + " verts=" + vertices + " batches=" + group.batches
+                    + " main=" + (group.target == this.targetRegistry.mainIdentity())
+                    + " blend=" + state[0] + " cMask=" + state[11]
+                    + " dTest=" + state[3] + " dWrite=" + state[4] + " dFunc=" + state[7]
+                    + " aFunc=" + state[14] + " aRef=" + Float.intBitsToFloat(state[6])
+                    + " maskLike=" + maskLike);
+        }
+    }
+
+    /** Notes one window beginning: its sequence, depth image and whether its depth load resets the plane. */
+    void facet$noteJmWindow(boolean discardDepth, boolean clearTarget) {
+        this.jmWindowSeq++;
+        this.jmWindowDiscardDepth = discardDepth;
+        this.jmWindowClearTarget = clearTarget;
+        if (this.jmBracketFrame < 0L || this.frame.frameId < this.jmBracketFrame
+                || this.frame.frameId > this.jmBracketFrame + 1L) {
+            return;
+        }
+        this.jmBracketWindows++;
+        if (discardDepth || clearTarget) {
+            this.jmBracketWindowsDepthReset++;
+        }
+        if (this.jmWindowPrints < JM_WINDOW_PRINT_LIMIT) {
+            this.jmWindowPrints++;
+            System.out.println("[Facet] FACET_JM_WINDOW frame=" + this.frame.frameId
+                    + " win=" + this.jmWindowSeq
+                    + " depthImg=0x" + Long.toHexString(this.passAttachedDepthImage)
+                    + " colorImg=0x" + Long.toHexString(this.passAttachedColorImage)
+                    + " discardDepth=" + discardDepth + " clearTarget=" + clearTarget
+                    + " depthLoad=" + (discardDepth || clearTarget ? "CLEAR-1.0" : "LOAD"));
+        }
+    }
+
+    /** Prints the window and depth image one bracket group was actually drawn into. */
+    void facet$noteJmGroupDraw(ImmediateGroup group, boolean drew) {
+        if (this.jmDrawPrints >= JM_DRAW_PRINT_LIMIT) {
+            return;
+        }
+        this.jmDrawPrints++;
+        System.out.println("[Facet] FACET_JM_DRAW frame=" + this.frame.frameId
+                + " seq=" + group.jmSeq + " win=" + this.jmWindowSeq
+                + " depthImg=0x" + Long.toHexString(this.passAttachedDepthImage)
+                + " colorImg=0x" + Long.toHexString(this.passAttachedColorImage)
+                + " discardDepth=" + this.jmWindowDiscardDepth
+                + " clearTarget=" + this.jmWindowClearTarget + " drew=" + drew);
+    }
+
+    /** {@return the JM bracket census, so a leg separates the grid seat without the bounded prints}. */
+    String jmBracketSummary() {
+        return "groups=" + this.jmBracketGroups + " maskLike=" + this.jmMaskLikeGroups
+                + " depthTestOff=" + this.jmDepthTestOffGroups
+                + " depthAlways=" + this.jmDepthAlwaysGroups
+                + " windows=" + this.jmBracketWindows
+                + " windowsDepthReset=" + this.jmBracketWindowsDepthReset;
     }
 
 
@@ -17207,6 +17353,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
                 passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
                 windowColorLayout);
+        facet$noteJmWindow(discardDepth, hudCacheClear);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -17837,6 +17984,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             group.stamp = GroupStamp.obtain(this.frame.frameId, (int) this.targetRegistry.generation(),
                     group.geometryLease != null, this.worldEpoch);
             this.groupQueueMutation++;
+            facet$noteJmBracketGroup(group, groupVertices);
                     this.immediateGroups.add(group);
             if (this.currentGroupTarget != this.targetRegistry.mainIdentity()
                     && this.groupCloseDebugLines < 12) {
@@ -23217,6 +23365,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 }
                 this.immediateStatistics.noteImmediateGroupsFlushed();
                 this.frameDrawn++;
+                if (group.jmSeq > 0) {
+                    facet$noteJmGroupDraw(group, groupDrew);
+                }
                 if ((DRAW_SITE_ENABLED || ENQ_ALL_GROUPS) && (ENQ_FORMAT < 0 || ENQ_FORMAT == group.formatId)
                         && (DRAW_SITE_FORMAT < 0 || DRAW_SITE_FORMAT == group.formatId)
                         && this.frame.frameId >= DRAW_SITE_MIN_FRAME
