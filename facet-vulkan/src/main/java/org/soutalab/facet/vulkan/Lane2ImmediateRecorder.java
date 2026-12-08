@@ -6871,6 +6871,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$noteDepthOnlyMainClear("deferred", depth);
     }
 
+    /**
+     * Consumes a pending {@link #deferredMainPreClear} on behalf of Lane 3 ({@link VulkanDirectGlSink})
+     * when a direct-GL draw opens or joins the main rendering pass before any Lane 2 group or
+     * window arrives (item 29 (a)).
+     *
+     * @return the depth value to clear to, or {@link Double#NaN} if no depth clear is deferred
+     */
+    double facet$consumeDeferredMainDepthClearForDirectGl() {
+        QueuedClear clear = this.deferredMainPreClear;
+        if (clear == null || (clear.mask & 0x0100) == 0) {
+            return Double.NaN;
+        }
+        this.deferredMainPreClear = null;
+        this.gameClearsAppliedInPass++;
+        if (facet$isDepthOnlyClear(clear.mask)) {
+            facet$noteDepthOnlyMainClear("queued-applied", clear.depth);
+        }
+        this.glsmFrameState.clearState().noteCarriedApplied();
+        return clear.depth;
+    }
+
     /** Records one hand-bracket clear's route, printing the first few individually. */
     void facet$noteHandBracketClear(int mask, String route, String refusalReason) {
         this.handClearsSeen++;

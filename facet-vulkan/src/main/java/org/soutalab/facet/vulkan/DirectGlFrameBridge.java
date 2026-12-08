@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import java.util.function.DoubleSupplier;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 
@@ -35,6 +36,7 @@ public final class DirectGlFrameBridge {
     private static long nextGeneration = 1L;
 
     private static volatile VulkanDirectGlSink converterSink;
+    private static volatile DoubleSupplier deferredMainDepthClearConsumer;
 
     private DirectGlFrameBridge() {
     }
@@ -58,6 +60,28 @@ public final class DirectGlFrameBridge {
     /** Withdraws the frame at its boundary. */
     public static void unbindFrame() {
         frame = null;
+        deferredMainDepthClearConsumer = null;
+    }
+
+    /**
+     * Registers the Lane 2 recorder's deferred depth-clear consumer for the open frame
+     * (item 29 (a)): when a depth-only main clear (such as {@code EntityRenderer.renderWorldPass}'s
+     * clear before {@code renderHand}) is deferred while the Lane 2 queue is empty and the next
+     * draw lands in Lane 3 (e.g. Flan's Mod 3D guns), {@link VulkanDirectGlSink} consumes and
+     * applies that clear inside its main rendering pass ahead of the Lane 3 draw.
+     */
+    public static void registerDeferredMainDepthClearConsumer(DoubleSupplier consumer) {
+        deferredMainDepthClearConsumer = consumer;
+    }
+
+    /**
+     * Consumes a pending deferred main depth clear from the active Lane 2 recorder, if any.
+     *
+     * @return the GL clear depth to record, or {@link Double#NaN} when none is pending
+     */
+    static double consumeDeferredMainDepthClear() {
+        DoubleSupplier consumer = deferredMainDepthClearConsumer;
+        return consumer == null ? Double.NaN : consumer.getAsDouble();
     }
 
     /** Registers the converter sink whose held instance foreign recordings must close. */

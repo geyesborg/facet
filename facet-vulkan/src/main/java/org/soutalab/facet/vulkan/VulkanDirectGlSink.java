@@ -1066,6 +1066,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             return;
         }
         if (this.openMainCmd == cmd && this.openMainTarget == main) {
+            applyDeferredMainDepthClearIfAny(cmd, stack, main);
             return;
         }
         closeOpenMainRendering(cmd);
@@ -1073,6 +1074,30 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         this.dynamicStateLedger.invalidate();
         this.openMainCmd = cmd;
         this.openMainTarget = main;
+        applyDeferredMainDepthClearIfAny(cmd, stack, main);
+    }
+
+    private void applyDeferredMainDepthClearIfAny(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets main) {
+        if (main.depthAttachment() == null) {
+            return;
+        }
+        double depth = DirectGlFrameBridge.consumeDeferredMainDepthClear();
+        if (Double.isNaN(depth)) {
+            return;
+        }
+        int w = main.width();
+        int h = main.height();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        VkClearAttachment.Buffer attachments = VkClearAttachment.calloc(1, stack);
+        attachments.get(0).aspectMask(VK10.VK_IMAGE_ASPECT_DEPTH_BIT)
+                .clearValue().depthStencil().set((float) depth, 0);
+        VkClearRect.Buffer rectangles = VkClearRect.calloc(1, stack);
+        VkClearRect rect = rectangles.get(0).baseArrayLayer(0).layerCount(1);
+        rect.rect().offset().set(0, 0);
+        rect.rect().extent().set(w, h);
+        VK10.vkCmdClearAttachments(cmd, attachments, rectangles);
     }
 
     /**
