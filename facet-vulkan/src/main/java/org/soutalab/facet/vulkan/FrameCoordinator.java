@@ -579,6 +579,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return authority != null && authority.mainTargetBorrowed();
     }
 
+    /** Whether the authority coordinator currently holds an open unified frame buffer (PR-3's far read). */
+    public static boolean frameBufferOpenAny() {
+        FrameCoordinator authority = packWindowAuthority;
+        return authority != null && authority.frameBufferOpen;
+    }
+
     public static boolean captureActiveAny() {
         FrameCoordinator authority = packWindowAuthority;
         return authority != null && authority.captureActive();
@@ -1253,6 +1259,13 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // supply the exact frame key before flushing.
         markStage(Stage.UPLOAD);
         this.context.facet$supplyUploadBudgetFrameKey(this.frameId);
+        if (SINGLE_BOUNDARY_UPLOAD_FLUSH && this.frameBufferOpen) {
+            // PR-3 (probe): the unified buffer stays open until facet$finishFrameBuffer, whose own flush
+            // submits the pending copies ahead of this buffer on the same queue - the ordering OPT-07
+            // states is preserved, so this window's flush would only split the copies into a separate
+            // submission of their own. The direct-submit path below keeps its flush.
+            return Submission.RECORDED;
+        }
         this.context.flushUploads();
         if (this.frameBufferOpen) {
             // Unified frame buffer: the segment's commands stay recorded; end, submission and bookkeeping all happen
@@ -1796,6 +1809,19 @@ public void setLastFrameReachedQueue(boolean reached) {
      * on hardware that can: {@code -Dfacet.vulkan.forceNoTimestamps=true}.
      */
     static final boolean FORCE_NO_TIMESTAMPS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.forceNoTimestamps");
+
+    /**
+     * PR-3 A/B probe ({@code -Dfacet.debug.probes=facet.vulkan.singleBoundaryUploadFlush=true}, default off):
+     * while the unified frame buffer is open, the mid-frame {@code flushUploads()} calls in
+     * {@link #submitCommands()} and in the Lane 1 descriptor sync are skipped, so the frame's copies go
+     * out as the single boundary flush inside {@link #facet$finishFrameBuffer()} - which submits them
+     * ahead of the frame buffer on the same queue, preserving the ordering the per-window flushes used
+     * to state separately. The upload ring's own pressure path keeps its mid-frame flush either way
+     * (it lives in the reserve seat, not in these callers), and the direct-submit fallback
+     * ({@code !frameBufferOpen}) flushes exactly as before.
+     */
+    static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush");
 
     final Reference2ReferenceMap<String, Long> passTimings = new Reference2ReferenceOpenHashMap<>();
 
