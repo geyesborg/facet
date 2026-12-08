@@ -372,6 +372,19 @@ public abstract class GlStateManagerMixin {
         // name-to-texture registry (the callList draw reads the bound name from it), not a state mirror.
         org.soutalab.facet.vulkan.NativeTextureBindings.current().bindTexture2d(glTextureId);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            // The register stays a published holder of the bound name in single-table mode
+            // too (ff-gui-fix3, FF-FINAL-JAR section 11): the table is the state store the
+            // funnel reads, but the LightStateRegister is the exchange the converter seeds
+            // from and the one holder every route publishes - with this write missing, the
+            // register kept its initial 0 (or an excursion's outcome) while the game bound
+            // GUI textures through this route, and a reader that took the register's name
+            // outside an excursion entry sampled the stale name (the magenta crosshair /
+            // white hotbar of the final-form jar). The write is the mirror's plain field
+            // set - no key republication, no funnel touch - and it cannot resurrect a
+            // stale seed: at every excursion entry syncToHousehold republishes the
+            // table's active-unit name into the register immediately before the seed
+            // reads it, which is the 5c9808523 stale-seed contract's ground.
+            facet$lane2().bindTexture(glTextureId);
             facet$table().bindTexture(glTextureId);
             info.cancel();
             return;
