@@ -32,7 +32,10 @@ import org.soutalab.facet.vulkan.lane2.RenderStateTable;
  * on entry, the white-substitution branch and the stand-in ids), and the single table's
  * texture-enabled flag changes. The first trace pair (section 12) showed the groups
  * stamping a constant stand-in id while the funnel's bound name tracked the game's binds,
- * which is what the accept and flag seats were added to name.
+ * which is what the accept and flag seats were added to name; the second pair showed the
+ * flag already false at the window's open, so the flag's transitions are also kept in a
+ * small always-on ring (setter and household-adoption writers alike) whose tail opens
+ * each window dump and names the last writer before the window.
  * <p>
  * Switches are probes tokens inside {@code -Dfacet.debug.probes} (the direct-property
  * ceiling contract keeps new diagnostic flags on the probes channel):
@@ -84,6 +87,7 @@ public final class GuiTexTrace {
         windowsSeen++;
         EVENTS.clear();
         eventCount = 0;
+        recordFlagRing();
         record("SNAP " + snapshot());
     }
 
@@ -274,6 +278,73 @@ public final class GuiTexTrace {
             record("TEX2D_SET enabled=" + enabled + " caller=" + caller());
         } catch (Throwable ignored) {
         }
+    }
+
+    // -- the flag-transition ring ---------------------------------------------------------------
+    //
+    // The second trace pair (section 12) found the table's texture-enabled flag already
+    // false at the window's open, set by a writer before the window: the in-window seats
+    // cannot name it, so every transition of the flag - through the table's setter or
+    // through the household adoption's direct field write - is kept in a small ring with
+    // its caller, and the window's dump opens with the ring's tail. Bounded and silent
+    // outside the dump: while the trace is on, a transition is one string in a 16-slot
+    // ring; while off, nothing here runs.
+
+    /** Most flag transitions kept in the ring. */
+    private static final int FLAG_RING = 16;
+
+    private static final String[] FLAG_EVENTS = new String[FLAG_RING];
+    private static int flagEventsWritten;
+
+    /** Records one texture-enabled transition of the table, from any writer, at any time. */
+    public static void tex2dTransition(String writer, boolean oldValue, boolean newValue) {
+        try {
+            String caller = flagCaller();
+            synchronized (FLAG_EVENTS) {
+                FLAG_EVENTS[flagEventsWritten % FLAG_RING] =
+                        "#" + flagEventsWritten + " " + writer + " " + oldValue + "->" + newValue
+                                + " caller=" + caller;
+                flagEventsWritten++;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Appends the ring's tail to the window's event list, oldest first. */
+    private static void recordFlagRing() {
+        synchronized (FLAG_EVENTS) {
+            int count = Math.min(flagEventsWritten, FLAG_RING);
+            for (int i = flagEventsWritten - count; i < flagEventsWritten; i++) {
+                String event = FLAG_EVENTS[i % FLAG_RING];
+                if (event != null) {
+                    record("FLAG " + event);
+                }
+            }
+        }
+    }
+
+    /**
+     * The caller above a flag transition: unlike {@link #caller()} this keeps the Facet
+     * frames (the mixin injector and the funnel are the distinction that matters here) and
+     * trims only this trace and the table itself.
+     */
+    private static String flagCaller() {
+        StackTraceElement[] trace = Thread.currentThread().getStackTrace();
+        StringBuilder text = new StringBuilder(192);
+        int kept = 0;
+        for (int i = 1; i < trace.length && kept < 5; i++) {
+            String className = trace[i].getClassName();
+            if (className.equals("org.soutalab.facet.vulkan.GuiTexTrace")
+                    || className.equals("org.soutalab.facet.vulkan.lane2.RenderStateTable")) {
+                continue;
+            }
+            if (kept > 0) {
+                text.append(';');
+            }
+            text.append(className).append('#').append(trace[i].getMethodName());
+            kept++;
+        }
+        return text.length() == 0 ? "none" : text.toString();
     }
 
     /**

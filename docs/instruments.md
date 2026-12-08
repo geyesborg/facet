@@ -461,10 +461,10 @@
 | `FACET_GUI_DRAW_CENSUS_FRAME` | [GuiDrawCensus.java:506](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiDrawCensus.java#L506>) |
 | `FACET_GUI_DRAW_CENSUS_PART` | [GuiDrawCensus.java:278](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiDrawCensus.java#L278>), [GuiDrawCensus.java:309](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiDrawCensus.java#L309>) |
 | `FACET_GUI_DRAW_CENSUS_STRIP` | [GuiDrawCensus.java:336](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiDrawCensus.java#L336>) |
-| `FACET_GUI_TEX_TRACE` | [GuiTexTrace.java:114](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L114>) |
-| `FACET_GUI_TEX_TRACE_BEGIN` | [GuiTexTrace.java:111](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L111>) |
-| `FACET_GUI_TEX_TRACE_END` | [GuiTexTrace.java:116](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L116>) |
-| `FACET_GUI_TEX_TRACE_WINDOW` | [GuiTexTrace.java:104](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L104>) |
+| `FACET_GUI_TEX_TRACE` | [GuiTexTrace.java:118](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L118>) |
+| `FACET_GUI_TEX_TRACE_BEGIN` | [GuiTexTrace.java:115](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L115>) |
+| `FACET_GUI_TEX_TRACE_END` | [GuiTexTrace.java:120](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L120>) |
+| `FACET_GUI_TEX_TRACE_WINDOW` | [GuiTexTrace.java:108](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GuiTexTrace.java#L108>) |
 | `FACET_GVC_A4_PROBE` | [GvcA4Probe.java:38](<../validation/client/src/main/java/org/soutalab/facet/validation/GvcA4Probe.java#L38>), [GvcA4Probe.java:41](<../validation/client/src/main/java/org/soutalab/facet/validation/GvcA4Probe.java#L41>) |
 | `FACET_HALFRES_PLAN` | [FacetPackCompiler.java:3276](<../facet-vulkan/src/main/java/org/soutalab/facet/shader/compiler/FacetPackCompiler.java#L3276>) |
 | `FACET_HAND_CLEAR` | [Lane2ImmediateRecorder.java:6937](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L6937>) |

@@ -516,10 +516,12 @@ public final class RenderStateTable {
             return;
         }
         flushBeforeChange();
+        boolean oldValue = this.texture2dEnabled;
         this.texture2dEnabled = enabled;
         markDirty(DIRTY_TEXTURE);
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
             org.soutalab.facet.vulkan.GuiTexTrace.tex2dSet(enabled);
+            org.soutalab.facet.vulkan.GuiTexTrace.tex2dTransition("setter", oldValue, enabled);
         }
     }
 
@@ -1282,6 +1284,11 @@ public final class RenderStateTable {
         this.colorGreen = mirror.colorGreen();
         this.colorBlue = mirror.colorBlue();
         this.colorAlpha = mirror.colorAlpha();
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED
+                && this.texture2dEnabled != mirror.texture2dEnabled()) {
+            org.soutalab.facet.vulkan.GuiTexTrace.tex2dTransition(
+                    "household-adoption", this.texture2dEnabled, mirror.texture2dEnabled());
+        }
         this.texture2dEnabled = mirror.texture2dEnabled();
         int registerTextureUnit = mirror.register().key().activeTextureUnit();
         if (SINGLE_TABLE) {
