@@ -65,8 +65,16 @@ public final class Lane2ImmediateState {
     private int depthFunc = 513;
     private boolean depthMask = true;
     private boolean alphaTestEnabled;
-    private int alphaFunc = ALPHA_GREATER;
-    private float alphaRef = 0.1f;
+    // GL's initial alpha function and reference (GL_ALWAYS, 0), the values GlStateManager's
+    // own AlphaState starts from. The recorder writes GL enums into this field verbatim
+    // (facet$alphaTestFuncGl answers it as a GL enum), so its initial must be a GL enum too:
+    // the ordinal-era ALPHA_GREATER (4) it used to start from was neither a valid enum nor
+    // the game's own default, and the parity audit's zero-drift gate reads exactly that
+    // divergence at the first capture of every run. The value is inert while the alpha test
+    // is disabled, which is the only state it can be observed in before the game's first
+    // alphaFunc call, so aligning it changes no drawn frame.
+    private int alphaFunc = 519;
+    private float alphaRef = 0.0f;
     private boolean lightingEnabled;
     /**
      * Eye-space direction each enabled light points, captured the way GL stores it: modelview times the position.
@@ -108,7 +116,7 @@ public final class Lane2ImmediateState {
     /** Bumped only by a texture-matrix mutation, on either unit: see {@link #textureMatrixVersion()}. */
     private long textureMatrixVersion;
     /** The GL name of the bound texture; 0 means none, which is what the immediate path refuses to draw with. */
-    private float alphaFuncReference = 0.1f;
+    private float alphaFuncReference = 0.0f;
     private int shadeModel = SHADE_SMOOTH;
     private float colorRed = 1.0f;
     private float colorGreen = 1.0f;
@@ -208,6 +216,26 @@ public final class Lane2ImmediateState {
     private final NativeRasterState raster;
     private final NativeTextureBindings textures;
 
+    /**
+     * The single state table this funnel delegates to, or {@code null} on the legacy route.
+     * <p>
+     * The consumer cutover (final-form Step 2, completed after the table's own landing):
+     * with {@code facet.state.singleTable} on, the GlStateManager mixin writes only {@link
+     * RenderStateTable} and cancels the original bodies, so every value this class's
+     * consumers read - the state signature, the replay versions, the matrices, the light
+     * payload - must be sourced from that table or the draws render from the frozen
+     * initial state this class starts in (the all-black presentation the cutover's first
+     * landing produced). The delegation lives here, at the one seam every consumer
+     * already reads through, rather than at the dozens of call sites: each accessor below
+     * forwards to the table when this field is set, translating the two encodings that
+     * differ (the shade model's ordinal, the matrix mode's) at this one place. With the
+     * field null - the legacy and parity routes - every method is exactly the pre-cutover
+     * behaviour, which is what lets the parity audit keep comparing the two households.
+     * The cull pair and the front-face winding are not delegated: they live in the raster
+     * ledger in every mode, and this class and the table both read them there.
+     */
+    private final RenderStateTable table;
+
     public Lane2ImmediateState() {
         this(new NativeRasterState());
     }
@@ -217,8 +245,14 @@ public final class Lane2ImmediateState {
     }
 
     public Lane2ImmediateState(NativeRasterState raster, NativeTextureBindings textures) {
+        this(raster, textures, null);
+    }
+
+    public Lane2ImmediateState(NativeRasterState raster, NativeTextureBindings textures,
+                               RenderStateTable table) {
         this.raster = raster;
         this.textures = textures;
+        this.table = table;
         // A fresh state starts in MODELVIEW, as GL does: the mode field's initial value carries
         // that meaning (before the E5 move the constructor wrote it into the shared GLSM record).
         // In production this runs once, when the Lane 2 mirror is created.
@@ -237,6 +271,16 @@ public final class Lane2ImmediateState {
      * belongs to whoever holds the top, and nothing may keep a reference to it after popping.
      */
     public void pushMatrix() {
+        if (this.table != null) {
+            // The funnel's stacks are unbounded and its pop at the base is silent; the
+            // table's fixed stacks throw at both rails. GL itself answers an overflow
+            // with an error and no state change, so the delegation skips at the rails
+            // instead of throwing into a draw.
+            if (activeTableDepth() < RenderStateTable.MAX_MATRIX_DEPTH) {
+                this.table.pushMatrix();
+            }
+            return;
+        }
         ArrayDeque<float[]> stack = stack(matrixMode());
         float[] pushed;
         if (this.matrixScratchPoolSize > 0) {
@@ -252,6 +296,12 @@ public final class Lane2ImmediateState {
     }
 
     public void popMatrix() {
+        if (this.table != null) {
+            if (activeTableDepth() > 1) {
+                this.table.popMatrix();
+            }
+            return;
+        }
         ArrayDeque<float[]> stack = stack(matrixMode());
         if (stack.size() > 1) {
             float[] popped = stack.pop();
@@ -264,8 +314,33 @@ public final class Lane2ImmediateState {
 
     /** Replaces the active matrix with the identity, the {@code glLoadIdentity} case. */
     public void loadIdentity() {
+        if (this.table != null) {
+            this.table.loadIdentity();
+            return;
+        }
         System.arraycopy(IDENTITY, 0, top(matrixMode()), 0, MATRIX_FLOATS);
         noteMatrixMutation();
+    }
+
+    /** The depth of the stack the table's current mode addresses (the push/pop rail guard). */
+    private int activeTableDepth() {
+        int mode = this.table.matrixMode();
+        if (mode == RenderStateTable.GL_PROJECTION) {
+            return this.table.projectionDepth();
+        }
+        if (mode == RenderStateTable.GL_TEXTURE) {
+            return this.table.textureDepth(this.table.activeTextureUnit());
+        }
+        return this.table.modelviewDepth();
+    }
+
+    /** The table's named-stack setters take exactly sixteen floats; longer inputs are trimmed through the scratch. */
+    private float[] exact16(float[] values) {
+        if (values.length == MATRIX_FLOATS) {
+            return values;
+        }
+        System.arraycopy(values, 0, this.matrixScratch, 0, MATRIX_FLOATS);
+        return this.matrixScratch;
     }
 
     /**
@@ -274,6 +349,10 @@ public final class Lane2ImmediateState {
      * numerically what the GL call would have produced.
      */
     public void translate(double x, double y, double z) {
+        if (this.table != null) {
+            this.table.translate((float) x, (float) y, (float) z);
+            return;
+        }
         // Applied directly rather than by building a translation matrix and running the 4x4 multiply: in column-major
         // order a translation only rewrites column 3, and the three columns before it are unchanged. This is the call a
         // tile entity renderer makes per part, so the 64 multiply-adds it used to spend are worth not spending.
@@ -293,6 +372,10 @@ public final class Lane2ImmediateState {
     }
 
     public void scale(double x, double y, double z) {
+        if (this.table != null) {
+            this.table.scale((float) x, (float) y, (float) z);
+            return;
+        }
         // Same argument as translate: M * S with a diagonal S scales each of the first three columns and leaves the
         // fourth alone, so the product is three column writes per column rather than a full multiply.
         float[] m = top(matrixMode());
@@ -308,6 +391,15 @@ public final class Lane2ImmediateState {
     }
 
     public void rotate(double angleDegrees, double x, double y, double z) {
+        if (this.table != null) {
+            // The legacy body below returns without a mutation for a zero axis; the
+            // table's rotate would still mark the group dirty, so the guard lives here.
+            if (x == 0.0 && y == 0.0 && z == 0.0) {
+                return;
+            }
+            this.table.rotate((float) angleDegrees, (float) x, (float) y, (float) z);
+            return;
+        }
         // A rotation about a positive unit axis - nearly every vanilla model part's call - changes only the two columns
         // that axis does not own, and needs no normalisation: the general path below gives the same matrix with c, s
         // folded into the identity's zeros, at three times the work.
@@ -380,6 +472,16 @@ public final class Lane2ImmediateState {
     private final float[] matrixScratch = new float[MATRIX_FLOATS];
     private final float[] multiplyResult = new float[MATRIX_FLOATS];
 
+    /**
+     * Per-stack peeks for the table delegation: {@link #peekMatrix} must not copy, so each
+     * stack the table can address gets its own scratch - a caller may hold a projection
+     * peek and a modelview peek at the same time, and the two must not alias.
+     */
+    private final float[] tableModelviewPeek = new float[MATRIX_FLOATS];
+    private final float[] tableProjectionPeek = new float[MATRIX_FLOATS];
+    private final float[] tableTexturePeek0 = new float[MATRIX_FLOATS];
+    private final float[] tableTexturePeek1 = new float[MATRIX_FLOATS];
+
     /** Replaces the active matrix from a column-major buffer, the {@code glLoadMatrix} case. */
     public void loadMatrixBuffer(java.nio.FloatBuffer buffer) {
         if (buffer == null || buffer.remaining() < MATRIX_FLOATS) {
@@ -405,6 +507,10 @@ public final class Lane2ImmediateState {
         if (matrix == null || matrix.length < MATRIX_FLOATS) {
             throw new IllegalArgumentException("a matrix must have at least " + MATRIX_FLOATS + " floats");
         }
+        if (this.table != null) {
+            this.table.setCurrentMatrix(exact16(matrix));
+            return;
+        }
         System.arraycopy(matrix, 0, top(matrixMode()), 0, MATRIX_FLOATS);
         noteMatrixMutation();
     }
@@ -414,6 +520,10 @@ public final class Lane2ImmediateState {
         if (matrix == null || matrix.length < MATRIX_FLOATS) {
             throw new IllegalArgumentException("a matrix must have at least " + MATRIX_FLOATS + " floats");
         }
+        if (this.table != null) {
+            this.table.multMatrix(exact16(matrix));
+            return;
+        }
         float[] top = top(matrixMode());
         multiply(top, matrix, this.multiplyResult);
         System.arraycopy(this.multiplyResult, 0, top, 0, MATRIX_FLOATS);
@@ -422,6 +532,9 @@ public final class Lane2ImmediateState {
 
     /** {@return a copy of the active matrix}, for the push-constant block a draw uploads. */
     public float[] matrix(int mode) {
+        if (this.table != null) {
+            return copy(peekMatrix(mode));
+        }
         return copy(top(mode));
     }
 
@@ -433,6 +546,23 @@ public final class Lane2ImmediateState {
      * write into it.
      */
     public float[] peekMatrix(int mode) {
+        if (this.table != null) {
+            switch (mode) {
+                case MATRIX_MODE_PROJECTION:
+                    this.table.projectionMatrix(this.tableProjectionPeek);
+                    return this.tableProjectionPeek;
+                case MATRIX_MODE_TEXTURE: {
+                    int unit = this.table.activeTextureUnit();
+                    float[] peek = unit == 1 ? this.tableTexturePeek1 : this.tableTexturePeek0;
+                    this.table.textureMatrix(unit, peek);
+                    return peek;
+                }
+                case MATRIX_MODE_MODELVIEW:
+                default:
+                    this.table.modelviewMatrix(this.tableModelviewPeek);
+                    return this.tableModelviewPeek;
+            }
+        }
         return top(mode);
     }
 
@@ -442,6 +572,11 @@ public final class Lane2ImmediateState {
      * as theirs.
      */
     public float[] textureMatrix(int unit) {
+        if (this.table != null) {
+            float[] peek = unit == 1 ? this.tableTexturePeek1 : this.tableTexturePeek0;
+            this.table.textureMatrix(unit, peek);
+            return copy(peek);
+        }
         return copy((unit == 1 ? this.textureStack1 : this.textureStack0).peek());
     }
 
@@ -452,6 +587,11 @@ public final class Lane2ImmediateState {
      * the 99%-identity path. The returned array is the stack's own - do not write into it.
      */
     public float[] peekTextureMatrix(int unit) {
+        if (this.table != null) {
+            float[] peek = unit == 1 ? this.tableTexturePeek1 : this.tableTexturePeek0;
+            this.table.textureMatrix(unit, peek);
+            return peek;
+        }
         return (unit == 1 ? this.textureStack1 : this.textureStack0).peek();
     }
 
@@ -463,6 +603,21 @@ public final class Lane2ImmediateState {
      * while nothing reset either of them. Anything that means to change the mirrored state has to go through here.
      */
     public void setMatrix(int mode, float[] values) {
+        if (this.table != null) {
+            switch (mode) {
+                case MATRIX_MODE_PROJECTION:
+                    this.table.setProjectionMatrix(exact16(values));
+                    break;
+                case MATRIX_MODE_TEXTURE:
+                    this.table.setTextureMatrix(this.table.activeTextureUnit(), exact16(values));
+                    break;
+                case MATRIX_MODE_MODELVIEW:
+                default:
+                    this.table.setModelviewMatrix(exact16(values));
+                    break;
+            }
+            return;
+        }
         System.arraycopy(values, 0, top(mode), 0, 16);
         noteMatrixMutation(mode);
     }
@@ -474,7 +629,7 @@ public final class Lane2ImmediateState {
      * same fall-through the backend's GL-to-ordinal mapping and {@code stack(int)}'s default use.
      */
     public int matrixMode() {
-        int glMode = this.matrixModeGl;
+        int glMode = matrixModeGl();
         if (glMode == GL_PROJECTION_VALUE) {
             return MATRIX_MODE_PROJECTION;
         }
@@ -486,11 +641,15 @@ public final class Lane2ImmediateState {
 
     /** {@return the active matrix mode in GL enum terms} - the owner's own encoding. */
     public int matrixModeGl() {
-        return this.matrixModeGl;
+        return this.table != null ? this.table.matrixMode() : this.matrixModeGl;
     }
 
     /** Sets the active matrix mode from a GL enum value, as the mirror and the legacy record do. */
     public void matrixModeGl(int glMode) {
+        if (this.table != null) {
+            this.table.setMatrixMode(glMode);
+            return;
+        }
         this.matrixModeGl = glMode;
     }
 
@@ -513,6 +672,11 @@ public final class Lane2ImmediateState {
      * MODELVIEW, matching the getter's fall-through.
      */
     public void matrixMode(int mode) {
+        if (this.table != null) {
+            this.table.setMatrixMode(mode == MATRIX_MODE_PROJECTION ? GL_PROJECTION_VALUE
+                    : mode == MATRIX_MODE_TEXTURE ? GL_TEXTURE_VALUE : GL_MODELVIEW_VALUE);
+            return;
+        }
         if (mode == MATRIX_MODE_PROJECTION) {
             this.matrixModeGl = GL_PROJECTION_VALUE;
         } else if (mode == MATRIX_MODE_TEXTURE) {
@@ -531,6 +695,9 @@ public final class Lane2ImmediateState {
      * purpose - a texture-matrix edit must not refuse the state half, and a modelview edit must refuse none of them.
      */
     public long stateVersion() {
+        if (this.table != null) {
+            return this.table.stateVersion();
+        }
         // The raster mirror owns its own version because the raw-GL adapter writes it without going through this class.
         // Both counters only increase, so their sum changes whenever either does: a false equality cannot come from one
         // moving and the other moving back.
@@ -544,6 +711,9 @@ public final class Lane2ImmediateState {
      * (l19miss-amd) had 67% of the misses recomputing an identical key - a stateVersion moved by the colour.
      */
     public long keyStateVersion() {
+        if (this.table != null) {
+            return this.table.keyStateVersion();
+        }
         return this.stateVersion + this.raster.version();
     }
 
@@ -553,12 +723,12 @@ public final class Lane2ImmediateState {
 
     /** {@return the version of the projection stack; see {@link #stateVersion()}. */
     public long projectionVersion() {
-        return this.projectionVersion;
+        return this.table != null ? this.table.projectionVersion() : this.projectionVersion;
     }
 
     /** {@return the version of the texture-matrix stacks, both units; see {@link #stateVersion()}. */
     public long textureMatrixVersion() {
-        return this.textureMatrixVersion;
+        return this.table != null ? this.table.textureMatrixVersion() : this.textureMatrixVersion;
     }
 
     /** Records that a matrix on the active stack moved: the mode decides which version that is. */
@@ -581,10 +751,14 @@ public final class Lane2ImmediateState {
     }
 
     public boolean blendEnabled() {
-        return this.raster.blendEnabled();
+        return this.table != null ? this.table.blendEnabled() : this.raster.blendEnabled();
     }
 
     public void blendEnabled(boolean enabled) {
+        if (this.table != null) {
+            this.table.setBlendEnabled(enabled);
+            return;
+        }
         if (this.raster.blendEnabled() == enabled) {
             return;
         }
@@ -600,28 +774,32 @@ public final class Lane2ImmediateState {
      * question to ask.
      */
     public boolean blendMixes() {
-        return this.raster.blendSrcRgb() != BLEND_ONE || this.raster.blendDstRgb() != BLEND_ZERO;
+        return blendSrcRgb() != BLEND_ONE || blendDstRgb() != BLEND_ZERO;
     }
 
     public void blendFunc(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (this.table != null) {
+            this.table.setBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            return;
+        }
         this.raster.blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
         // No bump of our own: stateVersion() adds raster.version(), which moves exactly when the raster value changes.
     }
 
     public int blendSrcRgb() {
-        return this.raster.blendSrcRgb();
+        return this.table != null ? this.table.blendSrcRgb() : this.raster.blendSrcRgb();
     }
 
     public int blendDstRgb() {
-        return this.raster.blendDstRgb();
+        return this.table != null ? this.table.blendDstRgb() : this.raster.blendDstRgb();
     }
 
     public int blendSrcAlpha() {
-        return this.raster.blendSrcAlpha();
+        return this.table != null ? this.table.blendSrcAlpha() : this.raster.blendSrcAlpha();
     }
 
     public int blendDstAlpha() {
-        return this.raster.blendDstAlpha();
+        return this.table != null ? this.table.blendDstAlpha() : this.raster.blendDstAlpha();
     }
 
     /**
@@ -633,14 +811,18 @@ public final class Lane2ImmediateState {
      * to drop the call); ADD is GL's initial state and what every pipeline baked alone before this field existed.
      */
     public int blendEquationRgb() {
-        return this.raster.blendEquationRgb();
+        return this.table != null ? this.table.blendEquationRgb() : this.raster.blendEquationRgb();
     }
 
     public int blendEquationAlpha() {
-        return this.raster.blendEquationAlpha();
+        return this.table != null ? this.table.blendEquationAlpha() : this.raster.blendEquationAlpha();
     }
 
     public void blendEquation(int rgb, int alpha) {
+        if (this.table != null) {
+            this.table.setBlendEquation(rgb, alpha);
+            return;
+        }
         this.raster.blendEquation(rgb, alpha);
         // No bump of our own: stateVersion() adds raster.version(), which moves exactly when the raster value changes.
     }
@@ -654,19 +836,27 @@ public final class Lane2ImmediateState {
      * that follows it are the same pipeline, and the depth pass paints colour.
      */
     public int colorMask() {
-        return this.raster.colorMask();
+        return this.table != null ? this.table.colorWriteMask() : this.raster.colorMask();
     }
 
     public void colorMask(int mask) {
+        if (this.table != null) {
+            this.table.setColorMask(mask);
+            return;
+        }
         this.raster.colorMask(mask);
         // No bump of our own: stateVersion() adds raster.version(), which moves exactly when the raster value changes.
     }
 
     public boolean depthTestEnabled() {
-        return this.depthTestEnabled;
+        return this.table != null ? this.table.depthTestEnabled() : this.depthTestEnabled;
     }
 
     public void depthTestEnabled(boolean enabled) {
+        if (this.table != null) {
+            this.table.setDepthTestEnabled(enabled);
+            return;
+        }
         if (this.depthTestEnabled == enabled) {
             return;
         }
@@ -675,10 +865,14 @@ public final class Lane2ImmediateState {
     }
 
     public int depthFunc() {
-        return this.depthFunc;
+        return this.table != null ? this.table.depthFunc() : this.depthFunc;
     }
 
     public void depthFunc(int func) {
+        if (this.table != null) {
+            this.table.setDepthFunc(func);
+            return;
+        }
         if (this.depthFunc == func) {
             return;
         }
@@ -687,10 +881,14 @@ public final class Lane2ImmediateState {
     }
 
     public boolean depthMask() {
-        return this.depthMask;
+        return this.table != null ? this.table.depthWriteEnabled() : this.depthMask;
     }
 
     public void depthMask(boolean mask) {
+        if (this.table != null) {
+            this.table.setDepthWriteEnabled(mask);
+            return;
+        }
         if (this.depthMask == mask) {
             return;
         }
@@ -700,6 +898,11 @@ public final class Lane2ImmediateState {
 
     /** The reference value of the alpha test, as the fragment shader compares against it. */
     public void alphaFuncReference(float reference) {
+        if (this.table != null) {
+            // The table keeps one alpha reference; BH-03's two spellings both land there.
+            this.table.setAlphaFunc(this.table.alphaFunc(), reference);
+            return;
+        }
         if (this.alphaFuncReference == reference) {
             return;
         }
@@ -708,7 +911,7 @@ public final class Lane2ImmediateState {
     }
 
     public float alphaFuncReference() {
-        return this.alphaFuncReference;
+        return this.table != null ? this.table.alphaRef() : this.alphaFuncReference;
     }
 
     public boolean cullEnabled() {
@@ -752,10 +955,14 @@ public final class Lane2ImmediateState {
     }
 
     public boolean alphaTestEnabled() {
-        return this.alphaTestEnabled;
+        return this.table != null ? this.table.alphaTestEnabled() : this.alphaTestEnabled;
     }
 
     public void alphaTestEnabled(boolean enabled) {
+        if (this.table != null) {
+            this.table.setAlphaTestEnabled(enabled);
+            return;
+        }
         if (this.alphaTestEnabled == enabled) {
             return;
         }
@@ -764,11 +971,11 @@ public final class Lane2ImmediateState {
     }
 
     public int alphaFunc() {
-        return this.alphaFunc;
+        return this.table != null ? this.table.alphaFunc() : this.alphaFunc;
     }
 
     public float alphaRef() {
-        return this.alphaRef;
+        return this.table != null ? this.table.alphaRef() : this.alphaRef;
     }
 
     /**
@@ -782,6 +989,10 @@ public final class Lane2ImmediateState {
      * diverge again while the callers of the older accessor still work.
      */
     public void alphaFunc(int func, float reference) {
+        if (this.table != null) {
+            this.table.setAlphaFunc(func, reference);
+            return;
+        }
         if (this.alphaFunc == func && this.alphaRef == reference && this.alphaFuncReference == reference) {
             return;
         }
@@ -792,10 +1003,14 @@ public final class Lane2ImmediateState {
     }
 
     public boolean lightingEnabled() {
-        return this.lightingEnabled;
+        return this.table != null ? this.table.lightingEnabled() : this.lightingEnabled;
     }
 
     public void lightingEnabled(boolean enabled) {
+        if (this.table != null) {
+            this.table.setLightingEnabled(enabled);
+            return;
+        }
         // Unchanged is not a mutation (the offer-key census, l18miss-amd: every miss was a stateVersion move and 67%
         // recomputed the same key). The payload the light generation guards does not change with a repeated enable.
         if (this.lightingEnabled == enabled) {
@@ -817,10 +1032,14 @@ public final class Lane2ImmediateState {
      * twenty-float array is built per batch just to notice that nothing moved.
      */
     public long lightGeneration() {
-        return this.lightGeneration;
+        return this.table != null ? this.table.lightGeneration() : this.lightGeneration;
     }
 
     public void lightEnabled(int index, boolean enabled) {
+        if (this.table != null) {
+            this.table.setLightEnabled(index, enabled);
+            return;
+        }
         // Only lights 0 and 1 are kept, so only a change of their mask is a mutation; a repeated enable, or a light
         // this mirror does not hold, moves no version.
         if (index < 0 || index >= 2) {
@@ -839,6 +1058,9 @@ public final class Lane2ImmediateState {
     }
 
     public boolean lightEnabled(int index) {
+        if (this.table != null) {
+            return this.table.lightEnabled(index);
+        }
         return index >= 0 && index < 2 && (this.lightsEnabledMask & (1 << index)) != 0;
     }
 
@@ -848,6 +1070,12 @@ public final class Lane2ImmediateState {
      * lighting uses - so only the three direction components of the transform are needed and no translation applies.
      */
     public void setLightPosition(int index, float x, float y, float z) {
+        if (this.table != null) {
+            // The table folds its own modelview top in, which is the same matrix this
+            // funnel's peek reads under the delegation.
+            this.table.setLightPosition(index, x, y, z);
+            return;
+        }
         if (index < 0 || index >= 2) {
             return;
         }
@@ -869,6 +1097,10 @@ public final class Lane2ImmediateState {
     }
 
     public void setLightDiffuse(int index, float r, float g, float b) {
+        if (this.table != null) {
+            this.table.setLightDiffuse(index, r, g, b);
+            return;
+        }
         if (index < 0 || index >= 2) {
             return;
         }
@@ -882,6 +1114,10 @@ public final class Lane2ImmediateState {
     }
 
     public void setLightAmbient(float r, float g, float b) {
+        if (this.table != null) {
+            this.table.setLightAmbient(r, g, b);
+            return;
+        }
         if (r != this.lightAmbient[0] || g != this.lightAmbient[1] || b != this.lightAmbient[2]) {
             this.lightAmbient[0] = r;
             this.lightAmbient[1] = g;
@@ -911,6 +1147,10 @@ public final class Lane2ImmediateState {
      * @return whether any value moved, which is what the attribute census counts
      */
     public boolean restoreLightState(float[] directions, float[] diffuse, float[] ambient, int shadeModel) {
+        if (this.table != null) {
+            return this.table.restoreLightState(directions, diffuse, ambient,
+                    RenderStateTable.glShadeModel(shadeModel));
+        }
         boolean changed = false;
         for (int i = 0; i < 6; i++) {
             if (directions[i] != this.lightDirections[i]) {
@@ -940,19 +1180,19 @@ public final class Lane2ImmediateState {
 
     /** {@return the eye-space direction of light index}, three floats starting at index*3. */
     public float[] lightDirections() {
-        return this.lightDirections;
+        return this.table != null ? this.table.lightDirections() : this.lightDirections;
     }
 
     public float[] lightDiffuse() {
-        return this.lightDiffuse;
+        return this.table != null ? this.table.lightDiffuse() : this.lightDiffuse;
     }
 
     public float[] lightAmbient() {
-        return this.lightAmbient;
+        return this.table != null ? this.table.lightAmbient() : this.lightAmbient;
     }
 
     public int lightsEnabledMask() {
-        return this.lightsEnabledMask;
+        return this.table != null ? this.table.lightsEnabledMask() : this.lightsEnabledMask;
     }
 
     /**
@@ -993,7 +1233,11 @@ public final class Lane2ImmediateState {
 
     /** Records the GL name of the bound texture on the <em>active</em> unit, as {@code GlStateManager.func_179144_i} does. */
     public void bindTexture(int glTextureId) {
-        if (this.textures.activeUnit() == 0) {
+        // Under the delegation the active unit is the table's: the registry's own unit is
+        // only moved by the explicit syncs (here, the unit setter and the Lane 3 entry
+        // adoption), because the GlStateManager route no longer calls this class at all.
+        int unit = this.table != null ? this.table.activeTextureUnit() : this.textures.activeUnit();
+        if (unit == 0) {
             bindsOnUnitZero++;
         } else {
             bindsOnOtherUnits++;
@@ -1009,8 +1253,15 @@ public final class Lane2ImmediateState {
                 unitLogs++;
             }
             System.out.println("[Facet] FACET_UNIT_BIND bind texture=" + glTextureId
-                    + " activeUnit=" + this.textures.activeUnit() + " bindsOnUnit0=" + bindsOnUnitZero
+                    + " activeUnit=" + unit + " bindsOnUnit0=" + bindsOnUnitZero
                     + " bindsOnOtherUnits=" + bindsOnOtherUnits);
+        }
+        if (this.table != null) {
+            this.table.bindTexture(glTextureId);
+            // The name registry the native route answers from keeps its own contract in
+            // every mode (the mixin registers binds there too), so the name lands there
+            // as well, on the table's unit.
+            this.textures.activeUnit(unit);
         }
         this.textures.bindTexture2d(glTextureId);
         // A diagnostic, and not a free one: for a name it has not seen, this walks the stack. It used to run on every
@@ -1059,12 +1310,12 @@ public final class Lane2ImmediateState {
 
     /** {@return the GL name bound on {@code unit}}, or 0 when nothing is bound there. */
     public int boundTextureName(int unit) {
-        return this.textures.texture2d(unit);
+        return this.table != null ? this.table.boundTextureId(unit) : this.textures.texture2d(unit);
     }
 
     /** {@return the GL name bound on unit 0}, the base sampler the immediate path reads. */
     public int boundTextureName() {
-        return this.textures.texture2d(0);
+        return this.table != null ? this.table.boundTextureId(0) : this.textures.texture2d(0);
     }
 
     /**
@@ -1079,33 +1330,52 @@ public final class Lane2ImmediateState {
      * hook - is not duplicated by it.
      */
     public boolean bindWouldChangeNothing(int glTextureId) {
-        return this.textures.unchanged(glTextureId);
+        return this.table != null
+                ? this.table.boundTextureId(this.table.activeTextureUnit()) == glTextureId
+                : this.textures.unchanged(glTextureId);
     }
 
     /** {@return whether {@code TEXTURE_2D} is enabled on unit 0}, the base sampler's unit. */
     public boolean texture2dEnabled() {
-        return this.textures.enabled2d(0);
+        return this.table != null ? this.table.texture2dEnabled() : this.textures.enabled2d(0);
     }
 
     /** {@return whether {@code TEXTURE_2D} is enabled on {@code unit}}. */
     public boolean texture2dEnabled(int unit) {
-        return this.textures.enabled2d(unit);
+        // The table keeps the mirror's single flag (Step 2's accepted reduction: the only
+        // consumer distinction the household ever made is the active unit's), so under the
+        // delegation every unit answers that flag.
+        return this.table != null ? this.table.texture2dEnabled() : this.textures.enabled2d(unit);
     }
 
     /** Enables or disables {@code TEXTURE_2D} on the <em>active</em> unit, as {@code GlStateManager} does. */
     public void texture2dEnabled(boolean enabled) {
+        if (this.table != null) {
+            this.table.setTexture2dEnabled(enabled);
+            this.textures.activeUnit(this.table.activeTextureUnit());
+        }
         this.textures.enabled2d(enabled);
     }
 
     public int shadeModel() {
-        return this.shadeModel;
+        return this.table != null
+                ? (this.table.shadeModel() == 7424 ? SHADE_FLAT : SHADE_SMOOTH)
+                : this.shadeModel;
     }
 
     public void shadeModel(int model) {
+        if (this.table != null) {
+            this.table.setShadeModel(RenderStateTable.glShadeModel(model));
+            return;
+        }
         this.shadeModel = model;
     }
 
     public void color(float red, float green, float blue, float alpha) {
+        if (this.table != null) {
+            this.table.setColor(red, green, blue, alpha);
+            return;
+        }
         // An unchanged value is not a mutation: stateVersion gates the offer-key and replay caches, and the GUI sets
         // the same colour around nearly every draw (the warm-window profile, l6prof).
         if (this.colorRed == red && this.colorGreen == green && this.colorBlue == blue && this.colorAlpha == alpha) {
@@ -1119,19 +1389,19 @@ public final class Lane2ImmediateState {
     }
 
     public float colorRed() {
-        return this.colorRed;
+        return this.table != null ? this.table.colorRed() : this.colorRed;
     }
 
     public float colorGreen() {
-        return this.colorGreen;
+        return this.table != null ? this.table.colorGreen() : this.colorGreen;
     }
 
     public float colorBlue() {
-        return this.colorBlue;
+        return this.table != null ? this.table.colorBlue() : this.colorBlue;
     }
 
     public float colorAlpha() {
-        return this.colorAlpha;
+        return this.table != null ? this.table.colorAlpha() : this.colorAlpha;
     }
 
     public long boundTexture() {
@@ -1143,10 +1413,13 @@ public final class Lane2ImmediateState {
     }
 
     public int activeTextureUnit() {
-        return this.textures.activeUnit();
+        return this.table != null ? this.table.activeTextureUnit() : this.textures.activeUnit();
     }
 
     public void activeTextureUnit(int unit) {
+        if (this.table != null) {
+            this.table.setActiveTextureUnit(unit);
+        }
         this.textures.activeUnit(unit);
         if (unitSwitchLogs < UNIT_LOG_LIMIT) {
             unitSwitchLogs++;
@@ -1176,13 +1449,15 @@ public final class Lane2ImmediateState {
 
     /** {@return a one-line description of the state that affects pipeline selection}, for diagnostics */
     public String describe() {
-        return "blend=" + this.raster.blendEnabled() + "(" + this.raster.blendSrcRgb() + "," + this.raster.blendDstRgb() + ","
-                + this.raster.blendSrcAlpha() + "," + this.raster.blendDstAlpha() + ") eq=" + this.raster.blendEquationRgb() + "/"
-                + this.raster.blendEquationAlpha() + " writeMask=0x" + Integer.toHexString(this.raster.colorMask())
-                + " depthTest=" + this.depthTestEnabled
-                + " depthFunc=" + this.depthFunc + " depthMask=" + this.depthMask + " cull=" + this.raster.cullEnabled()
-                + "(" + this.raster.cullFace() + ") alphaTest=" + this.alphaTestEnabled + "(" + this.alphaFunc + ","
-                + this.alphaRef + ") lighting=" + this.lightingEnabled + " shade=" + this.shadeModel;
+        // Through the accessors, not the fields, so the line describes the store the
+        // draws actually read in every mode.
+        return "blend=" + blendEnabled() + "(" + blendSrcRgb() + "," + blendDstRgb() + ","
+                + blendSrcAlpha() + "," + blendDstAlpha() + ") eq=" + blendEquationRgb() + "/"
+                + blendEquationAlpha() + " writeMask=0x" + Integer.toHexString(colorMask())
+                + " depthTest=" + depthTestEnabled()
+                + " depthFunc=" + depthFunc() + " depthMask=" + depthMask() + " cull=" + this.raster.cullEnabled()
+                + "(" + this.raster.cullFace() + ") alphaTest=" + alphaTestEnabled() + "(" + alphaFunc() + ","
+                + alphaRef() + ") lighting=" + lightingEnabled() + " shade=" + shadeModel();
     }
 
     private ArrayDeque<float[]> stack(int mode) {

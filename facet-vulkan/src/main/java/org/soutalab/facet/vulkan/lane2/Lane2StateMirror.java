@@ -95,10 +95,13 @@ public final class Lane2StateMirror {
 
     // The immediate funnel's working state (the former VulkanGlState), owned here since the E5
     // seat A move: one production instance, reached through immediate(). Its raster and texture
-    // bindings are the shared singletons the backend's own field used to inject.
+    // bindings are the shared singletons the backend's own field used to inject. Under the
+    // single-table cutover the funnel is constructed already delegating to the table, so
+    // every consumer that reads through it reads the table (see Lane2ImmediateState).
     private final Lane2ImmediateState immediate = new Lane2ImmediateState(
             org.soutalab.facet.vulkan.NativeRasterState.current(),
-            org.soutalab.facet.vulkan.NativeTextureBindings.current());
+            org.soutalab.facet.vulkan.NativeTextureBindings.current(),
+            RenderStateTable.SINGLE_TABLE ? RenderStateTable.current() : null);
 
     private Lane2StateMirror() {
         writeIdentity(this.projectionStack[0]);

@@ -453,12 +453,12 @@ public final class FacetFontGlyphCapture {
             openLogged++;
             System.out.println("[Facet] FACET_OPENGLYPH color=" + colorRed + "," + colorGreen + ","
                     + colorBlue + "," + colorAlpha
-                    + " boundTex=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId()
-                    + " blendSrc=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().blendSrcRgb()
-                    + " blendDst=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().blendDstRgb()
-                    + " tex2d=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().texture2dEnabled()
+                    + " boundTex=" + boundTextureName()
+                    + " blendSrc=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().immediate().blendSrcRgb()
+                    + " blendDst=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().immediate().blendDstRgb()
+                    + " tex2d=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().immediate().texture2dEnabled()
                     + " dump=" + org.soutalab.facet.vulkan.Lane2ImmediateRecorder.facet$mirrorProbe(
-                            org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId()));
+                            boundTextureName()));
         }
         // The startup windows run before a backend exists and before the overlay matrices are installed (identity), so
         // the lines worth having are the armed ones - the glyphs that are actually offered to the renderer. Three of
@@ -490,8 +490,15 @@ public final class FacetFontGlyphCapture {
      * {@return the GL texture name currently bound on the font's unit}, read from the same register the mixin's own
      * bind checks read ({@code Lane2StateMirror}'s bound-texture witness, published by the bind hooks on every
      * bind). This is the value the backend's run key will carry for a segment appended right now.
+     * <p>
+     * In single-table mode the bind hooks publish only to {@code RenderStateTable}, so the
+     * name is read there instead - the register's copy stays at its initial 0, and keying a
+     * segment by it would file every glyph under "no texture".
      */
     private static int boundTextureName() {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            return org.soutalab.facet.vulkan.lane2.RenderStateTable.current().boundTextureId();
+        }
         return org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId();
     }
 
@@ -690,11 +697,11 @@ public final class FacetFontGlyphCapture {
                     + Integer.toHexString(ch) + " i=0x" + Integer.toHexString(i)
                     + " f4=" + f4 + " uv=[" + f2 / 256.0F + "," + f3 / 256.0F + "->"
                     + (f2 + f4) / 256.0F + "," + (f3 + 15.98F) / 256.0F + "] pos=" + posX + "," + posY
-                    + " boundTex=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId()
+                    + " boundTex=" + boundTextureName()
                     + " mirror=" + org.soutalab.facet.vulkan.Lane2ImmediateRecorder.facet$mirrorDims(
-                            org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId())
+                            boundTextureName())
                     + " dump=" + org.soutalab.facet.vulkan.Lane2ImmediateRecorder.facet$mirrorProbe(
-                            org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId()));
+                            boundTextureName()));
         }
         windows++;
         unicodeWindows++;
@@ -788,11 +795,11 @@ public final class FacetFontGlyphCapture {
                         + Integer.toHexString(ch) + " i=0x" + Integer.toHexString(i)
                         + " f4=" + f4 + " uv=[" + ATLAS_UV[0] + "," + ATLAS_UV[1] + "->"
                         + ATLAS_UV[2] + "," + ATLAS_UV[3] + "] pos=" + posX + "," + posY
-                        + " boundTex=" + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId()
+                        + " boundTex=" + boundTextureName()
                     + " mirror=" + org.soutalab.facet.vulkan.Lane2ImmediateRecorder.facet$mirrorDims(
-                            org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId())
+                            boundTextureName())
                     + " dump=" + org.soutalab.facet.vulkan.Lane2ImmediateRecorder.facet$mirrorProbe(
-                            org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId()));
+                            boundTextureName()));
             }
             float f5 = italic ? 1.0F : 0.0F;
             x0 = posX + f5;
@@ -1189,7 +1196,7 @@ public final class FacetFontGlyphCapture {
             if (GLYPH_DEBUG && endLogged < 80 && windowUnicode) {
                 endLogged++;
                 System.out.println("[Facet] FACET_GLYPHEND texAtEnd="
-                        + org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId()
+                        + boundTextureName()
                         + " u=" + textureU[0] + " v=" + textureV[0]);
             }
             submit();

@@ -20,6 +20,7 @@ public final class ImmediateFogState {
     public void enabled(boolean value) {
         if (this.enabled != value) this.boundaries.flushBeforeChange();
         this.enabled = value; this.mirrored = true;
+        syncTable();
     }
     public void parameter(int pname, float value) {
         float old;
@@ -40,6 +41,7 @@ public final class ImmediateFogState {
             case 0x855A: this.radialRequested = value != 0; break;
         }
         this.mirrored = true;
+        syncTable();
     }
     private float alpha;
     private final float[] cachedFogColor = new float[] {0.0f, 0.0f, 0.0f, 1.0f};
@@ -50,6 +52,31 @@ public final class ImmediateFogState {
         this.cachedFogColor[0] = r;
         this.cachedFogColor[1] = g;
         this.cachedFogColor[2] = b;
+        syncTable();
+    }
+
+    /**
+     * The fog write-through's other half (see {@code RenderStateTable}'s fog setters): in
+     * single-table mode the table is the GlStateManager route's fog store, so a write that
+     * arrives here from the raw glFog route - the capture entry's replayed fog commands, a
+     * capability toggle, an attribute pop - is mirrored into the table, whose own
+     * write-through back into this owner then lands as a value-guarded no-op, so the pair
+     * cannot recurse. With the probe off nothing is written and this owner stays the only
+     * fog store, exactly as before the cutover.
+     */
+    private void syncTable() {
+        if (!org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            return;
+        }
+        org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        table.setFogEnabled(this.enabled);
+        table.setFogParameter(0x0B65, this.glMode);
+        table.setFogParameter(0x0B62, this.density);
+        table.setFogParameter(0x0B63, this.start);
+        table.setFogParameter(0x0B64, this.end);
+        table.setFogParameter(0x855A, this.radialRequested ? 0x855B : 0x855C);
+        table.setFogColor(this.red, this.green, this.blue, this.alpha);
     }
     public float colorAlpha() { return this.alpha; }
     public boolean enabled() { return this.enabled; }

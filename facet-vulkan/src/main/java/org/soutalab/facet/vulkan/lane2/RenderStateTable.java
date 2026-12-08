@@ -4,6 +4,7 @@ import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.vulkan.ImmediateFogState;
 import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.NativeTextureBindings;
 
 /**
  * The single render-state table of the final form (NEON-FINALFORM-2026-12-08, convergence
@@ -172,6 +173,25 @@ public final class RenderStateTable {
     private int textureDepth1 = 1;
 
     private long dirtyMask;
+
+    // -- versions: the funnel's replay-cache contract, answered from this table once the
+    // consumers read it (the ffstep2 consumer cutover). The composition mirrors
+    // Lane2ImmediateState's exactly, so a version a consumer cached against the funnel means
+    // the same thing against the table: the key version covers every value the state
+    // signature carries, the colour and the per-light mask ride their own counters because
+    // the signature does not carry them, and the raster ledger's version is added because
+    // the cull pair and the raw route's raster writes live there in every mode.
+    /** Bumped by every value-changing write to a signature-carried field this table owns. */
+    private long keyVersion;
+    /** Bumped by a value-changing {@link #setColor}. */
+    private long colorVersion;
+    /** Bumped by a value-changing per-light enable ({@link #setLightEnabled}). */
+    private long lightMaskVersion;
+    /** Bumped by a projection-stack mutation only; modelview mutations bump nothing. */
+    private long projectionVersion;
+    /** Bumped by a texture-stack mutation only. */
+    private long textureVersion;
+
     /**
      * Whether this instance's writes run the before-change flush. The production singleton is
      * authoritative exactly when the single-table probe is on; in parity mode the legacy route
@@ -248,6 +268,7 @@ public final class RenderStateTable {
         }
         flushBeforeChange();
         this.blendEnabled = enabled;
+        this.keyVersion++;
         markDirty(DIRTY_BLEND | DIRTY_KEY);
     }
 
@@ -270,6 +291,7 @@ public final class RenderStateTable {
         this.blendDstRgb = dstRgb;
         this.blendSrcAlpha = srcAlpha;
         this.blendDstAlpha = dstAlpha;
+        this.keyVersion++;
         markDirty(DIRTY_BLEND);
     }
 
@@ -296,6 +318,7 @@ public final class RenderStateTable {
         flushBeforeChange();
         this.blendEquationRgb = rgb;
         this.blendEquationAlpha = alpha;
+        this.keyVersion++;
         markDirty(DIRTY_BLEND);
     }
 
@@ -315,6 +338,7 @@ public final class RenderStateTable {
         }
         flushBeforeChange();
         this.depthTestEnabled = enabled;
+        this.keyVersion++;
         markDirty(DIRTY_DEPTH | DIRTY_KEY);
     }
 
@@ -328,6 +352,7 @@ public final class RenderStateTable {
         }
         flushBeforeChange();
         this.depthWriteEnabled = enabled;
+        this.keyVersion++;
         markDirty(DIRTY_DEPTH | DIRTY_KEY);
     }
 
@@ -341,6 +366,7 @@ public final class RenderStateTable {
         }
         flushBeforeChange();
         this.depthFunc = glFunc;
+        this.keyVersion++;
         markDirty(DIRTY_DEPTH);
     }
 
@@ -354,6 +380,7 @@ public final class RenderStateTable {
         }
         flushBeforeChange();
         this.alphaTestEnabled = enabled;
+        this.keyVersion++;
         markDirty(DIRTY_ALPHA);
     }
 
@@ -368,6 +395,7 @@ public final class RenderStateTable {
         flushBeforeChange();
         this.alphaFunc = glFunc;
         this.alphaRef = reference;
+        this.keyVersion++;
         markDirty(DIRTY_ALPHA);
     }
 
@@ -443,6 +471,7 @@ public final class RenderStateTable {
         }
         flushBeforeChange();
         this.colorWriteMask = mask;
+        this.keyVersion++;
         markDirty(DIRTY_COLOR | DIRTY_KEY);
     }
 
@@ -460,6 +489,7 @@ public final class RenderStateTable {
         this.colorGreen = green;
         this.colorBlue = blue;
         this.colorAlpha = alpha;
+        this.colorVersion++;
         markDirty(DIRTY_COLOR);
     }
 
@@ -559,6 +589,7 @@ public final class RenderStateTable {
         flushBeforeChange();
         this.lightingEnabled = enabled;
         this.lightGeneration++;
+        this.keyVersion++;
         markDirty(DIRTY_LIGHT);
     }
 
@@ -581,6 +612,7 @@ public final class RenderStateTable {
         }
         flushBeforeChange();
         this.lightGeneration++;
+        this.lightMaskVersion++;
         markDirty(DIRTY_LIGHT);
     }
 
@@ -706,6 +738,48 @@ public final class RenderStateTable {
         return this.lightGeneration;
     }
 
+    // -- versions (the funnel's replay-cache contract, answered here after the cutover) ------------
+
+    /**
+     * {@return the version of every replay-visible value outside the matrices and the light
+     * payload}: this table's key version plus the raster ledger's version (the cull pair and
+     * the raw route's raster writes live there) plus the colour and light-mask counters -
+     * {@link Lane2ImmediateState#stateVersion()}'s composition, term for term.
+     */
+    public long stateVersion() {
+        return this.keyVersion + NativeRasterState.current().version()
+                + this.colorVersion + this.lightMaskVersion;
+    }
+
+    /**
+     * {@return the version of the values the state signature is built from}: {@link
+     * #stateVersion()} without the colour and the per-light enables, which the signature does
+     * not carry - {@link Lane2ImmediateState#keyStateVersion()}'s composition.
+     */
+    public long keyStateVersion() {
+        return this.keyVersion + NativeRasterState.current().version();
+    }
+
+    /** {@return the version of the projection stack; see {@link #stateVersion()}. */
+    public long projectionVersion() {
+        return this.projectionVersion;
+    }
+
+    /** {@return the version of the texture-matrix stacks, both units; see {@link #stateVersion()}. */
+    public long textureMatrixVersion() {
+        return this.textureVersion;
+    }
+
+    /** A matrix mutation on the active stack: the mode decides which version it moves. */
+    private void markMatrixDirty() {
+        if (this.matrixMode == GL_PROJECTION) {
+            this.projectionVersion++;
+        } else if (this.matrixMode == GL_TEXTURE) {
+            this.textureVersion++;
+        }
+        markDirty(DIRTY_MATRIX);
+    }
+
     // -- fog ----------------------------------------------------------------------------------------
 
     public void setFogEnabled(boolean enabled) {
@@ -715,6 +789,7 @@ public final class RenderStateTable {
         flushBeforeChange();
         this.fogEnabled = enabled;
         markDirty(DIRTY_FOG);
+        writeFogToOwner();
     }
 
     public boolean fogEnabled() {
@@ -765,6 +840,7 @@ public final class RenderStateTable {
                 return;
         }
         markDirty(DIRTY_FOG);
+        writeFogToOwner();
     }
 
     public void setFogColor(float r, float g, float b, float a) {
@@ -777,6 +853,35 @@ public final class RenderStateTable {
         this.fogBlue = b;
         this.fogAlpha = a;
         markDirty(DIRTY_FOG);
+        writeFogToOwner();
+    }
+
+    /**
+     * The fog write-through (the consumer cutover's one deliberate two-store group): in
+     * single-table mode the GlStateManager fog route writes only this table, but the fog's
+     * readers - the recorder's per-group snapshot, the backend's per-frame terrain latch,
+     * the converter's glGet and attribute answers - still read {@link ImmediateFogState},
+     * the owner the raw glFog route writes. Rather than branch every reader, the two
+     * stores are kept equal at the write seam: this table's fog setters mirror into the
+     * owner here, and the owner's setters mirror back into this table (see
+     * {@code ImmediateFogState}), each side's write landing as a value-guarded no-op on
+     * the other, so the pair cannot recurse. Fog calls are a handful per frame, so the
+     * second store costs nothing measurable; every other state group has exactly one
+     * store. Only the production singleton in single-table mode writes through - a test's
+     * own instance must not move the process's fog owner.
+     */
+    private void writeFogToOwner() {
+        if (!SINGLE_TABLE || this != CURRENT) {
+            return;
+        }
+        ImmediateFogState fog = ImmediateFogState.current();
+        fog.enabled(this.fogEnabled);
+        fog.parameter(0x0B65, this.fogGlMode);
+        fog.parameter(0x0B62, this.fogDensity);
+        fog.parameter(0x0B63, this.fogStart);
+        fog.parameter(0x0B64, this.fogEnd);
+        fog.parameter(0x855A, this.fogRadialRequested ? 0x855B : 0x855C);
+        fog.color(this.fogRed, this.fogGreen, this.fogBlue, this.fogAlpha);
     }
 
     public int fogGlMode() {
@@ -871,7 +976,7 @@ public final class RenderStateTable {
         }
         System.arraycopy(stack, (depth - 1) * MATRIX_FLOATS, stack, depth * MATRIX_FLOATS, MATRIX_FLOATS);
         setActiveDepth(depth + 1);
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     public void popMatrix() {
@@ -880,13 +985,13 @@ public final class RenderStateTable {
             throw new IllegalStateException("matrix stack underflow: the base matrix cannot be popped");
         }
         setActiveDepth(depth - 1);
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     public void loadIdentity() {
         float[] stack = activeStack();
         writeIdentity(stack, (activeDepth() - 1) * MATRIX_FLOATS);
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     /** Replaces the active stack's top with the given 16 floats (column-major). */
@@ -896,7 +1001,7 @@ public final class RenderStateTable {
         }
         float[] stack = activeStack();
         System.arraycopy(matrix, 0, stack, (activeDepth() - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     /** Copies the active stack's top into {@code out} (16 floats, column-major). */
@@ -918,7 +1023,7 @@ public final class RenderStateTable {
         System.arraycopy(stack, top, this.scratchTop, 0, MATRIX_FLOATS);
         multiplyInto(this.scratchTop, matrix, this.scratchOut);
         System.arraycopy(this.scratchOut, 0, stack, top, MATRIX_FLOATS);
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     public void translate(float x, float y, float z) {
@@ -931,7 +1036,7 @@ public final class RenderStateTable {
             float m12 = stack[top + 12 + row];
             stack[top + 12 + row] = (m0 * x) + (m4 * y) + (m8 * z) + m12;
         }
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     public void scale(float x, float y, float z) {
@@ -942,7 +1047,7 @@ public final class RenderStateTable {
             stack[top + 4 + row] *= y;
             stack[top + 8 + row] *= z;
         }
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     /** {@code GlStateManager.rotate}: angle in degrees around the (unnormalised) axis. */
@@ -950,7 +1055,7 @@ public final class RenderStateTable {
         float[] stack = activeStack();
         int top = (activeDepth() - 1) * MATRIX_FLOATS;
         rotateTopInPlace(stack, top, angleDegrees, x, y, z);
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     /** {@code GlStateManager.ortho}: replaces the active top with the projection. */
@@ -967,7 +1072,7 @@ public final class RenderStateTable {
         m[15] = 1.0f;
         float[] stack = activeStack();
         System.arraycopy(m, 0, stack, (activeDepth() - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
-        markDirty(DIRTY_MATRIX);
+        markMatrixDirty();
     }
 
     // Named-stack accessors, for the audit, the converter bridge and tests: the mode-selected
@@ -1017,6 +1122,21 @@ public final class RenderStateTable {
             throw new IllegalArgumentException("a matrix is exactly " + MATRIX_FLOATS + " floats");
         }
         System.arraycopy(matrix, 0, this.projectionStack, (this.projectionDepth - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        this.projectionVersion++;
+        markDirty(DIRTY_MATRIX);
+    }
+
+    /** Replaces the named unit's texture-stack top outright: the funnel's {@code setMatrix} texture seat. */
+    public void setTextureMatrix(int unit, float[] matrix) {
+        if (matrix == null || matrix.length != MATRIX_FLOATS) {
+            throw new IllegalArgumentException("a matrix is exactly " + MATRIX_FLOATS + " floats");
+        }
+        if (unit == 1) {
+            System.arraycopy(matrix, 0, this.textureStack1, (this.textureDepth1 - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        } else {
+            System.arraycopy(matrix, 0, this.textureStack0, (this.textureDepth0 - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
+        }
+        this.textureVersion++;
         markDirty(DIRTY_MATRIX);
     }
 
@@ -1194,6 +1314,71 @@ public final class RenderStateTable {
                 (this.textureDepth1 - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
         this.dirtyMask = DIRTY_BLEND | DIRTY_DEPTH | DIRTY_ALPHA | DIRTY_COLOR | DIRTY_TEXTURE
                 | DIRTY_MATRIX | DIRTY_LIGHT | DIRTY_FOG | DIRTY_KEY;
+        // An adoption may have moved any group, so every version moves: a consumer holding
+        // a pre-excursion version must re-resolve against the adopted values.
+        this.keyVersion++;
+        this.colorVersion++;
+        this.lightMaskVersion++;
+        this.projectionVersion++;
+        this.textureVersion++;
+        this.lightGeneration++;
+    }
+
+    /**
+     * Publishes this table's current values into the legacy household: {@link
+     * #syncFromHousehold()}'s inverse, and the Lane 3 entry bridge in single-table mode.
+     * The converter seeds its tracker from the household (the register key, the raster
+     * ledger, the funnel), so before an excursion starts the household must hold the
+     * values the GlStateManager route has been writing here - the dispatcher's entry
+     * transition calls this first, exactly where parity mode takes its seed snapshot.
+     * The mirror's own setters are used for its fields, so the register key republishes
+     * from the adopted values with its converter-owned bits preserved.
+     * <p>
+     * Two groups are deliberately not written. The funnel's own fields: in single-table
+     * mode every funnel read delegates to this table, so its fields have no reader left
+     * and writing them would only maintain a copy nothing consults. Fog: the fog setters'
+     * write-through (see {@link #writeFogToOwner}) keeps the fog owner equal to this
+     * table at every write, so there is nothing to adopt.
+     */
+    public void syncToHousehold() {
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        NativeRasterState raster = NativeRasterState.current();
+        mirror.setBlendEnabled(this.blendEnabled);
+        mirror.setBlendFuncSeparate(this.blendSrcRgb, this.blendDstRgb,
+                this.blendSrcAlpha, this.blendDstAlpha);
+        raster.blendEnabled(this.blendEnabled);
+        raster.blendFunc(this.blendSrcRgb, this.blendDstRgb,
+                this.blendSrcAlpha, this.blendDstAlpha);
+        raster.blendEquation(this.blendEquationRgb, this.blendEquationAlpha);
+        raster.colorMask(this.colorWriteMask);
+        mirror.setDepthTestEnabled(this.depthTestEnabled);
+        mirror.setDepthWriteEnabled(this.depthWriteEnabled);
+        mirror.setDepthFunc(this.depthFunc);
+        mirror.setAlphaFunc(this.alphaFunc, this.alphaRef);
+        mirror.setColorMask((this.colorWriteMask & 1) != 0, (this.colorWriteMask & 2) != 0,
+                (this.colorWriteMask & 4) != 0, (this.colorWriteMask & 8) != 0);
+        mirror.setColor(this.colorRed, this.colorGreen, this.colorBlue, this.colorAlpha);
+        mirror.setTexture2dEnabled(this.texture2dEnabled);
+        mirror.setActiveTextureUnit(this.activeTextureUnit);
+        mirror.bindTexture(this.boundTextureIds[this.activeTextureUnit]);
+        // The texture-name registry the native route answers from: in single-table mode
+        // a GlStateManager bind never moved the registry's own unit, so a name may sit on
+        // the wrong unit's slot. Rewrite every unit's name from this table, then restore
+        // the active unit and its texture-2D enable.
+        NativeTextureBindings bindings = NativeTextureBindings.current();
+        for (int unit = 0; unit < TEXTURE_UNITS; unit++) {
+            bindings.activeUnit(unit);
+            bindings.bindTexture2d(this.boundTextureIds[unit]);
+        }
+        bindings.activeUnit(this.activeTextureUnit);
+        bindings.enabled2d(this.texture2dEnabled);
+        // The matrices the household keeps outside the funnel: the register's modelview
+        // top and the mirror's projection top. The texture tops and the matrix mode live
+        // only in the funnel, whose reads delegate here, so they need no adoption.
+        this.modelviewMatrix(this.scratchTop);
+        mirror.register().setCurrentMatrix(this.scratchTop);
+        this.projectionMatrix(this.scratchTop);
+        mirror.setProjectionMatrix(this.scratchTop);
     }
 
     /** The funnel stores the shade model as its own ordinal; GL (and this table) keep the enum. */

@@ -123,6 +123,12 @@ public abstract class FontRendererMixin {
      * query fallback (G2-07 ruling form, extended to this reader by the Neon E4 ruling 2026-11-28, E5 seat A).
      */
     private static int facet$boundTexture2D() {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            // The consumer cutover: in single-table mode the bind hooks publish only to
+            // the table, so the register's copy stays at its initial 0 and this check
+            // would rebind (and flush) on every string.
+            return org.soutalab.facet.vulkan.lane2.RenderStateTable.current().boundTextureId();
+        }
         return org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().register().boundTextureId();
     }
 

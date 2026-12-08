@@ -66,6 +66,13 @@ public final class DirectGlDispatcher {
         BackendCallCounters.noteLane3Excursion();
         LightStateRegister current = register;
         if (current != null) {
+            if (RenderStateTable.SINGLE_TABLE) {
+                // The converter seeds its tracker from the household, which the
+                // GlStateManager route no longer writes in single-table mode: publish the
+                // table into the household first, so the excursion starts from the state
+                // the game actually set. The exit adoption below brings the outcome back.
+                RenderStateTable.current().syncToHousehold();
+            }
             if (RenderStateTable.PARITY) {
                 // The table's seed for this excursion is the household the converter is about
                 // to be seeded from; taken before the sync so both start from the same values.
