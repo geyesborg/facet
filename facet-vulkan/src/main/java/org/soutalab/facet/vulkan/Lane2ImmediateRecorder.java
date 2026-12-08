@@ -7163,15 +7163,35 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /**
      * Dumps the JourneyMap tile textures ({@link #JM_TILE_TEXTURE_NAMES}) as PNGs beside the
-     * frame dumps, one {@code FACET_JM_TILE} line per name (q-facet-v040-0858). Called at the
-     * boundary of a frame in which a bracket group drew - the bracket's end, when the tile
-     * textures hold the content the bracket presented. The (A)/(B)/(C) bisection of the item-20
+     * frame dumps, one {@code FACET_JM_TILE} line per name (q-facet-v040-0858). Called at a
+     * frame boundary - originally only at the end of a frame in which a bracket group drew,
+     * and since q-facet-v040-0876 also at any boundary once a tile texture has a mirror,
+     * because the bracket's 0.0-clear opening event no longer occurs in the minimap scene. The (A)/(B)/(C) bisection of the item-20
      * colour defect needs the tile textures themselves: whether the washed-out colour is
      * already in the texture (upload seat), written by the bracket draws (draw seat), or only
      * appears at presentation (present seat). Resolution goes through the copy service's
      * non-creating registry lookup, so a name with no mirror reports {@code extent=none}
      * instead of fabricating one.
      */
+    /**
+     * {@return whether any of the JM tile textures currently has a mirror} - the
+     * bracket-independent firing condition for {@link #facet$jmDumpTiles()}: the tile
+     * textures exist once the minimap has rendered, whatever clear values the frame's
+     * depth clears carried. The lookup is the copy service's non-creating registry
+     * lookup, so asking never fabricates a texture.
+     */
+    boolean facet$jmAnyTileTexturePresent() {
+        if (this.owner == null) {
+            return false;
+        }
+        for (int textureName : JM_TILE_TEXTURE_NAMES) {
+            if (this.owner.facet$textureExtent(textureName) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void facet$jmDumpTiles() {
         this.jmTileDumpFrames++;
         for (int textureName : JM_TILE_TEXTURE_NAMES) {
@@ -9867,10 +9887,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
             facet$jmDumpDepth(this.jmBracketDrawDepthImage, this.jmBracketDrawWinSeq);
         }
-        // The JM tile-texture dump (q-facet-v040-0858) rides the same bracket-end boundary:
-        // the frame that just ended is the one whose bracket draws wrote the tiles.
+        // The JM tile-texture dump (q-facet-v040-0858) rides the same frame boundary, but
+        // no longer requires the bracket: at the current tip the bracket's opening event
+        // (a depth-only main clear issued with depth 0.0) never occurs in the minimap
+        // scene - every depth-only main clear the census notes carries 1.0 - so a
+        // bracket-gated dump can never fire there (LEG0875/LEG0876, q-facet-v040-0876).
+        // The dump therefore also fires at the boundary of any frame once a tile texture
+        // has a mirror: the tiles are re-uploaded as the minimap renders, so the first
+        // frames that hold them carry the content the (A)/(B)/(C) bisection reads.
         if (JM_TILE_DUMP && FRAME_DUMP_DIR != null && this.jmTileDumpFrames < JM_TILE_DUMP_LIMIT
-                && this.jmBracketDrewThisFrame && this.owner != null) {
+                && this.owner != null
+                && (this.jmBracketDrewThisFrame || facet$jmAnyTileTexturePresent())) {
             facet$jmDumpTiles();
         }
         this.jmBracketDrewThisFrame = false;
