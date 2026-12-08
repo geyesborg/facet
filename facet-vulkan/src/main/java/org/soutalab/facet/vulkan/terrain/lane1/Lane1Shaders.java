@@ -117,7 +117,40 @@ public final class Lane1Shaders {
             """;
 
     /** Frustum + Hi-Z cull: one invocation per section, emitting VkDrawIndexedIndirectCommand records and section visibility bits. */
-    public static final String CULL_COMPUTE = "#version 450\n"
+    public static final String CULL_COMPUTE = cullCompute(false);
+
+    /**
+     * PR-4 variant of {@link #CULL_COMPUTE} (probe {@code facet.terrain.logicalRegions}):
+     * adds the region record table (binding 9) and the region AABB pre-test at the head of
+     * {@code main}. The base string above is assembled by the same builder with the region
+     * pieces omitted, so the probe-off program is byte-identical to the historical shader.
+     */
+    public static final String CULL_COMPUTE_REGIONS = cullCompute(true);
+
+    /** The region record table binding of the main cull variant (see RegionSlotAllocator). */
+    private static final String REGION_RECORDS_MAIN_GLSL = """
+            layout(std430, set = 0, binding = 9) readonly buffer RegionRecords { uvec4 regionRecords[]; };
+            """;
+
+    /** The main cull's region pre-test, inserted at the head of {@code main} in the variant. */
+    private static final String REGION_PRETEST_MAIN_GLSL = """
+                {
+                    // PR-4 coarse tier: the whole 8x4x8 region's AABB against the
+                    // frustum before this slot's descriptor is even loaded. The
+                    // region box is the union of its sections' boxes (expanded by
+                    // 1.0 against float rounding), so a dead region proves every
+                    // member section frustum-dead; a live region changes nothing -
+                    // the per-section test below still runs.
+                    uvec4 regionRec = regionRecords[slot >> 8u];
+                    if (regionRec.w != 0u) {
+                        vec3 rMn = relativeSectionOrigin(ivec3(regionRec.xyz), pc.cameraSection, pc.cameraFrac.xyz);
+                        if (!frustumVisible(rMn - 1.0, rMn + vec3(129.0, 65.0, 129.0))) return;
+                    }
+                }
+            """;
+
+    private static String cullCompute(boolean regions) {
+        return "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
             layout(local_size_x = 64) in;
@@ -135,6 +168,7 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
             layout(std430, set = 0, binding = 8) readonly buffer VisMask { uint visMask[]; };
+            """ + (regions ? REGION_RECORDS_MAIN_GLSL : "") + """
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -208,6 +242,7 @@ public final class Lane1Shaders {
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+            """ + (regions ? REGION_PRETEST_MAIN_GLSL : "") + """
                 if ((visMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
                 if ((d.axisCount | d.generalCount) == 0u) return;
@@ -246,6 +281,7 @@ public final class Lane1Shaders {
                 }
             }
             """;
+    }
 
     /**
      * Batch AABB Hi-Z occlusion test for Lane 2 entities and block entities (Everything Culling,
@@ -285,7 +321,63 @@ public final class Lane1Shaders {
      * distance gate, the safe-zone OR bypass, the shadow frustum's trivial
      * reject, and the light-direction-swept main frustum, on every frame.
      */
-    public static final String SHADOW_CULL_COMPUTE = "#version 450\n"
+    public static final String SHADOW_CULL_COMPUTE = shadowCullCompute(false);
+
+    /**
+     * PR-4 variant of {@link #SHADOW_CULL_COMPUTE} (probe {@code facet.terrain.logicalRegions}):
+     * adds the region record table (binding 7) and the region pre-test at the head of
+     * {@code main}. The base string above is assembled by the same builder with the region
+     * pieces omitted, so the probe-off program is byte-identical to the historical shader.
+     */
+    public static final String SHADOW_CULL_COMPUTE_REGIONS = shadowCullCompute(true);
+
+    /** The region record table binding of the shadow cull variant (see RegionSlotAllocator). */
+    private static final String REGION_RECORDS_SHADOW_GLSL = """
+            layout(std430, set = 0, binding = 7) readonly buffer RegionRecords { uvec4 regionRecords[]; };
+            """;
+
+    /** The shadow cull's region pre-test, inserted at the head of {@code main} in the variant. */
+    private static final String REGION_PRETEST_SHADOW_GLSL = """
+                {
+                    // PR-4 coarse tier: sufficient conditions of the unified
+                    // predicate below, evaluated once per region box instead of
+                    // per section. A region is dropped only when every member
+                    // section provably fails the same predicate: the distance
+                    // gate (nearest member centre past the gate), or - with no
+                    // member reachable by the safe zone - the shadow frustum or
+                    // the swept main frustum rejecting the whole region box
+                    // (expanded by 1.0 against float rounding). Anything else
+                    // falls through to the per-section predicate unchanged.
+                    uvec4 regionRec = regionRecords[slot >> 8u];
+                    if (regionRec.w != 0u) {
+                        ivec3 rSec = ivec3(regionRec.xyz);
+                        vec3 sMn = relativeSectionOrigin(rSec, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
+                        vec3 sMx = sMn + vec3(128.0, 64.0, 128.0);
+                        bool regionOut = false;
+                        if (u.shadowCamFrac.w >= 0.0) {
+                            vec3 dv = max(vec3(0.0), max(sMn + 8.0, -(sMx - 8.0)));
+                            regionOut = dot(dv, dv) > u.shadowCamFrac.w;
+                        }
+                        if (!regionOut) {
+                            vec3 mMn = relativeSectionOrigin(rSec, u.mainCamSection.xyz, u.mainCamFrac.xyz);
+                            vec3 mMx = mMn + vec3(128.0, 64.0, 128.0);
+                            bool regionKeep = false;
+                            if (u.mainCamFrac.w > 0.0) {
+                                vec3 dv = max(vec3(0.0), max(mMn, -mMx));
+                                regionKeep = dot(dv, dv) <= u.mainCamFrac.w;
+                            }
+                            if (!regionKeep) {
+                                regionOut = !planesVisible(sMn - 1.0, sMx + 1.0, u.shadowPlanes)
+                                        || !planesVisible(mMn - 1.0, mMx + 1.0, u.sweptMainPlanes);
+                            }
+                        }
+                        if (regionOut) return;
+                    }
+                }
+            """;
+
+    private static String shadowCullCompute(boolean regions) {
+        return "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
             layout(local_size_x = 64) in;
@@ -303,6 +395,7 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
             layout(std430, set = 0, binding = 5) readonly buffer FaceCounts { uint faceCounts[]; };
             layout(std430, set = 0, binding = 6) readonly buffer ShadowVisMask { uint shadowVisMask[]; };
+            """ + (regions ? REGION_RECORDS_SHADOW_GLSL : "") + """
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
@@ -358,6 +451,7 @@ public final class Lane1Shaders {
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+            """ + (regions ? REGION_PRETEST_SHADOW_GLSL : "") + """
                 if ((shadowVisMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
                 if ((d.axisCount | d.generalCount) == 0u) return;
@@ -391,6 +485,7 @@ public final class Lane1Shaders {
                 }
             }
             """;
+    }
 
     /** Full-resolution depth seed followed by MAX reduction for each mip. */
     public static final String HIZ_COMPUTE = "#version 450\n" + """
