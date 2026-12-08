@@ -1,5 +1,9 @@
 package org.soutalab.facet.vulkan;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -67,6 +71,61 @@ class LoadingPresentExtentContractTest {
     @Test
     void aMatchingExtentDoesNotDiffer() {
         assertFalse(VulkanSwapchain.loadingExtentDiffers(1920, 1080, 1920, 1080));
+    }
+
+    // ---- The post-#737 remainder (the user's FTB launch, 2026-12-08): the verdict above can only
+    // fire on a fresh extent, and on the SDL line the "fresh" extent is SDL's stored window size,
+    // which a Wayland configure only reaches after SDL's event queue is pumped. Nothing pumped it
+    // during the FML load - the game present's poll explicitly leaves SDL to a loader frame loop
+    // that does not run in that phase - so the swapchain held the requested 854x480 for the first
+    // 32 s of the measured launch and rebuilt to the tiled 626x1018 only right after a
+    // drawSplashScreen call pumped the queue. The loading entries therefore pump before they
+    // ensure. Pinned by source shape, like the other wiring contracts, because the mechanism lives
+    // inside device-bound methods.
+
+    private static String read(String repoRelative) throws IOException {
+        return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
+    }
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
+    }
+
+    @Test
+    void bothLoadingPresentEntriesPumpSdlEventsBeforeEnsuring() throws IOException {
+        String adapter = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java");
+        int forgeEntry = adapter.indexOf("public int[] presentLoadingProgress(");
+        int clsEntry = adapter.indexOf("public int[] presentCustomLoadingProgress(");
+        assertTrue(forgeEntry >= 0 && clsEntry > forgeEntry, "both loading entries are present");
+        String forgeBody = adapter.substring(forgeEntry, clsEntry);
+        String clsBody = adapter.substring(clsEntry, adapter.indexOf("public void finishLoadingProgress()", clsEntry));
+        assertTrue(forgeBody.contains("FacetWindow.sdlPumpEvents();"),
+                "the Forge splash entry pumps SDL events");
+        assertTrue(clsBody.contains("FacetWindow.sdlPumpEvents();"),
+                "the CLS splash entry pumps SDL events");
+        assertTrue(forgeBody.indexOf("FacetWindow.sdlPumpEvents();") < forgeBody.indexOf("ensureSwapchain()"),
+                "the Forge entry pumps before it ensures the swapchain");
+        assertTrue(clsBody.indexOf("FacetWindow.sdlPumpEvents();") < clsBody.indexOf("ensureSwapchain()"),
+                "the CLS entry pumps before it ensures the swapchain");
+    }
+
+    @Test
+    void thePumpReachesSdlPumpEventsAndIsSdlGated() throws IOException {
+        String window = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FacetWindow.java");
+        int pump = window.indexOf("public static void sdlPumpEvents()");
+        assertTrue(pump >= 0, "FacetWindow.sdlPumpEvents exists");
+        String body = window.substring(pump, window.indexOf("public static boolean sdlConsumeResized()", pump));
+        assertTrue(body.contains("if (!sdl())"), "the pump is a no-op off the SDL line");
+        assertTrue(body.contains("SDLEvents.SDL_PumpEvents()"), "the pump reaches SDL_PumpEvents");
     }
 
     @Test

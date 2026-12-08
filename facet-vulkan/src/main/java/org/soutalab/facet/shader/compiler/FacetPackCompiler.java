@@ -2899,10 +2899,16 @@ public final class FacetPackCompiler {
         // The catalog program's alpha test is its own constant for the same
         // reason as the terrain one (see patchTerrainSource): the resolved
         // test its ProgramSpec record's reference comes from, baked over the
-        // injected seats. renderStage is NOT baked here - a Lane 2 program's
-        // stage varies per captured draw, so the member stays a uniform and
-        // the windows patch it per draw.
-        AlphaTest alphaTest = resolveAlphaTest(src.getDirectives().getAlphaTestOverride());
+        // injected seats. The program id's built-in default participates in
+        // the bake exactly as it already does in the catalog compile task's
+        // threshold resolution: without it the baked discard kept the
+        // historical GREATER 0.0 form while the record carried the id's
+        // default (e.g. DamagedBlock's vanilla GREATER 0.1F), and the two
+        // seats disagreed (q-facet-v040-0745). renderStage is NOT baked
+        // here - a Lane 2 program's stage varies per captured draw, so the
+        // member stays a uniform and the windows patch it per draw.
+        AlphaTest alphaTest = resolveAlphaTest(src.getDirectives().getAlphaTestOverride()
+                .or(() -> Optional.ofNullable(id.getDefaultAlphaTestOverride())));
         patchedFsh = bakeAlphaTest(patchedFsh, alphaTest);
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
                 transformed.get(PatchShaderType.GEOMETRY)));
