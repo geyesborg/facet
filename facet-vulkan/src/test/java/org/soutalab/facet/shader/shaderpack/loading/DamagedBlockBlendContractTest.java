@@ -30,11 +30,26 @@ class DamagedBlockBlendContractTest {
         assertNotNull(override, "DamagedBlock must carry a built-in blend default");
         GlBlendState state = override.getBlendMode();
         assertNotNull(state);
-        // glBlendFunc(DST_COLOR, SRC_COLOR) in separate-function form.
+        // glBlendFunc(DST_COLOR, SRC_COLOR) for colour; the alpha factors are
+        // ONE/ZERO so the overlay writes the sprite's own alpha instead of
+        // multiplying the destination alpha by it (q-facet-v040-0745).
         assertEquals(GL11.GL_DST_COLOR, state.getSrcRgb());
         assertEquals(GL11.GL_SRC_COLOR, state.getDstRgb());
-        assertEquals(GL11.GL_DST_COLOR, state.getSrcAlpha());
-        assertEquals(GL11.GL_SRC_COLOR, state.getDstAlpha());
+        assertEquals(GL11.GL_ONE, state.getSrcAlpha());
+        assertEquals(GL11.GL_ZERO, state.getDstAlpha());
+    }
+
+    @Test
+    void damagedBlockCarriesVanillaAlphaTestAsBuiltInDefault() {
+        // preRenderDamagedBlocks also sets alphaFunc(GREATER, 0.1F); without a
+        // built-in the catalog bake resolved the historical GREATER 0.0 form.
+        org.soutalab.facet.shader.model.AlphaTestOverride alphaOverride =
+                ProgramId.DamagedBlock.getDefaultAlphaTestOverride();
+        assertNotNull(alphaOverride, "DamagedBlock must carry a built-in alpha-test default");
+        assertNotNull(alphaOverride.getAlphaTest());
+        assertEquals(org.soutalab.facet.shader.model.AlphaTestFunction.GREATER,
+                alphaOverride.getAlphaTest().getFunction());
+        assertEquals(0.1f, alphaOverride.getAlphaTest().getReference(), 1e-6f);
     }
 
     @Test
@@ -45,8 +60,8 @@ class DamagedBlockBlendContractTest {
         assertEquals(BlendFactor.DST_COLOR, spec.srcColorFactor());
         assertEquals(BlendFactor.SRC_COLOR, spec.dstColorFactor());
         assertEquals(BlendOp.ADD, spec.colorOp());
-        assertEquals(BlendFactor.DST_COLOR, spec.srcAlphaFactor());
-        assertEquals(BlendFactor.SRC_COLOR, spec.dstAlphaFactor());
+        assertEquals(BlendFactor.ONE, spec.srcAlphaFactor());
+        assertEquals(BlendFactor.ZERO, spec.dstAlphaFactor());
         assertEquals(BlendOp.ADD, spec.alphaOp());
     }
 }
