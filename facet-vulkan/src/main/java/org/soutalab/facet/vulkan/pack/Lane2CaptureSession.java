@@ -291,6 +291,209 @@ public final class Lane2CaptureSession {
         return payload;
     }
 
+    // -- zero-copy read view (audit Step 4 finding 4) -------------------------
+    //
+    // The fact-level readers below answer from whichever store holds the
+    // input - the ring's SoA arrays and native byte span for an exclusive
+    // session, the heap payload otherwise - without materializing a ring
+    // entry's byte[] / float[16] copies. Consumers that only need facts
+    // (eligibility, classification, fingerprints, uniform patching) read
+    // through this view; payload(long) remains for the consumers whose APIs
+    // genuinely take the heap form (the CPU repack and its cache). Absent
+    // ids answer the neutral value of each type; callers that must tell
+    // absence from a real zero check inputPresent(long) first, exactly as
+    // they checked payload(long) for null before.
+
+    /** The payload slot of an id, or null when the id is out of range or unmaterialized. */
+    private Payload slot(int index) {
+        return index >= 0 && index < this.payloads.size() ? this.payloads.get(index) : null;
+    }
+
+    /**
+     * Whether one captured input's facts live in the capture ring rather than
+     * in a heap payload. The exclusive mode is fixed at the frame head (PC-2),
+     * so within one session an input is ring-backed from capture to settlement
+     * even after {@link #payload(long)} memoizes a heap copy of it.
+     */
+    public boolean inputRingBacked(long id) {
+        int index = (int) (id - 1L);
+        return this.exclusiveCapture && this.captureRing != null
+                && index >= 0 && index < this.payloads.size()
+                && index < this.captureRing.entryCount();
+    }
+
+    /** Whether the session holds facts for this id at all (either store). */
+    public boolean inputPresent(long id) {
+        return slot((int) (id - 1L)) != null || inputRingBacked(id);
+    }
+
+    /**
+     * The native address of one input's vertex bytes, or 0 when the input is
+     * heap-backed or absent. A ring entry with zero byte length also answers
+     * 0; pair with {@link #inputByteLength(long)} to tell the two apart.
+     */
+    public long inputVertexAddress(long id) {
+        return inputRingBacked(id)
+                ? this.captureRing.entryAddress((int) (id - 1L)) : 0L;
+    }
+
+    /** The byte length of one input's vertex span (0 when absent). */
+    public int inputByteLength(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryByteLength(index);
+        }
+        Payload payload = slot(index);
+        return payload != null && payload.vertices() != null ? payload.vertices().length : 0;
+    }
+
+    /** One input's vertex count (byte length / the layout's stride), 0 when absent. */
+    public int inputVertexCount(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(
+                    this.captureRing.entryFormatId(index));
+            int stride = layout != null ? layout.strideBytes() : 0;
+            return stride > 0 ? this.captureRing.entryByteLength(index) / stride : 0;
+        }
+        Payload payload = slot(index);
+        return payload != null && payload.vertices() != null ? payload.vertexCount() : 0;
+    }
+
+    public int inputFormatId(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryFormatId(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.formatId() : 0;
+    }
+
+    public int inputDrawMode(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryDrawMode(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.drawMode() : 0;
+    }
+
+    public int inputEntityId(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryEntityId(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.entityId() : 0;
+    }
+
+    public int inputRenderedItemId(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryRenderedItemId(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.renderedItemId() : -1;
+    }
+
+    public long inputTextureView(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryTextureView(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.textureView() : 0L;
+    }
+
+    public long inputTextureSampler(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryTextureSampler(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.textureSampler() : 0L;
+    }
+
+    public boolean inputPlayer(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryPlayer(index);
+        }
+        Payload payload = slot(index);
+        return payload != null && payload.player();
+    }
+
+    /** One input's draw constants (the reference both stores carry as-is), or null. */
+    public PackVertexRepack.DrawConstants inputConstants(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.entryConstants(index);
+        }
+        Payload payload = slot(index);
+        return payload != null ? payload.constants() : null;
+    }
+
+    /**
+     * Whether one input carries a model view with at least the translation
+     * column (indices 12-14): ring entries always do (the append copies a
+     * full matrix), a heap payload does when its array is present and long
+     * enough - the same guard the distance cull applied to the payload form.
+     */
+    public boolean inputModelViewPresent(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return true;
+        }
+        Payload payload = slot(index);
+        return payload != null && payload.modelView() != null
+                && payload.modelView().length > 14;
+    }
+
+    /** One element of one input's model view, read in place (0 when absent). */
+    public float inputModelViewElement(long id, int element) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return this.captureRing.modelViewElement(index, element);
+        }
+        Payload payload = slot(index);
+        return payload != null && payload.modelView() != null
+                && element < payload.modelView().length
+                ? payload.modelView()[element] : 0.0f;
+    }
+
+    /**
+     * Copies one input's model view into the caller's 16-element array: the
+     * ring's SoA row for a ring-backed input, the payload's own array
+     * otherwise. Nothing is allocated either way; an absent input leaves the
+     * destination untouched.
+     */
+    public void inputModelViewInto(long id, float[] dest) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            this.captureRing.modelViewInto(index, dest);
+            return;
+        }
+        Payload payload = slot(index);
+        if (payload != null && payload.modelView() != null) {
+            System.arraycopy(payload.modelView(), 0, dest, 0,
+                    Math.min(16, payload.modelView().length));
+        }
+    }
+
+    /** The projection twin of {@link #inputModelViewInto(long, float[])}. */
+    public void inputProjectionInto(long id, float[] dest) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            this.captureRing.projectionInto(index, dest);
+            return;
+        }
+        Payload payload = slot(index);
+        if (payload != null && payload.projection() != null) {
+            System.arraycopy(payload.projection(), 0, dest, 0,
+                    Math.min(16, payload.projection().length));
+        }
+    }
+
     /** The executor-gathered shadow block entities of the shadow window (census only). */
     public void noteShadowGatheredBlockEntities(int count) {
         this.shadowGatheredBlockEntities += count;

@@ -148,6 +148,25 @@ public final class PackCaptureRing {
         return out;
     }
 
+    /**
+     * Copies one entry's model view into the caller's array (zero-copy read
+     * migration, audit Step 4 finding 4): the consumer supplies the scratch, so
+     * reading the matrix allocates nothing and the ring keeps ownership.
+     */
+    public void modelViewInto(int index, float[] dest) {
+        System.arraycopy(this.modelViews, index * 16, dest, 0, 16);
+    }
+
+    /** The projection twin of {@link #modelViewInto(int, float[])}. */
+    public void projectionInto(int index, float[] dest) {
+        System.arraycopy(this.projections, index * 16, dest, 0, 16);
+    }
+
+    /** One element of one entry's model view, read in place (no copy at all). */
+    public float modelViewElement(int index, int element) {
+        return this.modelViews[index * 16 + element];
+    }
+
     public int entryFormatId(int index) {
         return this.formatIds[index];
     }

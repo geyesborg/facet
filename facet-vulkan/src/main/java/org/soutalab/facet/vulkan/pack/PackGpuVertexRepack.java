@@ -132,6 +132,15 @@ final class PackGpuVertexRepack implements AutoCloseable {
         private float[] constTex;
         private float[] constLightmap;
         private byte[] bytes;
+        /**
+         * The native span form of the vertex bytes (zero-copy read migration,
+         * audit Step 4 finding 4): a ring-backed input's key carries the
+         * capture ring's address instead of a heap copy. {@code bytes} is null
+         * exactly for span keys; equality compares through the span, and
+         * {@link #copyForRetention()} materializes the bytes before the key
+         * may outlive the frame (the ring is reset and may realloc).
+         */
+        private long spanAddress;
         private boolean owned;
 
         /** Probe-only constructor; every field is filled by {@link #set} before use. */
@@ -174,7 +183,31 @@ final class PackGpuVertexRepack implements AutoCloseable {
             this.constTex = constTex;
             this.constLightmap = constLightmap;
             this.bytes = bytes;
+            this.spanAddress = 0L;
             this.owned = false;
+        }
+
+        /** Refills this instance as a lookup probe over a native span; the span is borrowed, never retained. */
+        void setSpan(int fastHash, int byteLength, int formatId, int drawMode,
+                     int entityId, int attrHash,
+                     List<PackVertexRepack.Attribute> attributes,
+                     float[] constColor, float[] constTex, float[] constLightmap,
+                     long spanAddress) {
+            set(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+                    attributes, constColor, constTex, constLightmap, null);
+            this.spanAddress = spanAddress;
+        }
+
+        /** A fresh span-backed key for the pending table (the miss form of {@link #setSpan}). */
+        static DedupKey spanKey(int fastHash, int byteLength, int formatId, int drawMode,
+                                int entityId, int attrHash,
+                                List<PackVertexRepack.Attribute> attributes,
+                                float[] constColor, float[] constTex, float[] constLightmap,
+                                long spanAddress) {
+            DedupKey key = new DedupKey();
+            key.setSpan(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+                    attributes, constColor, constTex, constLightmap, spanAddress);
+            return key;
         }
 
         int fastHash() { return fastHash; }
@@ -209,7 +242,41 @@ final class PackGpuVertexRepack implements AutoCloseable {
                     && floatArrayEquals(constTex, other.constTex)
                     && floatArrayEquals(constLightmap, other.constLightmap)
                     && attributes.equals(other.attributes)
-                    && Arrays.equals(bytes, other.bytes);
+                    && bytesEqual(other);
+        }
+
+        /**
+         * The byte-exact half of equality across both representations: two heap
+         * keys compare as arrays; anything involving a span compares through
+         * memory segments, so a ring-backed key and a heap key over identical
+         * bytes are equal (the cross-frame probe reads retained heap keys
+         * while the new frame's inputs may be span-backed, and the reverse).
+         * {@link #equals} has already matched {@code byteLength} by the time
+         * this runs, and a zero length needs no memory read at all.
+         */
+        private boolean bytesEqual(DedupKey other) {
+            if (this.bytes != null && other.bytes != null) {
+                return Arrays.equals(this.bytes, other.bytes);
+            }
+            if (this.byteLength == 0) {
+                return true;
+            }
+            java.lang.foreign.MemorySegment a = byteSegment();
+            java.lang.foreign.MemorySegment b = other.byteSegment();
+            return a != null && b != null && a.mismatch(b) == -1L;
+        }
+
+        /** This key's vertex bytes as a segment, whichever store backs them. */
+        private java.lang.foreign.MemorySegment byteSegment() {
+            if (this.bytes != null) {
+                return java.lang.foreign.MemorySegment.ofArray(this.bytes);
+            }
+            if (this.spanAddress != 0L && this.byteLength > 0) {
+                return java.lang.foreign.MemorySegment.ofAddress(this.spanAddress)
+                        .reinterpret(this.byteLength,
+                                java.lang.foreign.Arena.ofAuto(), null);
+            }
+            return null;
         }
 
         /**
@@ -223,12 +290,27 @@ final class PackGpuVertexRepack implements AutoCloseable {
             if (owned) {
                 return this;
             }
+            // A span-backed key materializes its bytes here, at the retention
+            // boundary: the capture ring is reset by the next frame and may
+            // realloc, so no retained key may keep pointing into it. This is
+            // the one place a ring-backed key's bytes return to the heap.
+            byte[] ownedBytes;
+            if (this.bytes != null) {
+                ownedBytes = this.bytes.clone();
+            } else {
+                ownedBytes = new byte[this.byteLength];
+                if (this.byteLength > 0 && this.spanAddress != 0L) {
+                    org.lwjgl.system.MemoryUtil
+                            .memByteBuffer(this.spanAddress, this.byteLength)
+                            .get(ownedBytes);
+                }
+            }
             return new DedupKey(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
                     List.copyOf(attributes),
                     constColor != null ? constColor.clone() : null,
                     constTex != null ? constTex.clone() : null,
                     constLightmap != null ? constLightmap.clone() : null,
-                    bytes.clone(), true);
+                    ownedBytes, true);
         }
     }
 
@@ -380,7 +462,18 @@ final class PackGpuVertexRepack implements AutoCloseable {
     private static final class PendingJob {
         long inputId;
         boolean shadow;
-        Lane2CaptureSession.Payload payload;
+        // The draw's vertex bytes in whichever store the session holds them:
+        // a native span (vertexAddress != 0, heapBytes == null) for a
+        // ring-backed input, the payload's own array otherwise. The staging
+        // copy reads through the matching form; nothing is copied to get here.
+        long vertexAddress;
+        byte[] heapBytes;
+        int byteLength;
+        int vertexCount;
+        int formatId;
+        int drawMode;
+        int entityId;
+        PackVertexRepack.DrawConstants constants;
         List<PackVertexRepack.Attribute> attrs;
         DedupKey key;
         int expanded;
@@ -390,7 +483,9 @@ final class PackGpuVertexRepack implements AutoCloseable {
         PreparedDraw prepared;
 
         void clear() {
-            payload = null;
+            vertexAddress = 0L;
+            heapBytes = null;
+            constants = null;
             attrs = null;
             key = null;
             prepared = null;
@@ -667,23 +762,26 @@ final class PackGpuVertexRepack implements AutoCloseable {
         // rather than pre-dedup worst-case totals.
         for (int i = 0; i < inputs.size(); i++) {
             Lane2CaptureLedger.Input input = inputs.get(i);
-            Lane2CaptureSession.Payload payload = session.payload(input.id());
-            if (payload == null || payload.vertices() == null || payload.vertexCount() <= 0) {
+            // Facts through the session's zero-copy view: a ring-backed input
+            // is scanned, classified and staged without ever materializing
+            // its byte[] payload (audit Step 4 finding 4).
+            if (!session.inputPresent(input.id())
+                    || session.inputVertexCount(input.id()) <= 0) {
                 continue;
             }
             if (!input.shadowOnly() && input.programName() != null) {
                 List<PackVertexRepack.Attribute> attrs = attributeLookup.apply(input.programName());
-                if (isEligible(payload, attrs)) {
+                if (isEligible(session, input.id(), attrs)) {
                     sawEligible = true;
-                    classifyDraw(input.id(), false, payload, attrs, initialOutBufHandle);
+                    classifyDraw(input.id(), false, session, attrs, initialOutBufHandle);
                 }
             }
             if (includeShadow && (input.castsShadow() || input.shadowOnly())
                     && input.shadowProgramName() != null) {
                 List<PackVertexRepack.Attribute> attrs = attributeLookup.apply(input.shadowProgramName());
-                if (isEligible(payload, attrs)) {
+                if (isEligible(session, input.id(), attrs)) {
                     sawEligible = true;
-                    classifyDraw(input.id(), true, payload, attrs, initialOutBufHandle);
+                    classifyDraw(input.id(), true, session, attrs, initialOutBufHandle);
                 }
             }
         }
@@ -732,17 +830,24 @@ final class PackGpuVertexRepack implements AutoCloseable {
         long totalExpandedVertices = 0L;
         for (int j = 0; j < actualJobs; j++) {
             PendingJob pj = pendingPool.get(j);
-            byte[] bytes = pj.payload.vertices();
             long dstOffset = finalReuseBase + pj.outRelOffset;
             int firstVertex = (int) totalExpandedVertices;
             totalExpandedVertices += pj.expanded;
             int endVertex = (int) totalExpandedVertices;
-            MemorySegment.copy(MemorySegment.ofArray(bytes), 0L, rawSeg, pj.rawOffset, bytes.length);
+            if (pj.heapBytes != null) {
+                MemorySegment.copy(MemorySegment.ofArray(pj.heapBytes), 0L,
+                        rawSeg, pj.rawOffset, pj.byteLength);
+            } else {
+                // Ring-backed job: the one native-to-native copy, ring span
+                // straight into the staging buffer - no heap form exists.
+                org.lwjgl.system.MemoryUtil.memCopy(pj.vertexAddress,
+                        rawSeg.address() + pj.rawOffset, pj.byteLength);
+            }
             writeJob(jobSeg, (long) j * JOB_STRIDE_BYTES,
                     (int) (pj.rawOffset >>> 2), (int) (dstOffset >>> 2),
-                    pj.payload.vertexCount(), pj.expanded, pj.payload.formatId(),
-                    pj.payload.drawMode(), pj.payload.entityId(), pj.outStrideBytes >>> 2,
-                    pj.attrs, pj.payload.constants(), firstVertex, endVertex);
+                    pj.vertexCount, pj.expanded, pj.formatId,
+                    pj.drawMode, pj.entityId, pj.outStrideBytes >>> 2,
+                    pj.attrs, pj.constants, firstVertex, endVertex);
             jobExpandedCounts[j] = pj.expanded;
             PreparedDraw prepared = new PreparedDraw(outBufHandle, dstOffset, pj.expanded);
             pj.prepared = prepared;
@@ -849,11 +954,28 @@ final class PackGpuVertexRepack implements AutoCloseable {
     }
 
     private void classifyDraw(long inputId, boolean shadow,
-                              Lane2CaptureSession.Payload payload,
+                              Lane2CaptureSession session,
                               List<PackVertexRepack.Attribute> attrs,
                               long initialOutBufHandle) {
-        byte[] bytes = payload.vertices();
-        PackVertexRepack.DrawConstants c = payload.constants();
+        // The draw's facts through the session's zero-copy view: a ring-backed
+        // input classifies over its native span (span probe key, native fast
+        // hash, native staging copy); only a heap-backed input reads its
+        // payload's array, which the legacy capture already owns.
+        boolean ringBacked = session.inputRingBacked(inputId);
+        long spanAddress = ringBacked ? session.inputVertexAddress(inputId) : 0L;
+        int byteLength = session.inputByteLength(inputId);
+        int formatId = session.inputFormatId(inputId);
+        int drawMode = session.inputDrawMode(inputId);
+        int entityId = session.inputEntityId(inputId);
+        byte[] bytes = null;
+        if (!ringBacked) {
+            Lane2CaptureSession.Payload payload = session.payload(inputId);
+            bytes = payload != null ? payload.vertices() : null;
+            if (bytes == null) {
+                return;
+            }
+        }
+        PackVertexRepack.DrawConstants c = session.inputConstants(inputId);
         float[] cc = c != null ? c.color() : null;
         float[] ct = c != null ? c.texCoord() : null;
         float[] cl = c != null ? c.lightmap() : null;
@@ -865,15 +987,23 @@ final class PackGpuVertexRepack implements AutoCloseable {
             attrHash = attrs.hashCode();
             attrHashCache.put(attrs, attrHash);
         }
-        int fastHash = computeFastHash(bytes, payload.formatId(), payload.drawMode(),
-                payload.entityId(), cc, ct, cl, attrHash);
+        int fastHash = ringBacked
+                ? computeFastHashNative(spanAddress, byteLength, formatId, drawMode,
+                        entityId, cc, ct, cl, attrHash)
+                : computeFastHash(bytes, formatId, drawMode,
+                        entityId, cc, ct, cl, attrHash);
         // Lookup through the reusable probe: the intra-frame-dup, pending-dup
         // and cross-frame-hit branches below only read through the key, so the
         // per-draw DedupKey allocation is paid only on a genuine miss, where
         // the key is materialized for the pending table.
         DedupKey key = dedupProbe;
-        key.set(fastHash, bytes.length, payload.formatId(),
-                payload.drawMode(), payload.entityId(), attrHash, attrs, cc, ct, cl, bytes);
+        if (ringBacked) {
+            key.setSpan(fastHash, byteLength, formatId,
+                    drawMode, entityId, attrHash, attrs, cc, ct, cl, spanAddress);
+        } else {
+            key.set(fastHash, byteLength, formatId,
+                    drawMode, entityId, attrHash, attrs, cc, ct, cl, bytes);
+        }
 
         PreparedDraw existing = frameDedup.get(key);
         if (existing != null) {
@@ -906,8 +1036,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
         if (pendingCount >= jobExpandedCounts.length) {
             return;
         }
-        int vCount = payload.vertexCount();
-        int expanded = PackVertexRepack.topologyVertexCount(payload.drawMode(), vCount);
+        int vCount = session.inputVertexCount(inputId);
+        int expanded = PackVertexRepack.topologyVertexCount(drawMode, vCount);
         int outStrideBytes = PackVertexRepack.expandedStrideBytes(attrs);
         long outByteSize = (long) outStrideBytes * expanded;
 
@@ -915,12 +1045,22 @@ final class PackGpuVertexRepack implements AutoCloseable {
         PendingJob pj = borrowPendingJob(jobIndex);
         pj.inputId = inputId;
         pj.shadow = shadow;
-        pj.payload = payload;
+        pj.vertexAddress = spanAddress;
+        pj.heapBytes = bytes;
+        pj.byteLength = byteLength;
+        pj.vertexCount = vCount;
+        pj.formatId = formatId;
+        pj.drawMode = drawMode;
+        pj.entityId = entityId;
+        pj.constants = c;
         pj.attrs = attrs;
         // Genuine miss: materialize a real key - the probe is reused by the
         // next draw and must never sit in the pending/dedup tables.
-        pj.key = new DedupKey(fastHash, bytes.length, payload.formatId(),
-                payload.drawMode(), payload.entityId(), attrHash, attrs, cc, ct, cl, bytes);
+        pj.key = ringBacked
+                ? DedupKey.spanKey(fastHash, byteLength, formatId,
+                        drawMode, entityId, attrHash, attrs, cc, ct, cl, spanAddress)
+                : new DedupKey(fastHash, byteLength, formatId,
+                        drawMode, entityId, attrHash, attrs, cc, ct, cl, bytes);
         key = pj.key;
         pj.expanded = expanded;
         pj.outStrideBytes = outStrideBytes;
@@ -929,7 +1069,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         pj.prepared = null;
 
         pendingByKey.put(key, jobIndex);
-        pendingNeedRaw += align4(bytes.length);
+        pendingNeedRaw += align4(byteLength);
         pendingNeedOut += align16(outByteSize);
     }
 
@@ -995,20 +1135,20 @@ final class PackGpuVertexRepack implements AutoCloseable {
         MemorySegment.copy(sr.outBuffer.mapped(), 0L, MemorySegment.ofArray(dst), 0L, dst.length);
     }
 
-    boolean isEligible(Lane2CaptureSession.Payload payload,
+    boolean isEligible(Lane2CaptureSession session, long inputId,
                        List<PackVertexRepack.Attribute> attrs) {
         if (attrs == null || attrs.isEmpty() || attrs.size() > MAX_ATTRIBUTES) {
             return false;
         }
-        GlVertexLayout.Layout layout = GlVertexLayout.layout(payload.formatId());
+        GlVertexLayout.Layout layout = GlVertexLayout.layout(session.inputFormatId(inputId));
         if (layout == null || (layout.strideBytes() & 3) != 0) {
             return false;
         }
-        int vCount = payload.vertexCount();
-        if (vCount <= 0 || payload.vertices().length < (long) layout.strideBytes() * vCount) {
+        int vCount = session.inputVertexCount(inputId);
+        if (vCount <= 0 || session.inputByteLength(inputId) < (long) layout.strideBytes() * vCount) {
             return false;
         }
-        int expanded = PackVertexRepack.topologyVertexCount(payload.drawMode(), vCount);
+        int expanded = PackVertexRepack.topologyVertexCount(session.inputDrawMode(inputId), vCount);
         if (expanded < minExpandedVertices) {
             return false;
         }
@@ -1433,6 +1573,62 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
         while (i < end) {
             h = mix(h ^ ((long) b[i] & 0xFFL));
+            i++;
+        }
+        return h;
+    }
+
+    /**
+     * The native-span twin of {@link #computeFastHash}: identical mixing and
+     * identical slice sampling over a capture ring span, so a ring-backed
+     * draw and a heap-backed draw over the same bytes hash to the same key
+     * and dedup against each other. The sampled words are assembled byte by
+     * byte in little-endian order - the same words {@code LONG_LE} reads out
+     * of the array form - so the equality is by construction, not by platform
+     * byte order.
+     */
+    private static int computeFastHashNative(long address, int byteLength, int formatId,
+                                             int drawMode, int entityId,
+                                             float[] constColor, float[] constTex,
+                                             float[] constLightmap, int attrHash) {
+        long h = 0x9E3779B97F4A7C15L;
+        h = mix(h ^ byteLength);
+        h = mix(h ^ ((long) formatId << 32) ^ (drawMode & 0xFFFFFFFFL));
+        h = mix(h ^ ((long) entityId << 32) ^ (attrHash & 0xFFFFFFFFL));
+        h = mixFloats(h, constColor);
+        h = mixFloats(h, constTex);
+        h = mixFloats(h, constLightmap);
+        int len = byteLength;
+        if (len > 0) {
+            h = hashSliceNative(h, address, 0, Math.min(len, 64));
+            if (len > 96) {
+                h = hashSliceNative(h, address, (len >>> 1) - 16, 32);
+                h = hashSliceNative(h, address, len - 32, 32);
+            } else if (len > 64) {
+                h = hashSliceNative(h, address, 64, len - 64);
+            }
+        }
+        return (int) (h ^ (h >>> 32));
+    }
+
+    private static long hashSliceNative(long h, long address, int off, int count) {
+        int end = off + count;
+        int i = off;
+        while (i + 8 <= end) {
+            long base = address + i;
+            long word = (org.lwjgl.system.MemoryUtil.memGetByte(base) & 0xFFL)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 1) & 0xFFL) << 8)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 2) & 0xFFL) << 16)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 3) & 0xFFL) << 24)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 4) & 0xFFL) << 32)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 5) & 0xFFL) << 40)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 6) & 0xFFL) << 48)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 7) & 0xFFL) << 56);
+            h = mix(h ^ word);
+            i += 8;
+        }
+        while (i < end) {
+            h = mix(h ^ (org.lwjgl.system.MemoryUtil.memGetByte(address + i) & 0xFFL));
             i++;
         }
         return h;

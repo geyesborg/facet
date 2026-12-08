@@ -103,6 +103,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private final float[] scratchInvertWorkspace = new float[16];
     private final float[] scratchWorldMatrix = new float[16];
     private final float[] scratchInvViewMatrix = new float[16];
+    // Zero-copy read view staging (audit Step 4 finding 4): a ring-backed
+    // input's captured matrices are staged here through the session's view
+    // (Lane2CaptureSession.inputModelViewInto) instead of materializing the
+    // payload's float[16] copies. Same reuse discipline as the patch
+    // scratches above - filled and consumed inside one seat, never retained.
+    private final float[] viewModelView = new float[16];
+    private final float[] viewProjection = new float[16];
     private int lastActiveShadowCasterCount;
     // prodwave18b (PRODWAVE17 C2): one-entry memo for executor.windowAttributes - the
     // attribute list is a pure function of programName (cached permanently by the
@@ -337,21 +344,20 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
-     * Classifies a shadow-casting input once per frame using at most one {@code session.payload}
-     * lookup, shared by {@link #drawShadow}, {@link #hasTranslucentShadowDraws},
+     * Classifies a shadow-casting input once per frame reading its facts
+     * through the session's zero-copy view (no payload materialization),
+     * shared by {@link #drawShadow}, {@link #hasTranslucentShadowDraws},
      * {@link #consumeSkippedTranslucentShadowDraws}, and {@link #computeShadowCasterFingerprint}.
      */
     private byte classifyShadowInput(Lane2CaptureLedger.Input input) {
         Lane2CaptureLedger.InputKind kind = input.kind();
-        Lane2CaptureSession.Payload payload = null;
         boolean disabled = switch (kind) {
             case ENTITY, MODEL -> {
                 if (!shadowRenderEntities) {
                     yield true;
                 }
                 if (!shadowRenderPlayer) {
-                    payload = session.payload(input.id());
-                    yield payload != null && payload.player();
+                    yield session.inputPlayer(input.id());
                 }
                 yield false;
             }
@@ -361,11 +367,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (disabled) {
             return SHADOW_STATUS_DISABLED;
         }
-        if (shadowEntityCullDistance >= 0.0f && isEntityCaster(kind)) {
-            if (payload == null) {
-                payload = session.payload(input.id());
-            }
-            if (payload != null && shadowDistanceCulled(payload.modelView(), shadowEntityCullDistance)) {
+        if (shadowEntityCullDistance >= 0.0f && isEntityCaster(kind)
+                && session.inputModelViewPresent(input.id())) {
+            // The payload form's cull, read off the view: the model view's
+            // translation column against the gate, strictly beyond is culled.
+            double x = session.inputModelViewElement(input.id(), 12);
+            double y = session.inputModelViewElement(input.id(), 13);
+            double z = session.inputModelViewElement(input.id(), 14);
+            double maxD = shadowEntityCullDistance;
+            if (x * x + y * y + z * z > maxD * maxD) {
                 return SHADOW_STATUS_DISTANCE_CULLED;
             }
         }
@@ -682,14 +692,30 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 hash = mixHash(hash, input.translucent() ? 1L : 0L);
                 hash = mixHash(hash, input.vertexCount());
                 hash = mixHash(hash, input.drawMode());
-                Lane2CaptureSession.Payload payload = session.payload(input.id());
-                if (payload != null) {
-                    hash = mixHash(hash, payload.entityId());
-                    hash = mixHash(hash, payload.player() ? 1L : 0L);
-                    hash = hashCasterTransform(hash, payload.modelView(),
+                if (session.inputRingBacked(input.id())) {
+                    // The same fingerprint over the ring's native span: the
+                    // facts through the view, the matrix staged in scratch,
+                    // the vertex bytes hashed in place - the values mixed
+                    // are the payload form's, term for term.
+                    hash = mixHash(hash, session.inputEntityId(input.id()));
+                    hash = mixHash(hash, session.inputPlayer(input.id()) ? 1L : 0L);
+                    session.inputModelViewInto(input.id(), viewModelView);
+                    hash = hashCasterTransform(hash, viewModelView,
                             hasInvView ? scratchInvViewMatrix : null,
                             scratchWorldMatrix, camX, camY, camZ);
-                    hash = hashVertexBytes(hash, payload.vertices());
+                    hash = hashVertexBytesNative(hash,
+                            session.inputVertexAddress(input.id()),
+                            session.inputByteLength(input.id()));
+                } else {
+                    Lane2CaptureSession.Payload payload = session.payload(input.id());
+                    if (payload != null) {
+                        hash = mixHash(hash, payload.entityId());
+                        hash = mixHash(hash, payload.player() ? 1L : 0L);
+                        hash = hashCasterTransform(hash, payload.modelView(),
+                                hasInvView ? scratchInvViewMatrix : null,
+                                scratchWorldMatrix, camX, camY, camZ);
+                        hash = hashVertexBytes(hash, payload.vertices());
+                    }
                 }
             }
         }
@@ -747,6 +773,33 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         return hash;
     }
 
+    /**
+     * The native-span twin of {@link #hashVertexBytes}: the same sampled
+     * words, assembled little-endian byte by byte out of the capture ring, so
+     * a ring-backed caster and a heap-backed caster over the same bytes
+     * fingerprint identically. A ring entry always has a byte span (possibly
+     * empty), so the array form's null case never arises here; an empty span
+     * takes the empty-array path.
+     */
+    static long hashVertexBytesNative(long hash, long address, int len) {
+        hash = mixHash(hash, len);
+        if (len == 0) {
+            return hash;
+        }
+        int stride = Math.max(4, (len / 64) & ~3);
+        for (int i = 0; i + 3 < len; i += stride) {
+            long at = address + i;
+            int word = (org.lwjgl.system.MemoryUtil.memGetByte(at) & 0xFF)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(at + 1) & 0xFF) << 8)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(at + 2) & 0xFF) << 16)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(at + 3) & 0xFF) << 24);
+            hash = mixHash(hash, word);
+        }
+        // Always include the tail byte so end-of-buffer edits are never missed.
+        hash = mixHash(hash, org.lwjgl.system.MemoryUtil.memGetByte(address + len - 1) & 0xFF);
+        return hash;
+    }
+
     private static long mixHash(long h, long v) {
         h ^= v + 0x9E3779B97F4A7C15L + (h << 6) + (h >>> 2);
         return h;
@@ -758,12 +811,17 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * captured model view places it strictly beyond the gate distance.
      */
     private boolean shadowDistanceCulled(Lane2CaptureLedger.Input input) {
-        if (shadowEntityCullDistance < 0.0f || !isEntityCaster(input.kind())) {
+        if (shadowEntityCullDistance < 0.0f || !isEntityCaster(input.kind())
+                || !session.inputModelViewPresent(input.id())) {
             return false;
         }
-        Lane2CaptureSession.Payload payload = session.payload(input.id());
-        return payload != null
-                && shadowDistanceCulled(payload.modelView(), shadowEntityCullDistance);
+        // The array form's test over the view's translation column: strictly
+        // beyond the gate is culled, exactly at the gate is kept.
+        double x = session.inputModelViewElement(input.id(), 12);
+        double y = session.inputModelViewElement(input.id(), 13);
+        double z = session.inputModelViewElement(input.id(), 14);
+        double maxD = shadowEntityCullDistance;
+        return x * x + y * y + z * z > maxD * maxD;
     }
 
     /**
@@ -1009,8 +1067,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * player. A caster without a payload reads as not the player.
      */
     boolean isPlayerCaster(Lane2CaptureLedger.Input input) {
-        Lane2CaptureSession.Payload payload = session.payload(input.id());
-        return payload != null && payload.player();
+        return session.inputPlayer(input.id());
     }
 
     /** Whether an input is a hand draw, consumed by the hand window after the snapshot. */
@@ -1105,7 +1162,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (pipeline == org.soutalab.facet.core.shader.NonTerrainPackTarget.NO_PIPELINE) {
             return Lane2CaptureLedger.SkipReason.NO_PROGRAM;
         }
-        Lane2CaptureSession.Payload payload = session.payload(input.id());
         List<PackVertexRepack.Attribute> attributes;
         if (programName == lastAttrProgram) {
             attributes = lastAttrList;
@@ -1114,9 +1170,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             lastAttrProgram = programName;
             lastAttrList = attributes;
         }
-        if (payload == null || attributes == null) {
+        if (!session.inputPresent(input.id()) || attributes == null) {
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
+        // The heap payload is materialized only at the one seat below whose
+        // APIs consume the byte[] form (the repack cache probe and the fresh
+        // CPU repack); every other path in this method reads the input's
+        // facts through the session's zero-copy view.
+        Lane2CaptureSession.Payload payload = null;
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
         // Repack avoidance, in order (C-12): the GPU compute repack prepared at
         // the head of the frame (device-local output), the O(1) cross-pass staged
@@ -1135,6 +1196,11 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (gpuPrepared == null) {
             stagedIdx = findCachedStagedVertexIndex(input.id(), attributes);
             if (stagedIdx < 0) {
+                // The materialization seat: the repack cache's probe key and
+                // the fresh CPU repack below both consume the heap byte[]
+                // form, so a ring-backed input is materialized here - once;
+                // the session memoizes it for the frame's later windows.
+                payload = session.payload(input.id());
                 cache = executor.repackCache();
                 cacheHit = cache.lookupProbe(
                         payload.vertices(), payload.formatId(), payload.drawMode(),
@@ -1238,13 +1304,40 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // in RAM, and commit with one sequential 352-byte copy to mapped GPU memory.
         MemorySegment template = executor.windowDrawTemplate(slot, slice);
         MemorySegment.copy(template, 0L, drawRecordScratch, 0L, PackDrawData.STRIDE_BYTES);
+        // The record patch's per-draw facts, through the zero-copy view
+        // whenever the payload was never materialized: a ring-backed input
+        // stages its matrices into the view scratches; a heap-backed input
+        // the prepared/staged paths skipped still reads its payload's own
+        // arrays (a list get, no copy - the legacy capture owns them).
+        int drawRenderedItemId;
+        PackVertexRepack.DrawConstants drawConstants;
+        float[] drawModelView;
+        float[] drawProjection;
+        if (payload == null && session.inputRingBacked(input.id())) {
+            drawRenderedItemId = session.inputRenderedItemId(input.id());
+            drawConstants = session.inputConstants(input.id());
+            session.inputModelViewInto(input.id(), viewModelView);
+            session.inputProjectionInto(input.id(), viewProjection);
+            drawModelView = viewModelView;
+            drawProjection = viewProjection;
+        } else {
+            if (payload == null) {
+                payload = session.payload(input.id());
+            }
+            drawRenderedItemId = payload.renderedItemId();
+            drawConstants = payload.constants();
+            drawModelView = payload.modelView();
+            drawProjection = payload.projection();
+        }
         patchUniforms(drawRecordScratch, executor.frameUniformSegment(slot, slice),
-                payload, input, shadow);
+                input, shadow, drawRenderedItemId, drawConstants,
+                drawModelView, drawProjection);
         executor.commitWindowDrawRecord(recordIndex, drawRecordScratch);
         int width = target.renderTargets().width();
         int height = target.renderTargets().height();
         if (!executor.bindWindowDrawSets(cmd, null, programName, slot, slice, env,
-                payload.textureView(), payload.textureSampler(), recordIndex)) {
+                session.inputTextureView(input.id()),
+                session.inputTextureSampler(input.id()), recordIndex)) {
             return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
         }
         if (width != diffWidth || height != diffHeight) {
@@ -1306,8 +1399,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * model view's, in the packer's own derivation.
      */
     private void patchUniforms(MemorySegment record, MemorySegment frame,
-                               Lane2CaptureSession.Payload payload,
-                               Lane2CaptureLedger.Input input, boolean shadow) {
+                               Lane2CaptureLedger.Input input, boolean shadow,
+                               int renderedItemId,
+                               PackVertexRepack.DrawConstants constants,
+                               float[] modelView, float[] projection) {
         // The per-draw facts only this window knows (diagnosis T1-2): the
         // render stage of the captured input's kind - the frame block carries
         // the NONE fallback, and a program's stage comparisons (the sky
@@ -1319,8 +1414,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // which is where the record started: nextWindowDraw initialised it
         // from the frame block.
         writeInt(record, OFF_RENDER_STAGE, renderStageOrdinal(input));
-        writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, payload.renderedItemId());
-        float[] color = payload.constants() != null ? payload.constants().color() : null;
+        writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, renderedItemId);
+        float[] color = constants != null ? constants.color() : null;
         if (color != null && color.length > 0) {
             writeVec4(record, OFF_COLOR_MODULATOR,
                     color[0],
@@ -1334,7 +1429,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // name is redirected at on this route. A draw that captured no
         // overlay keeps the record's start value: the frame block's, which
         // no feeder writes, so it reads as (0,0,0,0) - no overlay.
-        float[] overlay = payload.constants() != null ? payload.constants().overlay() : null;
+        float[] overlay = constants != null ? constants.overlay() : null;
         if (overlay != null && overlay.length > 0) {
             writeVec4(record, OFF_ENTITY_COLOR,
                     overlay[0],
@@ -1344,15 +1439,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         // The captured model view is used as-is unless a shadow rebase
         // composes over it: multiply writes all 16 elements of its out
-        // array, so staging the payload into the scratch first would be a
+        // array, so staging the matrix into the scratch first would be a
         // dead copy on the rebase path and a pure copy on the plain path
-        // (the payload's array is capture-owned and neither writeMatrix nor
-        // resolveModelViewInverse mutates its input).
-        float[] modelView = payload.modelView();
+        // (the caller's array - the payload's own, or the view scratch the
+        // caller staged the ring's row into - is capture-owned and neither
+        // writeMatrix nor resolveModelViewInverse mutates its input).
         if (shadow) {
             float[] rebase = shadowRebase(frame);
             if (rebase != null) {
-                PackMatrixMath.multiply(rebase, payload.modelView(), scratchModelView);
+                PackMatrixMath.multiply(rebase, modelView, scratchModelView);
                 modelView = scratchModelView;
             }
         }
@@ -1370,7 +1465,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 }
             }
         } else {
-            float[] projection = payload.projection();
             if (projection != null) {
                 writeMatrix(record, OFF_PROJECTION, projection);
                 if (resolveMainProjectionInverse(projection)) {
