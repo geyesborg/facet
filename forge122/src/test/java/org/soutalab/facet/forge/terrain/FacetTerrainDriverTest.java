@@ -1129,6 +1129,23 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void snapshotBudgetBoundsTheLoadInPhaseToo() {
+        // q-facet-v040-0842: the wall budget used to be checked only once the
+        // world was loaded (resident >= 256), leaving join frames to pay the
+        // full count cap of cold fills unbounded (one join frame measured
+        // 1713 ms inside stAsync). Load-in now has its own, larger budget on
+        // the same 256-resident boundary as the count cap, and it must stay
+        // strictly above the flight budget so the initial fill still streams.
+        assertTrue(FacetTerrainDriver.snapshotBudgetNanos(0)
+                > FacetTerrainDriver.snapshotBudgetNanos(256));
+        assertEquals(FacetTerrainDriver.snapshotBudgetNanos(0),
+                FacetTerrainDriver.snapshotBudgetNanos(255));
+        assertEquals(FacetTerrainDriver.snapshotBudgetNanos(256),
+                FacetTerrainDriver.snapshotBudgetNanos(4096));
+        assertTrue(FacetTerrainDriver.snapshotBudgetNanos(256) > 0L);
+    }
+
+    @Test
     void stripHashMatchesTheAllocatingReference() {
         // W1-4: the reused-scratch form must produce bit-identical values to
         // the allocating form it replaced - the fingerprint is a recorded
