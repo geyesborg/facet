@@ -425,17 +425,26 @@ public final class FacetTerrainDriver {
 
     /**
      * Event-driven residency (redesign PR-1, probe {@code facet.terrain.eventResidency},
-     * default on since final-form Step 1): the ChunkProviderClient load/unload seats
-     * maintain {@link #present}, {@link #loadedChunkColumns} and {@link #populatedChunks}
-     * incrementally through {@link #onChunkLoaded} / {@link #onChunkUnloaded}, and the
-     * per-tick {@link #diffLoadedSections} walk runs only once per world, to seed them.
+     * default on since final-form Step 1, reverted to opt-in by the ffresidency-1208
+     * containment): the ChunkProviderClient load/unload seats maintain {@link #present},
+     * {@link #loadedChunkColumns} and {@link #populatedChunks} incrementally through
+     * {@link #onChunkLoaded} / {@link #onChunkUnloaded}, and the per-tick
+     * {@link #diffLoadedSections} walk runs only once per world, to seed them.
      * Read once at class load like the terrain census switch - the probe is a launch
      * argument, not a runtime toggle. Off, the event entry points return at their head
      * and every set is diff-maintained exactly as before (the diff survives as the seed
      * and as {@link #tickEventResidency}'s probe-off arm).
+     * <p>
+     * The default was reverted because the event-maintained sets starve in practice:
+     * the discrimination leg (FFBLACK-DISCRIM-2026-12-08) measured present sections
+     * at 170 against the diff path's 3218 in the same scene, recovering to 3302 with
+     * this probe off - the load seat reads the chunk's storages at loadChunk return,
+     * before the chunk-data packet fills them, so most sections never register and
+     * no later event re-adds them (FFRESIDENCY-2026-12-08). The event path stays
+     * available as an opt-in probe until that seat is reworked.
      */
     public static final boolean EVENT_RESIDENCY =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency", true);
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency");
     /** The parity audit's probe; only meaningful while {@link #EVENT_RESIDENCY} is on. */
     private static final boolean EVENT_RESIDENCY_PARITY =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidencyParity");
