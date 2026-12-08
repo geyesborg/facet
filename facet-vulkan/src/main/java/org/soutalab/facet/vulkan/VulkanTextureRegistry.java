@@ -1123,7 +1123,13 @@ public final class VulkanTextureRegistry {
             AtlasWriteJournal.watch(entry.texture, glTextureId);
             return entry.texture;
         }
-        VulkanGlTexture texture = VulkanGlTexture.create(this.context, width, height, nearestFilter);
+        // A re-created name whose filed content is identical to a retired mirror's adopts that mirror
+        // instead of creating an empty one (item 17); the adopted image then goes through the same
+        // watch/register flow as a creation, because from this door's callers it is the same event.
+        VulkanGlTexture texture = facet$tryAdopt(glTextureId, width, height, nearestFilter);
+        if (texture == null) {
+            texture = VulkanGlTexture.create(this.context, width, height, nearestFilter);
+        }
         AtlasWriteJournal.watch(texture, glTextureId);
         this.entries.put((int) (glTextureId), new Entry(glTextureId, width, height, texture));
         this.mutations++;
@@ -1131,6 +1137,68 @@ public final class VulkanTextureRegistry {
         this.mirrorCount++;
         facet$bindlessRegister(glTextureId, texture);
         return texture;
+    }
+
+    /**
+     * {@return the stashed retired mirror, re-registered in spirit for {@code glTextureId}, when the
+     * name's filed content is exactly the content the stash already holds - or null when it is not, or
+     * when there is no stash}. The proof is per level: the filed fold of level 0 and of every mip level
+     * must equal the fold the stash applied, under the same rule PR #760's backlog skip used (the fold
+     * names the write sequence itself, so equality is byte identity of the filed content, and a partial
+     * mid-stitch filing folds differently and simply does not match yet). On a match the stash's supply
+     * bookkeeping is re-pointed at the new name and the stash slot empties; on any doubt the answer is
+     * null and the caller builds a fresh mirror as before.
+     */
+    private VulkanGlTexture facet$tryAdopt(int glTextureId, int width, int height, boolean nearestFilter) {
+        VulkanGlTexture stash = this.adoptionStash;
+        if (stash == null || this.adoptionStashWidth != width || this.adoptionStashHeight != height
+                || stash.facet$nearestFilter() != nearestFilter) {
+            return null;
+        }
+        TextureCaptureStore store = captureStore();
+        long filedLevel0 = store.textureFiledContentHash(glTextureId, 0);
+        int levels = Math.min(stash.facet$mipLevels(), 32);
+        long[] filedMips = new long[levels];
+        long[] appliedMips = new long[levels];
+        for (int lvl = 1; lvl < levels; lvl++) {
+            filedMips[lvl] = store.textureFiledContentHash(glTextureId, lvl);
+            appliedMips[lvl] = stash.facet$appliedMipContentFold(lvl);
+        }
+        if (!facet$adoptionContentMatches(filedLevel0, stash.facet$backlogContentFold(),
+                filedMips, appliedMips)) {
+            return null;
+        }
+        this.adoptionStash = null;
+        stash.facet$adoptSerialsFor(glTextureId);
+        this.mirrorAdoptions++;
+        if (this.mirrorAdoptions <= 8) {
+            System.out.println("[Facet] FACET_MIRROR_ADOPTED glTexture=" + glTextureId
+                    + " size=" + width + "x" + height
+                    + " (a retired mirror's content proved identical to the re-filed content;"
+                    + " the backlog re-application was skipped)");
+        }
+        return stash;
+    }
+
+    /**
+     * The adoption identity rule, pure so it can be pinned without a device: level 0 must be named on
+     * both sides and equal, and every mip level must be either unnamed on both sides or named and
+     * equal on both. A level the new name filed but the image never applied - or the reverse - is a
+     * different image, not a re-filing of the same one.
+     */
+    static boolean facet$adoptionContentMatches(long filedLevel0, long imageLevel0,
+            long[] filedMips, long[] imageMips) {
+        if (filedLevel0 == Long.MIN_VALUE || imageLevel0 == Long.MIN_VALUE
+                || filedLevel0 != imageLevel0) {
+            return false;
+        }
+        int levels = Math.min(filedMips.length, imageMips.length);
+        for (int lvl = 1; lvl < levels; lvl++) {
+            if (filedMips[lvl] != imageMips[lvl]) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** {@return whether this registry already holds a mirror entry for the GL name}. */
@@ -2701,6 +2769,23 @@ public final class VulkanTextureRegistry {
     private long fullImageNanos;
     private int patchesBeforeInitialization;
     private int forgotten;
+    /**
+     * The one retired mirror kept for adoption (item 17): a mirror whose level-0 content fold is known
+     * and which held full content when its GL name was forgotten. A resource reload deletes the atlas's
+     * name and re-files the same bytes under a new one; without this the image is destroyed and the
+     * whole backlog is re-applied, which is the reload hitch the content-hash skip of PR #760 could
+     * never reach (its fold lived on the destroyed image). {@link #imageFor} offers the stashed image
+     * to a new name whose filed content hashes match it on every level. One slot only: a second
+     * qualifying retirement destroys the previous occupant through the retire queue, and
+     * {@link #delete()} destroys the occupant with the registry.
+     */
+    private VulkanGlTexture adoptionStash;
+    private int adoptionStashWidth;
+    private int adoptionStashHeight;
+    /** How many retired mirrors were adopted by a re-created name instead of re-supplied. */
+    private int mirrorAdoptions;
+    /** How many retired mirrors were kept in the adoption stash on their name's retirement. */
+    private int mirrorAdoptionStashes;
     /** How many announced-image conversions were skipped because the same announcement was already consumed. */
     public static long ANNOUNCED_SKIPS;
     /**
@@ -2771,12 +2856,32 @@ public final class VulkanTextureRegistry {
             facet$bindlessRelease(glTextureId);
             this.context.noteImageViewRetired();
             final VulkanGlTexture image = entry.texture;
-            VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
-                @Override
-                public void run() {
-                    image.delete();
+            if (image.facet$backlogContentFold() != Long.MIN_VALUE && image.hasFullContent()) {
+                // Item 17: a fully supplied backlog mirror's content is named by its fold, so instead of
+                // destroying it, keep it as the adoption candidate for the re-created name a reload is
+                // about to file the same bytes under. A previous occupant that was never adopted is
+                // destroyed through the retire queue as this entry would have been.
+                final VulkanGlTexture previous = this.adoptionStash;
+                if (previous != null && previous != image) {
+                    VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
+                        @Override
+                        public void run() {
+                            previous.delete();
+                        }
+                    });
                 }
-            });
+                this.adoptionStash = image;
+                this.adoptionStashWidth = entry.width;
+                this.adoptionStashHeight = entry.height;
+                this.mirrorAdoptionStashes++;
+            } else {
+                VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
+                    @Override
+                    public void run() {
+                        image.delete();
+                    }
+                });
+            }
         }
     }
 
@@ -3224,6 +3329,10 @@ public final class VulkanTextureRegistry {
             entry.texture.delete();
         }
         this.entries.clear();
+        if (this.adoptionStash != null) {
+            this.adoptionStash.delete();
+            this.adoptionStash = null;
+        }
         facet$dropMemo();
         // Published images are dropped the same way forgetTexture drops one: the wrapper's sampler is released and
         // the image, its memory and its view are left to their owner. Skipping them would leak a sampler per
