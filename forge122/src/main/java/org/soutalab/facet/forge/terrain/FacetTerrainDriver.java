@@ -1265,7 +1265,7 @@ public final class FacetTerrainDriver {
             }
             org.soutalab.facet.vulkan.FramePassTimings.begin("stUpdate");
             try {
-                 else if (EVENT_LIGHT_SWEEP
+                if (EVENT_LIGHT_SWEEP
                         && ++eventSweepTicks >= EVENT_LIGHT_SWEEP_PERIOD_TICKS) {
                     // Event mode keeps the sweep as the safety net for light changes
                     // no event reports, at a reduced cadence (and behind its kill
