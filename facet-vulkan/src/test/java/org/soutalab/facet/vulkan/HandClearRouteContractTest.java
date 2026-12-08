@@ -47,8 +47,10 @@ class HandClearRouteContractTest {
      * the latch would apply it at the next pass begin, behind the hand draws it was issued
      * to protect, and the hand sinks into a close wall (leg leg773; the ordering-flush form
      * was measured insufficient on leg773-acc-a, a window boundary is not a position inside
-     * the pass). The 0.0 plane clear stays on the latch: its consumers are the mask
-     * bracket's own draws, ordered by the depth-plane machinery.
+     * the pass). The 0.0 plane clear (item 20-\u7d992) takes the same deferral: leg
+     * run-jm0777e proved the latch never delivers it to the bracket window the mask, tile
+     * and grid draws flush into (pending applied0=0, the bracket plane uniformly 1.0), so
+     * the premise that the depth-plane machinery owns its route does not hold.
      */
     @Test
     void nonzeroDepthOnlyMainClearForcesOrderingFlush() {
@@ -56,8 +58,8 @@ class HandClearRouteContractTest {
     }
 
     @Test
-    void zeroDepthPlaneClearKeepsTheLatch() {
-        assertFalse(Lane2ImmediateRecorder.facet$depthClearForcesOrderingFlush(true, 0.0D));
+    void zeroDepthPlaneClearAlsoDefers() {
+        assertTrue(Lane2ImmediateRecorder.facet$depthClearForcesOrderingFlush(true, 0.0D));
     }
 
     @Test
