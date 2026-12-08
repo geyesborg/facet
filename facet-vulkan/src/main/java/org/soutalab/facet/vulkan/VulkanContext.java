@@ -11,6 +11,7 @@ import org.soutalab.facet.vulkan.hal.SlabAllocator;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.EXTDebugUtils;
+import org.lwjgl.vulkan.VK13;
 import org.lwjgl.vulkan.VkApplicationInfo;
 import org.lwjgl.vulkan.VkBufferCopy;
 import org.lwjgl.vulkan.VkBufferCreateInfo;
@@ -23,12 +24,14 @@ import org.lwjgl.vulkan.VkDebugUtilsMessengerCreateInfoEXT;
 import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkDeviceCreateInfo;
 import org.lwjgl.vulkan.VkDeviceQueueCreateInfo;
+import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkExtensionProperties;
 import org.lwjgl.vulkan.VkInstance;
 import org.lwjgl.vulkan.VkInstanceCreateInfo;
 import org.lwjgl.vulkan.VkSemaphoreCreateInfo;
 import org.lwjgl.vulkan.VkLayerProperties;
 import org.lwjgl.vulkan.VkMemoryAllocateInfo;
+import org.lwjgl.vulkan.VkMemoryBarrier2;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.lwjgl.vulkan.VkPhysicalDevice;
 import org.lwjgl.vulkan.VkPhysicalDeviceIDProperties;
@@ -538,12 +541,20 @@ public final class VulkanContext {
         private long destinationOffset;
         private long stagingOffset;
         private long size;
+        /**
+         * The {@code VkBuffer} the copy reads from, or {@code VK_NULL_HANDLE} for the
+         * upload ring (whose bytes were memCopied into {@link #stagingOffset} at record
+         * time). A named source (the terrain staging chunk pool, final-form Step 5) is
+         * read by the GPU directly: no ring slot is consumed and no CPU copy happens.
+         */
+        private long sourceBuffer;
 
         private PendingUpload(VulkanBuffer target, long destinationOffset, long stagingOffset, long size) {
             this.target = target;
             this.destinationOffset = destinationOffset;
             this.stagingOffset = stagingOffset;
             this.size = size;
+            this.sourceBuffer = VK_NULL_HANDLE;
         }
 
         private void set(VulkanBuffer target, long destinationOffset, long stagingOffset, long size) {
@@ -551,6 +562,7 @@ public final class VulkanContext {
             this.destinationOffset = destinationOffset;
             this.stagingOffset = stagingOffset;
             this.size = size;
+            this.sourceBuffer = VK_NULL_HANDLE;
         }
     }
 
@@ -561,6 +573,13 @@ public final class VulkanContext {
             return new PendingUpload(target, destinationOffset, stagingOffset, size);
         }
         entry.set(target, destinationOffset, stagingOffset, size);
+        return entry;
+    }
+
+    private PendingUpload obtainPendingUpload(VulkanBuffer target, long destinationOffset,
+            long sourceBuffer, long sourceOffset, long size) {
+        PendingUpload entry = obtainPendingUpload(target, destinationOffset, sourceOffset, size);
+        entry.sourceBuffer = sourceBuffer;
         return entry;
     }
 
@@ -613,6 +632,23 @@ public final class VulkanContext {
     private long uploadSubmitNanos;
     /** One-line-per-flush trace, for reading what a flush cost without a profiler. */
     private static final boolean UPLOAD_TRACE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.uploadTrace");
+    /**
+     * Final-form Step 3 (Transfer Prelude): when on, a flush that finds the unified frame command buffer
+     * recording records the pending copies into that buffer at the flush point instead of opening an upload
+     * command buffer of its own and submitting it separately, so a frame costs one submit for its copies as
+     * well as its draws. Off (the default) the flush is byte-identical to the pre-Step-3 path. The copies'
+     * ring slots then ride the frame's own deferred entry: {@link #facet$submitDeferredFrame} drains
+     * {@link #framePreludeUploadSlotMask} into the entry, and the ordinary reclaim frees them when the frame
+     * confirms - never earlier, which is the only direction that is safe.
+     */
+    static final boolean UNIFIED_TRANSFER_PRELUDE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.unifiedTransferPrelude", true);
+    /** Ring slot mask accumulated by prelude flushes into the currently open frame buffer, drained by its submit. */
+    private long framePreludeUploadSlotMask;
+    /** Flushes that recorded into the open frame buffer instead of submitting their own command buffer. */
+    private long preludeFlushes;
+    /** Copies those prelude flushes carried. */
+    private long preludeCopies;
     /** Copies whose destination was destroyed before the flush: nothing reads it, so the copy is skipped. */
     private long uploadSkippedDeletedDestinations;
     private long stagingCapacityBytes;
@@ -2062,6 +2098,12 @@ public final class VulkanContext {
         entry.signalSemaphores = signalSemaphores;
         entry.frameSlot = frameSlot;
         entry.slotReclaim = slotReclaim;
+        // Final-form Step 3: copies a prelude flush recorded into this buffer read ring slots whose mask the
+        // flush accumulated on the context; the entry takes it over here, and the ordinary reclaim frees those
+        // slots when this frame confirms - the same ledger every other deferred entry uses, one frame later
+        // than the upload batch it replaces and never earlier.
+        entry.uploadSlotMask = this.framePreludeUploadSlotMask;
+        this.framePreludeUploadSlotMask = 0L;
         this.pendingBatchedSubmits.add(entry);
         this.deferredSubmits.add(entry);
         this.deferredSubmitsOutstanding++;
@@ -3484,6 +3526,49 @@ public final class VulkanContext {
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
+    }
+
+    /**
+     * Records a buffer-to-buffer copy into this frame's upload batch, resolved and
+     * submitted by {@link #flushUploads()} exactly like a ring-staged
+     * {@link #uploadToBuffer(VulkanBuffer, long, long, long)} - except the bytes are
+     * already in a device-visible buffer (the terrain staging chunk pool, final-form
+     * Step 5), so nothing is memCopied and no ring slot is consumed: the GPU reads
+     * {@code [sourceOffset, sourceOffset + length)} of {@code sourceBuffer} directly.
+     * <p>
+     * The destination is named by the {@link VulkanBuffer} object, so a growth
+     * between record and flush is transparent, exactly as on the ring path; a
+     * destination released before the flush is skipped and counted. The caller owns
+     * the source range's lifetime: it must not be overwritten until the batch has
+     * completed (the chunk pool's timeline retirement is that contract's home).
+     * {@code sourceOffset} and {@code length} must be multiples of 4 - the producer
+     * pads its runs, so no tail handling exists here.
+     * <p>
+     * Render thread only.
+     */
+    public void uploadFromBuffer(VulkanBuffer target, long destinationOffset, long sourceBuffer,
+            long sourceOffset, long length, int kind) {
+        if (target == null) {
+            throw new IllegalArgumentException("target must not be null");
+        }
+        if (sourceBuffer == VK_NULL_HANDLE) {
+            throw new IllegalArgumentException("sourceBuffer must not be VK_NULL_HANDLE");
+        }
+        requireUploadArguments(target.buffer(), destinationOffset, length);
+        if (length == 0L) {
+            return;
+        }
+        if ((sourceOffset & 3L) != 0L || (length & 3L) != 0L) {
+            throw new IllegalArgumentException("buffer-to-buffer copies need 4-byte aligned"
+                    + " sourceOffset and length: " + sourceOffset + ", " + length);
+        }
+        this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, sourceBuffer, sourceOffset, length));
+        this.uploadCopiesBatched++;
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
     }
 
     /**
@@ -6666,6 +6751,15 @@ public final class VulkanContext {
      * first: the frame's own submission does, at its start.
      */
     public void flushUploads() {
+        facet$flushUploads(true);
+    }
+
+    /**
+     * The flush itself. {@code allowFramePrelude} is false only for {@link #settleUploads()}, whose callers
+     * wait for the copies to complete: a copy recorded into a frame buffer that has not been submitted yet
+     * cannot be waited on by the settle, so that path always takes the standalone submit.
+     */
+    private void facet$flushUploads(boolean allowFramePrelude) {
         if (this.pendingUploads.isEmpty()) {
             // Nothing to copy, so no ring slot is needed here. The poll below used to run anyway, on every frame
             // command submission: vkGetFenceStatus is a kernel ioctl on RADV, and in the warm window of the
@@ -6685,108 +6779,26 @@ public final class VulkanContext {
         }
         boolean trace = UPLOAD_TRACE;
         long started = System.nanoTime();
+        if (allowFramePrelude && UNIFIED_TRANSFER_PRELUDE) {
+            // Final-form Step 3 (Transfer Prelude): the unified frame buffer is recording, so the copies join
+            // it at this flush point - at the frame's head when beginFrame calls this, at the terrain sync
+            // point when Lane 1 does - under one pipeline barrier 2, and the frame's own submit carries them.
+            // No upload command buffer of its own, no extra vkQueueSubmit.
+            VkCommandBuffer frameBuffer = facet$openFrameBuffer();
+            if (frameBuffer != null) {
+                facet$flushUploadsIntoFrame(frameBuffer, started, trace);
+                return;
+            }
+        }
         VkCommandBuffer commandBuffer = beginCommands();
         int copies = 0;
         long recordedBytes = 0L;
         long uploadSlotMask = 0L;
         try {
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                // Write-after-read and write-after-write: an arena range freed by a rebuild or a translucent re-sort
-                // is handed out again at once, and frames already submitted may still be reading or copying into the
-                // old range (four frames can be in flight). Also make prior host writes into the upload ring
-                // explicitly visible to TRANSFER_READ (defensive against Windows AMD LLPC/AMDVLK staging cache
-                // visibility, issue #422).
-                org.lwjgl.vulkan.VkMemoryBarrier.Buffer preCopyBarrier =
-                        org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
-                preCopyBarrier.get(0).sType$Default()
-                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT)
-                        .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
-                BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(commandBuffer,
-                        VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-                                | VK_PIPELINE_STAGE_HOST_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, preCopyBarrier, null, null);
-                int maxBatchRegions = Math.min(64, this.pendingUploads.size());
-                VkBufferCopy.Buffer copyRegions = VkBufferCopy.calloc(maxBatchRegions, stack);
-                // D-2 (q-facet-v040-0162): regroup the pending copies by destination before recording.
-                // Producers interleave destinations - a terrain section upload enqueues general, then
-                // axis, then aux, section after section - so the old consecutive-only batching split
-                // every section into one vkCmdCopyBuffer per column (48 calls for 16 sections where 3
-                // suffice). Copies into different buffers are independent: each reads a distinct ring
-                // range and writes a disjoint destination buffer, so reordering across destinations
-                // changes nothing observable. Within one destination the original record order is
-                // preserved, so overlapping writes to the same buffer still land in order. The
-                // destinations are visited in first-appearance order.
-                int pendingCount = this.pendingUploads.size();
-                long[] destinations = new long[pendingCount];
-                for (int i = 0; i < pendingCount; i++) {
-                    // Resolved here, not at record time: a growth between the two replaced the handle, and the offset
-                    // stayed valid, so the copy belongs in the buffer the object has now. A destination that is gone
-                    // resolves to VK_NULL_HANDLE - the arena or the world it belonged to was released, nothing reads
-                    // it any more - and the copy is skipped rather than submitted against a dead handle.
-                    destinations[i] = this.pendingUploads.get(i).target.buffer();
-                    if (destinations[i] == VK_NULL_HANDLE) {
-                        this.uploadSkippedDeletedDestinations++;
-                    }
-                }
-                long[] distinctDestinations = new long[pendingCount];
-                int distinctCount = 0;
-                for (int i = 0; i < pendingCount; i++) {
-                    long destination = destinations[i];
-                    if (destination == VK_NULL_HANDLE) {
-                        continue;
-                    }
-                    boolean seen = false;
-                    for (int j = 0; j < distinctCount; j++) {
-                        if (distinctDestinations[j] == destination) {
-                            seen = true;
-                            break;
-                        }
-                    }
-                    if (!seen) {
-                        distinctDestinations[distinctCount++] = destination;
-                    }
-                }
-                for (int d = 0; d < distinctCount; d++) {
-                    long batchDestination = distinctDestinations[d];
-                    int batchCount = 0;
-                    for (int i = 0; i < pendingCount; i++) {
-                        if (destinations[i] != batchDestination) {
-                            continue;
-                        }
-                        PendingUpload pending = this.pendingUploads.get(i);
-                        if (batchCount == maxBatchRegions) {
-                            copyRegions.position(0).limit(batchCount);
-                            vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
-                            batchCount = 0;
-                        }
-                        copyRegions.limit(maxBatchRegions);
-                        copyRegions.get(batchCount).srcOffset(pending.stagingOffset)
-                                .dstOffset(pending.destinationOffset)
-                                .size(pending.size);
-                        batchCount++;
-                        copies++;
-                        recordedBytes += pending.size;
-                        uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
-                    }
-                    if (batchCount > 0) {
-                        copyRegions.position(0).limit(batchCount);
-                        vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
-                    }
-                }
-                // The copies are transfer writes; making them available to every later stage here means the caller's
-                // submission needs no barrier of its own. One barrier per batch, not per copy.
-                org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier = org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
-                barrier.get(0).sType$Default()
-                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                        .dstAccessMask(VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT
-                                | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT
-                                | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT
-                                | VK_ACCESS_MEMORY_READ_BIT);
-                BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
-            }
+            long[] recorded = facet$recordPendingUploadBatch(commandBuffer, false);
+            copies = (int) recorded[0];
+            recordedBytes = recorded[1];
+            uploadSlotMask = recorded[2];
         } finally {
             this.uploadRecordNanos += System.nanoTime() - started;
             // The batch joins the deferred queue rather than being waited on the spot: the fence is what frees this
@@ -6832,6 +6844,244 @@ public final class VulkanContext {
     }
 
     /**
+     * The Transfer Prelude flush (final-form Step 3): the pending copies are recorded into the open frame
+     * buffer at the caller's flush point, and their ring slots change owner instead of being submitted -
+     * {@link #facet$releaseUploadSlotsAfterFlush} marks them in flight and the mask accumulates into
+     * {@link #framePreludeUploadSlotMask}, which the frame's own deferred entry drains at submit and frees
+     * at reclaim. The accounting mirrors the standalone flush exactly, so the budget ledger and the flush
+     * census read the same whichever vehicle carried the copies.
+     */
+    private void facet$flushUploadsIntoFrame(VkCommandBuffer frameBuffer, long started, boolean trace) {
+        long[] recorded = facet$recordPendingUploadBatch(frameBuffer, true);
+        int copies = (int) recorded[0];
+        long recordedBytes = recorded[1];
+        long uploadSlotMask = recorded[2];
+        this.uploadRecordNanos += System.nanoTime() - started;
+        this.uploadCopiesFlushed += this.pendingUploads.size();
+        if (recordedBytes > 0L) {
+            long windowKey = facet$uploadBudgetWindowKey();
+            facet$uploadBudget().noteFlushed(windowKey, recordedBytes);
+            this.uploadBudgetFlushedKey = windowKey;
+        }
+        recyclePendingUploads();
+        facet$releaseUploadSlotsAfterFlush(this.uploadSlotFree, this.uploadSlotCursor, uploadSlotMask, true);
+        this.framePreludeUploadSlotMask |= uploadSlotMask;
+        this.preludeFlushes++;
+        this.preludeCopies += copies;
+        this.uploadFlushes++;
+        long millis = (System.nanoTime() - started) / 1_000_000L;
+        this.uploadFlushMillis += millis;
+        if (millis > this.uploadFlushWorstMillis) {
+            this.uploadFlushWorstMillis = millis;
+        }
+        if (trace) {
+            System.out.println("[Facet] FACET_UPLOAD_FLUSH copies=" + copies + " flush=" + this.uploadFlushes
+                    + " millis=" + millis + " prelude=1");
+        }
+    }
+
+    /**
+     * Records every pending upload copy into {@code commandBuffer}: the pre-copy barrier, the copies
+     * regrouped by destination (UO-1), and the closing barrier that makes the writes visible to every
+     * later reader. {@code framePrelude} selects the barrier flavour only - the standalone flush keeps its
+     * Vulkan 1.0 barriers, a prelude recording inside the frame buffer uses the single
+     * {@code vkCmdPipelineBarrier2} pair the final form prescribes, with the same stage/access coverage
+     * expressed in synchronization-2 flags. {@return {copies, recordedBytes, uploadSlotMask}}
+     */
+    private long[] facet$recordPendingUploadBatch(VkCommandBuffer commandBuffer, boolean framePrelude) {
+        int copies = 0;
+        long recordedBytes = 0L;
+        long uploadSlotMask = 0L;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            // Write-after-read and write-after-write: an arena range freed by a rebuild or a translucent re-sort
+            // is handed out again at once, and frames already submitted may still be reading or copying into the
+            // old range (four frames can be in flight). Also make prior host writes into the upload ring
+            // explicitly visible to TRANSFER_READ (defensive against Windows AMD LLPC/AMDVLK staging cache
+            // visibility, issue #422).
+            if (framePrelude) {
+                facet$recordPreludeBarrier2(commandBuffer, stack, facet$preludePreBarrier2());
+            } else {
+                org.lwjgl.vulkan.VkMemoryBarrier.Buffer preCopyBarrier =
+                        org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
+                preCopyBarrier.get(0).sType$Default()
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(commandBuffer,
+                        VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+                                | VK_PIPELINE_STAGE_HOST_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, preCopyBarrier, null, null);
+            }
+            int maxBatchRegions = Math.min(64, this.pendingUploads.size());
+            VkBufferCopy.Buffer copyRegions = VkBufferCopy.calloc(maxBatchRegions, stack);
+            // D-2 (q-facet-v040-0162): regroup the pending copies by destination before recording.
+            // Producers interleave destinations - a terrain section upload enqueues general, then
+            // axis, then aux, section after section - so the old consecutive-only batching split
+            // every section into one vkCmdCopyBuffer per column (48 calls for 16 sections where 3
+            // suffice). Copies into different buffers are independent: each reads a distinct ring
+            // range and writes a disjoint destination buffer, so reordering across destinations
+            // changes nothing observable. Within one destination the original record order is
+            // preserved, so overlapping writes to the same buffer still land in order. The
+            // destinations are visited in first-appearance order.
+            int pendingCount = this.pendingUploads.size();
+            long[] destinations = new long[pendingCount];
+            long[] sources = new long[pendingCount];
+            for (int i = 0; i < pendingCount; i++) {
+                // Resolved here, not at record time: a growth between the two replaced the handle, and the offset
+                // stayed valid, so the copy belongs in the buffer the object has now. A destination that is gone
+                // resolves to VK_NULL_HANDLE - the arena or the world it belonged to was released, nothing reads
+                // it any more - and the copy is skipped rather than submitted against a dead handle.
+                destinations[i] = this.pendingUploads.get(i).target.buffer();
+                if (destinations[i] == VK_NULL_HANDLE) {
+                    this.uploadSkippedDeletedDestinations++;
+                }
+                // The copy's source: the upload ring for staged copies, or the producer's own
+                // buffer for buffer-to-buffer copies (final-form Step 5's staging chunks). A
+                // vkCmdCopyBuffer names exactly one source, so the destination grouping below
+                // is refined by source within each destination - never across destinations,
+                // and a destination's copies keep their record order within each source
+                // group. Ring copies and chunk copies into one destination always write
+                // disjoint ranges (an upload travels one path or the other), so the
+                // refinement cannot reorder overlapping writes (contract UO-1).
+                long namedSource = this.pendingUploads.get(i).sourceBuffer;
+                sources[i] = namedSource != VK_NULL_HANDLE ? namedSource : this.uploadRingBuffer;
+            }
+            long[] distinctDestinations = new long[pendingCount];
+            int distinctCount = 0;
+            for (int i = 0; i < pendingCount; i++) {
+                long destination = destinations[i];
+                if (destination == VK_NULL_HANDLE) {
+                    continue;
+                }
+                boolean seen = false;
+                for (int j = 0; j < distinctCount; j++) {
+                    if (distinctDestinations[j] == destination) {
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen) {
+                    distinctDestinations[distinctCount++] = destination;
+                }
+            }
+            long[] distinctSources = new long[pendingCount];
+            for (int d = 0; d < distinctCount; d++) {
+                long batchDestination = distinctDestinations[d];
+                int sourceCount = 0;
+                for (int i = 0; i < pendingCount; i++) {
+                    if (destinations[i] != batchDestination) {
+                        continue;
+                    }
+                    long source = sources[i];
+                    boolean seen = false;
+                    for (int j = 0; j < sourceCount; j++) {
+                        if (distinctSources[j] == source) {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen) {
+                        distinctSources[sourceCount++] = source;
+                    }
+                }
+                for (int s = 0; s < sourceCount; s++) {
+                    long batchSource = distinctSources[s];
+                    int batchCount = 0;
+                    for (int i = 0; i < pendingCount; i++) {
+                        if (destinations[i] != batchDestination || sources[i] != batchSource) {
+                            continue;
+                        }
+                        PendingUpload pending = this.pendingUploads.get(i);
+                        if (batchCount == maxBatchRegions) {
+                            copyRegions.position(0).limit(batchCount);
+                            vkCmdCopyBuffer(commandBuffer, batchSource, batchDestination, copyRegions);
+                            batchCount = 0;
+                        }
+                        copyRegions.limit(maxBatchRegions);
+                        copyRegions.get(batchCount).srcOffset(pending.stagingOffset)
+                                .dstOffset(pending.destinationOffset)
+                                .size(pending.size);
+                        batchCount++;
+                        copies++;
+                        recordedBytes += pending.size;
+                        if (batchSource == this.uploadRingBuffer) {
+                            // Only ring copies own a ring slot; a chunk copy's source
+                            // range is the chunk pool's business, retired by timeline.
+                            uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
+                        }
+                    }
+                    if (batchCount > 0) {
+                        copyRegions.position(0).limit(batchCount);
+                        vkCmdCopyBuffer(commandBuffer, batchSource, batchDestination, copyRegions);
+                    }
+                }
+            }
+            // The copies are transfer writes; making them available to every later stage here means the caller's
+            // submission needs no barrier of its own. One barrier per batch, not per copy.
+            if (framePrelude) {
+                facet$recordPreludeBarrier2(commandBuffer, stack, facet$preludePostBarrier2());
+            } else {
+                org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier = org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
+                barrier.get(0).sType$Default()
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT
+                                | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_UNIFORM_READ_BIT
+                                | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT
+                                | VK_ACCESS_MEMORY_READ_BIT);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
+            }
+        }
+        return new long[] {copies, recordedBytes, uploadSlotMask};
+    }
+
+    /**
+     * The prelude's pre-copy barrier in synchronization-2 flags: {srcStage, srcAccess, dstStage, dstAccess}.
+     * The same coverage as the standalone flush's Vulkan 1.0 barrier - prior transfer and host writes into
+     * the ring (and any earlier reader of a recycled destination range) complete before the copies read.
+     */
+    static long[] facet$preludePreBarrier2() {
+        return new long[] {
+                VK13.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT
+                        | VK13.VK_PIPELINE_STAGE_2_HOST_BIT,
+                VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT | VK13.VK_ACCESS_2_HOST_WRITE_BIT,
+                VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                VK13.VK_ACCESS_2_TRANSFER_READ_BIT | VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT};
+    }
+
+    /**
+     * The prelude's closing barrier in synchronization-2 flags: {srcStage, srcAccess, dstStage, dstAccess}.
+     * The copies' transfer writes become visible to every later stage in the same buffer - the pairing the
+     * standalone flush's closing barrier provides (UO-4), so no consumer recorded after a flush point needs
+     * a barrier of its own.
+     */
+    static long[] facet$preludePostBarrier2() {
+        return new long[] {
+                VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                VK13.VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK13.VK_ACCESS_2_INDEX_READ_BIT
+                        | VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_UNIFORM_READ_BIT
+                        | VK13.VK_ACCESS_2_TRANSFER_READ_BIT | VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT
+                        | VK13.VK_ACCESS_2_MEMORY_READ_BIT};
+    }
+
+    /** Records one global memory barrier through vkCmdPipelineBarrier2. */
+    private static void facet$recordPreludeBarrier2(VkCommandBuffer commandBuffer, MemoryStack stack,
+            long[] masks) {
+        VkMemoryBarrier2.Buffer barriers = VkMemoryBarrier2.calloc(1, stack);
+        barriers.get(0).sType$Default()
+                .srcStageMask(masks[0])
+                .srcAccessMask(masks[1])
+                .dstStageMask(masks[2])
+                .dstAccessMask(masks[3]);
+        BackendCallCounters.noteBarrier();
+        VK13.vkCmdPipelineBarrier2(commandBuffer,
+                VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barriers));
+    }
+
+    /**
      * Waits for any upload work that is still in flight.
      * <p>
      * The deferred shape made it real again: {@link #flushUploads()} submits without waiting, so a caller that needs
@@ -6862,6 +7112,25 @@ public final class VulkanContext {
     /** Installs the probe a deleter consults before destroying anything (the backend knows its recording state). */
     public void facet$setRecordingOpenProbe(java.util.function.BooleanSupplier probe) {
         this.recordingOpenProbe = probe;
+    }
+
+    /**
+     * The frame coordinator's currently recording unified frame command buffer, for the Transfer Prelude
+     * (final-form Step 3): {@link #flushUploads()} records into it when the probe is on. Null whenever no
+     * frame buffer is recording - menus, the loading present and teardown all read as null, which is what
+     * keeps those seats on the legacy upload submit.
+     */
+    private java.util.function.Supplier<VkCommandBuffer> openFrameBufferSupplier;
+
+    /** Installs the open-frame-buffer source (the frame coordinator owns the buffer). */
+    public void facet$setOpenFrameBufferSupplier(java.util.function.Supplier<VkCommandBuffer> supplier) {
+        this.openFrameBufferSupplier = supplier;
+    }
+
+    /** The open frame buffer a prelude flush may record into, or null when none is recording. */
+    private VkCommandBuffer facet$openFrameBuffer() {
+        java.util.function.Supplier<VkCommandBuffer> supplier = this.openFrameBufferSupplier;
+        return supplier == null ? null : supplier.get();
     }
 
     /**
@@ -7569,9 +7838,14 @@ public final class VulkanContext {
         }
     }
 
-    /** Submits every pending copy and waits for it and every other outstanding deferred submission to complete. */
+    /**
+     * Submits every pending copy and waits for it and every other outstanding deferred submission to
+     * complete. The flush is forced onto the standalone submit even with the Transfer Prelude probe on:
+     * the wait below covers only what has actually been submitted, and a copy recorded into an open frame
+     * buffer has not - its callers (buffer growth, readbacks) need the completion this method promises.
+     */
     public void settleUploads() {
-        flushUploads();
+        facet$flushUploads(false);
         facet$settleDeferredSubmits();
     }
 
@@ -7601,6 +7875,7 @@ public final class VulkanContext {
         return "commandBufferAllocations=" + commandBufferAllocations + " commandBufferReuses=" + commandBufferReuses
                 + " uploadCopiesBatched=" + this.uploadCopiesBatched + " uploadCopiesFlushed=" + this.uploadCopiesFlushed
                 + " uploadFlushes=" + this.uploadFlushes + " uploadFlushMillis=" + this.uploadFlushMillis
+                + " preludeFlushes=" + this.preludeFlushes + " preludeCopies=" + this.preludeCopies
                 + " uploadFlushWorstMillis=" + this.uploadFlushWorstMillis
                 + " uploadBytesByKind=[arena=" + this.uploadBytesByKind[0] + " copies=" + this.uploadCopiesByKind[0]
                 + " buffer=" + this.uploadBytesByKind[1] + " copies=" + this.uploadCopiesByKind[1] + "]"

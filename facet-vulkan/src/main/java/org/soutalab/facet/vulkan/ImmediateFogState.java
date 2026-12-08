@@ -53,6 +53,8 @@ public final class ImmediateFogState {
     }
     public float colorAlpha() { return this.alpha; }
     public boolean enabled() { return this.enabled; }
+    /** Whether radial fog distance was requested (GL_FOG_DISTANCE_MODE 0x855A); read by the state table's household sync. */
+    public boolean radialRequested() { return this.radialRequested; }
     public int glMode() { return this.glMode; }
     public float getFogStart() { return this.start; }
     public float getFogEnd() { return this.end; }

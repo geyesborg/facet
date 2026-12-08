@@ -441,12 +441,6 @@ final class ModelReplay {
         }
         int vertexCount = mesh.vertexCount();
         long address = mesh.vertexAddress();
-        byte[] bytes = new byte[0];
-        if (address != 0L && vertexCount > 0
-                && (long) vertexCount * 28L <= 64L * 1024L * 1024L) {
-            bytes = new byte[vertexCount * 28];
-            org.lwjgl.system.MemoryUtil.memByteBuffer(address, bytes.length).get(bytes);
-        }
         long textureView = 0L;
         long textureSampler = 0L;
         if (texture != 0) {
@@ -504,6 +498,33 @@ final class ModelReplay {
                         : org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR
                         : org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL;
+        if (session.exclusiveCapture()) {
+            // The exclusive registration (final-form Step 4), on the batch seat's
+            // terms: the mesh bytes go straight from the mesh's own buffer into
+            // the session's ring - no heap copy at this seat - and the matrices
+            // are handed over uncloned (the ring copies them into its SoA
+            // arrays). The byte-length cap is the legacy copy's own.
+            int byteLength = 0;
+            if (address != 0L && vertexCount > 0
+                    && (long) vertexCount * 28L <= 64L * 1024L * 1024L) {
+                byteLength = vertexCount * 28;
+            }
+            return session.captureExclusive(
+                    kind,
+                    b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
+                    org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
+                    byteLength > 0 ? address : 0L, byteLength,
+                    VulkanImmediateFormats.ITEM, 7,
+                    modelView, projection,
+                    textureView, textureSampler, b.facet$currentEntityId(), constants,
+                    b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId()) >= 0L;
+        }
+        byte[] bytes = new byte[0];
+        if (address != 0L && vertexCount > 0
+                && (long) vertexCount * 28L <= 64L * 1024L * 1024L) {
+            bytes = new byte[vertexCount * 28];
+            org.lwjgl.system.MemoryUtil.memByteBuffer(address, bytes.length).get(bytes);
+        }
         return session.capture(
                 kind,
                 b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
@@ -567,7 +588,7 @@ final class ModelReplay {
         // R-358 (F1): hand the raw OpenGL projection to the pack capture so clip depth
         // is remapped only once (by the lowered pack shader), while the fixed-path
         // routes below continue to consume the depth-remapped Vulkan projection.
-        facet$captureModelInput(mesh, texture, rawProjection, modelView, combineColor, lightCoord);
+        boolean captureRegistered = facet$captureModelInput(mesh, texture, rawProjection, modelView, combineColor, lightCoord);
         org.soutalab.facet.vulkan.pack.Lane2CaptureSession captureSession = b.frame.captureSession();
         if (mesh != null && !mesh.isEmpty() && captureSession != null
                 && captureSession.shadowSupplySweepActive()) {
@@ -575,6 +596,15 @@ final class ModelReplay {
             // above as a shadow-only capture input; neither fixed-path route below
             // may queue or draw it - the pack's shadow window is its only
             // consumer. Accepted, on the immediate seat's rule for the same case.
+            return true;
+        }
+        if (captureRegistered && mesh != null && !mesh.isEmpty() && captureSession != null
+                && captureSession.exclusiveCapture()) {
+            // The exclusive capture's model draw (final-form Step 4): registered
+            // into the ring above; neither fixed-path route below may queue it -
+            // the pack windows are its only consumer, on the immediate seat's
+            // exclusive rule. (A mesh the capture refused - an empty mesh never
+            // registers - falls through to the routes below as before.)
             return true;
         }
         if (b.MODEL_INSTANCES && mesh != null && !mesh.isEmpty()

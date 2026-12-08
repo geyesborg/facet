@@ -357,6 +357,17 @@ public final class VulkanGlTexture {
      * call - and every call for a texture the stub has never seen - on the old read-and-hash path.
      */
     private long lastUploadSerial = -1L;
+    /**
+     * Final-form Step 3 (dirty lightmap gate): the capture store's filed content hash of the light map
+     * content this mirror was last committed from. The light map's DynamicTexture files a fresh write every
+     * frame, so its serial moves every frame and the serial skip above never fires for it; the whole-record
+     * path then pays a level read and a pixel hash to discover the bytes did not change. The filed hash is
+     * the store's own fold of the filed write sequence, so comparing it answers the same question before
+     * the read. {@link Long#MIN_VALUE} until a light map upload commits under the probe.
+     */
+    private long lastLightmapFiledHash = Long.MIN_VALUE;
+    /** Filed hash read at the head of the current upload call, committed when the upload lands. */
+    private long pendingLightmapFiledHash = Long.MIN_VALUE;
 
     /**
      * {@return whether this image already holds the level content the stub's serial names}.
@@ -1628,6 +1639,15 @@ public final class VulkanGlTexture {
      */
     private static long fullUploadSkips;
     /**
+     * Final-form Step 3 probe: when on, the light map's upload is gated on the capture store's filed
+     * content hash before the level is read (see {@link #lastLightmapFiledHash}). Off (the default) the
+     * upload path is byte-identical to the pre-Step-3 one.
+     */
+    private static final boolean DIRTY_LIGHTMAP_GATE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.dirtyLightmapGate", true);
+    /** Upload calls the filed-hash gate answered without reading the level. */
+    private static long lightmapGateSkips;
+    /**
      * Backlog applications skipped because the filed content hash matched the hash of what the image already
      * holds, so neither the queue drain nor the patch copies were paid. Counted apart from
      * {@link #fullUploadSkips}: that one is the whole-record path's skip, this is the atlas backlog's - the
@@ -1695,6 +1715,7 @@ public final class VulkanGlTexture {
                 .append(" bytes=").append(fullUploadBytes)
                 .append(" millis=").append(fullUploadNanos / 1000000L)
                 .append(" skips=").append(fullUploadSkips)
+                .append(" lightmapGateSkips=").append(lightmapGateSkips)
                 .append(" backlogSkips=").append(backlogUploadSkips)
                 .append(" parts[read=").append(fullUploadReadNanos / 1000000L)
                 .append(" hash=").append(fullUploadHashNanos / 1000000L)
@@ -1833,6 +1854,28 @@ public final class VulkanGlTexture {
         final long uploadSerial = VulkanTextureRegistry.captureStore().textureUploadSerial(glTextureId, 0);
         if (uploadSerial != Long.MIN_VALUE && uploadSerial == this.lastUploadSerial) {
             return true;
+        }
+        // Final-form Step 3 (dirty lightmap gate): the light map is the one texture whose serial moves every
+        // frame - its DynamicTexture files a fresh write whether or not the pixels changed - so the serial
+        // skip above never answers for it and the whole-record path below pays a level read plus a pixel hash
+        // per frame to rediscover unchanged bytes. The capture store's filed content hash folds the filed
+        // write sequence itself, so for this one texture the question is answered from the fold, before the
+        // read: equal to the fold this mirror committed from, with full content on the device, means the
+        // filed bytes are already the image's bytes. The fold is committed at the two seats below that put
+        // content on the device (the pixel-hash skip and the full copy), never on spec.
+        this.pendingLightmapFiledHash = Long.MIN_VALUE;
+        if (DIRTY_LIGHTMAP_GATE && glTextureId > 0
+                && glTextureId == LightmapIdSource.lightmapTextureId()) {
+            long filedHash = VulkanTextureRegistry.captureStore().textureFiledContentHash(glTextureId, 0);
+            this.pendingLightmapFiledHash = filedHash;
+            if (filedHash != Long.MIN_VALUE && filedHash == this.lastLightmapFiledHash
+                    && this.fullContentArrived) {
+                this.lastUploadSerial = uploadSerial;
+                synchronized (VulkanGlTexture.class) {
+                    lightmapGateSkips++;
+                }
+                return true;
+            }
         }
         // A level's writes may live in the backlog rather than in one level-sized capture - the over-budget case - so
         // the "is there anything to read" question is the capture OR the backlog, and the capture-miss exception is
@@ -2032,6 +2075,11 @@ public final class VulkanGlTexture {
                 // The bytes are already present; remember a newer capture serial as well, so unchanged
                 // captures do not pay for the same full-image hash on every lookup.
                 this.lastUploadSerial = uploadSerial;
+                if (this.pendingLightmapFiledHash != Long.MIN_VALUE) {
+                    // The filed bytes are the bytes on the device (that is what this skip just proved), so
+                    // the light map gate may answer from this fold next frame.
+                    this.lastLightmapFiledHash = this.pendingLightmapFiledHash;
+                }
                 synchronized (VulkanGlTexture.class) {
                     fullUploadSkips++;
                 }
@@ -2077,6 +2125,11 @@ public final class VulkanGlTexture {
                 setSamplerReach(ownLevels);
             }
             commitFullUpload(hash, uploadSerial);
+            if (this.pendingLightmapFiledHash != Long.MIN_VALUE) {
+                // The copy just put the filed bytes on the device: the light map gate may answer from this
+                // fold next frame.
+                this.lastLightmapFiledHash = this.pendingLightmapFiledHash;
+            }
             dumpMirrorPixels(glTextureId);
             if (!level.owned) {
                 // A captured upload is the one source whose arrival is worth counting separately: it says the mirror
@@ -3041,6 +3094,8 @@ public final class VulkanGlTexture {
         this.lastPixelHashValid = false;
         this.lastUploadSerial = -1L;
         this.lastBacklogHashValid = false;
+        // The mirror's content claim is being dropped, so the light map gate's fold goes with it.
+        this.lastLightmapFiledHash = Long.MIN_VALUE;
     }
 
     /** Cache the accepted transfer, not the intent to perform one. GPU completion is the context's separate contract. */

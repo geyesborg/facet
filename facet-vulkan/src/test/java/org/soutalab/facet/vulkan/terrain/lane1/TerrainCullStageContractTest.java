@@ -252,7 +252,10 @@ class TerrainCullStageContractTest {
 
         TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
                 new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
-        // Slots follow descriptor key order: (6,4,-13)=0, (8,4,-13)=1, (10,4,-13)=2.
+        // Upload order is (6,4,-13), (8,4,-13), (10,4,-13); the slot each section
+        // lands in is the store's own business (flat order before PR-4, region-block
+        // order since logical regions became the default in final-form Step 1), so
+        // the expectation reads the slots back instead of assuming the numbering.
         for (int sx : new int[]{6, 8, 10}) {
             store.upload(sx, 4, -13, new SectionGeometry(
                     List.of(), List.of(),
@@ -266,8 +269,22 @@ class TerrainCullStageContractTest {
         stage.prepareMainView(eye, allInsideFrustum(), 1L);
         stage.recordTerrainPass(new FakeCommandStream(), TerrainPassKind.MAIN_TRANSLUCENT,
                 sortProgram(), new ActiveRenderTargets(List.of(), null, 64, 64));
-        assertEquals(List.of(2, 1, 0), drawn.slots(),
+        assertEquals(List.of(slotOf(store, 10, 4, -13), slotOf(store, 8, 4, -13),
+                        slotOf(store, 6, 4, -13)), drawn.slots(),
                 "farthest section from the eye first, nearest last");
+    }
+
+    /** The persistent slot a section occupies, read back from the store's slot table. */
+    private static int slotOf(TerrainSectionStore store, int sx, int sy, int sz) {
+        TerrainSectionStore.SlotView view = store.slotView();
+        for (int slot = 0; slot < view.descs.length; slot++) {
+            org.soutalab.facet.core.geometry.SectionDesc desc = view.descs[slot];
+            if (desc != null && desc.sectionX() == sx && desc.sectionY() == sy
+                    && desc.sectionZ() == sz) {
+                return slot;
+            }
+        }
+        throw new AssertionError("no slot for section (" + sx + ", " + sy + ", " + sz + ")");
     }
 
     /** A frustum that contains everything: every plane is (0,0,0,1). */

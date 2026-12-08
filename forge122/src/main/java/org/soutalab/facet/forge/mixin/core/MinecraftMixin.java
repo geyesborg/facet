@@ -86,10 +86,43 @@ public class MinecraftMixin {
             int width, int height) {
         GameLoopTiming.blitStarted();
         try {
+            if (SKIP_SELF_COMPOSITE_BLIT && facet$mainPresentBorrowLive()) {
+                // Final-form Step 3: the frame drew straight into the borrowed swapchain image, so the
+                // composite's only possible output - the main image copied onto itself - is one the
+                // compositor already refuses downstream (NativeFramebufferCompositor's self-copy skip).
+                // What issuing the call still cost was the GL capture and group processing of that final
+                // window on every borrowed frame; the probe removes the call itself. The present path
+                // (updateDisplay) owns delivery of the image either way.
+                if (facet$selfCompositeSkips++ < 4) {
+                    System.out.println("[Facet] FACET_SELF_COMPOSITE_SKIPPED borrow=live skips="
+                            + facet$selfCompositeSkips);
+                }
+                return;
+            }
             fb.framebufferRender(width, height);
         } finally {
             GameLoopTiming.blitEnded();
         }
+    }
+
+    /**
+     * Final-form Step 3 probe: cancel the closing self-composite while the swapchain image is directly
+     * borrowed. Off (the default) the redirect above is byte-identical to the pre-Step-3 timing wrapper.
+     */
+    @Unique
+    private static final boolean SKIP_SELF_COMPOSITE_BLIT =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skipSelfCompositeBlit", true);
+
+    /** Composite calls cancelled by the Step 3 probe (bounded log above reads the early ones). */
+    @Unique
+    private static long facet$selfCompositeSkips;
+
+    /** Whether the active backend's main target holds a live present borrow right now. */
+    @Unique
+    private static boolean facet$mainPresentBorrowLive() {
+        return org.soutalab.facet.vulkan.FacetBackends.current()
+                instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter backend
+                && backend.facet$mainTargetPresentBorrowLive();
     }
 
     /**

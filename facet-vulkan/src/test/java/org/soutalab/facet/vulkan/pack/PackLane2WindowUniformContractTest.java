@@ -109,11 +109,18 @@ class PackLane2WindowUniformContractTest {
 
     // ------------------------------------------------------------ D-5 capture supply
 
+    // The capture seat's body extraction below keys on its current signature:
+    // since final-form Step 4 it returns the capture's form (0 = not captured,
+    // 1 = legacy, 2 = exclusive ring) instead of void, so the caller can keep a
+    // ring-captured batch off the fixed path. The D-5 stamps it reads are the
+    // same in both branches - the exclusive registration passes them to the
+    // ring's SoA, the legacy one to the payload.
+
     @Test
     void theCaptureStampsTheDrawsOwnLightmapAndEntityId() throws IOException {
         String recorder = source("org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
         String capture = bodyBetween(recorder,
-                "private void facet$captureLane2Input(", "private boolean facet$holdForCapture()");
+                "private int facet$captureLane2Input(", "private boolean facet$holdForCapture()");
         assertTrue(capture.contains("facet$lightmapForCapture()"),
                 "the capture does not read the draw's captured light-map coordinate");
         assertTrue(capture.contains("facet$currentEntityId()"),
@@ -131,7 +138,7 @@ class PackLane2WindowUniformContractTest {
     void theCaptureStampsTheOpenRenderedItemBracket() throws IOException {
         String recorder = source("org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
         String capture = bodyBetween(recorder,
-                "private void facet$captureLane2Input(", "private boolean facet$holdForCapture()");
+                "private int facet$captureLane2Input(", "private boolean facet$holdForCapture()");
         assertTrue(capture.contains("facet$currentRenderedItemId()"),
                 "the capture does not read the open rendered-item bracket:"
                         + " currentRenderedItemId stays the frame constant -1");
@@ -184,7 +191,7 @@ class PackLane2WindowUniformContractTest {
                 "the model capture seat is handing the combine over as the colour again");
         String recorder = source("org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
         String capture = bodyBetween(recorder,
-                "private void facet$captureLane2Input(", "private boolean facet$holdForCapture()");
+                "private int facet$captureLane2Input(", "private boolean facet$holdForCapture()");
         assertTrue(capture.contains("NativeTextureEnvironment.current().combinedColor()"),
                 "the immediate capture seat does not read the combine constant");
     }

@@ -452,6 +452,27 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession captureSession;
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession reusableCaptureSession;
 
+    /**
+     * The off-heap ring of the exclusive capture (final-form Step 4): one per
+     * coordinator, created on the first exclusive frame and reused for every
+     * capture after; the session it backs resets it at each arm.
+     */
+    private org.soutalab.facet.vulkan.pack.PackCaptureRing exclusiveCaptureRing;
+    /**
+     * The PC-2 degradation latch: set when an exclusive capture settles failed
+     * (its Lane 2 inputs were never queued, so there is nothing to replay -
+     * the frame's pack draws are lost, by the exclusive mode's contract), and
+     * cleared when a legacy (non-exclusive) capture settles successfully. While
+     * it stands, every capture opens legacy, so a persistently failing pack
+     * degrades to the held-and-replayed path permanently and a transient
+     * failure costs exactly one legacy frame before exclusivity resumes.
+     */
+    private boolean exclusiveCaptureDegraded;
+    /** Captures opened exclusive (the ring-armed frames). */
+    private long exclusiveCapturesOpened;
+    /** Exclusive captures settled failed (each one raises the degradation latch). */
+    private long exclusiveCaptureSettleFailures;
+
     /** The ordered hold queue of the open capture (clears, Lane 1, Lane 2 markers, Lane 3). */
     private List<HeldEntry> heldEntries = new ArrayList<>();
 
@@ -552,6 +573,20 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
         this.captureSession = this.reusableCaptureSession;
         this.lane2CapturesOpened++;
+        // The exclusive-capture decision (final-form Step 4, contract PC-2): made
+        // here, at the frame head, from the probe and the degradation latch -
+        // never mid-frame. An exclusive frame's Lane 2 inputs go to the ring and
+        // are never queued on the fixed path, so its settle has no Lane 2 work to
+        // replay; the latch (see settleCapture) is what keeps a failing pack from
+        // losing every frame's Lane 2 draws to that shape.
+        if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.exclusiveCaptureRing", true)
+                && !this.exclusiveCaptureDegraded) {
+            if (this.exclusiveCaptureRing == null) {
+                this.exclusiveCaptureRing = new org.soutalab.facet.vulkan.pack.PackCaptureRing();
+            }
+            this.captureSession.armExclusive(this.exclusiveCaptureRing);
+            this.exclusiveCapturesOpened++;
+        }
         return this.captureSession;
     }
 
@@ -583,6 +618,17 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     public static boolean frameBufferOpenAny() {
         FrameCoordinator authority = packWindowAuthority;
         return authority != null && authority.frameBufferOpen;
+    }
+
+    /**
+     * The unified frame buffer while it is open and recording, for the Transfer Prelude (final-form
+     * Step 3): the context's flush records pending copies into it through the supplier the backend
+     * installed. Null on every other seat - before begin, after the buffer is ended, on a stalled frame
+     * whose buffer was never begun - which is what keeps those flushes on the standalone submit.
+     */
+    VkCommandBuffer facet$openFrameCommandBuffer() {
+        return this.frameBufferOpen && !this.gpuStalled && this.commandState != null
+                && this.commandState.recording() ? this.commandBuffer : null;
     }
 
     public static boolean captureActiveAny() {
@@ -630,6 +676,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * fixed path - the Lane 2 markers flush the queued main groups up to their
      * watermark, so the frame is drawn exactly as if no capture had opened.
      * <p>
+     * An exclusive session (final-form Step 4) holds no Lane 2 markers - its inputs
+     * were never queued - so a failed exclusive settle replays only the other
+     * kinds and the frame's Lane 2 draws are lost; the degradation latch it raises
+     * (cleared by the next legacy success) is the contract that bounds that loss
+     * to the failing frame (PC-2).
+     * <p>
      * Each entry's callback is isolated (BH1-1): the callbacks are real drawing (a
      * Lane 3 emit, a Lane 2 flush, a Lane 1 layer draw, a held clear's replay), and
      * the queue is cleared before the loop, so one throwing entry must not take the
@@ -645,6 +697,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lane2CaptureSettleMismatch++;
             return;
         }
+        boolean exclusiveSettle = session.exclusiveCapture();
         session.seal();
         // Swap the live queue for the spare instead of copying it: entries a settle
         // callback adds land in the (empty) spare-turned-live queue, exactly as they
@@ -706,12 +759,30 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lastSucceededCaptureShadowBeGathered = this.lastCaptureShadowBeGathered;
             this.lastSucceededCaptureShadowBeDrawn = this.lastCaptureShadowBeDrawn;
         }
+        // The exclusive degradation latch (final-form Step 4, contract PC-2): an
+        // exclusive frame that settles failed has no Lane 2 replay - its inputs
+        // were never queued - so the next captures open legacy until one of them
+        // settles successfully, which is the proof the pack executes again. A
+        // legacy failure changes nothing here: the latch, once raised, is only
+        // ever cleared by a legacy success.
+        if (exclusiveSettle && !packSucceeded) {
+            this.exclusiveCaptureDegraded = true;
+            this.exclusiveCaptureSettleFailures++;
+        } else if (!exclusiveSettle && packSucceeded) {
+            this.exclusiveCaptureDegraded = false;
+        }
         entries.clear();
         session.close();
         this.captureSession = null;
     }
 
     long lane2CapturesOpened() { return this.lane2CapturesOpened; }
+
+    long exclusiveCapturesOpened() { return this.exclusiveCapturesOpened; }
+
+    long exclusiveCaptureSettleFailures() { return this.exclusiveCaptureSettleFailures; }
+
+    boolean exclusiveCaptureDegraded() { return this.exclusiveCaptureDegraded; }
 
     long lane2CapturesSettledSuccess() { return this.lane2CapturesSettledSuccess; }
 
@@ -1027,6 +1098,15 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // command buffer destroyed under it). Set here, at the one place the frame's unified buffer begins; the
             // coordinator clears it at submit and on every fallback path.
             this.frameBufferOpen = true;
+            if (VulkanContext.UNIFIED_TRANSFER_PRELUDE) {
+                // Final-form Step 3 (Transfer Prelude): copies still pending from before this frame - the
+                // previous frame's tail production and anything filed between frames - are recorded at the
+                // head of this buffer, ahead of every draw, under the flush's own barrier2 pair.
+                // flushUploads finds this buffer through the context's open-frame supplier and records into
+                // it instead of submitting a buffer of its own; with the probe off this seat does not exist
+                // and the frame's first flush submits exactly as it always did.
+                this.context.flushUploads();
+            }
             // S3-b D7: the native pack frame seat opens with the frame's unified buffer -
             // the one point where the context, the begun buffer and the frame id are all
             // live. The terrain driver resolves lazily through the factory (the frontend
@@ -1259,11 +1339,13 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // supply the exact frame key before flushing.
         markStage(Stage.UPLOAD);
         this.context.facet$supplyUploadBudgetFrameKey(this.frameId);
-        if (SINGLE_BOUNDARY_UPLOAD_FLUSH && this.frameBufferOpen) {
-            // PR-3 (probe): the unified buffer stays open until facet$finishFrameBuffer, whose own flush
-            // submits the pending copies ahead of this buffer on the same queue - the ordering OPT-07
-            // states is preserved, so this window's flush would only split the copies into a separate
-            // submission of their own. The direct-submit path below keeps its flush.
+        if (this.frameBufferOpen) {
+            // Final-form Step 1 (PR-3 promoted): the unified buffer stays open until
+            // facet$finishFrameBuffer, whose own flush submits the pending copies ahead of
+            // this buffer on the same queue - the ordering OPT-07 states is preserved, so
+            // this window's flush would only split the copies into a separate submission of
+            // their own. The mid-frame flush that used to run here under the probe's off
+            // arm is deleted; the direct-submit path below keeps its flush.
             return Submission.RECORDED;
         }
         this.context.flushUploads();
@@ -1811,7 +1893,7 @@ public void setLastFrameReachedQueue(boolean reached) {
     static final boolean FORCE_NO_TIMESTAMPS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.forceNoTimestamps");
 
     /**
-     * PR-3 A/B probe ({@code -Dfacet.debug.probes=facet.vulkan.singleBoundaryUploadFlush=true}, default off):
+     * PR-3 probe ({@code -Dfacet.debug.probes=facet.vulkan.singleBoundaryUploadFlush=true}, default on since final-form Step 1, its mid-frame flush seats deleted):
      * while the unified frame buffer is open, the mid-frame {@code flushUploads()} calls in
      * {@link #submitCommands()} and in the Lane 1 descriptor sync are skipped, so the frame's copies go
      * out as the single boundary flush inside {@link #facet$finishFrameBuffer()} - which submits them
@@ -1821,7 +1903,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * ({@code !frameBufferOpen}) flushes exactly as before.
      */
     static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush", true);
 
     final Reference2ReferenceMap<String, Long> passTimings = new Reference2ReferenceOpenHashMap<>();
 

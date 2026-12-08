@@ -132,6 +132,98 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 9) readonly buffer RegionRecords { uvec4 regionRecords[]; };
             """;
 
+    /** The survivor-list binding of the two-stage main cull variant (see the Step 6 notes at {@link #REGION_CULL_COMPUTE}). */
+    private static final String SURVIVOR_DATA_MAIN_GLSL = """
+            layout(std430, set = 0, binding = 10) readonly buffer SurvivorData { uint survivorData[]; };
+            """;
+
+    /**
+     * The two-stage section cull's survivor remap (final-form Step 6), inserted where the
+     * PR-4 pre-test sits in {@link #CULL_COMPUTE_REGIONS}: the invocation's global id is a
+     * VIRTUAL section index over the surviving blocks only - stage 1
+     * ({@link #REGION_CULL_COMPUTE}) compacted the frustum-surviving region blocks into the
+     * survivor list and sized this dispatch to {@code survivors * 256} invocations through
+     * the indirect args, so a dead region costs no invocation at all here (the flat dispatch
+     * and the PR-4 pre-test both still pay one invocation per span slot). The flat head above
+     * has already bounded the virtual id by the span (survivors * 256 never exceeds it), so
+     * the remap only re-targets {@code slot} at the survivor block's seats; the region
+     * pre-test is not repeated (stage 1 proved the block's AABB) and the per-section tests
+     * below still run, so the emitted set is the flat path's set.
+     */
+    private static final String TWO_STAGE_REMAP_MAIN_GLSL = """
+                {
+                    uint blockOrdinal = slot >> 8u;
+                    if (blockOrdinal >= survivorData[0]) return;
+                    slot = (survivorData[blockOrdinal + 1u] << 8u) | (slot & 255u);
+                }
+            """;
+
+    /**
+     * Stage 1 of the two-stage GPU cull (final-form Step 6, probe
+     * {@code facet.terrain.twoStageGpuCull}, discrete GPUs only - the frontend's hardware
+     * gate keeps it off integrated parts, PC-5): one invocation per region block (128 blocks,
+     * two workgroups) frustum-tests the region AABB exactly as the PR-4 pre-test does and
+     * appends each surviving block to the survivor list stage 2 consumes, growing the
+     * indirect dispatch args by one block's worth of workgroups (256 seats / 64) per
+     * survivor. The args' y/z are written once by block 0 (the frontend fills the args with
+     * zeros first). The overflow block - the one block whose record is always inert while
+     * sections may be seated in it - is appended unconditionally when the store reports
+     * overflow sections: its sections lose the coarse tier but keep the per-section tests of
+     * stage 2, exactly the PR-4 contract for inert records.
+     */
+    public static final String REGION_CULL_COMPUTE = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + """
+            layout(local_size_x = 64) in;
+            layout(std430, set = 0, binding = 0) readonly buffer RegionRecords { uvec4 regionRecords[]; };
+            layout(std430, set = 0, binding = 1) buffer SurvivorData { uint survivorData[]; };
+            layout(std430, set = 0, binding = 2) buffer DispatchArgs { uint dispatchArgs[3]; };
+            layout(push_constant) uniform RegionCullPush {
+                vec4 planes[6];
+                ivec3 cameraSection; // byte 96
+                uint blockCount;     // byte 108
+                vec3 cameraFrac;     // byte 112
+                uint overflowCount;  // byte 124
+            } pc;
+            bool frustumVisible(vec3 mn, vec3 mx) {
+                for (int i = 0; i < 6; i++) {
+                    vec3 p = vec3(pc.planes[i].x >= 0.0 ? mx.x : mn.x,
+                                  pc.planes[i].y >= 0.0 ? mx.y : mn.y,
+                                  pc.planes[i].z >= 0.0 ? mx.z : mn.z);
+                    if (dot(pc.planes[i].xyz, p) + pc.planes[i].w < 0.0) return false;
+                }
+                return true;
+            }
+            void appendBlock(uint block) {
+                uint ordinal = atomicAdd(survivorData[0], 1u);
+                survivorData[ordinal + 1u] = block;
+                atomicAdd(dispatchArgs[0], 4u);
+            }
+            void main() {
+                uint block = gl_GlobalInvocationID.x;
+                if (block == 0u) {
+                    dispatchArgs[1] = 1u;
+                    dispatchArgs[2] = 1u;
+                    // RegionSlotAllocator.OVERFLOW_BLOCK_INDEX: inert record, live sections.
+                    if (pc.overflowCount > 0u) appendBlock(127u);
+                }
+                if (block >= pc.blockCount) return;
+                uvec4 regionRec = regionRecords[block];
+                if (regionRec.w == 0u) return;
+                vec3 rMn = relativeSectionOrigin(ivec3(regionRec.xyz), pc.cameraSection, pc.cameraFrac.xyz);
+                if (!frustumVisible(rMn - 1.0, rMn + vec3(129.0, 65.0, 129.0))) return;
+                appendBlock(block);
+            }
+            """;
+
+    /**
+     * Stage 2 of the two-stage GPU cull: {@link #CULL_COMPUTE_REGIONS}' body with the
+     * survivor remap ({@link #TWO_STAGE_REMAP_MAIN_GLSL}) in place of the region pre-test
+     * and the survivor binding added. Everything after the remap - visMask, descriptor load,
+     * per-section frustum and Hi-Z tests, emission - is the flat program's own text.
+     */
+    public static final String CULL_COMPUTE_TWO_STAGE = cullCompute(true, true);
+
     /** The main cull's region pre-test, inserted at the head of {@code main} in the variant. */
     private static final String REGION_PRETEST_MAIN_GLSL = """
                 {
@@ -150,6 +242,10 @@ public final class Lane1Shaders {
             """;
 
     private static String cullCompute(boolean regions) {
+        return cullCompute(regions, false);
+    }
+
+    private static String cullCompute(boolean regions, boolean twoStage) {
         return "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
@@ -168,7 +264,7 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
             layout(std430, set = 0, binding = 8) readonly buffer VisMask { uint visMask[]; };
-            """ + (regions ? REGION_RECORDS_MAIN_GLSL : "") + """
+            """ + (regions ? REGION_RECORDS_MAIN_GLSL : "") + (twoStage ? SURVIVOR_DATA_MAIN_GLSL : "") + """
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -242,7 +338,7 @@ public final class Lane1Shaders {
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
-            """ + (regions ? REGION_PRETEST_MAIN_GLSL : "") + """
+            """ + (twoStage ? TWO_STAGE_REMAP_MAIN_GLSL : (regions ? REGION_PRETEST_MAIN_GLSL : "")) + """
                 if ((visMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
                 if ((d.axisCount | d.generalCount) == 0u) return;

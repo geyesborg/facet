@@ -12,6 +12,7 @@ import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
 
 import java.util.Arrays;
+import java.util.HashMap;
 
 /**
  * The Lane 1 draw stage: facet's {@link PackTerrainDriver} (design V040-FINAL-PLAN section 2.3,
@@ -880,6 +881,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int[] visBits = shadowPass
                     ? visibilityGraph.computeShadowVisibility(view)
                     : visibilityGraph.computeMainVisibility(view, pose, frustum);
+            // Step 6 two-tier CPU cull (region hierarchy probe): the general walk below
+            // consults one verdict per 8x4x8 region before the per-section test, memoized
+            // for this build. This is the Gen9.5 primary path (PC-5: no compute cull is
+            // involved); the verdict is conservative by TerrainCullStage.regionVisible's
+            // construction (TP-3), and the per-section test still runs for every section
+            // of a surviving region, so the visible set is the flat walk's set. Null while
+            // the probe is off - the walk is then the flat per-section test, unchanged.
+            HashMap<Long, Boolean> regionMemo = TerrainSectionStore.REGION_HIERARCHY
+                    ? new HashMap<>() : null;
             if (!shadowPass && !translucentOnly && gate < 0.0f && visibilityGraph.hasMainVisibleSlots()) {
                 // Fast path: SectionVisibilityGraph.runMainBfs already produced the dense list
                 // of visible slots and frustum-culled every section outside the 3x3x3 camera
@@ -930,6 +940,21 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 }
                 int cBase = slot * 3;
                 if (!shadowPass && gate < 0.0f) {
+                    if (regionMemo != null) {
+                        long regionKey = RegionSlotAllocator.regionKey(
+                                coords[cBase], coords[cBase + 1], coords[cBase + 2]);
+                        Boolean regionVerdict = regionMemo.get(regionKey);
+                        if (regionVerdict == null) {
+                            regionVerdict = TerrainCullStage.regionVisible(frustum, pose,
+                                    RegionSlotAllocator.regionOriginX(coords[cBase]),
+                                    RegionSlotAllocator.regionOriginY(coords[cBase + 1]),
+                                    RegionSlotAllocator.regionOriginZ(coords[cBase + 2]));
+                            regionMemo.put(regionKey, regionVerdict);
+                        }
+                        if (!regionVerdict) {
+                            continue;
+                        }
+                    }
                     if (!frustum.intersectsSectionAabb(
                             coords[cBase] * 16.0 - poseX,
                             coords[cBase + 1] * 16.0 - poseY,

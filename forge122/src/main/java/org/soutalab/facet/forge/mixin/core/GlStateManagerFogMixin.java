@@ -8,7 +8,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.nio.FloatBuffer;
 
-/** Vanilla fog setters terminate at the native owner; direct mod GL uses the compatibility adapter. */
+/**
+ * Vanilla fog setters terminate at the native owner; direct mod GL uses the compatibility adapter.
+ * <p>
+ * Final-form Step 2 routes the values at the single {@code RenderStateTable} as well, under the same two
+ * probes as {@code GlStateManagerMixin}: in parity mode the table write follows the owner's; in single-table
+ * mode the values land only in the table. The R-105 feed census is not fog state - it counts that this
+ * injection fired - so the {@code noteFeed*} calls run in every mode.
+ */
 @Mixin(GlStateManager.class)
 public abstract class GlStateManagerFogMixin {
 
@@ -21,34 +28,50 @@ public abstract class GlStateManagerFogMixin {
         // the adapter path into the same owner is not a feed and is not counted.
         org.soutalab.facet.vulkan.ImmediateFogState state = state();
         state.noteFeedEnable();
-        state.enabled(true); info.cancel();
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            table().setFogEnabled(true);
+        } else {
+            state.enabled(true);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+                table().setFogEnabled(true);
+            }
+        }
+        info.cancel();
     }
 
     @Inject(method = "func_179106_n", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$disableFog(CallbackInfo info) {
         org.soutalab.facet.vulkan.ImmediateFogState state = state();
         state.noteFeedDisable();
-        state.enabled(false); info.cancel();
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            table().setFogEnabled(false);
+        } else {
+            state.enabled(false);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+                table().setFogEnabled(false);
+            }
+        }
+        info.cancel();
     }
 
     @Inject(method = "func_179093_d", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogMode(int glMode, CallbackInfo info) {
-        state().parameter(0x0B65, glMode); info.cancel();
+        parameter(0x0B65, glMode); info.cancel();
     }
 
     @Inject(method = "func_179095_a", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogDensity(float density, CallbackInfo info) {
-        state().parameter(0x0B62, density); info.cancel();
+        parameter(0x0B62, density); info.cancel();
     }
 
     @Inject(method = "func_179102_b", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogStart(float start, CallbackInfo info) {
-        state().parameter(0x0B63, start); info.cancel();
+        parameter(0x0B63, start); info.cancel();
     }
 
     @Inject(method = "func_179153_c", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogEnd(float end, CallbackInfo info) {
-        state().parameter(0x0B64, end); info.cancel();
+        parameter(0x0B64, end); info.cancel();
     }
 
     /**
@@ -61,18 +84,45 @@ public abstract class GlStateManagerFogMixin {
         int position = params.position();
         if (pname == GL_FOG_COLOR) {
             if (params.remaining() < 4) return;
-            state().color(params.get(position), params.get(position + 1), params.get(position + 2), params.get(position + 3));
-        } else state().parameter(pname, params.get(position));
+            float r = params.get(position);
+            float g = params.get(position + 1);
+            float b = params.get(position + 2);
+            float a = params.get(position + 3);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                table().setFogColor(r, g, b, a);
+            } else {
+                state().color(r, g, b, a);
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+                    table().setFogColor(r, g, b, a);
+                }
+            }
+        } else parameter(pname, params.get(position));
         info.cancel();
     }
 
     @Inject(method = "func_187412_c", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$glFogi(int pname, int param, CallbackInfo info) {
-        state().parameter(pname, param);
+        parameter(pname, param);
         info.cancel();
+    }
+
+    /** One fog parameter by pname, routed by the Step 2 mode in force (see the class doc). */
+    private static void parameter(int pname, float value) {
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            table().setFogParameter(pname, value);
+            return;
+        }
+        state().parameter(pname, value);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
+            table().setFogParameter(pname, value);
+        }
     }
 
     private static org.soutalab.facet.vulkan.ImmediateFogState state() {
         return org.soutalab.facet.vulkan.ImmediateFogState.current();
+    }
+
+    private static org.soutalab.facet.vulkan.lane2.RenderStateTable table() {
+        return org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
     }
 }

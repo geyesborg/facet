@@ -13,7 +13,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
 /**
  * The shared section cache's wiring (redesign PR-2) at the source level: the probe
@@ -21,7 +20,8 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * the design rests on. The cache's own behaviour is covered by
  * {@link RawSectionCacheContractTest}; the world-reading seats need a live world, so
  * - like the PR-1 residency pin - this test pins that the seats exist and stay
- * connected, and that the entry points are inert while the probe is off.
+ * connected. Final-form Step 1 promoted the probe to default-on and deleted the
+ * uncached capture path; the pins below cover both halves of that promotion.
  */
 class FacetTerrainDriverSharedCacheTest {
 
@@ -31,14 +31,16 @@ class FacetTerrainDriverSharedCacheTest {
     }
 
     @Test
-    void probeIsOffByDefaultAndReadOnceAtClassLoad() throws Exception {
+    void probeIsOnByDefaultAndReadOnceAtClassLoad() throws Exception {
         Field probe = FacetTerrainDriver.class.getDeclaredField("SHARED_SECTION_CACHE");
         assertTrue(Modifier.isStatic(probe.getModifiers()) && Modifier.isFinal(probe.getModifiers()),
                 "the probe is a launch argument read once, like the residency probe");
-        // The test JVM does not set the probe; if a run ever sets it, skip instead of
-        // asserting the wrong contract.
-        assumeFalse(FacetTerrainDriver.SHARED_SECTION_CACHE, "probe on: off-default does not apply");
-        assertFalse(FacetTerrainDriver.SHARED_SECTION_CACHE);
+        // Final-form Step 1 promoted the probe to default-on and deleted the uncached
+        // capture path. The test JVM does not set the probe; if a run ever sets it off,
+        // skip instead of asserting the wrong contract.
+        org.junit.jupiter.api.Assumptions.assumeTrue(FacetTerrainDriver.SHARED_SECTION_CACHE,
+                "probe off: on-default does not apply");
+        assertTrue(FacetTerrainDriver.SHARED_SECTION_CACHE);
     }
 
     @Test
@@ -48,9 +50,9 @@ class FacetTerrainDriverSharedCacheTest {
         Field columns = RawSectionNeighborhood.class.getDeclaredField("heldColumns");
         assertEquals(ClonedColumnSlice[].class, columns.getType());
         RawSectionNeighborhood raw = new RawSectionNeighborhood();
-        // A fresh (uncached-path) neighbourhood holds nothing: the driver's release
-        // seat keys off this, so the uncached path must never allocate the arrays.
-        assertNull(slices.get(raw), "held arrays start null on the uncached path");
+        // A fresh neighbourhood holds nothing until a cached capture assembles it:
+        // the driver's release seat keys off this.
+        assertNull(slices.get(raw), "held arrays start null before a cached capture");
         assertNull(columns.get(raw));
     }
 
@@ -58,10 +60,10 @@ class FacetTerrainDriverSharedCacheTest {
     void driverWiringIsPinnedAtTheSource() throws Exception {
         String driver = readMainSource(
                 "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
-        assertTrue(driver.contains("probeBool(\"facet.terrain.sharedSectionCache\")"),
-                "the driver reads the shared-cache probe");
-        assertTrue(driver.contains("SHARED_SECTION_CACHE ? sharedRawCache : null"),
-                "scheduleBuilds passes the cache only while the probe is on");
+        assertTrue(driver.contains("probeBool(\"facet.terrain.sharedSectionCache\", true)"),
+                "the driver reads the shared-cache probe, default on since Step 1");
+        assertTrue(driver.contains("sharedRawCache,\n                        raw, snapshot, world, faceData, fluids, sx, sy, sz"),
+                "scheduleBuilds always passes the shared cache (the uncached form is deleted)");
         assertTrue(driver.contains("sharedRawCache.releaseAll(capturedRaw)"),
                 "build completion returns the neighbourhood's holds");
         assertTrue(driver.contains("sharedRawCache.clear()"),
@@ -82,13 +84,10 @@ class FacetTerrainDriverSharedCacheTest {
     void scannerWiringIsPinnedAtTheSource() throws Exception {
         String scanner = readMainSource(
                 "org/soutalab/facet/forge/terrain/ForgeSectionScanner.java");
-        assertTrue(scanner.contains("return captureRaw(null, raw, snapshot, world, table, fluids,"
-                        + " sectionX, sectionY, sectionZ);"),
-                "the historical entry point delegates with no cache");
         assertTrue(scanner.contains("captureNeighbourhoodCached(cache, raw, realWorld, table, epoch"),
-                "the cached assembly exists on the cache form");
-        assertTrue(scanner.contains("captureNeighbourhoodDirect(raw, realWorld, table"),
-                "the uncached capture survives as its own body");
+                "the cached assembly is the capture's only neighbourhood form");
+        assertFalse(scanner.contains("captureNeighbourhoodDirect"),
+                "final-form Step 1 deleted the uncached per-build clone path");
         assertTrue(scanner.contains("cache.releaseAll(raw);"),
                 "a failed or throwing cached capture releases the holds it took");
         assertTrue(scanner.contains("cache.installSection(key, slice);"),

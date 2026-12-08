@@ -96,6 +96,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // so it installs the probe here, before any resource can be deleted.
         context.facet$setRecordingOpenProbe(() -> this.frameCoordinator.frameBufferOpen || this.funnel.immediateWindowBusy
                 || this.frameCoordinator.commandState.recording());
+        // Final-form Step 3: the context's flush asks this for the frame buffer it may record the Transfer
+        // Prelude into; the coordinator answers null whenever no frame buffer is recording.
+        context.facet$setOpenFrameBufferSupplier(this.frameCoordinator::facet$openFrameCommandBuffer);
         // Deferred destroys are tagged with the submission sequence and only run once a later sequence has been
         // confirmed, which is what makes tearing down a pipeline/pool used by a pending submission legal.
         context.facet$setSequenceSources(this.frameCoordinator.scheduler::submitSequence, this.frameCoordinator.scheduler::completedSubmitSequence);
@@ -552,6 +555,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             org.soutalab.facet.vulkan.terrain.lane1.SectionGeometryRaw raw) {
         return facet$lane1().uploadSectionRaw(x, y, z, raw,
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
+    }
+
+    @Override
+    public boolean facet$lane1UploadSectionStaged(int x, int y, int z,
+            org.soutalab.facet.vulkan.terrain.lane1.StagedSectionUpload staged) {
+        return facet$lane1().uploadSectionStaged(x, y, z, staged,
+                this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
+    }
+
+    @Override
+    public org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool facet$lane1StagingPool() {
+        return this.lane1 == null ? null : this.lane1.stagingPool();
     }
 
     @Override
@@ -2129,6 +2144,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
 
     public void announceDynamicTexture(int glTextureId, int[] pixels, int width, int height) {
         this.funnel.announceDynamicTexture(glTextureId, pixels, width, height);
+    }
+
+    /**
+     * Whether the main frame target currently holds a live present borrow (final-form Step 3): while it
+     * does, the frame's draws land in the swapchain image itself and the closing self-composite has nothing
+     * to copy - the compositor already skips that draw downstream, and the mixin seat reads this to skip
+     * issuing the composite call at all.
+     */
+    public boolean facet$mainTargetPresentBorrowLive() {
+        return this.funnel.frameTarget instanceof GllessFrameTarget target && target.hasLivePresentBorrow();
     }
 
     public void announceDynamicTexture(int glTextureId, int[] pixels, int width, int height, boolean fromSplash) {

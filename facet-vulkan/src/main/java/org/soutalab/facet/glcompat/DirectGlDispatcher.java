@@ -3,6 +3,7 @@ package org.soutalab.facet.glcompat;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.BackendCallCounters;
+import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 /**
  * The converter lane's front door (v0.4.0 plan section 2.3, interface 3): the GL 3.3 / FFP /
@@ -21,6 +22,15 @@ import org.soutalab.facet.vulkan.BackendCallCounters;
  * </ul>
  * The register is attached once by the frame owner; until then the dispatcher still dispatches
  * (the converter keeps its own state), the exchange simply has no Lane 2 side to sync with.
+ * <p>
+ * Final-form Step 2 adds the single {@link RenderStateTable} to this boundary, under its probes:
+ * with the parity probe on, the table adopts the household's values at entry (so the excursion's
+ * starting state is the one the audit compares against) and again at exit, after
+ * {@code syncToRegister} has published the excursion's outcome into the household; with the
+ * single-table probe on, only the exit adoption runs - inside the excursion the converter works
+ * from the register exchange as before, and the published outcome is what the table takes. The
+ * converter itself is untouched: it keeps exchanging with the register, and the table follows
+ * the register's published values at exactly these two points and nowhere else.
  */
 public final class DirectGlDispatcher {
 
@@ -56,6 +66,11 @@ public final class DirectGlDispatcher {
         BackendCallCounters.noteLane3Excursion();
         LightStateRegister current = register;
         if (current != null) {
+            if (RenderStateTable.PARITY) {
+                // The table's seed for this excursion is the household the converter is about
+                // to be seeded from; taken before the sync so both start from the same values.
+                RenderStateTable.current().syncFromHousehold();
+            }
             DirectGlExecutor.EXECUTOR.syncFromRegister(current);
             current.markLane3Entered();
         }
@@ -82,6 +97,12 @@ public final class DirectGlDispatcher {
         if (current != null) {
             DirectGlExecutor.EXECUTOR.syncToRegister(current);
             current.markLane3Returned();
+            if (RenderStateTable.PARITY || RenderStateTable.SINGLE_TABLE) {
+                // syncToRegister has just published the excursion's outcome into the household
+                // (register, raster ledger, immediate state); the table adopts that outcome, so
+                // a Lane 3 write reaches the same table the GlStateManager route writes.
+                RenderStateTable.current().syncFromHousehold();
+            }
         }
     }
 }

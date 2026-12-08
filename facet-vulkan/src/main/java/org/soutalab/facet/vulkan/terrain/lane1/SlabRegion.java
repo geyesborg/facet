@@ -28,7 +28,7 @@ import java.util.TreeSet;
  * <p>
  * Pure ledger: no memory, no Vulkan. Thread confinement is the caller's (the store synchronizes).
  */
-public final class SlabRegion {
+public final class SlabRegion implements SlabAllocator {
 
     private final long capacity;
     private final TreeMap<Long, Long> freeRuns = new TreeMap<>(); // offset -> size, ordered by offset
