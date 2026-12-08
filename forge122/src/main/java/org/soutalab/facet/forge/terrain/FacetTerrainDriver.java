@@ -55,7 +55,10 @@ import java.util.function.Predicate;
  * Residency is diffed, not event-driven: a section exists when its chunk is loaded and its
  * storage is non-empty. Block edits arrive through {@link #scheduleRebuildForBlockArea} (the
  * {@code markBlocksForUpdate} seat); everything else - chunk load, chunk unload, world change -
- * falls out of the per-tick diff.
+ * falls out of the per-tick diff. The opt-in event path (probe
+ * {@code facet.terrain.eventResidency}, redesign PR-1) maintains the same sets from the
+ * chunk load/unload events instead and keeps the diff as its one-time seed; with the probe
+ * off, nothing in this class changes behaviour.
  */
 public final class FacetTerrainDriver {
 
@@ -403,6 +406,69 @@ public final class FacetTerrainDriver {
     /** Lane 4 distant LOD driver (lazily created only when enabled in FacetConfig.lod). */
     private org.soutalab.facet.forge.lod.FacetLodDriver lodDriver;
     private final LongOpenHashSet ingestedLodChunks = new LongOpenHashSet();
+
+    /**
+     * Event-driven residency (redesign PR-1, probe {@code facet.terrain.eventResidency},
+     * default off): the ChunkProviderClient load/unload seats maintain {@link #present},
+     * {@link #loadedChunkColumns} and {@link #populatedChunks} incrementally through
+     * {@link #onChunkLoaded} / {@link #onChunkUnloaded}, and the per-tick
+     * {@link #diffLoadedSections} walk runs only once per world, to seed them. Read once
+     * at class load like the terrain census switch - the probe is a launch argument, not
+     * a runtime toggle. Off, the event entry points return at their head and every set
+     * is diff-maintained exactly as before.
+     */
+    public static final boolean EVENT_RESIDENCY =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency");
+    /** The parity audit's probe; only meaningful while {@link #EVENT_RESIDENCY} is on. */
+    private static final boolean EVENT_RESIDENCY_PARITY =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidencyParity");
+    /**
+     * The light-fingerprint sweep's kill switch in event mode (probe
+     * {@code facet.terrain.lightFingerprintSweep}, default on): the sweep stays as the
+     * safety net for light changes no event reports, at a reduced cadence; setting the
+     * probe to false stops it outright. Read only in event mode - the diff path keeps
+     * its every-tick sweep and never consults this switch.
+     */
+    private static final boolean EVENT_LIGHT_SWEEP =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                    "facet.terrain.lightFingerprintSweep", true);
+    /** Event mode runs the light sweep one tick in this many (the diff path: every tick). */
+    private static final int EVENT_LIGHT_SWEEP_PERIOD_TICKS = 4;
+    /**
+     * Shared section cache (redesign PR-2, probe {@code facet.terrain.sharedSectionCache},
+     * default off): neighbourhood captures assemble views over per-section clones the
+     * cache holds instead of re-cloning the whole 3&times;3&times;3 for every build.
+     * Read once at class load like the residency probe. The cache object itself is
+     * always allocated (a small empty map while the probe is off); every use and every
+     * invalidation hook below is gated on this flag, so the off path keeps the
+     * pre-PR-2 behaviour exactly. Invalidation rides the seats that already learn
+     * about world changes: the residency events ({@link #applyColumnLoaded} /
+     * {@link #applyColumnUnloaded} / {@link #removeResidentSectionData}), the
+     * block-area funnel ({@link #scheduleRebuildForBlockArea}, which is also where
+     * chunk arrival / unload / re-send notifications land in diff mode), light
+     * promotion ({@link #promoteAwaitingLight}) and the light-fingerprint sweep.
+     */
+    public static final boolean SHARED_SECTION_CACHE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.sharedSectionCache");
+    private final RawSectionCache sharedRawCache = new RawSectionCache();
+    /** Whether the event-maintained sets hold their seeded state yet (event mode). */
+    private boolean eventResidencySynced;
+    /** Ticks since the last event-mode light sweep (the cadence divider). */
+    private int eventSweepTicks;
+    /**
+     * Columns whose LOD ingest a load event queued, drained at the diff's per-tick cap:
+     * the cap is a burst smoother for chunk-arrival storms, so the event path keeps it
+     * as a queue instead of ingesting inside the packet handler.
+     */
+    private final it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue pendingLodIngest =
+            new it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue();
+    /**
+     * How many tile entities the index took from each loaded column, recorded by
+     * {@link #indexChunkTileEntities}: the event path removes exactly one column's
+     * contribution on unload, and the population counter is a count, not a set, so the
+     * per-column share has to be remembered to be subtracted again.
+     */
+    private final Long2IntOpenHashMap tileEntityPopulationByColumn = new Long2IntOpenHashMap();
 
     public FacetTerrainDriver() {
         instance = this;
@@ -805,9 +871,17 @@ public final class FacetTerrainDriver {
         // push here too (DS-AUDIT F-3).
         pushedTextureCellCount = -1;
         pendingRawFingerprints.clear();
+        sharedRawCache.clear();
         org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.clear();
         org.soutalab.facet.impl.render.entity.EntityBearingChunks.clear(this.world);
         this.world = world;
+        // The event path re-seeds from a fresh diff in the new world (its sets were
+        // just cleared with everything else), and no ingest queued against the old
+        // world may drain into the new one.
+        eventResidencySynced = false;
+        eventSweepTicks = 0;
+        pendingLodIngest.clear();
+        tileEntityPopulationByColumn.clear();
     }
 
     /** Retires the build scheduler when the configured mesh thread count has moved. */
@@ -883,8 +957,33 @@ public final class FacetTerrainDriver {
                 && (minX & 15) == 15 && (maxX & 15) == 0
                 && (minZ & 15) == 15 && (maxZ & 15) == 0;
         if (unexpandedFullColumn || expandedFullColumn) {
+            if (EVENT_RESIDENCY) {
+                // Event mode owns column residency: a full-column box is the chunk
+                // arrival/unload notification, and doPreChunk runs the provider's
+                // load/unload (and with it the residency event) before the
+                // render-update mark that produced this box, so by the time the box
+                // arrives the residency is already applied. Running the box would
+                // only re-queue the neighbour columns - the fan-out the W1-1
+                // suppression exists to skip, which the diff-era test below can no
+                // longer see because the column is already known by then.
+                if (stats) {
+                    setupStats.noteMarkAreaSuppressed();
+                }
+                return;
+            }
             int colX = expandedFullColumn ? x0 + 1 : x0;
             int colZ = expandedFullColumn ? z0 + 1 : z0;
+            if (SHARED_SECTION_CACHE) {
+                // Diff mode has no chunk events: this notification (the arrival,
+                // unload or re-send of the column, per the shape analysis above) is
+                // the seat that learns the column's content may have been replaced,
+                // so the cache drops the column here - before either early return
+                // below, and before the fall-through re-queue assembles any
+                // neighbourhood from it. In event mode the residency events have
+                // already applied the same invalidation; detach is idempotent.
+                sharedRawCache.invalidateColumn(
+                        net.minecraft.util.math.ChunkPos.asLong(colX, colZ), colX, colZ);
+            }
             boolean unknownColumn = !loadedChunkColumns.contains(
                     net.minecraft.util.math.ChunkPos.asLong(colX, colZ));
             boolean unloadedColumn = !unknownColumn && world != null
@@ -894,6 +993,24 @@ public final class FacetTerrainDriver {
                     setupStats.noteMarkAreaSuppressed();
                 }
                 return;
+            }
+        }
+        if (SHARED_SECTION_CACHE && !unexpandedFullColumn && !expandedFullColumn) {
+            // A block-area change rewrites the edited sections' storage, the light
+            // of every section within fifteen blocks (one section in each direction),
+            // and the height map of the columns it lands in. x0..z1 here are still
+            // the edited sections themselves - the face-touch expansion below has
+            // not mutated them yet. (A full-column box that fell through above is a
+            // chunk notification, not an edit: the column invalidation in that
+            // branch already covered it, and widening it here would drop every
+            // neighbour's slices on each arrival.)
+            sharedRawCache.invalidateSectionBox(x0 - 1, Math.max(0, y0 - 1), z0 - 1,
+                    x1 + 1, Math.min(15, y1 + 1), z1 + 1);
+            for (int cx = x0; cx <= x1; cx++) {
+                for (int cz = z0; cz <= z1; cz++) {
+                    sharedRawCache.invalidateColumn(
+                            net.minecraft.util.math.ChunkPos.asLong(cx, cz), cx, cz);
+                }
             }
         }
         if ((minX & 15) == 0) x0--;
@@ -906,6 +1023,12 @@ public final class FacetTerrainDriver {
             for (int y = Math.max(0, y0); y <= Math.min(15, y1); y++) {
                 for (int z = z0; z <= z1; z++) {
                     long k = key(x, y, z);
+                    // Event mode: a block edit can flip a section's emptiness inside
+                    // its loaded column with no chunk event behind it; reconcile the
+                    // one storage before the present test, so a filled section joins
+                    // the queue below and an emptied one leaves residency instead of
+                    // being rebuilt (the diff re-derived this every tick).
+                    boolean reconciled = EVENT_RESIDENCY && reconcileSectionEmptiness(x, y, z);
                     // A section whose build is in flight is re-queued in dirty
                     // all the same (R2-7): the in-flight build meshed a snapshot
                     // taken before this change, so treating it as the rebuild
@@ -914,6 +1037,8 @@ public final class FacetTerrainDriver {
                     // is issued only once the in-flight build has drained - the
                     // two builds never race the same section.
                     if (present.contains(k) && markDirty(k)) {
+                        added++;
+                    } else if (reconciled) {
                         added++;
                     }
                 }
@@ -1085,14 +1210,29 @@ public final class FacetTerrainDriver {
         if (tick) {
             org.soutalab.facet.vulkan.FramePassTimings.begin("stEvents");
             try {
-                diffLoadedSections();
+                if (EVENT_RESIDENCY) {
+                    tickEventResidency();
+                } else {
+                    diffLoadedSections();
+                }
                 promoteAwaitingLight();
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stEvents");
             }
             org.soutalab.facet.vulkan.FramePassTimings.begin("stUpdate");
             try {
-                sweepLightFingerprints();
+                if (!EVENT_RESIDENCY) {
+                    sweepLightFingerprints();
+                } else if (EVENT_LIGHT_SWEEP
+                        && ++eventSweepTicks >= EVENT_LIGHT_SWEEP_PERIOD_TICKS) {
+                    // Event mode keeps the sweep as the safety net for light changes
+                    // no event reports, at a reduced cadence (and behind its kill
+                    // switch): the residency sets it cross-checks no longer change
+                    // by whole-world walks, so a quarter-rate pass still re-checks
+                    // every resident section within a few seconds.
+                    eventSweepTicks = 0;
+                    sweepLightFingerprints();
+                }
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stUpdate");
             }
@@ -1475,21 +1615,8 @@ public final class FacetTerrainDriver {
                 long k = residentIt.nextLong();
                 if (!present.contains(k)) {
                     removedByVanish++;
-                    if (backend != null) {
-                        backend.facet$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
-                    }
                     residentIt.remove();
-                    animatedTextures.removeSection(k);
-                    sweepKeysDirty = true;
-                    lightFingerprints.remove(k);
-                    unmarkDirty(k);
-                    CompletableFuture<MeshBuffers> stale = pending.remove(k);
-                    if (stale != null) {
-                        pendingSinceMillis.remove(k);
-                        pendingBuildGenerations.remove(k);
-                        pendingRawFingerprints.remove(k);
-                        discardPendingBuild(stale);
-                    }
+                    removeResidentSectionData(k, backend);
                     // The scanner reads a 3x3x3 neighbourhood, so the vanished section
                     // was part of its neighbours' meshes: faces a neighbour culled
                     // against it stay culled - a hollow shell at the seam - unless the
@@ -1530,6 +1657,374 @@ public final class FacetTerrainDriver {
             setupStats.noteDiffSets(present.size(), loadedChunkColumns.size());
             if (purgedGhosts > 0) {
                 setupStats.noteDirtyPurged(purgedGhosts);
+            }
+        }
+    }
+
+    /**
+     * Removes everything a resident section owns outside the {@link #resident} set
+     * itself: the backend store entry, the animated-texture registration, the light
+     * fingerprint, the queue entry and any in-flight build (discarded through the
+     * same path a world switch uses). The caller removes the key from
+     * {@link #resident} - the diff's vanish loop does it through its iterator, the
+     * event path through the set - so the two vanish shapes share this one body and
+     * cannot drift apart.
+     */
+    void removeResidentSectionData(long k, FacetBackend backend) {
+        if (SHARED_SECTION_CACHE) {
+            // The vanish funnel both residency modes share: the section's cached
+            // slice describes storage the world no longer has at this key.
+            sharedRawCache.invalidateSection(
+                    RawSectionCache.packSection(keyX(k), keyY(k), keyZ(k)));
+        }
+        if (backend != null) {
+            backend.facet$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
+        }
+        animatedTextures.removeSection(k);
+        sweepKeysDirty = true;
+        lightFingerprints.remove(k);
+        unmarkDirty(k);
+        CompletableFuture<MeshBuffers> stale = pending.remove(k);
+        if (stale != null) {
+            pendingSinceMillis.remove(k);
+            pendingBuildGenerations.remove(k);
+            pendingRawFingerprints.remove(k);
+            discardPendingBuild(stale);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Event-driven residency (redesign PR-1; probe facet.terrain.eventResidency)
+    // ------------------------------------------------------------------
+
+    /**
+     * A chunk finished loading (the ChunkProviderClient {@code loadChunk} seat; at the
+     * seat's return the chunk is in the provider's map and marked loaded): registers
+     * the column and every non-empty section it carries, mirroring one pass of
+     * {@link #diffLoadedSections} over that single chunk. Inert unless the
+     * event-residency probe is on.
+     */
+    public void onChunkLoaded(Chunk chunk) {
+        if (!EVENT_RESIDENCY || world == null || chunk == null || chunk.getWorld() != world) {
+            return;
+        }
+        long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
+        // The block-entity index takes the chunk's entities first, mirroring the
+        // diff's order (indexing precedes the empty-chunk skip there too). A column
+        // the index already holds a share of is re-indexed from scratch: loadChunk
+        // can be called again for a column that never unloaded (a chunk re-send),
+        // and a second indexing on top of the first would double the population.
+        if (tileEntityIndexBuilt) {
+            if (tileEntityPopulationByColumn.containsKey(colKey)) {
+                removeColumnTileEntities(colKey, chunk.x, chunk.z);
+            }
+            indexChunkTileEntities(chunk);
+        }
+        if (chunk.isEmpty()) {
+            return;
+        }
+        applyColumnLoaded(colKey, chunk.isLightPopulated());
+        ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
+        int added = 0;
+        for (int y = 0; y < storages.length; y++) {
+            ExtendedBlockStorage storage = storages[y];
+            if (storage != null && !storage.isEmpty()) {
+                if (applySectionAppeared(key(chunk.x, y, chunk.z))) {
+                    added++;
+                }
+            }
+        }
+        if (statsActive) {
+            if (added > 0) {
+                setupStats.noteDirtyAddedByDiff(added);
+            }
+            setupStats.noteDiffSets(present.size(), loadedChunkColumns.size());
+        }
+    }
+
+    /**
+     * A chunk left the provider's map (the ChunkProviderClient {@code unloadChunk}
+     * seat; in 1.12.2 the removal from the map is synchronous inside that method, so
+     * at the seat's return the column is already gone from the map the diff reads):
+     * every section of the column gets the diff's vanish treatment, without the
+     * face-neighbour fan-out - a whole-column unload is the case the fan-out
+     * deliberately skips, and the column key leaving {@link #loadedChunkColumns} is
+     * what the diff's own fan-out test reads. Inert unless the probe is on.
+     */
+    public void onChunkUnloaded(int cx, int cz) {
+        if (!EVENT_RESIDENCY || world == null) {
+            return;
+        }
+        applyColumnUnloaded(cx, cz);
+    }
+
+    /** Registers a freshly loaded column: the residency columns, light population and the LOD queue. */
+    void applyColumnLoaded(long colKey, boolean lightPopulated) {
+        if (SHARED_SECTION_CACHE) {
+            // A load event can be a re-send of a column that never unloaded: whatever
+            // the cache holds for it predates the new chunk object. The column key is
+            // the chunk packing, so the coordinates decode straight out of it.
+            sharedRawCache.invalidateColumn(colKey, (int) colKey, (int) (colKey >> 32));
+        }
+        loadedChunkColumns.add(colKey);
+        if (lightPopulated) {
+            populatedChunks.add(colKey);
+        } else {
+            populatedChunks.remove(colKey);
+        }
+        if (ingestedLodChunks.add(colKey)) {
+            pendingLodIngest.enqueue(colKey);
+        }
+    }
+
+    /**
+     * Registers one section the world now has: {@link #present} gains it, and a section
+     * neither resident nor in flight joins the build queue - the diff's per-section
+     * rule, shared so the event path and the diff cannot drift apart.
+     *
+     * @return true when the section was newly queued
+     */
+    boolean applySectionAppeared(long k) {
+        if (!present.add(k)) {
+            return false;
+        }
+        return !resident.contains(k) && !pending.containsKey(k) && markDirty(k);
+    }
+
+    /** The unload bookkeeping at key level (what {@link #onChunkUnloaded} drives). */
+    void applyColumnUnloaded(int cx, int cz) {
+        long colKey = net.minecraft.util.math.ChunkPos.asLong(cx, cz);
+        if (SHARED_SECTION_CACHE) {
+            // The whole column leaves the cache with the residency sets, including
+            // slices of sections that were never resident (captured only as some
+            // neighbour's apron) and so never pass the vanish funnel below.
+            sharedRawCache.invalidateColumn(colKey, cx, cz);
+        }
+        loadedChunkColumns.remove(colKey);
+        populatedChunks.remove(colKey);
+        ingestedLodChunks.remove(colKey);
+        FacetBackend backend = FacetBackends.current();
+        int removed = 0;
+        for (int y = 0; y < 16; y++) {
+            long k = key(cx, y, cz);
+            present.remove(k);
+            awaitingLight.remove(k);
+            if (resident.remove(k)) {
+                removeResidentSectionData(k, backend);
+                removed++;
+            }
+        }
+        // Queue entries for sections that never became resident stay behind as
+        // ghosts; the per-tick purge drops them, the same bound the diff path has
+        // always given them (they can only be dropped once present no longer
+        // contains them, which this method just established).
+        removeColumnTileEntities(colKey, cx, cz);
+        if (statsActive) {
+            if (removed > 0) {
+                setupStats.noteVanishRemoved(removed);
+            }
+            setupStats.noteDiffSets(present.size(), loadedChunkColumns.size());
+        }
+    }
+
+    /**
+     * Removes one column's contribution to the block-entity index: the section buckets
+     * keyed by the column's sections leave with their buckets recycled to the pool,
+     * unsectioned entities positioned in the column drop out of the flat list, and the
+     * population counter loses exactly the share {@link #indexChunkTileEntities}
+     * recorded for the column.
+     */
+    void removeColumnTileEntities(long colKey, int cx, int cz) {
+        for (int y = 0; y < 16; y++) {
+            TileEntitySectionBucket bucket = tileEntitiesBySection.remove(key(cx, y, cz));
+            if (bucket != null) {
+                bucket.entities.clear();
+                bucket.box = null;
+                tileEntityBucketPool.add(bucket);
+            }
+        }
+        if (!unsectionedTileEntities.isEmpty()) {
+            unsectionedTileEntities.removeIf(te -> {
+                net.minecraft.util.math.BlockPos pos = te.getPos();
+                return pos != null && (pos.getX() >> 4) == cx && (pos.getZ() >> 4) == cz;
+            });
+        }
+        int recorded = tileEntityPopulationByColumn.remove(colKey);
+        if (recorded != 0) {
+            tileEntityPopulation -= recorded;
+        }
+    }
+
+    /**
+     * Reconciles one section's residency with its chunk's actual storage (event mode):
+     * block edits inside a loaded column change a section's emptiness without any
+     * chunk event, and the diff used to re-derive it on the next tick - a section that
+     * filled was invisible to {@link #scheduleRebuildForBlockArea} (it queues present
+     * sections only) and a section that emptied stayed present. Reading the one
+     * storage the rebuild box already touches restores the derivation at the seat
+     * that needs it.
+     *
+     * @return true when the section was newly queued by the reconciliation
+     */
+    boolean reconcileSectionEmptiness(int x, int y, int z) {
+        if (world == null
+                || !loadedChunkColumns.contains(net.minecraft.util.math.ChunkPos.asLong(x, z))) {
+            return false;
+        }
+        Chunk chunk = world.getChunkProvider().getLoadedChunk(x, z);
+        if (chunk == null) {
+            return false;
+        }
+        ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
+        if (y < 0 || y >= storages.length) {
+            return false;
+        }
+        ExtendedBlockStorage storage = storages[y];
+        return applySectionEmptiness(key(x, y, z), storage != null && !storage.isEmpty());
+    }
+
+    /**
+     * The emptiness transition at key level: a fill queues the section like an
+     * appearance; an emptying runs the vanish treatment, with the face-neighbour
+     * fan-out - the column is still loaded, which is exactly the diff's fan-out case.
+     *
+     * @return true when the section was newly queued
+     */
+    boolean applySectionEmptiness(long k, boolean nonEmpty) {
+        if (nonEmpty) {
+            return applySectionAppeared(k);
+        }
+        if (present.remove(k)) {
+            awaitingLight.remove(k);
+            if (resident.remove(k)) {
+                removeResidentSectionData(k, FacetBackends.current());
+                requeueFaceNeighbours(keyX(k), keyY(k), keyZ(k));
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The event mode's per-tick bookkeeping: the full diff runs once per world to
+     * seed the event-maintained sets (chunk events can fire before the first
+     * setupTerrain of a world, and the seed makes those early arrivals fall out of
+     * the same walk that used to run every tick); after that, a tick only drains the
+     * LOD ingest queue at its cap and purges queue ghosts - the two pieces of the
+     * diff whose inputs are not chunk-lifecycle events. The parity audit, when its
+     * probe is on, re-derives the expected sets from the provider map and reports
+     * whatever drift the events missed.
+     */
+    private void tickEventResidency() {
+        if (!eventResidencySynced) {
+            diffLoadedSections();
+            eventResidencySynced = true;
+            return;
+        }
+        drainPendingLodIngest();
+        int purgedGhosts = purgeVanishedGhosts();
+        if (statsActive && purgedGhosts > 0) {
+            setupStats.noteDirtyPurged(purgedGhosts);
+        }
+        if (EVENT_RESIDENCY_PARITY) {
+            auditEventResidencyParity();
+        }
+    }
+
+    /** Drains queued LOD ingests at the diff's per-tick cap, skipping columns that unloaded again. */
+    private void drainPendingLodIngest() {
+        if (pendingLodIngest.isEmpty()) {
+            return;
+        }
+        boolean lodActive = lodDriver != null
+                && org.soutalab.facet.forge.lod.FacetLodDriver.isConfiguredEnabled();
+        int drained = 0;
+        while (!pendingLodIngest.isEmpty() && drained < 32) {
+            long colKey = pendingLodIngest.dequeueLong();
+            drained++;
+            if (!lodActive || !ingestedLodChunks.contains(colKey)) {
+                continue;
+            }
+            // ChunkPos.asLong packs x in the low half and z in the high half.
+            Chunk chunk = world.getChunkProvider().getLoadedChunk(
+                    (int) colKey, (int) (colKey >> 32));
+            if (chunk != null) {
+                lodDriver.onChunkLoaded(world, chunk);
+            }
+        }
+    }
+
+    /**
+     * The event-residency parity audit (probe {@code facet.terrain.eventResidencyParity},
+     * opt-in, event mode only): rebuilds the expected residency sets from the
+     * provider's loaded-chunk map - the diff's own inputs - and prints the drift
+     * counts with a few sample keys. A nonzero drift is a missed lifecycle event (a
+     * mod writing the chunk map directly, a light-population flip with no load
+     * behind it), the failure mode that would make event residency lose terrain;
+     * the audit is how a leg proves the events complete instead of assuming it.
+     */
+    private void auditEventResidencyParity() {
+        ChunkProviderClient provider = world.getChunkProvider();
+        if (!(provider instanceof ChunkProviderClientAccessor accessor)) {
+            return;
+        }
+        LongOpenHashSet expectedPresent = new LongOpenHashSet();
+        LongOpenHashSet expectedColumns = new LongOpenHashSet();
+        LongOpenHashSet expectedPopulated = new LongOpenHashSet();
+        for (Chunk chunk : accessor.celeritas$getLoadedChunks().values()) {
+            if (chunk == null || chunk.isEmpty()) {
+                continue;
+            }
+            long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
+            expectedColumns.add(colKey);
+            if (chunk.isLightPopulated()) {
+                expectedPopulated.add(colKey);
+            }
+            ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
+            for (int y = 0; y < storages.length; y++) {
+                ExtendedBlockStorage storage = storages[y];
+                if (storage != null && !storage.isEmpty()) {
+                    expectedPresent.add(key(chunk.x, y, chunk.z));
+                }
+            }
+        }
+        StringBuilder line = new StringBuilder();
+        line.append("presentDrift=").append(countSymmetricDrift(present, expectedPresent));
+        line.append(" columnDrift=").append(countSymmetricDrift(loadedChunkColumns, expectedColumns));
+        line.append(" populatedDrift=").append(countSymmetricDrift(populatedChunks, expectedPopulated));
+        appendDriftSample(line, present, expectedPresent);
+        System.out.println("[Facet] FACET_EVENT_RESIDENCY_PARITY " + line);
+    }
+
+    /** How many keys sit in exactly one of the two sets (the symmetric difference's size). */
+    private static int countSymmetricDrift(LongOpenHashSet actual, LongOpenHashSet expected) {
+        int drift = 0;
+        for (long k : actual) {
+            if (!expected.contains(k)) {
+                drift++;
+            }
+        }
+        for (long k : expected) {
+            if (!actual.contains(k)) {
+                drift++;
+            }
+        }
+        return drift;
+    }
+
+    /** Appends up to four section keys from the symmetric difference to the audit line. */
+    private static void appendDriftSample(StringBuilder line, LongOpenHashSet actual,
+                                          LongOpenHashSet expected) {
+        int shown = 0;
+        for (long k : actual) {
+            if (!expected.contains(k) && shown < 4) {
+                line.append(shown == 0 ? " sample=+" : ",+").append(k);
+                shown++;
+            }
+        }
+        for (long k : expected) {
+            if (!actual.contains(k) && shown < 4) {
+                line.append(shown == 0 ? " sample=-" : ",-").append(k);
+                shown++;
             }
         }
     }
@@ -1589,12 +2084,18 @@ public final class FacetTerrainDriver {
         if (!unsectionedTileEntities.isEmpty()) {
             unsectionedTileEntities.clear();
         }
+        tileEntityPopulationByColumn.clear();
         tileEntityPopulation = 0;
         tileEntityIndexBuilt = built;
     }
 
     private void indexChunkTileEntities(Chunk chunk) {
         java.util.Map<net.minecraft.util.math.BlockPos, TileEntity> teMap = chunk.getTileEntityMap();
+        // The per-column share of the population this call is about to add, recorded
+        // before the empty-map return so the map always holds the last indexing's
+        // count for the column (the event path's unload removal subtracts it again).
+        tileEntityPopulationByColumn.put(
+                net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z), teMap.size());
         if (teMap.isEmpty()) {
             return;
         }
@@ -1684,6 +2185,14 @@ public final class FacetTerrainDriver {
                 continue;
             }
             if (populatedChunks.contains(net.minecraft.util.math.ChunkPos.asLong(keyX(k), keyZ(k)))) {
+                if (SHARED_SECTION_CACHE) {
+                    // The section was last captured while its column's light was
+                    // still unpopulated; that slice must not serve the rebuild this
+                    // promotion queues. (Neighbouring meshes that read this
+                    // column's light through their apron are the sweep's catch.)
+                    sharedRawCache.invalidateSection(
+                            RawSectionCache.packSection(keyX(k), keyY(k), keyZ(k)));
+                }
                 markDirty(k);
                 it.remove();
             }
@@ -2004,6 +2513,13 @@ public final class FacetTerrainDriver {
             int current = lightFingerprint(keyX(k), keyY(k), keyZ(k));
             if (current != recorded) {
                 lightFingerprints.put(k, current);
+                if (SHARED_SECTION_CACHE) {
+                    // The fingerprint covers the 3x3x3's light and heights: drop
+                    // that whole footprint, or the rebuild below would assemble
+                    // the same stale slices and record the same stale fingerprint
+                    // the sweep just rejected.
+                    sharedRawCache.invalidateNeighbourhoodOf(keyX(k), keyY(k), keyZ(k));
+                }
                 if (markDirty(k)) {
                     addedBySweep++;
                 }
@@ -2068,6 +2584,7 @@ public final class FacetTerrainDriver {
             org.soutalab.facet.vulkan.FramePassTimings.begin("stAsync");
             try {
                 usedRaw = ForgeSectionScanner.captureRaw(
+                        SHARED_SECTION_CACHE ? sharedRawCache : null,
                         raw, snapshot, world, faceData, fluids, sx, sy, sz);
                 if (!usedRaw) {
                     scheduler.releaseRawNeighborhood(raw);
@@ -2157,6 +2674,9 @@ public final class FacetTerrainDriver {
             future.whenComplete((buffers, error) -> {
                 scheduler.releaseSnapshot(snapshot);
                 if (capturedRaw != null) {
+                    if (capturedRaw.heldSlices != null) {
+                        sharedRawCache.releaseAll(capturedRaw);
+                    }
                     scheduler.releaseRawNeighborhood(capturedRaw);
                 }
             });

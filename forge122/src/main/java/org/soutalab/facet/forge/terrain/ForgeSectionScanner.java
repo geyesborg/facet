@@ -261,6 +261,27 @@ public final class ForgeSectionScanner {
                               IBlockAccess world, ForgeBlockFaceData table,
                               FluidloggedProbe fluids,
                               int sectionX, int sectionY, int sectionZ) {
+        return captureRaw(null, raw, snapshot, world, table, fluids, sectionX, sectionY, sectionZ);
+    }
+
+    /**
+     * The shared-cache form of {@link #captureRaw(RawSectionNeighborhood, WorldSectionSnapshot,
+     * IBlockAccess, ForgeBlockFaceData, FluidloggedProbe, int, int, int)} (redesign PR-2):
+     * the neighbourhood is assembled as a view over the {@link ClonedSectionSlice}s the
+     * cache already holds, and only the slices it misses are cloned from the live world
+     * (and installed for the next overlapping build). The holds the assembly took live
+     * on the neighbourhood until the build completes and the caller returns them
+     * through {@link RawSectionCache#releaseAll}; a capture that fails or throws
+     * releases them here, so the fallback to the synchronous fill starts clean. The
+     * fallback conditions are the uncached form's, evaluated per section before its
+     * slice is installed - a section that needs live-world access is never cached, and
+     * its presence fails the whole capture exactly as before.
+     */
+    static boolean captureRaw(RawSectionCache cache, RawSectionNeighborhood raw,
+                              WorldSectionSnapshot snapshot,
+                              IBlockAccess world, ForgeBlockFaceData table,
+                              FluidloggedProbe fluids,
+                              int sectionX, int sectionY, int sectionZ) {
         if (!RAW_CAPTURE_AVAILABLE || !(world instanceof net.minecraft.world.World realWorld)) {
             return false;
         }
@@ -287,6 +308,37 @@ public final class ForgeSectionScanner {
         raw.worldType = realWorld.getWorldType();
 
         Chunk[][] chunks = CHUNKS;
+        if (cache == null) {
+            if (!captureNeighbourhoodDirect(raw, realWorld, table, sectionX, sectionY, sectionZ, chunks)) {
+                return false;
+            }
+            captureStaticBlockEntities(snapshot, table, world, chunks, sectionX, sectionY, sectionZ);
+            return true;
+        }
+        try {
+            if (!captureNeighbourhoodCached(cache, raw, realWorld, table, epoch,
+                    sectionX, sectionY, sectionZ, chunks)) {
+                cache.releaseAll(raw);
+                return false;
+            }
+            captureStaticBlockEntities(snapshot, table, world, chunks, sectionX, sectionY, sectionZ);
+            return true;
+        } catch (RuntimeException | Error failure) {
+            // A capture that throws midway must not strand the holds it already took:
+            // the caller's failure path returns the neighbourhood to the pool, and
+            // pooled reuse never looks at the held arrays again.
+            cache.releaseAll(raw);
+            throw failure;
+        }
+    }
+
+    /**
+     * The uncached neighbourhood capture: every cell cloned from the live world into
+     * the neighbourhood's own arrays - the pre-PR-2 form, unchanged.
+     */
+    private static boolean captureNeighbourhoodDirect(RawSectionNeighborhood raw,
+            net.minecraft.world.World realWorld, ForgeBlockFaceData table,
+            int sectionX, int sectionY, int sectionZ, Chunk[][] chunks) {
         for (int cx = 0; cx < 3; cx++) {
             for (int cz = 0; cz < 3; cz++) {
                 Chunk chunk = realWorld.getChunk(sectionX + cx - 1, sectionZ + cz - 1);
@@ -442,9 +494,16 @@ public final class ForgeSectionScanner {
                 }
             }
         }
+        return true;
+    }
 
-        // Prepare snapshot header and capture static block entities on the render thread
-        // (chunks[1][1].getTileEntityMap() is render-thread owned; unpackRaw preserves these).
+    /**
+     * Prepares the snapshot header and captures static block entities on the render thread
+     * (chunks[1][1].getTileEntityMap() is render-thread owned; unpackRaw preserves these).
+     */
+    private static void captureStaticBlockEntities(WorldSectionSnapshot snapshot,
+            ForgeBlockFaceData table, IBlockAccess world, Chunk[][] chunks,
+            int sectionX, int sectionY, int sectionZ) {
         snapshot.fill(sectionX, sectionY, sectionZ);
         if (chunks[1][1] != null && !chunks[1][1].getTileEntityMap().isEmpty()) {
             StaticBeBaker.STORE.clearSection(sectionX, sectionY, sectionZ);
@@ -464,7 +523,228 @@ public final class ForgeSectionScanner {
         } else if (chunks[1][1] != null) {
             StaticBeBaker.STORE.clearSection(sectionX, sectionY, sectionZ);
         }
+    }
 
+    /**
+     * The shared-cache neighbourhood capture: for each of the 9 columns and 27
+     * sections, take the slice the cache holds or clone just that one piece from the
+     * live world and install it, then point the neighbourhood's leaf arrays at the
+     * slices (the scalar flags are copied; they are three values per section). The
+     * neighbourhood's own pools stay untouched, and every consumer downstream reads
+     * the same fields it always did. Returns {@code false} on the first section whose
+     * palette needs live-world access - that section is not installed, and the caller
+     * releases the holds taken so far before falling back to the synchronous fill.
+     */
+    private static boolean captureNeighbourhoodCached(RawSectionCache cache, RawSectionNeighborhood raw,
+            net.minecraft.world.World realWorld, ForgeBlockFaceData table, long epoch,
+            int sectionX, int sectionY, int sectionZ, Chunk[][] chunks) {
+        if (raw.heldSlices == null) {
+            raw.heldSlices = new ClonedSectionSlice[27];
+            raw.heldColumns = new ClonedColumnSlice[9];
+        }
+        for (int cx = 0; cx < 3; cx++) {
+            for (int cz = 0; cz < 3; cz++) {
+                int worldCx = sectionX + cx - 1;
+                int worldCz = sectionZ + cz - 1;
+                Chunk chunk = realWorld.getChunk(worldCx, worldCz);
+                chunks[cx][cz] = chunk;
+                long colKey = RawSectionCache.packColumn(worldCx, worldCz);
+                ClonedColumnSlice column = cache.lookupColumn(colKey);
+                if (column == null) {
+                    column = new ClonedColumnSlice();
+                    captureColumnInto(column, chunk);
+                    cache.installColumn(colKey, column);
+                }
+                raw.heldColumns[cx * 3 + cz] = column;
+                raw.chunkPresent[cx][cz] = column.present;
+                raw.heightMaps[cx][cz] = column.heightMap;
+                raw.biomeArrays[cx][cz] = column.biomeArray;
+
+                net.minecraft.world.chunk.storage.ExtendedBlockStorage[] sections =
+                        chunk == null ? null : chunk.getBlockStorageArray();
+                for (int sy = 0; sy < 3; sy++) {
+                    int sectionIndex = sectionY + sy - 1;
+                    long key = RawSectionCache.packSection(worldCx, sectionIndex, worldCz);
+                    ClonedSectionSlice slice = cache.lookupSection(key, table, epoch);
+                    if (slice == null) {
+                        net.minecraft.world.chunk.storage.ExtendedBlockStorage storage =
+                                (sections != null && sectionIndex >= 0 && sectionIndex < sections.length)
+                                        ? sections[sectionIndex] : null;
+                        slice = new ClonedSectionSlice();
+                        if (!captureSectionInto(slice, storage, table)) {
+                            return false;
+                        }
+                        slice.table = table;
+                        slice.epoch = epoch;
+                        cache.installSection(key, slice);
+                    }
+                    raw.heldSlices[(cx * 3 + cz) * 3 + sy] = slice;
+                    raw.storagePresent[cx][cz][sy] = slice.storagePresent;
+                    raw.storageNonEmpty[cx][cz][sy] = slice.storageNonEmpty;
+                    raw.bitsPerEntry[cx][cz][sy] = slice.bitsPerEntry;
+                    raw.backingLongs[cx][cz][sy] = slice.backingLongs;
+                    raw.backingLengths[cx][cz][sy] = slice.backingLength;
+                    raw.paletteStates[cx][cz][sy] = slice.paletteStates;
+                    raw.paletteDenseIds[cx][cz][sy] = slice.paletteDenseIds;
+                    raw.paletteDynamic[cx][cz][sy] = slice.paletteDynamic;
+                    raw.paletteLengths[cx][cz][sy] = slice.paletteLength;
+                    raw.skyLight[cx][cz][sy] = slice.skyLight;
+                    raw.blockLight[cx][cz][sy] = slice.blockLight;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** The per-column half of the direct capture, written into a {@link ClonedColumnSlice}. */
+    private static void captureColumnInto(ClonedColumnSlice column, Chunk chunk) {
+        column.present = chunk != null;
+        if (chunk == null) {
+            Arrays.fill(column.heightMap, 0);
+            Arrays.fill(column.biomeArray, (byte) -1);
+            return;
+        }
+        int[] hm = chunk.getHeightMap();
+        if (hm != null && hm.length >= 256) {
+            System.arraycopy(hm, 0, column.heightMap, 0, 256);
+        } else {
+            Arrays.fill(column.heightMap, 0);
+        }
+        byte[] biomes = chunk.getBiomeArray();
+        if (biomes != null && biomes.length >= 256) {
+            System.arraycopy(biomes, 0, column.biomeArray, 0, 256);
+        } else {
+            Arrays.fill(column.biomeArray, (byte) -1);
+        }
+    }
+
+    /**
+     * The per-section half of the direct capture, written into a {@link ClonedSectionSlice}:
+     * the same reads, the same palette validation, the same fallback answers - a
+     * {@code false} return is the direct form's per-section fallback (storage internals
+     * unreadable, palette out of range, a state that needs live-world access), and the
+     * caller drops the half-filled slice instead of installing it.
+     */
+    private static boolean captureSectionInto(ClonedSectionSlice slice,
+            net.minecraft.world.chunk.storage.ExtendedBlockStorage storage,
+            ForgeBlockFaceData table) {
+        if (storage == null) {
+            slice.storagePresent = false;
+            slice.storageNonEmpty = false;
+            slice.skyLight = null;
+            slice.blockLight = null;
+            return true;
+        }
+        slice.storagePresent = true;
+        net.minecraft.world.chunk.NibbleArray sky = storage.getSkyLight();
+        byte[] skySrc = sky == null ? null : sky.getData();
+        if (skySrc != null && skySrc.length >= 2048) {
+            byte[] dst = new byte[2048];
+            System.arraycopy(skySrc, 0, dst, 0, 2048);
+            slice.skyLight = dst;
+        } else {
+            slice.skyLight = null;
+        }
+        net.minecraft.world.chunk.NibbleArray blk = storage.getBlockLight();
+        byte[] blkSrc = blk == null ? null : blk.getData();
+        if (blkSrc != null && blkSrc.length >= 2048) {
+            byte[] dst = new byte[2048];
+            System.arraycopy(blkSrc, 0, dst, 0, 2048);
+            slice.blockLight = dst;
+        } else {
+            slice.blockLight = null;
+        }
+
+        if (storage.isEmpty()) {
+            slice.storageNonEmpty = false;
+            return true;
+        }
+        BlockStateContainer data = storage.getData();
+        BitArray bitArray;
+        IBlockStatePalette palette;
+        int bits;
+        try {
+            bitArray = (BitArray) BSC_STORAGE.invokeExact(data);
+            palette = (IBlockStatePalette) BSC_PALETTE.invokeExact(data);
+            bits = (int) BSC_BITS.invokeExact(data);
+        } catch (Throwable ignored) {
+            return false;
+        }
+        if (bitArray == null || palette == null || bits < 1 || bits > 8) {
+            return false;
+        }
+        int paletteCap = 1 << bits;
+        int paletteScan = paletteCap;
+        if (LINEAR_PALETTE_SIZE != null
+                && palette instanceof net.minecraft.world.chunk.BlockStatePaletteLinear linearPalette) {
+            try {
+                int linearLen = (int) LINEAR_PALETTE_SIZE.invokeExact(linearPalette);
+                if (linearLen >= 0 && linearLen <= paletteCap) {
+                    paletteScan = linearLen;
+                }
+            } catch (Throwable ignored) {
+                // keep paletteCap bound
+            }
+        }
+        IBlockState[] pStates = slice.paletteStates;
+        int[] pIds = slice.paletteDenseIds;
+        boolean[] pDyn = slice.paletteDynamic;
+        for (int p = 0; p < paletteScan; p++) {
+            IBlockState s = palette.getBlockState(p);
+            if (s == null) {
+                pStates[p] = null;
+                pIds[p] = 0;
+                pDyn[p] = false;
+                continue;
+            }
+            int slot = (System.identityHashCode(s) * 0x9E3779B9) >>> 24;
+            int id;
+            byte flags;
+            if (RAW_CACHE_STATES[slot] == s) {
+                id = RAW_CACHE_IDS[slot];
+                flags = RAW_CACHE_FLAGS[slot];
+            } else {
+                id = table.idOfState(s);
+                if (id < 0) {
+                    id = fallbackStateId(table, s);
+                }
+                boolean fallback = table.isDynamicModel(id);
+                boolean dyn = !fallback && table.stateResolvesActualState(id);
+                if (dyn && s.getBlock().hasTileEntity(s)) {
+                    fallback = true;
+                }
+                if (!fallback && !table.isLiquid(id)) {
+                    int[] tintIndices = table.stateTintIndices(id);
+                    if (tintIndices != null && !table.stateUsesColumnTintCache(id)) {
+                        fallback = true;
+                    }
+                }
+                flags = (byte) ((dyn ? RAW_FLAG_DYNAMIC : 0) | (fallback ? RAW_FLAG_FALLBACK : 0));
+                RAW_CACHE_STATES[slot] = s;
+                RAW_CACHE_IDS[slot] = id;
+                RAW_CACHE_FLAGS[slot] = flags;
+            }
+            if ((flags & RAW_FLAG_FALLBACK) != 0) {
+                return false;
+            }
+            pStates[p] = s;
+            pIds[p] = id;
+            pDyn[p] = (flags & RAW_FLAG_DYNAMIC) != 0;
+        }
+        if (paletteScan == 0 || pStates[0] == null) {
+            pStates[0] = Blocks.AIR.getDefaultState();
+            pIds[0] = 0;
+            pDyn[0] = false;
+            if (paletteScan == 0) {
+                paletteScan = 1;
+            }
+        }
+        slice.paletteLength = paletteScan;
+        slice.bitsPerEntry = bits;
+        long[] srcLongs = bitArray.getBackingLongArray();
+        long[] dstLongs = slice.ensureBacking(srcLongs.length);
+        System.arraycopy(srcLongs, 0, dstLongs, 0, srcLongs.length);
+        slice.storageNonEmpty = true;
         return true;
     }
 

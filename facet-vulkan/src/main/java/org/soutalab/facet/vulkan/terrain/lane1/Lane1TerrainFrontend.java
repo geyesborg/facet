@@ -118,6 +118,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             * org.soutalab.facet.core.geometry.SectionDesc.BYTE_SIZE;
     /** Layer-range block: three 16-byte ranges per section, independent of the descriptor size. */
     private static final long RANGES_BYTES = (long) MAX_SECTIONS * 48L;
+    /**
+     * PR-3 A/B probe ({@code -Dfacet.debug.probes=facet.vulkan.singleBoundaryUploadFlush=true}, default
+     * off): the descriptor sync's mid-frame {@code flushUploads()} is skipped while the unified frame
+     * buffer is open; the frame boundary's single flush lands the copies first by queue order. The
+     * coordinator owns the flag's documentation; this is the same probe read on the Lane 1 seat.
+     */
+    private static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush");
     private static final int FACE_COUNTS_PER_SECTION = 12;
     private static final long FACE_COUNTS_BYTES = (long) MAX_SECTIONS * FACE_COUNTS_PER_SECTION * Integer.BYTES;
     /**
@@ -1657,7 +1665,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (axisSpace instanceof DeviceLocalSlabSpace || !frameDescs[slot].isHostMapped()) {
             // Ensure batched vkCmdCopyBuffer uploads into DEVICE_LOCAL terrain slabs and
             // descriptor/range snapshots land before this frame's cull/draw reads them.
-            context.flushUploads();
+            // PR-3 (probe): while the unified frame buffer is open, the cull/draw commands that read
+            // them are recorded into that same buffer, which the frame boundary submits only after
+            // its own flushUploads - queue order lands the copies first, so the mid-frame flush is
+            // skipped. Outside an open frame buffer (a direct-submit path) the flush stays.
+            if (!(SINGLE_BOUNDARY_UPLOAD_FLUSH && FrameCoordinator.frameBufferOpenAny())) {
+                context.flushUploads();
+            }
         }
         syncedDescSeq[slot] = currentSeq;
     }

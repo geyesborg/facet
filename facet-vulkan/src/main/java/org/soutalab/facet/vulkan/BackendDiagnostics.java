@@ -100,6 +100,7 @@ final class BackendDiagnostics {
                 + ",capturedShadowOnly=" + counters.capturedShadowOnly()
                 + ",byKind=" + counters.capturedByKind()
                 + ",byProgram=" + counters.capturedByProgram()
+                + ",bySkySubStage=" + counters.capturedBySkySubStage()
                 + ",drawnMain=" + counters.drawnMain()
                 + ",drawnShadow=" + counters.drawnShadow()
                 + ",skippedMain=" + skippedMain + counters.skippedMain()

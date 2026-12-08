@@ -66,6 +66,28 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void countersSplitSkyInputsBySubStage() {
+        // q-facet-v040-0853: the VERIFY summary's byProgram split cannot tell
+        // the dome from the sun quad inside the skytextured population, so the
+        // counters carry the sub-stage split of the SKY inputs beside it. A
+        // non-sky input never enters the split, whatever stage it carried.
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, false, 7, 676, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 4, 7, 11, true,
+                Lane2CaptureLedger.SkySubStage.SUN);
+        ledger.capture(Lane2CaptureLedger.InputKind.SKY, false, true, 6, 4, 7, 12, true,
+                Lane2CaptureLedger.SkySubStage.MOON);
+        ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 6, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.SUN);
+        var bySubStage = ledger.counters().capturedBySkySubStage();
+        assertEquals(1L, bySubStage.get(Lane2CaptureLedger.SkySubStage.NONE));
+        assertEquals(1L, bySubStage.get(Lane2CaptureLedger.SkySubStage.SUN));
+        assertEquals(1L, bySubStage.get(Lane2CaptureLedger.SkySubStage.MOON));
+        assertEquals(3, bySubStage.size());
+    }
+
+    @Test
     void destroyAndWorldBorderResolveTheirPhasePrograms() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.DESTROY, true, true, 3, 24, 7, 0, false,
