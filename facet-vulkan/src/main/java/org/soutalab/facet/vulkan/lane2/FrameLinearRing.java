@@ -22,7 +22,12 @@ package org.soutalab.facet.vulkan.lane2;
  * window that was already closed. The actual command-buffer recording still
  * runs through the group path in this step; the ring is the accept side's
  * command stream the later steps consume, and its counters are how a leg reads
- * what the accept path took without the group machinery's own tallies.
+ * what the accept path took without the group machinery's own tallies. Since
+ * the final-form integration, the append seat keys each command from
+ * {@link RenderStateTable} itself while the single table is authoritative
+ * (its canonical-order {@code stateHash()}), so the stream is keyed by the
+ * state SSOT the record phase resolves from; with the table probe off, the
+ * offer path's legacy signature key is used, as in this step's first form.
  *
  * <p>The byte offsets are stream offsets, not arena addresses: command
  * {@code i}'s span starts where command {@code i - 1}'s ended, so the stream

@@ -335,13 +335,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static final int SLICE_COUNT = PackStageSlice.values().length;
     /**
      * Final-form Step 7 probe ({@code -Dfacet.debug.probes=facet.pack.compiledGraph=true},
-     * default off): set-0 binds are served by {@link CompiledPackGraph}'s
+     * default on since final-form Step 1): set-0 binds are served by {@link CompiledPackGraph}'s
      * pre-bound flip-state variants and program-input transitions by its
      * precomputed plans. Off, both seats run the legacy per-frame derivation
      * (U-2 stamp cache, per-call transition walk) unchanged.
      */
     private static final boolean COMPILED_PACK_GRAPH =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.compiledGraph");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.compiledGraph", true);
     /**
      * The context image-view retire generation the live graph variants were
      * built under: a move retires the whole variant pool (UO-2), because a

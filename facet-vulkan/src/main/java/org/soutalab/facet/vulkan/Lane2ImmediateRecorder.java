@@ -529,14 +529,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /**
      * The vanilla linear ring's switch (final-form Step 4,
-     * {@code -Dfacet.debug.probes=facet.lane2.linearRing=true}, default off):
+     * {@code -Dfacet.debug.probes=facet.lane2.linearRing=true}, default on since final-form Step 1):
      * while on, every batch the accept path takes appends its command - state
      * key, linear stream span, format, draw mode, vertex count - to
      * {@link #linearRing}'s SoA stream, and the ring's two window marks are
      * taken at the world pass' end and the frame boundary. Off, the ring is
      * never touched and the accept path is exactly as before.
      */
-    static final boolean LINEAR_RING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane2.linearRing");
+    static final boolean LINEAR_RING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane2.linearRing", true);
 
     /** The linear ring's stream for this backend (Step 4); written only under {@link #LINEAR_RING}. */
     final org.soutalab.facet.vulkan.lane2.FrameLinearRing linearRing =
@@ -12280,15 +12280,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             if (LINEAR_RING && retained == null) {
                 // The linear ring's command for this batch (final-form Step 4):
-                // appended to the SoA stream under the offer's own state key, in
-                // accept order - the stream the final form's recording reads.
-                // The append seat is the one place every taken transient batch
-                // passes exactly once. A retained draw is excluded: it appends
-                // no vertices here (its mesh is sealed as its own group), so
-                // its bytes are not part of the linear stream this ring lays
-                // end to end. The ring's frame is the frame boundary's interval
-                // (see facet$frameBoundary), so nothing opens or resets here.
-                this.linearRing.append(stateKey, formatId, drawMode, vertexCount, vertexStride);
+                // appended to the SoA stream in accept order - the stream the final
+                // form's recording reads. The append seat is the one place every taken
+                // transient batch passes exactly once. A retained draw is excluded: it
+                // appends no vertices here (its mesh is sealed as its own group), so
+                // its bytes are not part of the linear stream this ring lays end to
+                // end. The ring's frame is the frame boundary's interval (see
+                // facet$frameBoundary), so nothing opens or resets here.
+                // Step 4's RenderStateTable connection, closed at final-form
+                // integration: while the single table is authoritative, the command
+                // is keyed from the table itself - the state SSOT's canonical-order
+                // hash at the accept point - instead of the offer path's legacy
+                // signature key, so the stream the record phase consumes is keyed
+                // by the one state store both routes now write.
+                long ringStateKey = org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
+                        ? org.soutalab.facet.vulkan.lane2.RenderStateTable.current().stateHash()
+                        : stateKey;
+                this.linearRing.append(ringStateKey, formatId, drawMode, vertexCount, vertexStride);
             }
             if (this.currentGroupPreTransformed) {
                 this.immediateStatistics.notePreTransformedBatches();

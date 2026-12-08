@@ -87,7 +87,7 @@ public final class RenderStateTable {
 
     /** {@code facet.state.singleTable}: the mixin writes only this table and cancels the body. */
     public static final boolean SINGLE_TABLE =
-            FacetDebugFlags.probeBool("facet.state.singleTable");
+            FacetDebugFlags.probeBool("facet.state.singleTable", true);
     /** {@code facet.state.singleTableParity}: the legacy route stays authoritative; this table shadows it. */
     public static final boolean PARITY =
             FacetDebugFlags.probeBool("facet.state.singleTableParity");

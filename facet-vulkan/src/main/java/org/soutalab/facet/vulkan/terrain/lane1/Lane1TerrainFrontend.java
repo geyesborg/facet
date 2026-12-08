@@ -125,10 +125,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * coordinator owns the flag's documentation; this is the same probe read on the Lane 1 seat.
      */
     private static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush", true);
     /**
      * Final-form Step 7 probe ({@code -Dfacet.debug.probes=facet.vulkan.persistentDescriptors=true},
-     * default off): the terrain image descriptors are treated as a persistent
+     * default on since final-form Step 1): the terrain image descriptors are treated as a persistent
      * per-slot table - a slot's sets are rewritten only when the full written
      * tuple (atlas view, lightmap view, atlas sampler, lightmap sampler,
      * capture family count) changes, not on the view pair alone. A sampler
@@ -137,10 +137,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * reset alone. Off, the gate is the legacy view-pair check, unchanged.
      */
     private static final boolean PERSISTENT_DESCRIPTORS =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.persistentDescriptors");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.persistentDescriptors", true);
     /**
      * PR-4 (redesign): the logical-region hierarchy's master switch, owned by the store
-     * ({@code -Dfacet.debug.probes=facet.terrain.logicalRegions=true}, default off). While
+     * ({@code -Dfacet.debug.probes=facet.terrain.logicalRegions=true}, default on since final-form Step 1). While
      * on, the cull programs are the region variants (one extra region-record binding) and
      * the record table is synced per frame slot; while off, every path below is the
      * historical one, untouched.
@@ -148,20 +148,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final boolean LOGICAL_REGIONS = TerrainSectionStore.LOGICAL_REGIONS;
     /**
      * Final-form Step 6: the region hierarchy switch, owned by the store
-     * ({@code -Dfacet.debug.probes=facet.terrain.regionHierarchy=true}, default off). On the
+     * ({@code -Dfacet.debug.probes=facet.terrain.regionHierarchy=true}, default on since final-form Step 1). On the
      * CPU side it arms the draw stage's two-tier region walk; on this side it is one of the
      * arming inputs of the two-stage GPU cull below.
      */
     private static final boolean REGION_HIERARCHY = TerrainSectionStore.REGION_HIERARCHY;
     /**
      * Final-form Step 6 probe ({@code -Dfacet.debug.probes=facet.terrain.twoStageGpuCull=true},
-     * default off): the main cull runs as two dispatches - a region cull that compacts the
+     * default on since final-form Step 1): the main cull runs as two dispatches - a region cull that compacts the
      * frustum-surviving region blocks into a survivor list and sizes the section cull's
      * indirect dispatch - instead of the flat span-wide dispatch. Arming is resolved per
      * frontend by {@link #facet$twoStageCullArmed}; the shadow cull keeps the PR-4 form.
      */
     private static final boolean TWO_STAGE_GPU_CULL =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.twoStageGpuCull");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.twoStageGpuCull", true);
     /** Survivor list bytes: one count word plus one block index per region block. */
     private static final long SURVIVOR_BYTES =
             (1L + RegionSlotAllocator.MAX_BLOCKS) * Integer.BYTES;
@@ -745,7 +745,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // a broken frontend.
         StagingChunkPool pool = null;
         if (stagedDeviceLocal
-                && org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.zeroCopyStaging")) {
+                && org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.zeroCopyStaging", true)) {
             try {
                 pool = StagingChunkPool.create(context);
             } catch (RuntimeException | LinkageError failure) {
@@ -1876,11 +1876,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (axisSpace instanceof DeviceLocalSlabSpace || !frameDescs[slot].isHostMapped()) {
             // Ensure batched vkCmdCopyBuffer uploads into DEVICE_LOCAL terrain slabs and
             // descriptor/range snapshots land before this frame's cull/draw reads them.
-            // PR-3 (probe): while the unified frame buffer is open, the cull/draw commands that read
-            // them are recorded into that same buffer, which the frame boundary submits only after
-            // its own flushUploads - queue order lands the copies first, so the mid-frame flush is
-            // skipped. Outside an open frame buffer (a direct-submit path) the flush stays.
-            if (!(SINGLE_BOUNDARY_UPLOAD_FLUSH && FrameCoordinator.frameBufferOpenAny())) {
+            // Final-form Step 1 (PR-3 promoted): while the unified frame buffer is open, the
+            // cull/draw commands that read them are recorded into that same buffer, which the
+            // frame boundary submits only after its own flushUploads - queue order lands the
+            // copies first, so the mid-frame flush is skipped unconditionally. Outside an
+            // open frame buffer (a direct-submit path) the flush stays.
+            if (!FrameCoordinator.frameBufferOpenAny()) {
                 context.flushUploads();
             }
         }

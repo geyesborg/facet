@@ -165,18 +165,18 @@ public final class TerrainSectionStore {
 
     /**
      * Redesign PR-4 probe ({@code -Dfacet.debug.probes=facet.terrain.logicalRegions=true},
-     * default off): slots are handed out by the {@link RegionSlotAllocator} in per-region
+     * default on since final-form Step 1): slots are handed out by the {@link RegionSlotAllocator} in per-region
      * 256-slot blocks over the same stable slot table, instead of the flat free stack.
      * Read once at class load, like the other redesign probes; while off, none of the
      * region state below is touched and the table behaves exactly as before.
      */
     public static final boolean LOGICAL_REGIONS =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.logicalRegions");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.logicalRegions", true);
     private final RegionSlotAllocator regionSlots = new RegionSlotAllocator();
 
     /**
      * Final-form Step 6 probe ({@code -Dfacet.debug.probes=facet.terrain.regionHierarchy=true},
-     * default off): the slab byte ledgers are {@link RegionArena} page pools instead of
+     * default on since final-form Step 1): the slab byte ledgers are {@link RegionArena} page pools instead of
      * {@link SlabRegion} run maps, and the cull side gains its two-tier forms (the GPU
      * two-stage cull is gated separately by {@code facet.terrain.twoStageGpuCull} and by
      * hardware in the frontend; the CPU two-tier walk in the draw stage reads this flag).
@@ -184,7 +184,7 @@ public final class TerrainSectionStore {
      * the historical SlabRegions and no cull path changes.
      */
     public static final boolean REGION_HIERARCHY =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.regionHierarchy");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.regionHierarchy", true);
 
     private int[] activeSlots = new int[INITIAL_SLOT_CAP];
     private int[] slotToActiveIdx = new int[INITIAL_SLOT_CAP];
@@ -1061,9 +1061,15 @@ public final class TerrainSectionStore {
         resident.lightBytes = lightBytes;
         resident.midBytes = midBytes;
         resident.midBlockBytes = midBlockBytes;
-        resident.mcEntityIds = mcEntityIds == null ? null : mcEntityIds.clone();
-        resident.midTexCoords = midTexCoords == null ? null : midTexCoords.clone();
-        resident.midBlock = midBlock == null ? null : midBlock.clone();
+        // Final-form Step 1: the aux columns are retained by reference, not cloned.
+        // Every upload path transfers ownership of a fresh array to this call - the
+        // SectionGeometry record cloned them at construction and its instance is
+        // dropped by the caller after upload, the raw path's concatenations and the
+        // staged path's column builds allocate per upload - so the resident can hold
+        // the arrays directly for a later materialize (G-5/Q8) with no second copy.
+        resident.mcEntityIds = mcEntityIds;
+        resident.midTexCoords = midTexCoords;
+        resident.midBlock = midBlock;
 
         io.beginGeometry(axisOffset, axisBytes, generalOffset, generalBytes);
         int axisCursor = 0;

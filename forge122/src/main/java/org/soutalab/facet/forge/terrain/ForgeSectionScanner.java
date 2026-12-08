@@ -246,36 +246,29 @@ public final class ForgeSectionScanner {
     private static int lastStateId;
     private static boolean lastStateDynamic;
 
+
     /**
-     * Render-thread fast capture of a section's 3&times;3&times;3 raw chunk arrays into a pooled
-     * {@link RawSectionNeighborhood}, shifting the 5,832-cell unpacking, {@code getActualState},
-     * and standard biome-column tint resolution to the mesh worker pool ({@link #unpackRaw}).
+     * Render-thread fast capture of a section's 3&times;3&times;3 raw chunk arrays into a
+     * pooled {@link RawSectionNeighborhood}, shifting the 5,832-cell unpacking,
+     * {@code getActualState}, and standard biome-column tint resolution to the mesh
+     * worker pool ({@link #unpackRaw}) - the shared-cache form (redesign PR-2, promoted
+     * to the only form by final-form Step 1): the neighbourhood is assembled as a view
+     * over the {@link ClonedSectionSlice}s the cache already holds, and only the slices
+     * it misses are cloned from the live world (and installed for the next overlapping
+     * build). The pre-PR-2 uncached capture, which cloned the whole neighbourhood per
+     * build, is deleted. The holds the assembly took live on the neighbourhood until
+     * the build completes and the caller returns them through
+     * {@link RawSectionCache#releaseAll}; a capture that fails or throws releases them
+     * here, so the fallback to the synchronous fill starts clean.
      * <p>
      * Falls back cleanly (returns {@code false}) whenever any state in the neighbourhood's
      * palettes needs live-world access that cannot run on a cloned snapshot: modded dynamic
      * models (R-143), TileEntity-bearing {@code getActualState} blocks, non-column-cacheable
      * custom tint handlers (R-112), global registry palettes (&gt;256 states in one section),
-     * CTM biome capture, Fluidlogged API, or quickbench corpus capture.
-     */
-    static boolean captureRaw(RawSectionNeighborhood raw, WorldSectionSnapshot snapshot,
-                              IBlockAccess world, ForgeBlockFaceData table,
-                              FluidloggedProbe fluids,
-                              int sectionX, int sectionY, int sectionZ) {
-        return captureRaw(null, raw, snapshot, world, table, fluids, sectionX, sectionY, sectionZ);
-    }
-
-    /**
-     * The shared-cache form of {@link #captureRaw(RawSectionNeighborhood, WorldSectionSnapshot,
-     * IBlockAccess, ForgeBlockFaceData, FluidloggedProbe, int, int, int)} (redesign PR-2):
-     * the neighbourhood is assembled as a view over the {@link ClonedSectionSlice}s the
-     * cache already holds, and only the slices it misses are cloned from the live world
-     * (and installed for the next overlapping build). The holds the assembly took live
-     * on the neighbourhood until the build completes and the caller returns them
-     * through {@link RawSectionCache#releaseAll}; a capture that fails or throws
-     * releases them here, so the fallback to the synchronous fill starts clean. The
-     * fallback conditions are the uncached form's, evaluated per section before its
-     * slice is installed - a section that needs live-world access is never cached, and
-     * its presence fails the whole capture exactly as before.
+     * CTM biome capture, Fluidlogged API, or quickbench corpus capture. The fallback
+     * conditions are evaluated per section before its slice is installed - a section
+     * that needs live-world access is never cached, and its presence fails the whole
+     * capture exactly as before.
      */
     static boolean captureRaw(RawSectionCache cache, RawSectionNeighborhood raw,
                               WorldSectionSnapshot snapshot,
@@ -307,14 +300,13 @@ public final class ForgeSectionScanner {
         raw.sectionZ = sectionZ;
         raw.worldType = realWorld.getWorldType();
 
-        Chunk[][] chunks = CHUNKS;
         if (cache == null) {
-            if (!captureNeighbourhoodDirect(raw, realWorld, table, sectionX, sectionY, sectionZ, chunks)) {
-                return false;
-            }
-            captureStaticBlockEntities(snapshot, table, world, chunks, sectionX, sectionY, sectionZ);
-            return true;
+            // The uncached capture form is deleted (final-form Step 1); the only caller
+            // always passes the shared cache, so a null here is a programming error the
+            // synchronous fill absorbs like any other declined capture.
+            return false;
         }
+        Chunk[][] chunks = CHUNKS;
         try {
             if (!captureNeighbourhoodCached(cache, raw, realWorld, table, epoch,
                     sectionX, sectionY, sectionZ, chunks)) {
@@ -330,171 +322,6 @@ public final class ForgeSectionScanner {
             cache.releaseAll(raw);
             throw failure;
         }
-    }
-
-    /**
-     * The uncached neighbourhood capture: every cell cloned from the live world into
-     * the neighbourhood's own arrays - the pre-PR-2 form, unchanged.
-     */
-    private static boolean captureNeighbourhoodDirect(RawSectionNeighborhood raw,
-            net.minecraft.world.World realWorld, ForgeBlockFaceData table,
-            int sectionX, int sectionY, int sectionZ, Chunk[][] chunks) {
-        for (int cx = 0; cx < 3; cx++) {
-            for (int cz = 0; cz < 3; cz++) {
-                Chunk chunk = realWorld.getChunk(sectionX + cx - 1, sectionZ + cz - 1);
-                chunks[cx][cz] = chunk;
-                boolean present = chunk != null;
-                raw.chunkPresent[cx][cz] = present;
-                if (!present) {
-                    for (int sy = 0; sy < 3; sy++) {
-                        raw.storagePresent[cx][cz][sy] = false;
-                        raw.storageNonEmpty[cx][cz][sy] = false;
-                        raw.skyLight[cx][cz][sy] = null;
-                        raw.blockLight[cx][cz][sy] = null;
-                    }
-                    continue;
-                }
-                int[] hm = chunk.getHeightMap();
-                if (hm != null && hm.length >= 256) {
-                    System.arraycopy(hm, 0, raw.heightMaps[cx][cz], 0, 256);
-                } else {
-                    Arrays.fill(raw.heightMaps[cx][cz], 0);
-                }
-                byte[] biomes = chunk.getBiomeArray();
-                if (biomes != null && biomes.length >= 256) {
-                    System.arraycopy(biomes, 0, raw.biomeArrays[cx][cz], 0, 256);
-                } else {
-                    Arrays.fill(raw.biomeArrays[cx][cz], (byte) -1);
-                }
-
-                net.minecraft.world.chunk.storage.ExtendedBlockStorage[] sections =
-                        chunk.getBlockStorageArray();
-                for (int sy = 0; sy < 3; sy++) {
-                    int sectionIndex = sectionY + sy - 1;
-                    net.minecraft.world.chunk.storage.ExtendedBlockStorage storage =
-                            (sectionIndex >= 0 && sectionIndex < sections.length)
-                                    ? sections[sectionIndex] : null;
-                    if (storage == null) {
-                        raw.storagePresent[cx][cz][sy] = false;
-                        raw.storageNonEmpty[cx][cz][sy] = false;
-                        raw.skyLight[cx][cz][sy] = null;
-                        raw.blockLight[cx][cz][sy] = null;
-                        continue;
-                    }
-                    raw.storagePresent[cx][cz][sy] = true;
-                    net.minecraft.world.chunk.NibbleArray sky = storage.getSkyLight();
-                    byte[] skySrc = sky == null ? null : sky.getData();
-                    if (skySrc != null && skySrc.length >= 2048) {
-                        byte[] dst = raw.skyLightPool[cx][cz][sy];
-                        System.arraycopy(skySrc, 0, dst, 0, 2048);
-                        raw.skyLight[cx][cz][sy] = dst;
-                    } else {
-                        raw.skyLight[cx][cz][sy] = null;
-                    }
-                    net.minecraft.world.chunk.NibbleArray blk = storage.getBlockLight();
-                    byte[] blkSrc = blk == null ? null : blk.getData();
-                    if (blkSrc != null && blkSrc.length >= 2048) {
-                        byte[] dst = raw.blockLightPool[cx][cz][sy];
-                        System.arraycopy(blkSrc, 0, dst, 0, 2048);
-                        raw.blockLight[cx][cz][sy] = dst;
-                    } else {
-                        raw.blockLight[cx][cz][sy] = null;
-                    }
-
-                    if (storage.isEmpty()) {
-                        raw.storageNonEmpty[cx][cz][sy] = false;
-                        continue;
-                    }
-                    BlockStateContainer data = storage.getData();
-                    BitArray bitArray;
-                    IBlockStatePalette palette;
-                    int bits;
-                    try {
-                        bitArray = (BitArray) BSC_STORAGE.invokeExact(data);
-                        palette = (IBlockStatePalette) BSC_PALETTE.invokeExact(data);
-                        bits = (int) BSC_BITS.invokeExact(data);
-                    } catch (Throwable ignored) {
-                        return false;
-                    }
-                    if (bitArray == null || palette == null || bits < 1 || bits > 8) {
-                        return false;
-                    }
-                    int paletteCap = 1 << bits;
-                    int paletteScan = paletteCap;
-                    if (LINEAR_PALETTE_SIZE != null
-                            && palette instanceof net.minecraft.world.chunk.BlockStatePaletteLinear linearPalette) {
-                        try {
-                            int linearLen = (int) LINEAR_PALETTE_SIZE.invokeExact(linearPalette);
-                            if (linearLen >= 0 && linearLen <= paletteCap) {
-                                paletteScan = linearLen;
-                            }
-                        } catch (Throwable ignored) {
-                            // keep paletteCap bound
-                        }
-                    }
-                    IBlockState[] pStates = raw.paletteStates[cx][cz][sy];
-                    int[] pIds = raw.paletteDenseIds[cx][cz][sy];
-                    boolean[] pDyn = raw.paletteDynamic[cx][cz][sy];
-                    for (int p = 0; p < paletteScan; p++) {
-                        IBlockState s = palette.getBlockState(p);
-                        if (s == null) {
-                            pStates[p] = null;
-                            pIds[p] = 0;
-                            pDyn[p] = false;
-                            continue;
-                        }
-                        int slot = (System.identityHashCode(s) * 0x9E3779B9) >>> 24;
-                        int id;
-                        byte flags;
-                        if (RAW_CACHE_STATES[slot] == s) {
-                            id = RAW_CACHE_IDS[slot];
-                            flags = RAW_CACHE_FLAGS[slot];
-                        } else {
-                            id = table.idOfState(s);
-                            if (id < 0) {
-                                id = fallbackStateId(table, s);
-                            }
-                            boolean fallback = table.isDynamicModel(id);
-                            boolean dyn = !fallback && table.stateResolvesActualState(id);
-                            if (dyn && s.getBlock().hasTileEntity(s)) {
-                                fallback = true;
-                            }
-                            if (!fallback && !table.isLiquid(id)) {
-                                int[] tintIndices = table.stateTintIndices(id);
-                                if (tintIndices != null && !table.stateUsesColumnTintCache(id)) {
-                                    fallback = true;
-                                }
-                            }
-                            flags = (byte) ((dyn ? RAW_FLAG_DYNAMIC : 0) | (fallback ? RAW_FLAG_FALLBACK : 0));
-                            RAW_CACHE_STATES[slot] = s;
-                            RAW_CACHE_IDS[slot] = id;
-                            RAW_CACHE_FLAGS[slot] = flags;
-                        }
-                        if ((flags & RAW_FLAG_FALLBACK) != 0) {
-                            return false;
-                        }
-                        pStates[p] = s;
-                        pIds[p] = id;
-                        pDyn[p] = (flags & RAW_FLAG_DYNAMIC) != 0;
-                    }
-                    if (paletteScan == 0 || pStates[0] == null) {
-                        pStates[0] = Blocks.AIR.getDefaultState();
-                        pIds[0] = 0;
-                        pDyn[0] = false;
-                        if (paletteScan == 0) {
-                            paletteScan = 1;
-                        }
-                    }
-                    raw.paletteLengths[cx][cz][sy] = paletteScan;
-                    raw.bitsPerEntry[cx][cz][sy] = bits;
-                    long[] srcLongs = bitArray.getBackingLongArray();
-                    long[] dstLongs = raw.ensureBacking(cx, cz, sy, srcLongs.length);
-                    System.arraycopy(srcLongs, 0, dstLongs, 0, srcLongs.length);
-                    raw.storageNonEmpty[cx][cz][sy] = true;
-                }
-            }
-        }
-        return true;
     }
 
     /**

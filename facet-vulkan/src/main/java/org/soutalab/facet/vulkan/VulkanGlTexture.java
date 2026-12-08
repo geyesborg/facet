@@ -1644,7 +1644,7 @@ public final class VulkanGlTexture {
      * upload path is byte-identical to the pre-Step-3 one.
      */
     private static final boolean DIRTY_LIGHTMAP_GATE =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.dirtyLightmapGate");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.dirtyLightmapGate", true);
     /** Upload calls the filed-hash gate answered without reading the level. */
     private static long lightmapGateSkips;
     /**
