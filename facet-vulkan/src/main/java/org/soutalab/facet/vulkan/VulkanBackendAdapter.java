@@ -345,15 +345,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     private final org.joml.Matrix4f prepareProj = new org.joml.Matrix4f();
     private final org.joml.Matrix4f prepareMv = new org.joml.Matrix4f();
     private final org.joml.Matrix4f prepareMvZero = new org.joml.Matrix4f();
-    private final float[] prepareVulkanProj = new float[16];
-    private final float[] prepareMvZeroValues = new float[16];
-    // Candidate 8 caller side: extractor scratch handed in per frame, plus the frame's
-    // CameraPose cached by exact position (the pose this seat builds always carries
-    // yaw/pitch 0, so position identity is the whole key) - a still camera reuses the
-    // instance instead of allocating one per frame.
-    private final float[] prepareViewProjScratch = new float[16];
-    private final float[] preparePlaneCoefficientsScratch =
-            new float[org.soutalab.facet.core.frame.FrustumPlanes.FLOAT_COUNT];
+    // Candidate 8 caller side: the frame's CameraPose cached by exact position
+    // (the pose this seat builds always carries yaw/pitch 0, so position identity
+    // is the whole key) - a still camera reuses the instance instead of allocating
+    // one per frame.
     private org.soutalab.facet.core.frame.CameraPose preparePose;
     private double preparePoseX;
     private double preparePoseY;
@@ -980,10 +975,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         mvZero.m30(0.0f);
         mvZero.m31(0.0f);
         mvZero.m32(0.0f);
-        float[] vulkanProj = this.prepareVulkanProj;
-        this.funnel.vulkanProjection(proj).get(vulkanProj);
-        float[] mvZeroValues = this.prepareMvZeroValues;
-        mvZero.get(mvZeroValues);
         org.soutalab.facet.core.frame.CameraPose pose = this.preparePose;
         if (pose == null || this.preparePoseX != cameraX || this.preparePoseY != cameraY
                 || this.preparePoseZ != cameraZ) {
@@ -996,10 +987,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.View frameView =
                 org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extract(
                         pose,
-                        vulkanProj, mvZeroValues,
+                        this.funnel.vulkanProjection(proj), mvZero,
                         org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConvention
-                                .VULKAN_ZERO_TO_ONE,
-                        this.prepareViewProjScratch, this.preparePlaneCoefficientsScratch);
+                                .VULKAN_ZERO_TO_ONE);
         java.util.List<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> lights =
                 this.prepareLights;
         int lightSlot = 0;
