@@ -434,6 +434,23 @@ public final class FacetTerrainDriver {
                     "facet.terrain.lightFingerprintSweep", true);
     /** Event mode runs the light sweep one tick in this many (the diff path: every tick). */
     private static final int EVENT_LIGHT_SWEEP_PERIOD_TICKS = 4;
+    /**
+     * Shared section cache (redesign PR-2, probe {@code facet.terrain.sharedSectionCache},
+     * default off): neighbourhood captures assemble views over per-section clones the
+     * cache holds instead of re-cloning the whole 3&times;3&times;3 for every build.
+     * Read once at class load like the residency probe. The cache object itself is
+     * always allocated (a small empty map while the probe is off); every use and every
+     * invalidation hook below is gated on this flag, so the off path keeps the
+     * pre-PR-2 behaviour exactly. Invalidation rides the seats that already learn
+     * about world changes: the residency events ({@link #applyColumnLoaded} /
+     * {@link #applyColumnUnloaded} / {@link #removeResidentSectionData}), the
+     * block-area funnel ({@link #scheduleRebuildForBlockArea}, which is also where
+     * chunk arrival / unload / re-send notifications land in diff mode), light
+     * promotion ({@link #promoteAwaitingLight}) and the light-fingerprint sweep.
+     */
+    public static final boolean SHARED_SECTION_CACHE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.sharedSectionCache");
+    private final RawSectionCache sharedRawCache = new RawSectionCache();
     /** Whether the event-maintained sets hold their seeded state yet (event mode). */
     private boolean eventResidencySynced;
     /** Ticks since the last event-mode light sweep (the cadence divider). */
@@ -854,6 +871,7 @@ public final class FacetTerrainDriver {
         // push here too (DS-AUDIT F-3).
         pushedTextureCellCount = -1;
         pendingRawFingerprints.clear();
+        sharedRawCache.clear();
         org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.clear();
         org.soutalab.facet.impl.render.entity.EntityBearingChunks.clear(this.world);
         this.world = world;
@@ -955,6 +973,17 @@ public final class FacetTerrainDriver {
             }
             int colX = expandedFullColumn ? x0 + 1 : x0;
             int colZ = expandedFullColumn ? z0 + 1 : z0;
+            if (SHARED_SECTION_CACHE) {
+                // Diff mode has no chunk events: this notification (the arrival,
+                // unload or re-send of the column, per the shape analysis above) is
+                // the seat that learns the column's content may have been replaced,
+                // so the cache drops the column here - before either early return
+                // below, and before the fall-through re-queue assembles any
+                // neighbourhood from it. In event mode the residency events have
+                // already applied the same invalidation; detach is idempotent.
+                sharedRawCache.invalidateColumn(
+                        net.minecraft.util.math.ChunkPos.asLong(colX, colZ), colX, colZ);
+            }
             boolean unknownColumn = !loadedChunkColumns.contains(
                     net.minecraft.util.math.ChunkPos.asLong(colX, colZ));
             boolean unloadedColumn = !unknownColumn && world != null
@@ -964,6 +993,24 @@ public final class FacetTerrainDriver {
                     setupStats.noteMarkAreaSuppressed();
                 }
                 return;
+            }
+        }
+        if (SHARED_SECTION_CACHE && !unexpandedFullColumn && !expandedFullColumn) {
+            // A block-area change rewrites the edited sections' storage, the light
+            // of every section within fifteen blocks (one section in each direction),
+            // and the height map of the columns it lands in. x0..z1 here are still
+            // the edited sections themselves - the face-touch expansion below has
+            // not mutated them yet. (A full-column box that fell through above is a
+            // chunk notification, not an edit: the column invalidation in that
+            // branch already covered it, and widening it here would drop every
+            // neighbour's slices on each arrival.)
+            sharedRawCache.invalidateSectionBox(x0 - 1, Math.max(0, y0 - 1), z0 - 1,
+                    x1 + 1, Math.min(15, y1 + 1), z1 + 1);
+            for (int cx = x0; cx <= x1; cx++) {
+                for (int cz = z0; cz <= z1; cz++) {
+                    sharedRawCache.invalidateColumn(
+                            net.minecraft.util.math.ChunkPos.asLong(cx, cz), cx, cz);
+                }
             }
         }
         if ((minX & 15) == 0) x0--;
@@ -1624,6 +1671,12 @@ public final class FacetTerrainDriver {
      * cannot drift apart.
      */
     void removeResidentSectionData(long k, FacetBackend backend) {
+        if (SHARED_SECTION_CACHE) {
+            // The vanish funnel both residency modes share: the section's cached
+            // slice describes storage the world no longer has at this key.
+            sharedRawCache.invalidateSection(
+                    RawSectionCache.packSection(keyX(k), keyY(k), keyZ(k)));
+        }
         if (backend != null) {
             backend.facet$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
         }
@@ -1707,6 +1760,12 @@ public final class FacetTerrainDriver {
 
     /** Registers a freshly loaded column: the residency columns, light population and the LOD queue. */
     void applyColumnLoaded(long colKey, boolean lightPopulated) {
+        if (SHARED_SECTION_CACHE) {
+            // A load event can be a re-send of a column that never unloaded: whatever
+            // the cache holds for it predates the new chunk object. The column key is
+            // the chunk packing, so the coordinates decode straight out of it.
+            sharedRawCache.invalidateColumn(colKey, (int) colKey, (int) (colKey >> 32));
+        }
         loadedChunkColumns.add(colKey);
         if (lightPopulated) {
             populatedChunks.add(colKey);
@@ -1735,6 +1794,12 @@ public final class FacetTerrainDriver {
     /** The unload bookkeeping at key level (what {@link #onChunkUnloaded} drives). */
     void applyColumnUnloaded(int cx, int cz) {
         long colKey = net.minecraft.util.math.ChunkPos.asLong(cx, cz);
+        if (SHARED_SECTION_CACHE) {
+            // The whole column leaves the cache with the residency sets, including
+            // slices of sections that were never resident (captured only as some
+            // neighbour's apron) and so never pass the vanish funnel below.
+            sharedRawCache.invalidateColumn(colKey, cx, cz);
+        }
         loadedChunkColumns.remove(colKey);
         populatedChunks.remove(colKey);
         ingestedLodChunks.remove(colKey);
@@ -2120,6 +2185,14 @@ public final class FacetTerrainDriver {
                 continue;
             }
             if (populatedChunks.contains(net.minecraft.util.math.ChunkPos.asLong(keyX(k), keyZ(k)))) {
+                if (SHARED_SECTION_CACHE) {
+                    // The section was last captured while its column's light was
+                    // still unpopulated; that slice must not serve the rebuild this
+                    // promotion queues. (Neighbouring meshes that read this
+                    // column's light through their apron are the sweep's catch.)
+                    sharedRawCache.invalidateSection(
+                            RawSectionCache.packSection(keyX(k), keyY(k), keyZ(k)));
+                }
                 markDirty(k);
                 it.remove();
             }
@@ -2440,6 +2513,13 @@ public final class FacetTerrainDriver {
             int current = lightFingerprint(keyX(k), keyY(k), keyZ(k));
             if (current != recorded) {
                 lightFingerprints.put(k, current);
+                if (SHARED_SECTION_CACHE) {
+                    // The fingerprint covers the 3x3x3's light and heights: drop
+                    // that whole footprint, or the rebuild below would assemble
+                    // the same stale slices and record the same stale fingerprint
+                    // the sweep just rejected.
+                    sharedRawCache.invalidateNeighbourhoodOf(keyX(k), keyY(k), keyZ(k));
+                }
                 if (markDirty(k)) {
                     addedBySweep++;
                 }
@@ -2504,6 +2584,7 @@ public final class FacetTerrainDriver {
             org.soutalab.facet.vulkan.FramePassTimings.begin("stAsync");
             try {
                 usedRaw = ForgeSectionScanner.captureRaw(
+                        SHARED_SECTION_CACHE ? sharedRawCache : null,
                         raw, snapshot, world, faceData, fluids, sx, sy, sz);
                 if (!usedRaw) {
                     scheduler.releaseRawNeighborhood(raw);
@@ -2593,6 +2674,9 @@ public final class FacetTerrainDriver {
             future.whenComplete((buffers, error) -> {
                 scheduler.releaseSnapshot(snapshot);
                 if (capturedRaw != null) {
+                    if (capturedRaw.heldSlices != null) {
+                        sharedRawCache.releaseAll(capturedRaw);
+                    }
                     scheduler.releaseRawNeighborhood(capturedRaw);
                 }
             });
