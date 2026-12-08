@@ -3161,6 +3161,27 @@ public final class VulkanGlTexture {
     }
 
     /**
+     * As {@link #uploadFromImage(int, int, java.nio.ByteBuffer)}, but the caller's pixels are
+     * applied even when this image's last committed pixel hash already equals theirs.
+     * <p>
+     * The hash {@link #uploadFromImage} skips on is committed when an upload is <em>accepted</em>
+     * - for a service-routed upload that is at enqueue time, before the deferred batch has read
+     * the source bytes - so the hash can claim content the device image never received. The
+     * light map is the measured case (q-facet-v040-0891): established from an all-zero owner
+     * array, its per-tick announcements kept committing fresh hashes while the mirror kept the
+     * establishment zeros, and every later honest re-supply was hash-skipped as "already
+     * there". The per-frame light map refresh therefore re-supplies through this door, whose
+     * cache invalidation makes the copy unconditional; the hash still earns its skip on every
+     * path whose acceptance is a completed copy.
+     *
+     * @return whether the image was written
+     */
+    public boolean uploadFromImageUnconditional(int pixelWidth, int pixelHeight, java.nio.ByteBuffer rgba) {
+        invalidateUploadCache();
+        return uploadFromImage(pixelWidth, pixelHeight, rgba);
+    }
+
+    /**
      * The native {@code VkImageView} handle of this texture, for {@code VkDescriptorImageInfo}.
      * <p>
      * The handle is a plain {@code long} because LWJGL 3.4 removed the non-dispatchable Vulkan handle wrapper

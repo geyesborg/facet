@@ -5173,6 +5173,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (pixels == null || glTextureId == 0 || width <= 0 || height <= 0 || pixels.length < width * height) {
             return;
         }
+        if (LightmapMirrorCensus.enabled() && glTextureId == LightmapIdSource.lightmapTextureId()) {
+            LightmapMirrorCensus.noteAnnounce(pixels);
+        }
         if (width == 1 && height == 1) {
             this.unit1SinglePixelTextures.put(glTextureId, pixels[0]);
         } else {
@@ -16232,11 +16235,55 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean facet$uploadLightmapOwnerPixels(org.soutalab.facet.vulkan.VulkanGlTexture image,
             int[] pixels, int side) {
+        return facet$uploadLightmapOwnerPixels(image, pixels, side, false);
+    }
+
+    /**
+     * Re-supplies the owner's current light map pixels into the established mirror, without
+     * the pixel-hash skip (q-facet-v040-0891).
+     * <p>
+     * The per-frame refresh's establishment call only re-registers the mirror: its
+     * announcement-skip arm answers "the announced pixels are already in this image" from
+     * bookkeeping (the fully-initialized mark and the committed pixel hash), and that
+     * bookkeeping is written when an announcement is accepted, not when its bytes land. A
+     * mirror established from an all-zero owner array therefore stayed at those zeros while
+     * full announcements arrived every tick - the pack-off all-black terrain. The owner's
+     * array is the same content the announcements carry, read at this seat, so re-supplying
+     * it through the unconditional door makes the mirror's content follow the game whatever
+     * the announcement bookkeeping claims. The light map is 16x16 and this runs on the
+     * refresh's existing every-other-frame cadence, which is the per-frame refresh this
+     * mirror's own documentation promises.
+     *
+     * @return whether the mirror now holds the owner's whole content
+     */
+    boolean facet$refreshLightmapContent() {
+        if (this.lightmapTexture == null || !this.lightmapTexture.hasFullContent()) {
+            return false;
+        }
+        int[] ownerPixels = LightmapIdSource.lightmapPixels();
+        int ownerSide = LightmapExtent.squareSide(ownerPixels);
+        if (ownerSide < LightmapExtent.MINIMUM_SIDE) {
+            return true;
+        }
+        return facet$uploadLightmapOwnerPixels(this.lightmapTexture, ownerPixels, ownerSide, true);
+    }
+
+    private boolean facet$uploadLightmapOwnerPixels(org.soutalab.facet.vulkan.VulkanGlTexture image,
+            int[] pixels, int side, boolean unconditional) {
+        // The census's ownerSupply seat is the establishment supply, and its line is
+        // unthrottled: the per-frame refresh supply must not report through it.
+        if (!unconditional) {
+            LightmapMirrorCensus.noteOwnerSupply(pixels);
+        }
         boolean usable = image != null && side >= LightmapExtent.MINIMUM_SIDE
                 && image.width() == side && image.height() == side;
         if (usable) {
             try {
-                image.uploadFromImage(side, side, facet$argbToRgba(pixels));
+                if (unconditional) {
+                    image.uploadFromImageUnconditional(side, side, facet$argbToRgba(pixels));
+                } else {
+                    image.uploadFromImage(side, side, facet$argbToRgba(pixels));
+                }
             } catch (RuntimeException | LinkageError error) {
                 this.lastLightmapSupplyFailure = "the owner's light map pixels would not upload: " + error;
                 usable = false;
