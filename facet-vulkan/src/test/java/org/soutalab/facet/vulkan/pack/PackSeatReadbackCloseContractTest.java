@@ -63,7 +63,7 @@ class PackSeatReadbackCloseContractTest {
         int finallyAt = body.indexOf("} finally {", finish);
         int close = body.indexOf("endNativeFrame(", finallyAt);
         int reason = body.indexOf("SeatCloseReason.BOUNDARY", close);
-        int flush = body.indexOf("this.context.facet$flushBatchedSubmits();", reason);
+        int flush = body.indexOf("this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.PRESENT);", reason);
         assertTrue(finish >= 0, "the out-of-band finish still ends the frame buffer");
         assertTrue(finallyAt > finish, "the finish runs inside a try whose finally carries the close");
         assertTrue(close > finallyAt, "the seat closes in the finish's finally, so a failed finish cannot strand it");

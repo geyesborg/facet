@@ -363,7 +363,7 @@ public final class DirectGlSampledImage {
         }
         if (ownBuffer) {
             this.context.facet$submitDeferred(cmd, 0L);
-            this.context.facet$flushBatchedSubmits();
+            this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.DIRECT_GL);
         }
         VulkanRetireQueue.retire(this.device.address(), staging::delete);
         this.levelWritten[region.level()] = true;
@@ -412,7 +412,7 @@ public final class DirectGlSampledImage {
         }
         if (ownBuffer) {
             this.context.facet$submitDeferred(cmd, 0L);
-            this.context.facet$flushBatchedSubmits();
+            this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.DIRECT_GL);
         }
         while (this.writtenPrefix < this.mipLevels && this.levelWritten[this.writtenPrefix]) {
             this.writtenPrefix++;

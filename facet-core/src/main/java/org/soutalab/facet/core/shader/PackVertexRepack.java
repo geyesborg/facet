@@ -554,7 +554,11 @@ public final class PackVertexRepack {
         // repack entries wrap the captured byte[] directly); a buffer with
         // no array keeps the generic loop below for every attribute.
         byte[] src = in.hasArray() ? in.array() : null;
-        int srcOffset = in.arrayOffset();
+        // arrayOffset() throws UnsupportedOperationException on a buffer with
+        // no backing array (a direct buffer, e.g. a native MemorySegment's
+        // asByteBuffer() from the H5 segment-input overloads); only ask when
+        // the fast path can actually use the array.
+        int srcOffset = src != null ? in.arrayOffset() : 0;
         for (int i = 0; i < attrCount; i++) {
             int components = attrComponents[i];
             Scalar scalar = attrScalars[i];
