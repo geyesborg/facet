@@ -60,7 +60,7 @@ class TextureCopyOrderAndRefusalContractTest {
         String method = serveTextureCopyBody(source());
         int flushAt = method.indexOf("this.host.flushPendingBeforeGlDraw();");
         int blitAt = method.indexOf("blitInto(");
-        int submitAt = method.indexOf("facet$flushBatchedSubmits();");
+        int submitAt = method.indexOf("facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.TEXTURE_STANDALONE);");
         int servedAt = method.indexOf("return \"served\";", Math.max(submitAt, 0));
         assertTrue(flushAt >= 0, "recorded work is flushed before the copy is recorded");
         assertTrue(blitAt > flushAt, "the copy is recorded after that flush");
