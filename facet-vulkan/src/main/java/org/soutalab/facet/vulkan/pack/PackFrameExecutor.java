@@ -726,6 +726,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     }
                 }
             }
+            if (COMPILED_PACK_GRAPH) {
+                logGraphRegistrationCensus();
+            }
             createTimestampPool();
         } catch (RuntimeException | Error failure) {
             // Every component field is assigned here, so the ordinary close is
@@ -1917,6 +1920,47 @@ public final class PackFrameExecutor implements AutoCloseable {
                         + " retireChecks=%d retireHits=%d phaseOverflowSeats=%d",
                 hits, builds, seatDrops, poolRetires, retireChecks, retireHits,
                 phaseOverflowSeats);
+    }
+
+    /**
+     * Whether a program's flip-phase space fits the compiled graph's direct
+     * indexing (H3): the registration branch admits exactly the phase counts
+     * in {@code [1, MAX_PHASE_COUNT]}; anything wider keeps every seat of the
+     * program on the legacy shared-set path and is counted in
+     * {@code phaseOverflowSeats}.
+     */
+    static boolean graphPhaseOverflow(int phaseCount) {
+        return phaseCount < 1 || phaseCount > CompiledPackGraph.MAX_PHASE_COUNT;
+    }
+
+    /**
+     * One line of the registration-time graph census (q-0976): the program's
+     * name, its ping-pong selection size k (the number of ping-pong targets
+     * its bindings can name), the phase count 2^k those targets span, and
+     * whether the phase cap excluded the program from the compiled graph.
+     * The aggregate FACET_GRAPH_VARIANT line counts overflow seats but
+     * cannot say which programs they belong to; this census can, in any leg.
+     */
+    static String formatGraphCensusLine(String program, int k, int phaseCount,
+                                        boolean overflow) {
+        return String.format(java.util.Locale.ROOT,
+                "[Facet] FACET_GRAPH_CENSUS program=%s k=%d phaseCount=%d overflow=%s",
+                program, k, phaseCount, overflow);
+    }
+
+    /**
+     * Emits the FACET_GRAPH_CENSUS lines, one per registered program, once
+     * at registration after every program's ping-pong read shape is fixed.
+     * Read-only telemetry; does not alter rendering or presentation paths.
+     */
+    private void logGraphRegistrationCensus() {
+        for (Map.Entry<String, ProgramInfo> entry : programs.entrySet()) {
+            ProgramInfo info = entry.getValue();
+            int k = info.phaseBits != null ? info.phaseBits.length : 0;
+            System.out.println(formatGraphCensusLine(
+                    entry.getKey(), k, info.phaseCount,
+                    graphPhaseOverflow(info.phaseCount)));
+        }
     }
 
     /**
