@@ -32,18 +32,23 @@ import java.util.function.Predicate;
  *       dedicated {@code VkDescriptorSet} per flip phase a (program, slot,
  *       slice) seat actually observes, written once with the full resolved
  *       write list and then only bound. The variant key is the seat's flip
- *       phase - the read-side parities of the ping-pong targets the
- *       program can read, packed into a small integer and used as a direct
- *       array index (H3, NEON-FINALFORM 問4-H3) - together with the seat's
- *       structure stamp, the U-2 resolution stamp minus its ping-pong
- *       component. The pair is exactly as strong as the stamp was: the
- *       phase is a lossless compression of the stamp's masked parity
- *       component, and the structure stamp folds every other component
- *       verbatim, so an equal pair means resolution would reproduce the
- *       variant's writes. A ping-pong flip back to a previously seen phase
- *       is served by the set bound for it instead of a fresh resolution
- *       plus a diffed {@code vkUpdateDescriptorSets} into the shared
- *       set.</li>
+ *       phase as a {@code long} phase key - the read-side parities of the
+ *       ping-pong targets the program can read, masked out of the live
+ *       ping-pong state by {@code PackAttachments.PingPongState}'s masked
+ *       state hash (H3 cap revision, q-0978: the masked hash is the parity
+ *       pattern itself for up to 64 targets, so the key is lossless
+ *       exactly where the old packed-integer phase was, and stays a
+ *       single-instruction fold past it) - guarded by the seat's structure
+ *       stamp, the U-2 resolution stamp minus its ping-pong component,
+ *       which is evaluated per seat and never enters the key. The pair is
+ *       exactly as strong as the stamp was: the phase key is a lossless
+ *       compression of the stamp's masked parity component, and the
+ *       structure stamp folds every other component verbatim, so a phase
+ *       hit under an unchanged structure stamp means resolution would
+ *       reproduce the variant's writes. A ping-pong flip back to a
+ *       previously seen phase is served by the set bound for it instead
+ *       of a fresh resolution plus a diffed
+ *       {@code vkUpdateDescriptorSets} into the shared set.</li>
  * </ul>
  *
  * <p>Variants belong to a descriptor pool generation owned by
@@ -108,36 +113,39 @@ final class CompiledPackGraph {
      */
     static final class Variant {
         long set;
+        /** The phase key this variant was built for (q-0978); meaningful only while {@link #built}. */
+        long phaseKey;
         long[] viewHandles;
         List<PackTextures.FallbackReason> fallbackNotes;
         boolean built;
     }
 
     /**
-     * The per-seat variant budget. A seat's distinct phases are its
-     * ping-pong read combinations - a handful in every real pack - and the
-     * budget exists so a pathological oscillation degrades to the legacy
-     * shared-set path instead of exhausting the variant pool. Variants are
-     * never evicted individually (a pool frees sets only whole), so an
-     * over-budget seat simply stops admitting new ones.
+     * The per-seat variant budget. A seat's distinct realised phases are
+     * its ping-pong read combinations - one or two in steady flight in
+     * every real pack - and the budget exists so a pathological
+     * oscillation degrades per bind to the legacy shared-set path instead
+     * of exhausting the variant pool. Variants are never evicted
+     * individually (a pool frees sets only whole), so an over-budget seat
+     * simply stops admitting new ones; the variants it already built keep
+     * serving their phases.
      */
     static final int MAX_VARIANTS_PER_SEAT = 4;
 
     /**
-     * The largest flip-phase table a seat may carry (H3): a program
-     * reading {@code k} ping-pong targets has {@code 1 << k} phases, and
-     * seats past this cap keep the legacy shared-set path - their phase
-     * space is too wide for direct indexing to pay for its table.
+     * The built variant keyed by exactly {@code phaseKey}, or {@code null}
+     * when no built variant carries it. Only the first {@code builtCount}
+     * slots are searched: they are exactly the seat's built variants, in
+     * build order, and every one of them is {@link Variant#built}. The
+     * linear scan is bounded by {@link #MAX_VARIANTS_PER_SEAT}.
      */
-    static final int MAX_PHASE_COUNT = 16;
-
-    /**
-     * The variant at exactly {@code phase}, or {@code null} when the phase
-     * is outside the seat's table. An unbuilt slot is returned as-is; the
-     * caller serves only {@link Variant#built} slots.
-     */
-    static Variant atPhase(Variant[] variants, int phase) {
-        return phase >= 0 && phase < variants.length ? variants[phase] : null;
+    static Variant findByPhaseKey(Variant[] variants, int builtCount, long phaseKey) {
+        for (int i = 0; i < builtCount; i++) {
+            if (variants[i].phaseKey == phaseKey) {
+                return variants[i];
+            }
+        }
+        return null;
     }
 
     /** Whether a seat holding {@code count} built variants may admit one more. */
