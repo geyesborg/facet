@@ -33,6 +33,8 @@ final class FrameStatsReport {
     long lastBlockDrawNanos;
     long lastDescriptorBindNanos;
     long lastDrawFormBinds;
+    long lastFastPathAppended;
+    long lastFastPathRefused;
     long lastGenericDrawCount;
     long lastGenericDrawNanos;
     long lastImmediateSubmitNanos;
@@ -118,6 +120,10 @@ final class FrameStatsReport {
         long matrixSplitsDelta = funnel.immediateStatistics.matrixSplits() - this.lastMatrixSplits;
         this.lastPreTransformed = funnel.immediateStatistics.preTransformedGroups();
         this.lastMatrixSplits = funnel.immediateStatistics.matrixSplits();
+        long fastPathAppendedDelta = funnel.vanillaFastPathAppended() - this.lastFastPathAppended;
+        long fastPathRefusedDelta = funnel.vanillaFastPathRefused() - this.lastFastPathRefused;
+        this.lastFastPathAppended = funnel.vanillaFastPathAppended();
+        this.lastFastPathRefused = funnel.vanillaFastPathRefused();
         long textureCountDelta = funnel.textureDrawCount - this.lastTextureDrawCount;
         long itemCountDelta = funnel.itemDrawCount - this.lastItemDrawCount;
         long blockCountDelta = funnel.blockDrawCount - this.lastBlockDrawCount;
@@ -286,6 +292,11 @@ final class FrameStatsReport {
                 // submitImmediateBatchTimed that no bracket named yet - the figure that decides whether the accept side
                 // can explain the ~2 ms the JFR attributes to it.
                 + " submitMs=" + (submitDelta / 1_000_000L) + "]"
+                // Whether the vanilla fast path fired at all in this window, and how often it had to refuse: the
+                // counters existed on the fast path since H1 landed but no readout named them, so an ON leg could
+                // only infer firing from frame-time movement (q-facet-v040-0981).
+                + " fastPathAppended=" + fastPathAppendedDelta
+                + " fastPathRefused=" + fastPathRefusedDelta
                 + " binds[pipelineMs=" + (pipelineBindDelta / 1_000_000L)
                 + " descriptorMs=" + (descriptorBindDelta / 1_000_000L) + "]"
                 + " variants[textureMs=" + (textureDrawDelta / 1_000_000L)

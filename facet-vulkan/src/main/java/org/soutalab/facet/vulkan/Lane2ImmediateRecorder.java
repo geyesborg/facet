@@ -1481,6 +1481,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** True while a fast-path drain is replaying rows, so a replayed row is never re-taken. */
     private boolean vanillaFastPathReplaying;
 
+    /** {@return total batches the vanilla fast path has appended (read by the frame-stats report)}. */
+    long vanillaFastPathAppended() {
+        return this.vanillaFastPath.appended();
+    }
+
+    /** {@return total batches the vanilla fast path has refused (read by the frame-stats report)}. */
+    long vanillaFastPathRefused() {
+        return this.vanillaFastPath.refused();
+    }
+
 
     /** The font domain's fragment of the verification line (refactoring plan R2, stage 1). */
     final FontStatistics fontStats = new FontStatistics(this.fontBatch);
