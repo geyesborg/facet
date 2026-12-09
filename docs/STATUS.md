@@ -3786,3 +3786,450 @@ is vanilla default so no rotation), the pre-window black seconds. Ops note:
 relaunch.ps1 (kill javaw + correct Prism path + answer low-memory dialog)
 in build/ — the Roaming PrismLauncher path is WRONG, correct is
 AppData/Local/Programs/PrismLauncher/prismlauncher.exe.
+
+### Java renderer audit + ports (2026-12-07 night)
+
+Audit of the Java renderer against `native/src`, with fixes and three ports.
+Verified in game on wide-ids: menu panorama, F2 on the menu, world, F1.
+
+Bugs fixed (all in what already existed):
+- **Stale world behind every menu**: `JavaTerrain.frameOpen` was set by the
+  first world frame and never cleared, so `JavaTerrain.draw` kept drawing the
+  last world frame after leaving the world. This, not only the missing
+  panorama, was the "main menu shows a stale world snapshot" report.
+- **Frame-scoped state leaked across skipped frames** (most frames are
+  skipped: the probe presents at display Hz): hand draws buffered in
+  `JavaEntities.HAND_*` were only cleared by `drawHand`, so the hands of every
+  skipped frame replayed on the next presented one (additive glint multiplied);
+  `terrainBegun` stayed true, so clouds were always classified "after terrain".
+  One hook now ends every game frame, presented or skipped:
+  `JavaGpuProbe.endFrame` -> `JavaTerrain.endFrame` -> `JavaEntities.endFrame`.
+- **F1 froze the window**: with the HUD hidden and no screen open neither
+  `hudBegin` nor `screenBegin` runs, `guiRedrew` is never set and the probe
+  never presents. `GuiCapture.consumeGuiScoped` detects such frames; the probe
+  presents them at `GuiCapture.redrawIntervalNanos()`.
+- **Batches grew while minimised / on failed acquires**: those early returns
+  skipped the per-frame reset (pipelines grow up to 128 MiB each). They call
+  `endFrame` now.
+- **Validation errors and device loss aborted the JVM**: wgpu-native's default
+  uncaptured-error and device-lost handlers panic. `GpuContext` installs both
+  callbacks: errors are logged (first 40, then counted: `wgpuErrors=` in the
+  probe summary) and the object is merely invalid; device loss stops the probe
+  with one message. Not exercised yet: no validation error occurred in the
+  test runs, so the non-fatal path itself is unverified. Not every native
+  panic goes through these (configuring a surface with a live acquired
+  texture still aborts).
+- **Per-resize allocations in shutdown-lifetime arenas** (`GpuContext.configure`,
+  the probe's depth texture): scratch arenas now. New code should use
+  `javagpu/GpuBuild` (scratch-arena builders for shaders, layouts, groups,
+  textures, samplers, pipelines, passes); wgpu copies descriptors at creation.
+  Still open: the older pipelines' `bindGroupFor` allocate per texture in the
+  probe arena.
+
+Ports:
+- `post.rs` + `screenshot.rs` -> `javagpu/PostPipeline`. Every frame renders
+  into a renderer-owned scene texture; one fullscreen pass puts it on the
+  surface, applying the active `shaders/post` effect (`EntityCapture.postEffectId`,
+  world frames only). `JavaGpuProbe.screenshot()` reads the scene back for F2
+  (`ScreenShotHelperMixin`; before, F2 blocked 1 s on the hidden Rust window
+  and saved the GL stub's image). The Rust original rewrote one params buffer
+  between passes of one encoder, so multi-pass effects all saw the last value;
+  the port uses one buffer per pass role. Only effect 0 (plain blit) has run
+  in game: the mob-vision and phosphor paths are untested. NOT ported: the
+  glowing-entity outline mask composite (effect 22) - Java entities have no
+  outline pass yet.
+- `panorama.rs` -> `javagpu/PanoramaPipeline` + `JavaPanorama`
+  (`GuiMainMenuMixin` asks both renderers). Same algorithm and matrices;
+  geometry is static in a storage buffer pulled by `vertex_index` (no vertex
+  buffers, like the other pipelines). Faces load through the resource manager
+  and reload with resource packs; foreign mixins on `GuiMainMenu` decline.
+
+Input/presentation latency (Matthew: small delay on main-menu clicks):
+- Screen input runs every frame, not every tick (`MinecraftMixin.rvFrameInput`
+  calls `currentScreen.handleInput()` before `updateCameraAndRender`; the
+  tick's call then finds empty queues). Removes up to 50 ms.
+  `-Drustvulkan.frameInput=false` restores vanilla timing. Watch for mods that
+  assume one `handleInput` per tick.
+- Menus were capped at the 60 fps fallback: `RustWindowBridge.monitorRefresh()`
+  reads the suppressed Rust window. Java mode uses `GuiCapture.displayRefresh()`.
+- Surface: `desiredMaximumFrameLatency = 1` (wgpu default 2), and the game's
+  VSync option now selects the present mode (on: Fifo; off: Mailbox, else
+  Immediate), reconfiguring when toggled.
+- NOT measured: no click-to-photon number was taken before or after, and
+  Matthew has not yet confirmed the delay is gone.
+
+Still missing in the Java renderer (from the module inventory):
+- glowing-entity outlines (`post.rs` mask path, `RenderGlobalMixin` outline scope);
+- `splash.properties` parsing in `JavaSplash`;
+- the hand diagnostics still in tree (hand mv raw / hand base / hand item root);
+- sky/cloud/entity/particle pipelines are never closed in `JavaGpuProbe.close`;
+- a render exception sets `failed` for the whole session (no recovery path);
+- stock Cleanroom and 0.8.0 pre-splash runs (queue items 3 and 4) not done.
+
+Agent note: exec heredocs execute backticks even with a quoted delimiter
+(this section was first mangled that way). Write text containing backticks
+or dollar signs with the file tool, using a Windows path (C:\...).
+
+### No vanilla-GL fallback in the world pass (2026-12-07 late night)
+
+Matthew: "can we account for everything so we don't have to fall back?"
+Found by summoning test entities: baby animals, glowing entities, arrows,
+TNT/falling blocks and held chests were all INVISIBLE in the Java renderer.
+Whatever the semantic paths declined ran vanilla GL, which nothing shows.
+Now two layers cover the entity/tile-entity pass, neither of them vanilla GL:
+
+1. Model parts always pose (`JavaModelCapture.supportedUncached`, Java mode only;
+   the Rust path keeps its old gates). Lifted: child models (`isChild`), baby
+   mobs, glowing, invisible-to-others, `ticksExisted <= 0`, swelling creepers,
+   debug bounding boxes, nested scopes, and model scales other than 1/16.
+   - A pose is keyed on its root matrix, so parts drawn under different GL
+     transforms open separate poses of one model. That is all child models need.
+   - Nested scopes (a TESR run for an item an entity holds) anchor to the
+     outermost scope (`Scope.anchor`): its position and entry matrix place the pose.
+   - Scale k = scale / 0.0625 folds into the root; node offsets are divided by
+     k in `EntityModels.writeNode` (GL scales rotation points, not offsets).
+   - Light is the GL lightmap coordinate the draw would use
+     (`OpenGlHelper.lastBrightnessX/Y`), not a world lookup per owner: right for
+     eye layers, held tile-entity models (no world), and mod renderers.
+   Still declined: the glow OUTLINE replay (no mask pass yet; the entity itself
+   renders), and a child part rendered directly without its parent.
+2. `JavaWorldMesh` + a second `MeshPipeline`: every `Tessellator.draw`,
+   direct `WorldVertexBufferUploader.draw` (FastTESR) and `glEnd` inside the
+   entity pass is drawn from its vertices under the GL state at the call
+   (`JavaText.meshInto`, shared with the GUI floor). Recorded between the opaque
+   and translucent terrain layers (`TerrainPipeline.draw(..., betweenLayers)`).
+   Added to the shared conversion: per-vertex fixed-function lighting from
+   normals and the GL light state (world floor only), line modes widened to
+   screen-space quads, and the current lightmap coordinate for formats with no
+   unit-1 element (arrows were black without it).
+
+Verified in game: baby cow, glowing cow, ignited creeper, baby zombie holding
+a chest and shield, spider eyes, TNT, lit arrows, item frame, minecart, ender
+crystal, armoured skeleton with pumpkin.
+
+Not verified / known gaps:
+- XP orbs (collected before the screenshot), falling blocks, beacon beams,
+  F3+B boxes and fishing lines were not looked at.
+- World meshes have no fog and no back-face culling.
+- Tessellator draws OUTSIDE the entity pass (RenderWorldLastEvent mods) still
+  go through the GUI op stream after the hand's depth clear, so they are not
+  depth-tested against the world.
+- The first-person held item still looks oversized (work queue item 1).
+- `JavaSplash` now reads `config/splash.properties` (colours, rotate,
+  showMemory, logoOffset, the three texture keys, resourcePackPath); not
+  looked at during a load, and only defaults were in effect.
+- The earlier "hand diagnostics still in tree" note is stale: only
+  logged-once bail warnings remain in `FirstPersonCapture`.
+
+### Follow-ups from Matthew's play test (2026-12-07, ~20:00-20:30)
+
+- **Primed TNT** (dark block + white box beside it): `renderBlockBrightness` was
+  cancelled at HEAD, but vanilla's `renderModelBrightness` rotates 90 degrees
+  about Y before drawing and never undoes it. The pose root was taken without
+  the rotation, and the caller's next call (the white flash) was placed without
+  it. `JavaModelCapture.blockModel` now takes the root under the rotation and
+  leaves it applied when the vanilla body is cancelled; non-MODEL render types
+  decline. Matthew confirmed fixed. Same path: minecart contents, enderman's block.
+- **Dirt background streaks** (world-loading screen, options screens):
+  `MeshPipeline.samplerFor` pinned wrap to clamp "because GL_REPEAT draws seams
+  on the minimap"; vanilla tiles that background with UVs up to width / 32.
+  Wrap follows the captured GL state now. The likely real cause of the minimap
+  seams was that bind groups were cached per texture pair without the sampler,
+  so a texture kept the sampler of its first draw; groups are now per
+  (pair, sampler bits). Matthew confirmed the dirt; the MINIMAP WAS NOT
+  RE-CHECKED for seams.
+- **First-person held items**: in Java mode `FirstPersonCapture.hand` no longer
+  rebuilds vanilla's transform chain for items. It lets the per-hand body run
+  and `JavaModelCapture.handFlat` draws the item (and the glint redraw) when
+  `RenderItem.renderModel` is reached, with the GL modelview as the whole
+  transform and the material from GL state (`JavaFirstPerson.KIND_RAW`). Use
+  animations and mod hand transforms come for free. Items render in hand with
+  this; whether the SIZE now matches vanilla is not confirmed (no vanilla
+  reference was taken). The empty-hand arm keeps the old path. Built-in (TEISR)
+  hand items and maps still do not render in the hand.
+- **Desktop unresponsive while the game loads**: the window's messages were
+  only pumped from progress-bar steps. `GlTransform.transform` now also ticks
+  the pump (client thread, 16 ms gate), since class loading runs through every
+  loading phase. The state must live in `GlTransform` itself: a separate
+  helper class is loaded through the transformer that calls it
+  (ClassCircularityError, which crashed one launch). `build/hung-probe.ps1`
+  over the next load: 421 samples, 0 hung. No before number exists, and
+  Matthew has not yet confirmed that clicking works during a load.
+
+### Desktop freeze while loading: taskbar progress flood (2026-12-07, ~20:35)
+
+Supersedes the "Desktop unresponsive while the game loads" bullet above.
+
+- The class-load message pump (`GlTransform` ticking `LoadingScreen.pumpWindow`)
+  is REMOVED. It did not cure the freeze and it killed the splash:
+  `Display.processMessages()` evidently failed when run inside a class load,
+  and `pumpWindow`'s catch sets `windowThread = null`, after which
+  `onClientThread()` is false and `JavaSplash` never renders. (The failure
+  itself was not captured; the splash came back with the pump removed.)
+  Do not pump from the transformer: a class load failing inside it can also
+  mark that class invalid for the session.
+- Matthew's suspicion was right: Cleanroom's `LoadingTracker` mirrors loading
+  progress on the Windows taskbar button in 10,000 steps with one update per
+  step. It declares `TASKBAR_UPDATE_DEBOUNCE_NANOS` / `lastTaskbarUpdateNanos`
+  but `updateProgress` never uses them - in every local checkout, including
+  `cleanroom-main-check`, so this is unfixed upstream, not a branch problem.
+  Each update is `SDL_SetWindowProgressState` + `SDL_SetWindowProgressValue`,
+  i.e. two synchronous cross-process calls into Explorer.
+- `mixin/LoadingTrackerMixin` applies the missing debounce (one determinate
+  update per 100 ms; state changes and 100 % pass). Measured on the next load:
+  `taskbar progress updates: sent=41 debounced=3426` - about 3,470 updates in
+  roughly six seconds before, 41 now. The line prints once per load.
+- NOT confirmed by Matthew yet that the desktop stays clickable. If it still
+  stalls, the next suspect is the game window pumping too rarely between
+  progress-bar steps while it is the foreground window.
+- Upstream: this belongs in Cleanroom (apply the debounce in
+  `LoadingTracker.updateProgress`). No issue or PR drafted yet; show Matthew
+  a draft first.
+- `build/console-dump.ps1` writes the whole Prism console to
+  `%TEMP%\rv-console.txt` (game stderr is only there).
+
+### Perf figures in the window title, refresh-rate caps (2026-12-07, ~20:50)
+
+- `JavaPerf` (counterpart of `performance.rs`): log-scale histograms (16
+  buckets per power of two, no allocation per frame), fed from
+  `JavaGpuProbe.render`. Once a second the window title becomes
+  `<game title> | N fps (1% low N) | frame ms p50/p95/p99 a/b/c | N presents/s | heap used/max MiB`
+  (like the Rust debug window's title; a title some mod sets is kept as the
+  base). Every 10 s one log line adds present-interval percentiles, the
+  renderer's CPU ms per presented frame, committed heap, client-thread
+  allocation rate and GC runs/ms. Verified in game (title and log).
+- First numbers (854x480, test world, VSync off, Max Framerate 260... the loop
+  is not capped in free play): ~2,100-2,700 fps, 1 % low ~360-480, frame p99
+  ~2.1-2.9 ms, ~226 presents/s, render CPU p50 ~0.35 ms per presented frame.
+  **Client thread allocates ~560-590 MiB/s (22-24 young GCs per 10 s)** - the
+  obvious next optimisation target (per-frame `new float[16]`, clones, lists
+  in the pose/hand/terrain-draw paths). Not profiled yet.
+- Refresh-rate caps, VSync on or off: any open screen now caps the game loop
+  at the display refresh in Java mode, in a world too
+  (`MinecraftMixin` `getLimitFramerate`; menus already did). The HUD and
+  screens were already redrawn and presented at most once per refresh
+  (retention). `JavaSplash` draws one frame per refresh instead of a fixed
+  16 ms, and its logo animation runs by the clock (Forge's 100 steps/s), not
+  per frame. Only free play with no screen keeps Max Framerate with VSync off.
+  The screen cap and the splash pacing were NOT measured after the change
+  (the menu-run that would have shown it was interrupted).
+
+Still unported from Rust: the glowing-entity outline pass (`post.rs` mask +
+composite), fog on world meshes, built-in-renderer items and maps in the
+first-person hand, `pipe_cache.rs` (on-disk pipeline cache).
+
+### Allocation rate: vanilla's chunk draw loop cancelled (2026-12-07, ~21:10)
+
+- `build/jfr-alloc.ps1` records the running game with JFR for N seconds and
+  prints the client thread's top allocation sites (the client thread is
+  `main` under Prism). Its absolute MiB figure is the sampler's extrapolation
+  and is far too high; use it for ranking only and `JavaPerf`'s
+  `client-thread alloc` for the real rate.
+- Finding: over 95 % of the client thread's allocation was
+  `VboRenderList.renderChunkLayer` - vanilla's per-chunk draw loop
+  (`vertexbuffer.drawArrays` into the GL stub's capture path), which still
+  ran for every visible chunk layer although the Java renderer already has
+  the list from `addRenderChunk`.
+- Fix: `mixin/VboRenderListMixin` cancels the loop while
+  `JavaTerrain.drawsTerrain()`, keeping the method's lasting effects (list
+  cleared, array buffer unbound, colour reset). `ChunkRenderContainerAccessor`
+  exposes the list.
+- Measured with `JavaPerf`: client-thread allocation ~560-590 MiB/s -> ~76-83
+  MiB/s; GC 22-24 runs per 10 s -> 1-3. Terrain still renders. FPS was NOT
+  compared: Matthew had moved to a heavier area (BuildCraft machines) between
+  the two runs (2,100-2,700 fps at the old spot before, 770-990 fps at the new
+  spot after), so there is no like-for-like number yet.
+- Next allocation sites by rank are in the Rust-feed GUI wire path
+  (`GuiCapture.writeDrawRecord` from `GuiQuadCapture.draw`, `JavaText.mesh`
+  recording copies). They disappear when the Rust feed is retired in Java
+  mode, which is the larger remaining step (PLAN "Order" item 4).
+
+### Glow outline ported; JourneyMap waypoint plate is wrong (2026-12-07, ~21:40)
+
+- **Glowing-entity outline** (the `post.rs` mask path) now runs in Java:
+  - `JavaModelCapture.supportedUncached` lets the outline replay pose;
+    `JavaEntities.pose` buffers those poses (`OUTLINE_*`, flat team colour via
+    the overlay slot, depth ALWAYS, no write, lighting and fog off) instead of
+    drawing them into the scene. Team colour: `JavaModelCapture.teamColor`.
+  - `JavaGpuProbe.render`, after the hand and before the GUI ops: a mask pass
+    into `PostPipeline.maskView()` (`JavaEntities.drawOutlines`), then
+    `PostPipeline.outline` adds the blurred mask onto the scene (effect 23,
+    additive pipeline, `GpuBuild.BLEND_ADD`), then the main pass resumes with
+    colour and depth loaded.
+  - The glow is cut by the mask's own alpha, so it is a ring outside the
+    silhouette. The first version (Rust's formula, filled) drew solid white
+    entities.
+  - Verified in game on one glowing cow at distance: textured cow with a white
+    ring. Not verified: team colours, many glowing entities, held items
+    (flat models are skipped in the replay, so they add nothing to the ring).
+- `JavaWorldMesh` skips everything during the outline replay
+  (`EntityCapture.outlining()`): unsupported parts replay their display lists
+  as immediate mode there, in outline-mode GL state with depth ALWAYS.
+- **OPEN, visible to Matthew:** a large opaque black quad in the world at
+  about (-102, 64, 348) in the test world. It is NOT the outline: it stays
+  with the outline routing switched off, and appeared once the world mesh
+  floor existed. Best explanation, not confirmed: JourneyMap's death waypoint
+  there (the minimap shows a red "Death 11:10..." label at that spot; the
+  player died to the test TNT). `EntityCapture.inEntityPass` stays true until
+  frame end, so RenderWorldLast draws now reach `JavaWorldMesh` through
+  `Tessellator.draw` / `glEnd`. The plate should be translucent with white
+  text: ours is opaque and the text is missing (world-space `FontRenderer`
+  glyphs go to the GUI text path, which is not open during the world pass).
+  Next: confirm by deleting the waypoint or moving away, then fix the plate's
+  blending and route world-space text.
+
+### Black quad resolved: it was the outline shader's quads (2026-12-07, ~22:10)
+
+Corrects the "OPEN" item above: the JourneyMap waypoint theory was WRONG.
+
+- Cause: with a glowing entity present, `RenderGlobal.renderEntities` runs
+  `entityOutlineShader.render` in the middle of the entity pass. Each shader
+  pass draws a screen-sized POSITION_COLOR quad through the Tessellator, placed
+  by the GLSL program's own matrices. `JavaWorldMesh` drew those quads as
+  fixed-function world geometry (world MVP, depth ALWAYS, texel (0,0) of the
+  bound framebuffer texture = black). Found with a temporary draw probe
+  (removed): 4 vertices, depth func 519, scope `entities`.
+- Fix: `JavaWorldMesh.wanted()` skips draws while a GLSL program is bound
+  (`GlState.program() != 0`). A second condition comparing the draw
+  framebuffer with `mc.getFramebuffer().framebufferObject` was tried and
+  removed: with it the floor drew nothing at all (`wmesh=0`); why was not
+  investigated.
+- Verified in game: four glowing cows render textured with white outline
+  rings, no black quad, and the floor still draws (`wmesh=` counts up).
+- Agent note: do NOT type into the game with `build/type-command.ps1` /
+  `press-key.ps1` while Matthew is at the machine. The keystrokes go to
+  whatever has focus; one summon command landed in his chat box. Use
+  `commands=` in `rustvulkan-dev.properties` (run at join, `~` coordinates
+  work there) and restore the file afterwards.
+
+### Hand model items and world-mesh fog (2026-12-07, ~22:40)
+
+- **Built-in-renderer items in the first-person hand** (shield, and other
+  TEISR items that draw a `ModelBase`): `JavaModelCapture.handPart` poses a
+  root model part drawn inside a hand body with no entity scope, from the GL
+  modelview and GL material, as a frame pose of that hand (same idea as
+  `handFlat`). Only root parts at 1/16 scale. Verified in game: shield in the
+  off hand. Not looked at: banners on shields, skulls, chests in hand, maps
+  (maps draw through the Tessellator inside the HAND scope, a different path).
+- **Fog on world meshes**: `MeshPipeline`'s uniform grew to 48 bytes (fog
+  mode/start/end/density + colour); a mesh recorded with `fogged` (world floor,
+  GL_FOG enabled, not a widened line) fogs per vertex by clip w (the eye depth
+  under a perspective projection; planar even when the game asked for radial).
+  `JavaWorldMesh.beginFrame` snapshots the fog. The shader compiles and runs
+  (`wgpuErrors=0`, meshes still draw); the fog itself was NOT checked visually
+  (clear day, everything near).
+- Tooling note: `build/cc-errors.ps1` run in the foreground from the agent
+  shell can hang on the Gradle daemon's inherited pipe (one 5-minute stall);
+  run it in the background with output to a file and read the file.
+
+### World mesh floor: run kinds for late world draws and the hand (2026-12-07, ~23:10)
+
+Matthew asked whether this is generic. It is: nothing added today names an
+item, block or entity type. The hooks are the entry points every renderer
+uses (`ModelRenderer.render`, `RenderItem.renderModel`,
+`renderBlockBrightness`, `Tessellator.draw`, `WorldVertexBufferUploader.draw`,
+`glEnd`). The only type checks left (`EntityCreeper`, `ItemMap`) are in the
+old Rust-path gates, which Java mode returns before.
+
+- `JavaWorldMesh` runs now carry a kind:
+  - `ENTITY`: entity/tile-entity pass, drawn between opaque and translucent terrain;
+  - `LATE`: draws in the `WORLD_LAST` and `BORDER` scopes
+    (`RenderWorldLastEvent` handlers, the world border). They used to go to
+    the GUI op stream, replayed after the hand cleared depth, so they showed
+    through walls. Now drawn at the end of the world pass with world depth.
+  - `HAND`: whatever the first-person hand scope tessellates that no pose
+    path took. These were dropped entirely (`JavaText.active()` is false
+    during the world pass). Drawn after `JavaEntities.drawHand` in the
+    depth-cleared hand pass; the pass now also starts when only mesh draws
+    exist.
+  Routing is in `GuiCapture.javaMeshFloorEmit` by the open scope.
+- Verified in game: a filled map in the off hand shows its paper and picture
+  with both arms. NOT verified: the `LATE` path (no world-last content was
+  visible in the test view; JourneyMap's waypoint beam would be the test),
+  the world border.
+
+### Entity/tile-entity survey and frame-failure recovery (2026-12-08)
+
+- **Survey**: a test platform at y=90 (x -126..-94, z 300..316 in "New World")
+  with about 30 entity types and 8 tile-entity blocks, placed through
+  `commands=` in the dev properties. Seen rendering in the Java renderer:
+  wither (and its boss bar), iron golem, witch, enderman carrying TNT, blaze,
+  villager, slime, wolf, parrot, squid, falling sand, bed, chest, ender chest,
+  enchanting table with its book, standing banner, skull. No pose rejections
+  or wgpu errors in the console. NOT seen in any screenshot (out of view, so
+  unknown, not confirmed missing): ender crystal, armor stand, boat, shulker,
+  guardian, horse, sheep, snowman, dropped item, painting, TNT minecart, mob
+  spawner, end portal.
+  Suspicious and unresolved: four small white ring shapes on the floor near
+  the player in one view (possibly XP orbs drawn without their fill).
+  Expect the end portal / end gateway to be wrong: vanilla draws them with
+  `glTexGen`, which the mesh floor does not implement.
+- **Frame-failure recovery** (`JavaGpuProbe.render`): an exception while
+  recording a frame no longer disables the renderer for the session. The
+  frame's batches are dropped and the next frame tries again; only 120
+  consecutive failed frames stop it. The first three failures log a stack
+  trace, the summary line shows `frameFailures=`. Not exercised: no frame
+  failed in the runs since.
+- `build/crop.ps1` crops and enlarges a region of a screenshot
+  (`cropzoom.ps1` breaks when run with `-File`: its untyped parameters arrive
+  as strings).
+
+Known missing after this round, in rough order of how visible they are:
+1. world-space text outside nameplates and signs (mod floating text,
+   waypoint labels): the GUI text path is closed during the world pass;
+2. `glTexGen` content (end portal, end gateway);
+3. the `LATE` world-mesh path and the world border are unverified;
+4. fog on world meshes is unverified visually;
+5. the on-disk pipeline cache (`pipe_cache.rs`);
+6. retiring the Rust feed in Java mode (the remaining client-thread
+   allocation is its GUI wire path).
+
+### World-space text (2026-12-08)
+
+- Before: text drawn in the world that is not an entity nameplate or a sign
+  (a mod's floating label, a waypoint name, `EntityRenderer.drawNameplate`
+  called directly) was lost in Java mode. `TextCapture.renderString` cancels
+  vanilla's glyph loop and only fed the Rust wire and, with the GUI overlay
+  scope open, `JavaText`.
+- Now: `TextCapture` has a third sink. When the GUI scope is not open, a world
+  frame is (`JavaWorldMesh.textWanted()`), and neither `NameplateCapture` nor
+  `SignTextCapture` is collecting, each glyph becomes vanilla's own triangle
+  strip (`renderDefaultChar` / `renderUnicodeChar` geometry and UVs, italic
+  shear) through `JavaWorldMesh.glyph`, under the GL state of the moment
+  (matrices, bound font page, colour, depth, blend). The kind follows where
+  it was drawn: `HAND` in the hand scope, `ENTITY` in the entity pass, else
+  `LATE`. Strikethrough/underline lines are not emitted for world text.
+- Test hook: `worldTextTest=x,y,z` in the dev properties makes `DevAuto` draw
+  `EntityRenderer.drawNameplate(...)` at that world position from a
+  `RenderWorldLastEvent` handler.
+- Verified in game: the label renders at the position with its colour code
+  and bold. This also exercises the `LATE` world-mesh path (first
+  confirmation of it). The label's translucent background plate could not be
+  made out against a dark storm sky: unconfirmed.
+
+### Texture-coordinate generation: end portal and end gateway (2026-12-08)
+
+- `TexGen` tracks `glTexGen` for texture unit 0 from `GlStateManager`
+  (`mixin/GlStateManagerTexGenMixin`: mode, eye/object planes, per-coordinate
+  enable). Eye planes are stored multiplied by the inverse modelview current
+  when they were specified, as GL does. Raw `GL11.glTexGen` calls that bypass
+  `GlStateManager` are not tracked.
+- The mesh floor (`JavaText.meshInto`, world draws only) generates (s, t, r, q)
+  per vertex when S and T are enabled, applies unit 0's texture matrix, and
+  keeps q separate. The canonical mesh vertex grew from 8 to 9 floats (q last);
+  `MeshPipeline`'s fragment stage divides uv by q, so projective texturing is
+  exact per fragment (q is 1 for everything else).
+- Verified in game: a 3x3 end portal and an end gateway block show the layered
+  starfield. Not compared side by side with vanilla (layer colours, scroll
+  speed), and other eye-linear users are untested.
+- Still unresolved from the survey: XP orbs draw as small white rings with a
+  transparent middle (five of them hover near the player on the test
+  platform). Expected: filled yellow-green translucent balls. The vertex
+  format (POSITION_TEX_COLOR_NORMAL) should carry their colour; not diagnosed.
+
+- Correction to the XP orb item above (Matthew, 2026-12-08): the XP orbs he
+  sees in game look fine. The "white rings" were only ever seen in the
+  agent's 854x480 screenshots and were never identified; calling them XP orbs
+  was an assumption (one had been summoned and orbs follow the player). They
+  are not the glow outlines of the test cows, which are elsewhere. Treat as
+  not a known bug unless Matthew sees white rings himself.
