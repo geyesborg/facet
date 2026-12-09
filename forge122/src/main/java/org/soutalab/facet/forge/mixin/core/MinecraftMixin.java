@@ -111,7 +111,7 @@ public class MinecraftMixin {
      */
     @Unique
     private static final boolean SKIP_SELF_COMPOSITE_BLIT =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skipSelfCompositeBlit", true);
+            true;
 
     /** Composite calls cancelled by the Step 3 probe (bounded log above reads the early ones). */
     @Unique

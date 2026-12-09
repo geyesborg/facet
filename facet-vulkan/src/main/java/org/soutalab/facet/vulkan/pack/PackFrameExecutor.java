@@ -341,7 +341,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * (U-2 stamp cache, per-call transition walk) unchanged.
      */
     private static final boolean COMPILED_PACK_GRAPH =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.compiledGraph", true);
+            true;
     /**
      * The context image-view retire generation the live graph variants were
      * built under: a move retires the whole variant pool (UO-2), because a

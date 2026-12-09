@@ -63,7 +63,6 @@ class RenderStateTableInteropTest {
         this.table.reset();
         this.table.setFlushOnChange(true);
         this.exec = DirectGlExecutor.EXECUTOR;
-        StateParityAudit.reset();
     }
 
     /**

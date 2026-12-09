@@ -579,7 +579,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // are never queued on the fixed path, so its settle has no Lane 2 work to
         // replay; the latch (see settleCapture) is what keeps a failing pack from
         // losing every frame's Lane 2 draws to that shape.
-        if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.exclusiveCaptureRing", true)
+        if (true
                 && !this.exclusiveCaptureDegraded) {
             if (this.exclusiveCaptureRing == null) {
                 this.exclusiveCaptureRing = new org.soutalab.facet.vulkan.pack.PackCaptureRing();
@@ -1907,7 +1907,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * ({@code !frameBufferOpen}) flushes exactly as before.
      */
     static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush", true);
+            true;
 
     final Reference2ReferenceMap<String, Long> passTimings = new Reference2ReferenceOpenHashMap<>();
 

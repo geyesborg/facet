@@ -86,13 +86,13 @@ final class Gen95HardwareProfileGateTest {
     @Test
     void probeSeatsAndGateWiringStayInPlace() throws IOException {
         String store = read(STORE);
-        assertTrue(store.contains("probeBool(\"facet.terrain.regionHierarchy\", true)"));
+        assertFalse(store.contains("probeBool(\"facet.terrain.regionHierarchy\")"));
         assertTrue(store.contains("REGION_HIERARCHY ? new RegionArena(capacityBytes)"
                 + " : new SlabRegion(capacityBytes)"),
                 "the store picks the arena ledger behind the hierarchy probe only");
 
         String frontend = read(FRONTEND);
-        assertTrue(frontend.contains("probeBool(\"facet.terrain.twoStageGpuCull\", true)"));
+        assertFalse(frontend.contains("probeBool(\"facet.terrain.twoStageGpuCull\")"));
         assertTrue(frontend.contains(
                 "facet$twoStageCullArmed(boolean regionHierarchy, boolean twoStageProbe,"));
         assertTrue(frontend.contains(

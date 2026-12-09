@@ -451,10 +451,7 @@ public final class FacetTerrainDriver {
      * diff path's level, presented image normal), so the default is on again.
      */
     public static final boolean EVENT_RESIDENCY =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency", true);
-    /** The parity audit's probe; only meaningful while {@link #EVENT_RESIDENCY} is on. */
-    private static final boolean EVENT_RESIDENCY_PARITY =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidencyParity");
+            true;
     /**
      * The light-fingerprint sweep's kill switch in event mode (probe
      * {@code facet.terrain.lightFingerprintSweep}, default on): the sweep stays as the
@@ -484,7 +481,7 @@ public final class FacetTerrainDriver {
      * ({@link #promoteAwaitingLight}) and the light-fingerprint sweep.
      */
     public static final boolean SHARED_SECTION_CACHE =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.sharedSectionCache", true);
+            true;
     /**
      * Zero-copy staging (final-form Step 5, probe {@code facet.terrain.zeroCopyStaging},
      * default on): mesh workers write finished builds straight into chunks of the
@@ -497,7 +494,7 @@ public final class FacetTerrainDriver {
      * still takes the raw path - staging never refuses a build.
      */
     public static final boolean ZERO_COPY_STAGING =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.zeroCopyStaging", true);
+            true;
     private final RawSectionCache sharedRawCache = new RawSectionCache();
     /** Whether the event-maintained sets hold their seeded state yet (event mode). */
     private boolean eventResidencySynced;
@@ -1268,9 +1265,7 @@ public final class FacetTerrainDriver {
             }
             org.soutalab.facet.vulkan.FramePassTimings.begin("stUpdate");
             try {
-                if (!EVENT_RESIDENCY) {
-                    sweepLightFingerprints();
-                } else if (EVENT_LIGHT_SWEEP
+                if (EVENT_LIGHT_SWEEP
                         && ++eventSweepTicks >= EVENT_LIGHT_SWEEP_PERIOD_TICKS) {
                     // Event mode keeps the sweep as the safety net for light changes
                     // no event reports, at a reduced cadence (and behind its kill
@@ -2040,15 +2035,7 @@ public final class FacetTerrainDriver {
      * whatever drift the events missed.
      */
     private void tickEventResidency() {
-        if (!EVENT_RESIDENCY) {
-            // Final-form Step 1 (PR-1 promoted): event residency is the default path and
-            // the tick seat calls this method unconditionally; the whole-set diff survives
-            // only as this probe-off fallback (and as the seed below), so flipping the
-            // probe off restores the legacy per-tick scan exactly.
-            diffLoadedSections();
-            return;
-        }
-        if (!eventResidencySynced) {
+                if (!eventResidencySynced) {
             diffLoadedSections();
             eventResidencySynced = true;
             return;
@@ -2058,10 +2045,7 @@ public final class FacetTerrainDriver {
         if (statsActive && purgedGhosts > 0) {
             setupStats.noteDirtyPurged(purgedGhosts);
         }
-        if (EVENT_RESIDENCY_PARITY) {
-            auditEventResidencyParity();
-        }
-    }
+            }
 
     /** Drains queued LOD ingests at the diff's per-tick cap, skipping columns that unloaded again. */
     private void drainPendingLodIngest() {
@@ -2094,73 +2078,6 @@ public final class FacetTerrainDriver {
      * mod writing the chunk map directly, a light-population flip with no load
      * behind it), the failure mode that would make event residency lose terrain;
      * the audit is how a leg proves the events complete instead of assuming it.
-     */
-    private void auditEventResidencyParity() {
-        ChunkProviderClient provider = world.getChunkProvider();
-        if (!(provider instanceof ChunkProviderClientAccessor accessor)) {
-            return;
-        }
-        LongOpenHashSet expectedPresent = new LongOpenHashSet();
-        LongOpenHashSet expectedColumns = new LongOpenHashSet();
-        LongOpenHashSet expectedPopulated = new LongOpenHashSet();
-        for (Chunk chunk : accessor.celeritas$getLoadedChunks().values()) {
-            if (chunk == null || chunk.isEmpty()) {
-                continue;
-            }
-            long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
-            expectedColumns.add(colKey);
-            if (chunk.isLightPopulated()) {
-                expectedPopulated.add(colKey);
-            }
-            ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
-            for (int y = 0; y < storages.length; y++) {
-                ExtendedBlockStorage storage = storages[y];
-                if (storage != null && !storage.isEmpty()) {
-                    expectedPresent.add(key(chunk.x, y, chunk.z));
-                }
-            }
-        }
-        StringBuilder line = new StringBuilder();
-        line.append("presentDrift=").append(countSymmetricDrift(present, expectedPresent));
-        line.append(" columnDrift=").append(countSymmetricDrift(loadedChunkColumns, expectedColumns));
-        line.append(" populatedDrift=").append(countSymmetricDrift(populatedChunks, expectedPopulated));
-        appendDriftSample(line, present, expectedPresent);
-        System.out.println("[Facet] FACET_EVENT_RESIDENCY_PARITY " + line);
-    }
-
-    /** How many keys sit in exactly one of the two sets (the symmetric difference's size). */
-    private static int countSymmetricDrift(LongOpenHashSet actual, LongOpenHashSet expected) {
-        int drift = 0;
-        for (long k : actual) {
-            if (!expected.contains(k)) {
-                drift++;
-            }
-        }
-        for (long k : expected) {
-            if (!actual.contains(k)) {
-                drift++;
-            }
-        }
-        return drift;
-    }
-
-    /** Appends up to four section keys from the symmetric difference to the audit line. */
-    private static void appendDriftSample(StringBuilder line, LongOpenHashSet actual,
-                                          LongOpenHashSet expected) {
-        int shown = 0;
-        for (long k : actual) {
-            if (!expected.contains(k) && shown < 4) {
-                line.append(shown == 0 ? " sample=+" : ",+").append(k);
-                shown++;
-            }
-        }
-        for (long k : expected) {
-            if (!actual.contains(k) && shown < 4) {
-                line.append(shown == 0 ? " sample=-" : ",-").append(k);
-                shown++;
-            }
-        }
-    }
 
     /**
      * Whether the block-entity index describes the loaded population right now.

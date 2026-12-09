@@ -13,8 +13,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The exclusive capture's degradation contract (final-form Step 4, PC-2): the
  * exclusive/legacy decision is made once, at the frame head in
- * {@link FrameCoordinator#beginCapture(long)}, from the probe and the latch -
- * never mid-frame. An exclusive frame's inputs are never queued on the fixed
+ * {@link FrameCoordinator#beginCapture(long)}, from the degradation latch -
+ * never mid-frame. Since the ON-only cutover (q-0890) the
+ * facet.pack.exclusiveCaptureRing probe read is gone: with the latch clear
+ * every frame head opens exclusive, whatever value the removed probe token
+ * still carries. An exclusive frame's inputs are never queued on the fixed
  * path, so a failed exclusive settle has no Lane 2 work to replay and that
  * frame's Lane 2 draws are lost; the latch is what bounds the loss to the
  * failing frame: captures open legacy from the next frame on, and only a
@@ -44,41 +47,45 @@ class PackExclusiveCaptureDegradationContractTest {
     }
 
     private void probeOff() {
-        // Explicit off: the probe's default is on since final-form Step 1, so
-        // clearing the property no longer turns it off.
+        // The removed probe token, set explicitly off. Since the ON-only
+        // cutover (q-0890) nothing reads it: the value survives in these tests
+        // only to prove it no longer gates anything.
         System.setProperty(FacetDebugFlags.PROBES_PROPERTY, "facet.pack.exclusiveCaptureRing=false");
     }
 
     @Test
-    void probeOffNeverOpensExclusive() {
+    void probeOffNoLongerGatesExclusiveCapture() {
         probeOff();
         FrameCoordinator coordinator = new FrameCoordinator(null, null);
         coordinator.frameId = 1L;
         var session = coordinator.beginCapture(1L);
         assertNotNull(session);
-        assertFalse(session.exclusiveCapture(), "probe off keeps every frame on the legacy capture");
-        assertEquals(0L, coordinator.exclusiveCapturesOpened());
+        assertTrue(session.exclusiveCapture(),
+                "ON-only (q-0890): the exclusiveCaptureRing probe read is deleted, so an explicit"
+                        + " probe-off value can no longer keep a frame on the legacy capture");
+        assertEquals(1L, coordinator.exclusiveCapturesOpened());
         coordinator.settleCapture(1L, true);
         assertFalse(coordinator.exclusiveCaptureDegraded());
     }
 
     @Test
     void theDecisionIsMadeAtTheFrameHeadOnly() {
-        probeOff();
+        probeOn();
         FrameCoordinator coordinator = new FrameCoordinator(null, null);
         coordinator.frameId = 2L;
         var session = coordinator.beginCapture(2L);
         assertNotNull(session);
-        assertFalse(session.exclusiveCapture());
-        probeOn();
-        assertFalse(session.exclusiveCapture(),
+        assertTrue(session.exclusiveCapture());
+        probeOff();
+        assertTrue(session.exclusiveCapture(),
                 "flipping the probe mid-frame must not re-decide the open frame (PC-2)");
         coordinator.settleCapture(2L, true);
 
         coordinator.frameId = 3L;
         var next = coordinator.beginCapture(3L);
         assertNotNull(next);
-        assertTrue(next.exclusiveCapture(), "the next frame head reads the probe as it now stands");
+        assertTrue(next.exclusiveCapture(),
+                "ON-only (q-0890): the next frame head opens exclusive regardless of the probe value");
         coordinator.settleCapture(3L, true);
     }
 
