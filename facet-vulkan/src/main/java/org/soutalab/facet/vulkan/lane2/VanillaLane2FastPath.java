@@ -36,6 +36,15 @@ import org.soutalab.facet.vulkan.hal.FrameLinearRingAccess;
  * switch-over wiring landed with q-facet-v040-0899: {@code Lane2ImmediateRecorder}
  * takes eligible batches at its submit seat, and drains this list at the world end
  * and the GUI end.
+ *
+ * <p>H1 main implementation (direct issuance): a taken batch may carry a
+ * {@link StateSnapshot} - the full offer-time capture of the state the batch was
+ * offered under, taken by the recorder at the submit seat in the same moment the
+ * group path would have captured it into a group. The executor at the drain seat
+ * builds the draw from the snapshot alone and never re-reads the live state
+ * mirrors, so two batches offered under different GL states inside one window
+ * keep their own states however the live state moved between them (the defect
+ * the re-offer replay carried: it rebuilt state from the mirrors at replay time).
  */
 public final class VanillaLane2FastPath {
 
@@ -49,11 +58,111 @@ public final class VanillaLane2FastPath {
     private int[] offsets = new int[INITIAL_CAPACITY];
     private int[] counts = new int[INITIAL_CAPACITY];
     private int[] formatModes = new int[INITIAL_CAPACITY];
+    private StateSnapshot[] snapshots = new StateSnapshot[INITIAL_CAPACITY];
+
+    /**
+     * The offer-time capture of everything the executor needs to build one row's
+     * draw without touching the live state mirrors: the recorder's own pipeline
+     * state key and decoded state array, the sampled texture and the wrapper it
+     * resolved to at offer time, the two matrices, and the per-group captures the
+     * group path stamps at group open (fog, texture matrix, group colour, scissor,
+     * polygon offset, lighting payload, light-map coordinates, blend factors,
+     * point size, line width, target and viewport identity, the pre-transformed
+     * flag and the clip depth mode in force when the batch was offered).
+     *
+     * <p>All array fields are the snapshot's own copies, taken at offer time; the
+     * producer must not mutate them afterwards. Two snapshots are never shared
+     * between rows: a row's state is its own, which is the whole point.
+     */
+    public static final class StateSnapshot {
+        public final long stateKey;
+        public final int[] state;
+        public final int texture;
+        public final org.soutalab.facet.vulkan.VulkanGlTexture textureImage;
+        public final float[] projection;
+        public final float[] modelView;
+        /** The live model view at offer time when {@link #preTransformed} (the group
+         *  carries identity; this matrix is baked into the vertices on append). */
+        public final float[] bakeModelView;
+        public final int clipDepthMode;
+        public final float[] fog;
+        public final float[] texMatrix;
+        public final float[] color;
+        public final float[] combineColor;
+        public final float[] unit1Tint;
+        public final float[] lightParams;
+        public final long lightGeneration;
+        public final float[] lightmapCoords;
+        public final int[] scissorBox;
+        public final boolean scissorEnabled;
+        public final boolean polygonOffsetEnabled;
+        public final float polygonOffsetFactor;
+        public final float polygonOffsetUnits;
+        public final int blendSrc;
+        public final int blendDst;
+        public final float pointSize;
+        public final float lineWidth;
+        public final long target;
+        public final long viewportKey;
+        public final int[] viewportValues;
+        public final boolean preTransformed;
+
+        public StateSnapshot(long stateKey, int[] state, int texture,
+                org.soutalab.facet.vulkan.VulkanGlTexture textureImage,
+                float[] projection, float[] modelView, float[] bakeModelView, int clipDepthMode,
+                float[] fog, float[] texMatrix, float[] color, float[] combineColor,
+                float[] unit1Tint, float[] lightParams, long lightGeneration,
+                float[] lightmapCoords, int[] scissorBox, boolean scissorEnabled,
+                boolean polygonOffsetEnabled, float polygonOffsetFactor, float polygonOffsetUnits,
+                int blendSrc, int blendDst, float pointSize, float lineWidth,
+                long target, long viewportKey, int[] viewportValues, boolean preTransformed) {
+            this.stateKey = stateKey;
+            this.state = state;
+            this.texture = texture;
+            this.textureImage = textureImage;
+            this.projection = projection;
+            this.modelView = modelView;
+            this.bakeModelView = bakeModelView;
+            this.clipDepthMode = clipDepthMode;
+            this.fog = fog;
+            this.texMatrix = texMatrix;
+            this.color = color;
+            this.combineColor = combineColor;
+            this.unit1Tint = unit1Tint;
+            this.lightParams = lightParams;
+            this.lightGeneration = lightGeneration;
+            this.lightmapCoords = lightmapCoords;
+            this.scissorBox = scissorBox;
+            this.scissorEnabled = scissorEnabled;
+            this.polygonOffsetEnabled = polygonOffsetEnabled;
+            this.polygonOffsetFactor = polygonOffsetFactor;
+            this.polygonOffsetUnits = polygonOffsetUnits;
+            this.blendSrc = blendSrc;
+            this.blendDst = blendDst;
+            this.pointSize = pointSize;
+            this.lineWidth = lineWidth;
+            this.target = target;
+            this.viewportKey = viewportKey;
+            this.viewportValues = viewportValues;
+            this.preTransformed = preTransformed;
+        }
+    }
 
     /** One replayed row: the sink re-offers the row's ring bytes to the draw machinery. */
     @FunctionalInterface
     public interface ReplaySink {
         void replay(long stateKey, long ringAddress, int vertexCount, int stride, int formatId, int drawMode);
+    }
+
+    /**
+     * One row handed to the direct executor: the row index (for the SoA columns and
+     * {@link #snapshot(int)}) and the row's resolved ring address. The executor
+     * builds the draw from the row's own snapshot; it does not re-offer the batch
+     * to the recorder's submit funnel.
+     */
+    @FunctionalInterface
+    public interface RowSink {
+        void accept(int row, long ringAddress);
     }
 
     private int size;
@@ -88,6 +197,11 @@ public final class VanillaLane2FastPath {
         return this.stateKeys[row];
     }
 
+    /** {@return the row's offer-time state snapshot, or {@code null} when the row carries none}. */
+    public StateSnapshot snapshot(int row) {
+        return this.snapshots[row];
+    }
+
     public int offset(int row) {
         return this.offsets[row];
     }
@@ -115,6 +229,9 @@ public final class VanillaLane2FastPath {
 
     /** Starts a new frame: the list empties, the arrays are kept for reuse. */
     public void reset() {
+        // Snapshots name texture wrappers; a frame's list must not retain them into
+        // the next frame, so the references go with the reset.
+        java.util.Arrays.fill(this.snapshots, 0, this.size, null);
         this.size = 0;
         this.worldEndIndex = 0;
         this.drainCursor = 0;
@@ -157,6 +274,38 @@ public final class VanillaLane2FastPath {
     }
 
     /**
+     * Hands the world window's rows to the direct executor, in append order.
+     *
+     * @return how many rows were handed over
+     */
+    public int drainWorldRows(FrameLinearRingAccess ring, int slot, RowSink sink) {
+        int end = Math.min(this.worldEndIndex, this.size);
+        return drainRows(ring, slot, sink, end);
+    }
+
+    /**
+     * Hands the GUI window's rows (everything past the world window) to the direct
+     * executor and closes the frame: the list resets for the next frame.
+     *
+     * @return how many rows were handed over
+     */
+    public int drainGuiRows(FrameLinearRingAccess ring, int slot, RowSink sink) {
+        int handed = drainRows(ring, slot, sink, this.size);
+        reset();
+        return handed;
+    }
+
+    private int drainRows(FrameLinearRingAccess ring, int slot, RowSink sink, int end) {
+        int handed = 0;
+        while (this.drainCursor < end) {
+            int row = this.drainCursor++;
+            sink.accept(row, ring.mappedAddress(slot, this.offsets[row]));
+            handed++;
+        }
+        return handed;
+    }
+
+    /**
      * Appends one finished vanilla batch directly into {@code ring}'s {@code slot}.
      *
      * @param stateKey     the caller's packed render-state key for this batch
@@ -168,6 +317,18 @@ public final class VanillaLane2FastPath {
     public boolean append(FrameLinearRingAccess ring, int slot, long stateKey,
                           long sourceAddress, int vertexCount, int stride,
                           int formatId, int drawMode) {
+        return append(ring, slot, stateKey, sourceAddress, vertexCount, stride,
+                formatId, drawMode, null);
+    }
+
+    /**
+     * Appends one finished vanilla batch together with its offer-time
+     * {@link StateSnapshot}. The snapshot is stored by reference and must not be
+     * mutated by the caller afterwards.
+     */
+    public boolean append(FrameLinearRingAccess ring, int slot, long stateKey,
+                          long sourceAddress, int vertexCount, int stride,
+                          int formatId, int drawMode, StateSnapshot snapshot) {
         if (ring == null || sourceAddress == 0L || vertexCount <= 0 || stride <= 0
                 || formatId < 0 || formatId > 0xFF || drawMode < 0 || drawMode > 0xFF
                 || stride > 0xFFFF) {
@@ -187,6 +348,7 @@ public final class VanillaLane2FastPath {
         this.offsets[row] = (int) offset;
         this.counts[row] = vertexCount;
         this.formatModes[row] = formatId | (drawMode << 8) | (stride << 16);
+        this.snapshots[row] = snapshot;
         this.appended++;
         return true;
     }
@@ -203,13 +365,16 @@ public final class VanillaLane2FastPath {
         int[] newOffsets = new int[capacity];
         int[] newCounts = new int[capacity];
         int[] newModes = new int[capacity];
+        StateSnapshot[] newSnapshots = new StateSnapshot[capacity];
         System.arraycopy(this.stateKeys, 0, newKeys, 0, this.size);
         System.arraycopy(this.offsets, 0, newOffsets, 0, this.size);
         System.arraycopy(this.counts, 0, newCounts, 0, this.size);
         System.arraycopy(this.formatModes, 0, newModes, 0, this.size);
+        System.arraycopy(this.snapshots, 0, newSnapshots, 0, this.size);
         this.stateKeys = newKeys;
         this.offsets = newOffsets;
         this.counts = newCounts;
         this.formatModes = newModes;
+        this.snapshots = newSnapshots;
     }
 }
