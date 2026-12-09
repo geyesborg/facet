@@ -4085,7 +4085,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return org.soutalab.facet.vulkan.VulkanDepthFormat.chosen();
     }
 
-    private static DescriptorBindingPlan bindingPlan() {
+    static DescriptorBindingPlan bindingPlan() {
         EnumSet<ShaderStage> vertex = EnumSet.of(ShaderStage.VERTEX);
         EnumSet<ShaderStage> fragment = EnumSet.of(ShaderStage.FRAGMENT);
         List<DescriptorBindingPlan.Binding> bindings = new ArrayList<>();
@@ -4104,7 +4104,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /** The production plan plus the capture buffer's binding (R-125 sampling instrument). */
-    private static DescriptorBindingPlan captureBindingPlan() {
+    static DescriptorBindingPlan captureBindingPlan() {
         List<DescriptorBindingPlan.Binding> bindings = new ArrayList<>(bindingPlan().bindings());
         bindings.add(new DescriptorBindingPlan.Binding(SampledTexelCapture.CAPTURE_BINDING,
                 DescriptorBindingPlan.Kind.STORAGE_BUFFER, EnumSet.of(ShaderStage.FRAGMENT), 1));
@@ -4343,32 +4343,64 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         };
     }
 
+    /** One VkDescriptorSetLayoutBinding row, derived from the binding plan. */
+    record SetLayoutBinding(int binding, int descriptorType, int descriptorCount, int stageFlags) {
+    }
+
+    /**
+     * The set layout rows for the production ({@code capture=false}) or capture family, generated
+     * from {@link #bindingPlan()} / {@link #captureBindingPlan()} so the Vulkan layout can never
+     * drift from the plan again. The hand-written stageFlags this replaced gave bindings 7
+     * (lightMap) and 8 (FogBlock) FRAGMENT only while the vertex shader reads both — a
+     * VUID-VkGraphicsPipelineCreateInfo-layout-00756 violation that hid the lightmap from the
+     * vertex stage and rendered vanilla terrain black (q-facet-v040-0913).
+     */
+    static List<SetLayoutBinding> setLayoutBindings(boolean capture) {
+        DescriptorBindingPlan plan = capture ? captureBindingPlan() : bindingPlan();
+        List<SetLayoutBinding> rows = new ArrayList<>();
+        for (DescriptorBindingPlan.Binding binding : plan.bindings()) {
+            rows.add(new SetLayoutBinding(binding.binding(), descriptorType(binding.kind()),
+                    binding.descriptorCount(), stageFlags(binding.stages())));
+        }
+        return rows;
+    }
+
+    private static int descriptorType(DescriptorBindingPlan.Kind kind) {
+        return switch (kind) {
+            case STORAGE_BUFFER -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            case COMBINED_IMAGE_SAMPLER -> VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            case UNIFORM_BUFFER -> VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            case SAMPLER -> VK10.VK_DESCRIPTOR_TYPE_SAMPLER;
+            case SAMPLED_IMAGE -> VK10.VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            case STORAGE_IMAGE -> VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        };
+    }
+
+    private static int stageFlags(EnumSet<ShaderStage> stages) {
+        int flags = 0;
+        for (ShaderStage stage : stages) {
+            flags |= switch (stage) {
+                case VERTEX -> VK10.VK_SHADER_STAGE_VERTEX_BIT;
+                case FRAGMENT -> VK10.VK_SHADER_STAGE_FRAGMENT_BIT;
+                case GEOMETRY -> VK10.VK_SHADER_STAGE_GEOMETRY_BIT;
+                case COMPUTE -> VK10.VK_SHADER_STAGE_COMPUTE_BIT;
+            };
+        }
+        return flags;
+    }
+
     private long createSetLayout(boolean capture) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            int[] bindings = capture
-                    ? new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, SampledTexelCapture.CAPTURE_BINDING}
-                    : new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+            List<SetLayoutBinding> rows = setLayoutBindings(capture);
             VkDescriptorSetLayoutBinding.Buffer layoutBindings =
-                    VkDescriptorSetLayoutBinding.calloc(bindings.length, stack);
-            for (int i = 0; i < bindings.length; i++) {
-                int binding = bindings[i];
-                boolean storage = binding <= 5 || binding == 9
-                        || binding == SampledTexelCapture.CAPTURE_BINDING;
+                    VkDescriptorSetLayoutBinding.calloc(rows.size(), stack);
+            for (int i = 0; i < rows.size(); i++) {
+                SetLayoutBinding row = rows.get(i);
                 layoutBindings.get(i)
-                        .binding(binding)
-                        .descriptorCount(1)
-                        .descriptorType(storage
-                                ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
-                                : binding <= 7
-                                ? VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                                : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                        // The capture buffer is written by the fragment stage alone;
-                        // every other storage binding is a vertex-stage read.
-                        .stageFlags(binding == SampledTexelCapture.CAPTURE_BINDING
-                                ? VK10.VK_SHADER_STAGE_FRAGMENT_BIT
-                                : storage
-                                ? VK10.VK_SHADER_STAGE_VERTEX_BIT
-                                : VK10.VK_SHADER_STAGE_FRAGMENT_BIT);
+                        .binding(row.binding())
+                        .descriptorCount(row.descriptorCount())
+                        .descriptorType(row.descriptorType())
+                        .stageFlags(row.stageFlags());
             }
             VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
