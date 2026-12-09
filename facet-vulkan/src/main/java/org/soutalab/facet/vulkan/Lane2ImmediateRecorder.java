@@ -1575,6 +1575,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     long wsPublishNanos;
 
+    /**
+     * The HUD cache's back-face acquisition inside the route, split out of {@link #wsRouteNanos} for
+     * {@code FACET_WINHEAD_SLOW}: the acquire is the one route step that can wait on another owner's
+     * cycle (its runtime is a single-lock handoff), so a slow window whose time sits here has a
+     * different seat from one whose time sits in the routing's own lookups, and a route column that
+     * merged the two could not separate them.
+     */
+    long wsHudNanos;
+
     long wsBeginNanos;
 
     long wsCommandsNanos;
@@ -10499,7 +10508,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         long windows = this.wsWindows;
         return "[Facet] FACET_WINDOW_SPLIT windows=" + windows
-                + " route=" + (this.wsRouteNanos / windows / 1000L)
+                // The HUD back-face acquire is timed apart for FACET_WINHEAD_SLOW (wsHudNanos); this
+                // line's route column keeps its historical meaning - the whole routing, acquire
+                // included - so the two instruments never disagree about what the route cost.
+                + " route=" + ((this.wsRouteNanos + this.wsHudNanos) / windows / 1000L)
                 + " offTarget=" + (this.wsOffTargetNanos / windows / 1000L)
                 + " off[pair=" + (this.wsOffPairNanos / windows / 1000L)
                 + " sync=" + (this.wsOffSyncNanos / windows / 1000L)
@@ -17713,9 +17725,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // winRecord is 0.5 ms a frame over 35.8 windows and winPrefix/winPassEnd were added to split the remainder;
         // this bracket says whether the remainder is before the prefix or inside it. Opt-in like every other bracket.
         org.soutalab.facet.vulkan.FramePassTimings.begin("winHead");
-        if (WINDOW_SPLIT) {
+        // The slow-window instrument (FACET_WINHEAD_SLOW) rides the split's marks: while it is armed
+        // the marks run even when the split's own report is off, so a slow window's segments exist for
+        // its line. Unarmed and unsplit, this method reads two static booleans and takes no clock.
+        boolean whArmed = WinHeadSlowTimings.armed();
+        boolean wsTiming = WINDOW_SPLIT || whArmed;
+        if (wsTiming) {
             this.wsMark = System.nanoTime();
         }
+        long whHeadStart = wsTiming ? this.wsMark : 0L;
+        WinHeadSlowTimings.Capture whCapture = null;
+        if (whArmed) {
+            whCapture = WinHeadSlowTimings.openCapture();
+            whCapture.noteCounters(VulkanContext.pipelineCreationsTotal(),
+                    org.soutalab.facet.vulkan.hal.SlabAllocator.totalSlabsCreated());
+            WinHeadSlowTimings.installSummaryHook();
+        }
+        // The split counters' values at this head's open: the close files this window's segments as
+        // the difference, the same arithmetic the split's own per-window means are built from.
+        long whRoute0 = whCapture != null ? this.wsRouteNanos : 0L;
+        long whPairSeg0 = whCapture != null ? this.wsOffPairNanos : 0L;
+        long whSync0 = whCapture != null ? this.wsOffSyncNanos : 0L;
+        long whTrans0 = whCapture != null ? this.wsOffTransitionNanos : 0L;
+        long whClear0 = whCapture != null ? this.wsOffClearNanos : 0L;
+        long whFb0 = whCapture != null ? this.wsOffFramebufferNanos : 0L;
+        long whPublish0 = whCapture != null ? this.wsPublishNanos : 0L;
+        long whHud0 = whCapture != null ? this.wsHudNanos : 0L;
         this.terrainStatistics.noteImmediateOnlyPasses();
         this.targetRegistry.noteTargetKnown();
         if (this.frame.gpuStalled) {
@@ -17764,8 +17799,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.passAttachedColorImage = this.frameTarget.colorImage();
         this.passAttachedColorImages = null;
         this.passAttachedDepthImage = 0L;
+        if (whCapture != null) {
+            whCapture.noteTarget(offTarget != null ? offTarget.chainPairGenerationTotal() : 0L,
+                    offTarget != null ? offTarget.sharedDepthCount() : 0,
+                    this.publishedTextures.created());
+        }
+        // The slow-window flags the routing below fills in: the chain pair's colour count before its
+        // ensure (extrasAdded is the growth across the head), and whether the default pair came into
+        // existence inside this head.
+        int whColorCountBefore = -1;
+        boolean whOffTargetCreated = false;
         boolean hudCacheClear = false;
         boolean hudBackFaceWindow = false;
+        if (wsTiming) {
+            // The route so far is filed before the HUD acquire so the acquire's own mark below can
+            // stand apart from it (see wsHudNanos).
+            long now = System.nanoTime();
+            this.wsRouteNanos += now - this.wsMark;
+            this.wsMark = now;
+        }
         if (offTarget == null && this.hudCacheRedirectActive
                 && org.soutalab.facet.vulkan.hud.HudCacheRuntime.acquireBackFacePass(
                         this.targetWidth, this.targetHeight, passColorFormat, passDepthFormat,
@@ -17811,14 +17863,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             hudCacheClear = this.hudBackFacePass.needsClear;
             this.hudBackFacePass.target = null;
         }
-        if (WINDOW_SPLIT) {
+        if (wsTiming) {
+            long now = System.nanoTime();
+            this.wsHudNanos += now - this.wsMark;
+            this.wsMark = now;
+        }
+        if (wsTiming) {
             long now = System.nanoTime();
             this.wsRouteNanos += now - this.wsMark;
             this.wsMark = now;
         }
         // The off-target routing's own start, so its total is accumulated once at the end of the branch rather than
         // at the publish site (which a window with no reported colour texture never reaches).
-        long wsOffTargetStart = WINDOW_SPLIT ? this.wsMark : 0L;
+        long wsOffTargetStart = wsTiming ? this.wsMark : 0L;
         long windowChainIdentity = 0L;
         long windowDepthKey = 0L;
         boolean windowSharedDepthUsed = false;
@@ -17849,6 +17906,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     int ensureColorCount = RenderTargetRegistry.isRawColorDepthIdentity(chainIdentityValue)
                             ? Math.max(windowColorCount, offTarget.chainPairColorCount(chainIdentityValue))
                             : windowColorCount;
+                    if (whCapture != null) {
+                        whColorCountBefore = offTarget.chainPairColorCount(chainIdentityValue);
+                    }
                     offTarget.ensureChainPairColors(chainIdentityValue, ensureColorCount, pairWidth, pairHeight,
                             facet$pairClassForWindow(chainIdentityValue, offTarget));
                     // The depth half of the same window: when the bound framebuffer's record names a depth
@@ -17897,7 +17957,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                     offTarget.chainPairColorImageAt(chainIdentityValue, slot);
                         }
                     }
-                    if (WINDOW_SPLIT) {
+                    if (wsTiming) {
                         long now = System.nanoTime();
                         this.wsOffPairNanos += now - this.wsMark;
                         this.wsMark = now;
@@ -17910,7 +17970,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // missing glow.
                     this.owner.facet$syncPublishedChainOutput(chainIdentityValue,
                             offTarget.chainPairColorImage(chainIdentityValue));
-                    if (WINDOW_SPLIT) {
+                    if (wsTiming) {
                         long now = System.nanoTime();
                         this.wsOffSyncNanos += now - this.wsMark;
                         this.wsMark = now;
@@ -17935,7 +17995,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     } finally {
                         FramePassTimings.end("winTransition");
                     }
-                    if (WINDOW_SPLIT) {
+                    if (wsTiming) {
                         long now = System.nanoTime();
                         this.wsOffTransitionNanos += now - this.wsMark;
                         this.wsMark = now;
@@ -18063,7 +18123,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         offTarget.recordChainPairAttachAcquire(chainIdentityValue, windowDepthKey,
                                 this.frame.commandBuffer);
                     }
-                    if (WINDOW_SPLIT) {
+                    if (wsTiming) {
                         long now = System.nanoTime();
                         this.wsOffClearNanos += now - this.wsMark;
                         this.wsMark = now;
@@ -18104,7 +18164,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // framebuffer-to-colour-texture table - `ensureChainPair` creates images, it does not touch the
                     // stub. The second lookup was a map read plus a fresh long[] per off-target window.
                     long[] reported = fboExtent;
-                    if (WINDOW_SPLIT) {
+                    if (wsTiming) {
                         long now = System.nanoTime();
                         this.wsOffFramebufferNanos += now - this.wsMark;
                         this.wsMark = now;
@@ -18116,7 +18176,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         // textures over one image made framebufferRender's quad sample the main framebuffer's
                         // white-cleared picture instead of the splash's. Main goes to the frame image, identity 0 to
                         // the default pair, every other non-main identity to the chain pair.
-                        long publishMark = WINDOW_SPLIT ? System.nanoTime() : 0L;
+                        long publishMark = wsTiming ? System.nanoTime() : 0L;
                         facet$publishFramebufferColorTexture((int) reported[0],
                                 this.targetRegistry.currentIdentity(), reported);
                         if (windowColorCount > 1) {
@@ -18130,18 +18190,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 }
                             }
                         }
-                        if (WINDOW_SPLIT) {
+                        if (wsTiming) {
                             long now = System.nanoTime();
                             this.wsPublishNanos += now - publishMark;
                             this.wsMark = now;
                         }
                     }
-                    if (WINDOW_SPLIT) {
+                    if (wsTiming) {
                         long now = System.nanoTime();
                         this.wsMark = now;
                     }
                 } else {
+                    long whDefaultViewBefore = whCapture != null ? offTarget.offTargetColorView() : 0L;
                     offTarget.ensureOffTarget(this.targetWidth, this.targetHeight);
+                    if (whCapture != null) {
+                        whOffTargetCreated = whDefaultViewBefore == 0L
+                                && offTarget.offTargetColorView() != 0L;
+                    }
                     // No hand-back here: the published image is the chain pair's, and this pass attaches the default
                     // pair. Transitioning the published image is the sampling site's job, below.
                     if (facet$pairClearNeeded(RenderTargetRegistry.ImageSlot.DEFAULT_PAIR,
@@ -18157,7 +18222,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     facet$requireWindowViews(passColorViews, passColorCount, passDepthView);
                     this.passAttachedColorImage = offTarget.offTargetColorImage();
                     this.passAttachedColorImages = null;
-                    if (WINDOW_SPLIT) {
+                    if (wsTiming) {
                         long now = System.nanoTime();
                         this.wsMark = now;
                     }
@@ -18207,7 +18272,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 passWidth = this.targetWidth;
                 passHeight = this.targetHeight;
             }
-            if (WINDOW_SPLIT) {
+            if (wsTiming) {
                 // The interval from the route mark to here is the off-target routing, and it used to be dropped: the
                 // publish site reset the mark without adding it anywhere, so `pair` reported only the tail after the
                 // publish and the routing's own cost appeared in no counter. It is the 0.1 ms a frame winHead reports,
@@ -18217,7 +18282,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.wsOffTargetNanos += this.wsMark - wsOffTargetStart;
             }
         }
-        if (WINDOW_SPLIT) {
+        if (wsTiming) {
             long now = System.nanoTime();
             this.wsPairNanos += now - this.wsMark;
             this.wsMark = now;
@@ -18240,10 +18305,49 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
                 windowColorLayout);
         facet$noteJmWindow(discardDepth, hudCacheClear);
-        if (WINDOW_SPLIT) {
+        if (wsTiming) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
             this.wsWindows++;
+        }
+        if (wsTiming) {
+            long whWall = System.nanoTime() - whHeadStart;
+            org.soutalab.facet.vulkan.FrameBudgetTimings.addWinHead(whWall);
+            if (whCapture != null) {
+                WinHeadSlowTimings.Window whWindow = new WinHeadSlowTimings.Window();
+                whWindow.frameId = this.frame.frameId;
+                whWindow.tick = TickTimings.currentTickIndex();
+                whWindow.identity = this.targetRegistry.currentIdentity();
+                whWindow.chain = chainIdentity;
+                whWindow.hudBack = hudBackFaceWindow;
+                whWindow.routeNanos = this.wsRouteNanos - whRoute0;
+                whWindow.pairNanos = this.wsOffPairNanos - whPairSeg0;
+                whWindow.syncNanos = this.wsOffSyncNanos - whSync0;
+                whWindow.transNanos = this.wsOffTransitionNanos - whTrans0;
+                whWindow.clearNanos = this.wsOffClearNanos - whClear0;
+                whWindow.fbNanos = this.wsOffFramebufferNanos - whFb0;
+                whWindow.publishNanos = this.wsPublishNanos - whPublish0;
+                whWindow.hudNanos = this.wsHudNanos - whHud0;
+                whWindow.pairGenDelta = offTarget != null
+                        ? WinHeadSlowTimings.pairGenerationDelta(whCapture.pairGeneration,
+                                offTarget.chainPairGenerationTotal())
+                        : 0L;
+                whWindow.extrasAdded = whColorCountBefore >= 0 && offTarget != null
+                        ? Math.max(0, offTarget.chainPairColorCount(whWindow.identity) - whColorCountBefore)
+                        : 0;
+                whWindow.sharedDepthCreated = offTarget != null
+                        && offTarget.sharedDepthCount() > whCapture.sharedDepths;
+                whWindow.offTargetCreated = whOffTargetCreated;
+                whWindow.publishedNew = Math.max(0,
+                        this.publishedTextures.created() - whCapture.publishedCreated);
+                whWindow.groups = countGroupsForTarget(whWindow.identity);
+                String whLine = WinHeadSlowTimings.evaluate(whCapture, whWindow, whWall,
+                        VulkanContext.pipelineCreationsTotal(),
+                        org.soutalab.facet.vulkan.hal.SlabAllocator.totalSlabsCreated());
+                if (whLine != null) {
+                    System.out.println(whLine);
+                }
+            }
         }
         org.soutalab.facet.vulkan.FramePassTimings.end("winHead");
         // The window's own fixed cost, split off from the group loop: the two brackets that existed inside a window

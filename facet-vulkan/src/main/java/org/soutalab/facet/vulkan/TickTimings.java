@@ -146,6 +146,11 @@ public final class TickTimings {
 
     /** Ticks with a world loaded, counted by the mixin; the window is expressed in this unit. */
     private static int tickIndex;
+
+    /** {@return the current tick index} (the counter {@link #beginTick} advances; 0 while tick timings are off). */
+    public static int currentTickIndex() {
+        return tickIndex;
+    }
     private static long tickStart;
     private static int recorded;
     private static boolean reported;

@@ -118,6 +118,8 @@ public final class FrameBudgetTimings {
     private static final long[] presentRing = new long[CAPACITY];
     private static final long[] acquireRing = new long[CAPACITY];
     private static final long[] packRecordRing = new long[CAPACITY];
+    /** The frame's slowest single window head; see {@link #addWinHead}. */
+    private static final long[] winHeadRing = new long[CAPACITY];
     private static final long[] gpuRing = new long[CAPACITY];
     private static final long[] terrainGpuRing = new long[CAPACITY];
     private static final long[] otherRing = new long[CAPACITY];
@@ -144,6 +146,8 @@ public final class FrameBudgetTimings {
     private static long currentPresent;
     private static long currentAcquire;
     private static long currentPackRecord;
+    /** The slowest single window head measured in the frame being built; a maximum, not a sum. */
+    private static long currentWinHeadWorst;
     /** The last measured GPU window time in this frame; a measurement, not a sum. */
     private static long currentGpu;
     /** The last measured GPU terrain-pass time in this frame; a measurement, not a sum. */
@@ -248,6 +252,20 @@ public final class FrameBudgetTimings {
     /** Adds one shader-pack seated frame recording span ({@code ShaderPackRuntime.recordFrame}). */
     public static void addPackRecord(long nanos) {
         if (ENABLED) currentPackRecord += nanos;
+    }
+
+    /**
+     * Records one window head's duration ({@code recordImmediateOnlyPass}'s {@code winHead} bracket) as
+     * a candidate for the frame's slowest.
+     * <p>
+     * A maximum where the other spans are sums, because the question the column answers is the tail's:
+     * the record spikes the S3 hunt separated are single windows inside a frame whose other windows are
+     * ordinary, so a summed column would dilute exactly the window that matters and a mean would hide
+     * it. Filed beside the frame that contains it (see {@link #worstFrameText}), so a reader can tell a
+     * winHead-origin worst frame from a fence- or submit-origin one without a second instrument.
+     */
+    public static void addWinHead(long nanos) {
+        if (ENABLED && nanos > currentWinHeadWorst) currentWinHeadWorst = nanos;
     }
 
     /**
@@ -665,6 +683,7 @@ public final class FrameBudgetTimings {
         presentRing[slot] = currentPresent;
         acquireRing[slot] = currentAcquire;
         packRecordRing[slot] = currentPackRecord;
+        winHeadRing[slot] = currentWinHeadWorst;
         gpuRing[slot] = currentGpu;
         terrainGpuRing[slot] = currentTerrainGpu;
         otherRing[slot] = sample[11];
@@ -677,6 +696,7 @@ public final class FrameBudgetTimings {
         currentPresent = 0L;
         currentAcquire = 0L;
         currentPackRecord = 0L;
+        currentWinHeadWorst = 0L;
         currentGpu = 0L;
         currentTerrainGpu = 0L;
         if (written % REPORT_EVERY_FRAMES == 0) {
@@ -979,6 +999,7 @@ public final class FrameBudgetTimings {
                 + " present=" + ms(presentRing[slot])
                 + " acquire=" + ms(acquireRing[slot])
                 + " packRecord=" + ms(packRecordRing[slot])
+                + " winHeadWorst=" + ms(winHeadRing[slot])
                 + " gpu=" + ms(gpuRing[slot])
                 + " terrainGpu=" + ms(terrainGpuRing[slot])
                 + " other=" + ms(otherRing[slot]) + "]";

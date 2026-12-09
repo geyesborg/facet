@@ -4485,6 +4485,11 @@ public final class VulkanContext {
         }
     }
 
+    /** {@return pipeline creations so far} (the counter {@link #pipelineCreationSummary()} reports). */
+    static long pipelineCreationsTotal() {
+        return pipelineCreations;
+    }
+
     /** {@return the pipeline creations so far}: count, total and worst milliseconds. */
     public static String pipelineCreationSummary() {
         String summary = "pipelineCreations=" + pipelineCreations + " pipelineCreationMs=" + pipelineCreationNanos / 1_000_000L
