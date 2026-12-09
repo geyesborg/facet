@@ -10679,7 +10679,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || this.vanillaFastPathReplaying
                 || this.fontBatch.facet$hasPendingWork()
                 || !this.targetRegistry.currentIsMain()
-                || this.frame.gpuStalled) {
+                || this.frame.gpuStalled
+                || this.frame.captureActive()
+                || facet$shadowSupplySweepActive()) {
             return false;
         }
         org.soutalab.facet.vulkan.hal.FrameLinearRingAccess ring =
@@ -12635,6 +12637,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         this.groupQueueMutation++;
             this.immediateGroups.clear();
+        if (!this.vanillaFastPathReplaying) {
+            this.vanillaFastPath.reset();
+        }
     }
 
     /**
