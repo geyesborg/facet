@@ -4262,3 +4262,16 @@ nothing about the mod on stock is known yet. The stock instance has no
   `javagpu`).
 - `dev-run.ps1 -Instance stock` still points at the old instance name; it was
   not changed.
+
+### 0.8.0 pre-splash instance run; dev-run stock target (2026-12-08, ~21:07)
+
+- `dev-run.ps1 -Instance stock` now targets
+  `1.12.2 Cleanroom-0.7.19 stock rustvulkan`. Matthew confirmed that instance
+  works (main menu, Java renderer).
+- `1.12.2 Cleanroom-0.8.0 presplash` with the current jar: loads to the main
+  menu. It has no `rustvulkan-dev.properties`, so this was the RUST-WINDOW
+  mode, not the Java renderer: `rustvulkan.log` shows ~239 presents/s with no
+  skips, the taskbar debounce mixin applied, and the only ERROR in
+  `latest.log` is BuildCraft's `mj_dynamo` recipe (unrelated). Not looked at
+  on screen (pre-splash hand-over to the Rust window), no world entered, and
+  the Java renderer was not tried there (add `javagpu=true`).

@@ -1,5 +1,5 @@
 # Build, deploy to the selected Prism instance, launch it, and print the relevant log lines.
-#   -Instance stock     Cleanroom 0.7.14 through CleanroomRelauncher (Forge 2864 + relauncher mod)
+#   -Instance stock     official Cleanroom 0.7.19 release pack (Java 25, javagpu=true)
 #   -Instance wide-ids  local Cleanroom build from ..\cleanroom-wide-ids (MMC pack, wide IDs)
 # Only the selected instance is deployed to and launched.
 #   -AcquireProfile     builds the diagnostic jar with the acquire-profile cargo feature
@@ -31,7 +31,7 @@ $jar = Get-ChildItem 'build\libs\rustvulkan-*.jar' |
     Sort-Object LastWriteTime | Select-Object -Last 1 -ExpandProperty FullName
 Write-Host "deploying $(Split-Path $jar -Leaf)"
 $instances = @{
-    'stock'    = '1.12.2 Cleanroom-Rust-Vulkan Mod'
+    'stock'    = '1.12.2 Cleanroom-0.7.19 stock rustvulkan'
     'wide-ids' = '1.12.2 Rust-Vulkan wide-ids'
 }
 $root = 'C:\Users\Matthew\AppData\Roaming\PrismLauncher\instances'
