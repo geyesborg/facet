@@ -119,6 +119,18 @@ public class IrisFunctions {
 			}
 
 			{
+				// Zero-divisor guard (0.3 #343, re-found as q-facet-v040-0945):
+				// GLSL leaves integer division/remainder by zero undefined, but
+				// the raw Java operators throw an unchecked ArithmeticException
+				// that escaped both pack loading (constant folding in
+				// CallExpression.partialEval) and the per-frame custom-uniform
+				// update (Std140UniformPacker -> CustomUniforms.updateAll has no
+				// catch). Facet defines the guarded result as 0. The int divide
+				// is registered here for the first time: previously int/int
+				// resolved only through the float overload, losing exact int
+				// semantics. Float division keeps IEEE semantics (x/0 -> inf),
+				// which cannot throw.
+				IrisFunctions.<II2IFunction>addVectorizable("divide", (a, b) -> b == 0 ? 0 : a / b);
 				IrisFunctions.<FF2FFunction>add("divide", (a, b) -> a / b);
 
 				IrisFunctions.addBinaryOpJOML("divide", VectorType.VEC2, Vector2f::div);
@@ -127,7 +139,7 @@ public class IrisFunctions {
 			}
 
 			{
-				IrisFunctions.<II2IFunction>addVectorizable("remainder", (a, b) -> a % b);
+				IrisFunctions.<II2IFunction>addVectorizable("remainder", (a, b) -> b == 0 ? 0 : a % b);
 				IrisFunctions.<FF2FFunction>add("remainder", (a, b) -> a % b);
 
 			}
@@ -163,8 +175,31 @@ public class IrisFunctions {
 
 			IrisFunctions.<BB2BFunction>addVectorizable("equals", (a, b) -> a == b);
 			IrisFunctions.<BB2BFunction>addVectorizable("notEquals", (a, b) -> a != b);
-			IrisFunctions.<BB2BFunction>addVectorizable("and", (a, b) -> a && b);
-			IrisFunctions.<BB2BFunction>addVectorizable("or", (a, b) -> a || b);
+			// Logical and/or short-circuit (0.3 #343, q-facet-v040-0945):
+			// a false first operand decides "and", a true first operand
+			// decides "or", and the second operand is not evaluated.
+			IrisFunctions.<BB2BFunction>addVectorizable("and", new BB2BFunction() {
+				@Override
+				public boolean eval(boolean a, boolean b) {
+					return a && b;
+				}
+
+				@Override
+				public Boolean decidedByFirstOperand(boolean a) {
+					return a ? null : Boolean.FALSE;
+				}
+			});
+			IrisFunctions.<BB2BFunction>addVectorizable("or", new BB2BFunction() {
+				@Override
+				public boolean eval(boolean a, boolean b) {
+					return a || b;
+				}
+
+				@Override
+				public Boolean decidedByFirstOperand(boolean a) {
+					return a ? Boolean.TRUE : null;
+				}
+			});
 			IrisFunctions.<B2BFunction>addVectorizable("not", (a) -> !a);
 		}
 
