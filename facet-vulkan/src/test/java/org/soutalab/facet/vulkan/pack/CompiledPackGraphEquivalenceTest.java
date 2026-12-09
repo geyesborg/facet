@@ -35,14 +35,17 @@ import static org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_VERTEX_BIT;
  * otherwise, an unregistered pass answering true).
  *
  * <p>The variant half pins the seat table: a variant is found by its exact
- * U-2 stamp and by nothing else, and the per-seat budget admits exactly
+ * flip phase and by nothing else, and the per-seat budget admits exactly
  * {@link CompiledPackGraph#MAX_VARIANTS_PER_SEAT} variants before the seat
  * degrades to the legacy shared-set path.
  *
  * <p>The source half pins the executor's wiring, because the bind and
  * transition seats themselves need a live device: the graph is consulted
- * only under its default-off probe, variant sets come from the manager's
- * graph pool, and a retire-generation move retires that pool (UO-2).
+ * only under its default-on probe, variant sets come from the manager's
+ * graph pool, the variant key is the flip phase guarded by the structure
+ * stamp (H3 - the U-2 resolution stamp itself is never folded on the
+ * graph path), and the pool retires only when a retirement names a view
+ * or sampler a live variant references (UO-2).
  */
 class CompiledPackGraphEquivalenceTest {
 
@@ -114,21 +117,27 @@ class CompiledPackGraphEquivalenceTest {
     }
 
     @Test
-    void variantIndexMatchesOnlyTheExactStamp() {
-        CompiledPackGraph.Variant[] variants =
-                new CompiledPackGraph.Variant[CompiledPackGraph.MAX_VARIANTS_PER_SEAT];
+    void variantTableIsIndexedByExactPhase() {
+        CompiledPackGraph.Variant[] variants = new CompiledPackGraph.Variant[4];
         for (int i = 0; i < variants.length; i++) {
             variants[i] = new CompiledPackGraph.Variant();
         }
-        variants[0].stamp = 111L;
-        variants[1].stamp = 222L;
-        assertEquals(0, CompiledPackGraph.indexOfStamp(variants, 2, 111L));
-        assertEquals(1, CompiledPackGraph.indexOfStamp(variants, 2, 222L));
-        assertEquals(-1, CompiledPackGraph.indexOfStamp(variants, 2, 333L),
-                "an unseen stamp must miss, never alias a neighbour's variant");
-        assertEquals(-1, CompiledPackGraph.indexOfStamp(variants, 1, 222L),
-                "entries past the seat's live count are not variants yet");
-        assertEquals(-1, CompiledPackGraph.indexOfStamp(variants, 0, 111L));
+        variants[1].built = true;
+        variants[1].set = 111L;
+        variants[2].built = true;
+        variants[2].set = 222L;
+        assertEquals(111L, CompiledPackGraph.atPhase(variants, 1).set);
+        assertEquals(222L, CompiledPackGraph.atPhase(variants, 2).set);
+        assertFalse(CompiledPackGraph.atPhase(variants, 0).built,
+                "an unbuilt phase slot is not a variant yet");
+        assertFalse(CompiledPackGraph.atPhase(variants, 3).built,
+                "an unbuilt phase must miss, never alias a neighbour's variant");
+        assertTrue(CompiledPackGraph.atPhase(variants, 4) == null,
+                "a phase outside the seat's table has no slot at all");
+        assertTrue(CompiledPackGraph.atPhase(variants, -1) == null);
+        assertTrue(CompiledPackGraph.MAX_PHASE_COUNT >= 2
+                        * CompiledPackGraph.MAX_VARIANTS_PER_SEAT,
+                "the phase table admits the full two-sided flip of every budgeted variant");
     }
 
     @Test
@@ -151,15 +160,26 @@ class CompiledPackGraphEquivalenceTest {
         assertTrue(bindSet.contains("tryGraphBind("),
                 "bindSet consults the graph before the legacy stamp path");
         String graphBind = methodBody(executor, "private boolean tryGraphBind(");
-        assertTrue(graphBind.contains("resolutionStamp(info, slot, env)"),
-                "the variant key is the U-2 resolution stamp itself");
+        assertFalse(graphBind.contains("resolutionStamp(info, slot, env)"),
+                "H3: the graph path never folds the U-2 stamp - the legacy path keeps it");
+        assertTrue(graphBind.contains("attachments.pingPongPhase(info.phaseBits)"),
+                "the variant key is the seat's flip phase, a direct array index");
+        assertTrue(graphBind.contains("structureStamp(info, slot, env)"),
+                "the seat's variants are guarded by the structure stamp");
         assertTrue(graphBind.contains("descriptors.graphSet(programKey)"),
                 "variants are allocated from the graph pool");
         assertTrue(graphBind.contains("descriptors.writeSet(graphSet, resolved)"),
                 "a variant is written once, in full, at its first bind");
-        assertTrue(graphBind.contains("context.imageViewRetireGeneration()")
-                        && graphBind.contains("descriptors.retireGraphPool()"),
-                "a retire-generation move drops the whole variant table (UO-2)");
+        assertTrue(graphBind.contains("checkGraphRetirements()"),
+                "retirements are drained before the seat is served");
+        String retireCheck = methodBody(executor, "private void checkGraphRetirements(");
+        assertTrue(retireCheck.contains("context.drainRetiredViews("),
+                "the check drains the handle-carrying retirement records");
+        assertTrue(retireCheck.contains("graphLiveHandles.contains("),
+                "H3: only a retirement naming a live variant's handle retires the pool");
+        String poolRetire = methodBody(executor, "private void retireGraphPoolAndClear(");
+        assertTrue(poolRetire.contains("descriptors.retireGraphPool()"),
+                "a pack-referenced retirement retires the pool (UO-2)");
     }
 
     @Test

@@ -220,7 +220,11 @@ class PackDescriptorZeroAllocContractTest {
     @Test
     @DisplayName("Audit X8: imageView/sampler retirement bumps VulkanContext.noteImageViewRetired()")
     void imageViewRetireGenerationWired() throws IOException {
-        assertTrue(read(GL_TEXTURE).contains("noteImageViewRetired()"));
+        String glTexture = read(GL_TEXTURE);
+        assertTrue(glTexture.contains("noteImageViewRetired(retiredSampler)")
+                        && glTexture.contains("noteImageViewRetired(retiredView)"),
+                "H3: the GL texture's destruction sites record their retirements"
+                        + " with the handle (the overload bumps the generation too)");
         assertTrue(read(REGISTRY).contains("noteImageViewRetired()"));
         assertTrue(read(ATTACHMENTS).contains("noteImageViewRetired()"));
         assertTrue(read(TEXTURES).contains("noteImageViewRetired()"));
