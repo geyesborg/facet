@@ -136,7 +136,26 @@ final class DirectGlStateTracker {
         for (int i = 0; i < 4; i++) {
             this.colorMask[i] = (mask & (1 << i)) != 0;
         }
-        this.shell.resourceStore.activeTextureUnit = key.activeTextureUnit();
+        // The unit the seed files the binding under is the game's own active unit, read
+        // from the dual-route ledger (NativeTextureBindings), not from the key: the
+        // key's unit is written only by the GlStateManager-route mirror, so a game that
+        // switches units through the raw route (OpenGlHelper.setActiveTexture - the
+        // light-map bracket every frame) leaves the key's unit stale, and the seed
+        // filed the register's bound name on the stale unit while the excursion's
+        // draws resolved the sampler under the game's unit - a recorded display
+        // list's VAO draw then sampled whatever the store's stale slot held (the
+        // white texture) instead of the texture the game had bound (q-0957: Flan's
+        // Colt replayed as a white silhouette). The native ledger is written by both
+        // routes - the manager route reaches it through the GL body the mixin
+        // mirrors, the raw route through the stub directly - so it is the one
+        // ledger whose unit is the game's unit at this moment.
+        // (The native ledger counts 32 units; the register key's space is 0..15, so
+        // an out-of-key-range unit falls back to the key's unit rather than seeding
+        // a unit the excursion's own key cannot publish back.)
+        int gameUnit =
+                org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit();
+        this.shell.resourceStore.activeTextureUnit =
+                gameUnit <= 15 ? gameUnit : key.activeTextureUnit();
         int bound = register.boundTextureId();
         long boundKey = DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D);
         if (bound != 0) {
