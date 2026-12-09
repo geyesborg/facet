@@ -87,6 +87,37 @@ class VanillaLane2FastPathTest {
     }
 
     @Test
+    void drainsWorldThenGuiInAppendOrder() {
+        FakeRing ring = new FakeRing(8192);
+        ByteBuffer source = MemoryUtil.memAlloc(64);
+        try {
+            long sourceAddress = MemoryUtil.memAddress(source);
+            VanillaLane2FastPath path = new VanillaLane2FastPath();
+            assertTrue(path.append(ring, 0, 11L, sourceAddress, 2, 16, 1, 4));
+            assertTrue(path.append(ring, 0, 22L, sourceAddress, 3, 16, 2, 7));
+            path.markWorldEnd();
+            assertTrue(path.append(ring, 0, 33L, sourceAddress, 4, 16, 6, 4));
+            java.util.List<Long> replayed = new java.util.ArrayList<>();
+            VanillaLane2FastPath.ReplaySink sink = (key, address, count, stride, formatId, drawMode) -> {
+                replayed.add(key);
+                assertEquals(ring.mappedAddress(0, path.offset(replayed.size() - 1)), address);
+            };
+            assertEquals(2, path.drainWorld(ring, 0, sink));
+            assertEquals(java.util.List.of(11L, 22L), replayed);
+            // A second world drain in the same frame replays nothing.
+            assertEquals(0, path.drainWorld(ring, 0, sink));
+            assertEquals(1, path.drainGui(ring, 0, sink));
+            assertEquals(java.util.List.of(11L, 22L, 33L), replayed);
+            // The GUI drain closed the frame.
+            assertEquals(0, path.size());
+            assertEquals(0, path.worldEndIndex());
+        } finally {
+            MemoryUtil.memFree(source);
+            ring.free();
+        }
+    }
+
+    @Test
     void windowsAndReset() {
         FakeRing ring = new FakeRing(8192);
         ByteBuffer source = MemoryUtil.memAlloc(64);
