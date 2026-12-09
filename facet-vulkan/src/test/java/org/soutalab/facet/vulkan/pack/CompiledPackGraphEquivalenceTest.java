@@ -142,6 +142,13 @@ class CompiledPackGraphEquivalenceTest {
                 "slots past builtCount are outside the search, even with a stale key");
         assertEquals(111L, CompiledPackGraph.findByPhaseKey(variants, 3, 0b101L).set,
                 "widening the built range still finds the keyed variant");
+        // Phase key 0 is a real key (every selected target on its first
+        // side), distinct from an unbuilt slot (salvaged from PR #890).
+        variants[2].built = true;
+        variants[2].phaseKey = 0L;
+        variants[2].set = 333L;
+        assertEquals(333L, CompiledPackGraph.findByPhaseKey(variants, 3, 0L).set,
+                "phase key 0 serves the variant built for it");
     }
 
     @Test
