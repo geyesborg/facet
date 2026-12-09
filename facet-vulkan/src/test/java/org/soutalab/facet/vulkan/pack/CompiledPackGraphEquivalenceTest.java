@@ -35,17 +35,19 @@ import static org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_VERTEX_BIT;
  * otherwise, an unregistered pass answering true).
  *
  * <p>The variant half pins the seat table: a variant is found by its exact
- * flip phase and by nothing else, and the per-seat budget admits exactly
- * {@link CompiledPackGraph#MAX_VARIANTS_PER_SEAT} variants before the seat
- * degrades to the legacy shared-set path.
+ * phase key and by nothing else, the search never leaves the seat's built
+ * range, and the per-seat budget admits exactly
+ * {@link CompiledPackGraph#MAX_VARIANTS_PER_SEAT} variants before a bind
+ * degrades - per bind only - to the legacy shared-set path.
  *
  * <p>The source half pins the executor's wiring, because the bind and
  * transition seats themselves need a live device: the graph is consulted
  * only under its default-on probe, variant sets come from the manager's
- * graph pool, the variant key is the flip phase guarded by the structure
- * stamp (H3 - the U-2 resolution stamp itself is never folded on the
- * graph path), and the pool retires only when a retirement names a view
- * or sampler a live variant references (UO-2).
+ * graph pool, the variant key is the masked ping-pong parity hash guarded
+ * per seat by the structure stamp (H3, cap revision q-0978 - the U-2
+ * resolution stamp itself is never folded on the graph path), and the
+ * pool retires only when a retirement names a view or sampler a live
+ * variant references (UO-2).
  */
 class CompiledPackGraphEquivalenceTest {
 
@@ -117,27 +119,29 @@ class CompiledPackGraphEquivalenceTest {
     }
 
     @Test
-    void variantTableIsIndexedByExactPhase() {
-        CompiledPackGraph.Variant[] variants = new CompiledPackGraph.Variant[4];
+    void variantTableIsKeyedByExactPhaseKey() {
+        CompiledPackGraph.Variant[] variants = new CompiledPackGraph.Variant[
+                CompiledPackGraph.MAX_VARIANTS_PER_SEAT];
         for (int i = 0; i < variants.length; i++) {
             variants[i] = new CompiledPackGraph.Variant();
         }
+        variants[0].built = true;
+        variants[0].phaseKey = 0b101L;
+        variants[0].set = 111L;
         variants[1].built = true;
-        variants[1].set = 111L;
-        variants[2].built = true;
-        variants[2].set = 222L;
-        assertEquals(111L, CompiledPackGraph.atPhase(variants, 1).set);
-        assertEquals(222L, CompiledPackGraph.atPhase(variants, 2).set);
-        assertFalse(CompiledPackGraph.atPhase(variants, 0).built,
-                "an unbuilt phase slot is not a variant yet");
-        assertFalse(CompiledPackGraph.atPhase(variants, 3).built,
-                "an unbuilt phase must miss, never alias a neighbour's variant");
-        assertTrue(CompiledPackGraph.atPhase(variants, 4) == null,
-                "a phase outside the seat's table has no slot at all");
-        assertTrue(CompiledPackGraph.atPhase(variants, -1) == null);
-        assertTrue(CompiledPackGraph.MAX_PHASE_COUNT >= 2
-                        * CompiledPackGraph.MAX_VARIANTS_PER_SEAT,
-                "the phase table admits the full two-sided flip of every budgeted variant");
+        variants[1].phaseKey = 0b010L;
+        variants[1].set = 222L;
+        assertEquals(111L, CompiledPackGraph.findByPhaseKey(variants, 2, 0b101L).set);
+        assertEquals(222L, CompiledPackGraph.findByPhaseKey(variants, 2, 0b010L).set);
+        assertTrue(CompiledPackGraph.findByPhaseKey(variants, 2, 0b111L) == null,
+                "an unbuilt phase key misses, never aliases a neighbour's variant");
+        assertTrue(CompiledPackGraph.findByPhaseKey(variants, 0, 0b101L) == null,
+                "an empty built range serves nothing");
+        variants[2].phaseKey = 0b111L;
+        assertTrue(CompiledPackGraph.findByPhaseKey(variants, 2, 0b111L) == null,
+                "slots past builtCount are outside the search, even with a stale key");
+        assertEquals(111L, CompiledPackGraph.findByPhaseKey(variants, 3, 0b101L).set,
+                "widening the built range still finds the keyed variant");
     }
 
     @Test
@@ -162,10 +166,27 @@ class CompiledPackGraphEquivalenceTest {
         String graphBind = methodBody(executor, "private boolean tryGraphBind(");
         assertFalse(graphBind.contains("resolutionStamp(info, slot, env)"),
                 "H3: the graph path never folds the U-2 stamp - the legacy path keeps it");
-        assertTrue(graphBind.contains("attachments.pingPongPhase(info.phaseBits)"),
-                "the variant key is the seat's flip phase, a direct array index");
+        assertTrue(graphBind.contains("attachments.pingPongStateHashMasked("),
+                "the variant key is the masked ping-pong parity hash over the read mask");
+        assertTrue(graphBind.contains(
+                        "CompiledPackGraph.findByPhaseKey(variants, builtCount, phaseKey)"),
+                "the seat's built variants are searched by phase key, linearly");
+        assertTrue(graphBind.contains("graphBudgetMisses++"),
+                "an over-budget phase is counted as a budget miss");
+        int budgetCheck = graphBind.indexOf("!CompiledPackGraph.admitsVariant(builtCount)");
+        int budgetReturn = budgetCheck >= 0
+                ? graphBind.indexOf("return false;", budgetCheck) : -1;
+        assertTrue(budgetCheck >= 0 && budgetReturn > budgetCheck,
+                "the budget check falls back by returning false");
+        assertFalse(graphBind.substring(budgetCheck, budgetReturn).contains("clearGraphSeat"),
+                "per-bind fallback: an over-budget bind never demotes the seat");
+        assertTrue(graphBind.contains("variant.phaseKey = phaseKey"),
+                "a built variant records the phase key it was built for");
         assertTrue(graphBind.contains("structureStamp(info, slot, env)"),
                 "the seat's variants are guarded by the structure stamp");
+        String seatClear = methodBody(executor, "private boolean clearGraphSeat(");
+        assertTrue(seatClear.contains("variant.phaseKey = 0L"),
+                "a seat clear resets the cleared variants' phase keys");
         assertTrue(graphBind.contains("descriptors.graphSet(programKey)"),
                 "variants are allocated from the graph pool");
         assertTrue(graphBind.contains("descriptors.writeSet(graphSet, resolved)"),
