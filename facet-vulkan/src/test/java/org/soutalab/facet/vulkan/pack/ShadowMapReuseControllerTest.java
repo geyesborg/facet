@@ -553,8 +553,11 @@ final class ShadowMapReuseControllerTest {
 
     @Test
     void cadenceIntervalParsingAndClamping() {
-        assertEquals(1, ShadowMapReuseController.parseInterval(null));
-        assertEquals(1, ShadowMapReuseController.parseInterval(""));
+        // Shipped default is 2 since 2026-12-10 (NEON-ROAD-TO-2X, q-facet-v040-0992):
+        // unset / blank / unparseable fall back to the default, while an explicit
+        // value still clamps to [1, MAX] so =1 keeps the strict A/B form reachable.
+        assertEquals(2, ShadowMapReuseController.parseInterval(null));
+        assertEquals(2, ShadowMapReuseController.parseInterval(""));
         assertEquals(1, ShadowMapReuseController.parseInterval("1"));
         assertEquals(2, ShadowMapReuseController.parseInterval("2"));
         assertEquals(5, ShadowMapReuseController.parseInterval("5"));
@@ -562,7 +565,7 @@ final class ShadowMapReuseControllerTest {
         assertEquals(5, ShadowMapReuseController.parseInterval("9"));
         assertEquals(1, ShadowMapReuseController.parseInterval("0"));
         assertEquals(1, ShadowMapReuseController.parseInterval("-3"));
-        assertEquals(1, ShadowMapReuseController.parseInterval("abc"));
+        assertEquals(2, ShadowMapReuseController.parseInterval("abc"));
 
         String prevProp = System.getProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
         String prevProbes = System.getProperty(FacetDebugFlags.PROBES_PROPERTY);
@@ -571,7 +574,7 @@ final class ShadowMapReuseControllerTest {
             System.setProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY, "3");
             assertEquals(3, ShadowMapReuseController.updateInterval());
             System.clearProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
-            assertEquals(1, ShadowMapReuseController.updateInterval());
+            assertEquals(2, ShadowMapReuseController.updateInterval());
         } finally {
             if (prevProp == null) {
                 System.clearProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
