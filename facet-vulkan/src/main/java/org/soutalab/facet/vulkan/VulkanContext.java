@@ -351,6 +351,61 @@ public final class VulkanContext {
      * over call sites.
      */
     public static int queueSubmitCalls;
+
+    /**
+     * Per-path split of every {@code vkQueueSubmit} (q-0967, SUBMIT-CENSUS-0963 section 4-1): the single
+     * {@link #queueSubmitCalls} total could not say which path a submit came from, and the raw present submit
+     * never passed a {@code queueSubmitCalls} increment site at all. The endCommands labels are the reason
+     * strings callers already pass; the semaphore split is by overload form (scalar vs array); the raw
+     * counters are incremented at submit sites outside this class. Read through
+     * {@link #queueSubmitByPathSummary()}, which {@link #uploadBatchSummary()} appends to the run-end line.
+     */
+    private static final java.util.Map<String, Long> QUEUE_SUBMIT_BY_END_COMMANDS_LABEL =
+            new java.util.LinkedHashMap<String, Long>();
+    /** The endCommands label in force on the calling thread; {@code null} counts as {@code unlabelled}. */
+    private static final ThreadLocal<String> END_COMMANDS_LABEL = new ThreadLocal<String>();
+    /** {@code vkQueueSubmit} calls issued by the scalar {@code submitWithSemaphores} overload. */
+    public static long queueSubmitBySemaphoreScalar;
+    /** {@code vkQueueSubmit} calls issued by the array {@code submitWithSemaphores} overload. */
+    public static long queueSubmitBySemaphoreArray;
+    /** Raw present submits (VulkanSwapchain / PresentEngine) that bypass every counter above. */
+    public static long rawPresentSubmits;
+    /** GllessFrameTarget borrow-acquire drain submits (also inside {@link #queueSubmitCalls}). */
+    public static long rawBorrowDrainSubmits;
+    /** AsyncComputeQueue submits on the async compute queue (outside {@link #queueSubmitCalls}). */
+    public static long rawAsyncComputeSubmits;
+    /** ShaderPackRuntime one-shot submits (outside {@link #queueSubmitCalls}). */
+    public static long rawPackOneShotSubmits;
+
+    /** Records one {@code endCommands} submit under its caller label. */
+    public static synchronized void noteQueueSubmitEndCommands(String label) {
+        String key = label == null ? "unlabelled" : label;
+        Long seen = QUEUE_SUBMIT_BY_END_COMMANDS_LABEL.get(key);
+        QUEUE_SUBMIT_BY_END_COMMANDS_LABEL.put(key, Long.valueOf(seen == null ? 1L : seen.longValue() + 1L));
+    }
+
+    /** {@return the per-path submit census as one bracket-ready line fragment}. */
+    public static synchronized String queueSubmitByPathSummary() {
+        StringBuilder labels = new StringBuilder("endCommands{");
+        boolean first = true;
+        for (java.util.Map.Entry<String, Long> entry : QUEUE_SUBMIT_BY_END_COMMANDS_LABEL.entrySet()) {
+            if (!first) {
+                labels.append(", ");
+            }
+            first = false;
+            labels.append(entry.getKey()).append('=').append(entry.getValue().longValue());
+        }
+        labels.append('}');
+        return labels.toString()
+                + " semaphoreScalar=" + queueSubmitBySemaphoreScalar
+                + " semaphoreArray=" + queueSubmitBySemaphoreArray
+                + " batchedDeferred=" + batchedSubmitCalls
+                + " rawPresent=" + rawPresentSubmits
+                + " rawBorrowDrain=" + rawBorrowDrainSubmits
+                + " rawAsyncCompute=" + rawAsyncComputeSubmits
+                + " rawPackOneShot=" + rawPackOneShotSubmits;
+    }
+
     private VkPhysicalDeviceMemoryProperties memoryProperties;
     private long debugMessenger = VK_NULL_HANDLE;
 
@@ -1942,6 +1997,11 @@ public final class VulkanContext {
                 }
                 facet$awaitAsyncPresentIdle();
                 VulkanContext.queueSubmitCalls++;
+                if (scalarMode) {
+                    queueSubmitBySemaphoreScalar++;
+                } else {
+                    queueSubmitBySemaphoreArray++;
+                }
                         check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit(submitWithSemaphores)");
                 // From here the queue owns the command buffer and the fence. The three outcomes are kept apart,
                 // because the cleanup that is right for one is a validation error for another (audit A02):
@@ -2090,7 +2150,17 @@ public final class VulkanContext {
     public void endCommands(VkCommandBuffer commandBuffer, String reason) {
         Integer seen = this.submitReasons.get(reason);
         this.submitReasons.put(reason, Integer.valueOf(seen == null ? 1 : seen.intValue() + 1));
-        endCommands(commandBuffer);
+        String previous = END_COMMANDS_LABEL.get();
+        END_COMMANDS_LABEL.set(reason);
+        try {
+            endCommands(commandBuffer);
+        } finally {
+            if (previous == null) {
+                END_COMMANDS_LABEL.remove();
+            } else {
+                END_COMMANDS_LABEL.set(previous);
+            }
+        }
     }
 
     /** {@return the per-caller counts of the one-copy submit path} */
@@ -2133,6 +2203,7 @@ public final class VulkanContext {
                 try {
                     facet$awaitAsyncPresentIdle();
                     VulkanContext.queueSubmitCalls++;
+                    noteQueueSubmitEndCommands(END_COMMANDS_LABEL.get());
                         check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit");
                         // The queue accepted this one-shot submission, so the layout transitions recorded into
                         // it are fact now - and only now (the recording was opened in beginCommands). This path
@@ -8215,6 +8286,7 @@ public final class VulkanContext {
                 + " readback=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.READBACK.ordinal()]
                 + " directGl=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.DIRECT_GL.ordinal()]
                 + " other=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.OTHER.ordinal()] + "]"
+                + " queueSubmitByPath=[" + queueSubmitByPathSummary() + "]"
                 + " uploadFlushWorstMillis=" + this.uploadFlushWorstMillis
                 + " uploadBytesByKind=[arena=" + this.uploadBytesByKind[0] + " copies=" + this.uploadCopiesByKind[0]
                 + " buffer=" + this.uploadBytesByKind[1] + " copies=" + this.uploadCopiesByKind[1] + "]"

@@ -866,6 +866,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .waitSemaphoreCount(wait.remaining()).pWaitSemaphores(wait)
                     .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT));
             VulkanContext.queueSubmitCalls++;
+            VulkanContext.rawBorrowDrainSubmits++;
             check(vkQueueSubmit(this.context.queue(), submit, VK_NULL_HANDLE),
                     "vkQueueSubmit (borrow acquire drain)");
         }

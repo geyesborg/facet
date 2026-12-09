@@ -233,6 +233,7 @@ public final class AsyncComputeQueue {
             }
             submitInfo.pNext(timelineInfo.address());
 
+            org.soutalab.facet.vulkan.VulkanContext.rawAsyncComputeSubmits++;
             int result = vkQueueSubmit(this.queue, submitInfo, VK_NULL_HANDLE);
             if (result != VK_SUCCESS) {
                 this.usable = false;
