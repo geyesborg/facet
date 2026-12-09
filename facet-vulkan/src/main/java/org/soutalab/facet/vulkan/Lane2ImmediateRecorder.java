@@ -12637,7 +12637,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         this.groupQueueMutation++;
             this.immediateGroups.clear();
-        if (!this.vanillaFastPathReplaying) {
+        if (this.vanillaFastPath != null && !this.vanillaFastPathReplaying) {
             this.vanillaFastPath.reset();
         }
     }
