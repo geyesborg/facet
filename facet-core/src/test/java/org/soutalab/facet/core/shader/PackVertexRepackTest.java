@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -781,5 +782,54 @@ class PackVertexRepackTest {
                     MemorySegment.ofArray(targetB), 0L));
             assertArrayEquals(expectedB.vertices(), targetB, "iter " + iter + " quadB");
         }
+    }
+
+    // ----------------- H5 regression: array-less source buffer (q-0965)
+
+    @Test
+    void nativeSegmentSourceMatchesTheArrayForm() {
+        // A native (off-heap) segment's asByteBuffer() has no backing array:
+        // fillExpanded must not call arrayOffset() on it (regression: the H5
+        // segment-input overloads threw UnsupportedOperationException on the
+        // main-sky draw and the pack fell to BACKOFF/FAILED).
+        List<PackVertexRepack.Attribute> attributes =
+                List.of(VERTEX4, COLOR4, UV0, UV1, ENTITY_UINT);
+        var result = PackVertexRepack.repackExpanded(itemQuad(), 4, 4,
+                PackVertexRepack.GL_QUADS, attributes, 7, NONE);
+        assertNotNull(result);
+        byte[] target = new byte[result.vertices().length];
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment source = arena.allocate(itemQuad().length);
+            source.copyFrom(MemorySegment.ofArray(itemQuad()));
+            assertFalse(source.asByteBuffer().hasArray(),
+                    "the test source must be array-less to cover the regression");
+            int written = PackVertexRepack.repackExpandedInto(source, 4, 4,
+                    PackVertexRepack.GL_QUADS, attributes, 7, NONE,
+                    MemorySegment.ofArray(target), 0L);
+            assertEquals(result.vertexCount(), written);
+        }
+        assertArrayEquals(result.vertices(), target,
+                "the native-segment source's bytes differ from the array form's");
+    }
+
+    @Test
+    void nativeSegmentSourceIntoReusableArrayMatchesTheArrayForm() {
+        List<PackVertexRepack.Attribute> attributes =
+                List.of(VERTEX4, COLOR4, UV0, TANGENT4);
+        float[][] uv = {{0f, 0f}, {0f, 1f}, {1f, 1f}, {1f, 0f}};
+        byte[] quad = upFaceQuad(uv);
+        var result = PackVertexRepack.repackExpanded(quad, 4, 4,
+                PackVertexRepack.GL_QUADS, attributes, 7, NONE);
+        assertNotNull(result);
+        byte[] target = new byte[result.vertices().length];
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment source = arena.allocate(quad.length);
+            source.copyFrom(MemorySegment.ofArray(quad));
+            int written = PackVertexRepack.repackExpandedInto(source, 4, 4,
+                    PackVertexRepack.GL_QUADS, attributes, 7, NONE, target, 0);
+            assertEquals(result.vertexCount(), written);
+        }
+        assertArrayEquals(result.vertices(), target,
+                "the native-segment source into a byte[] target differs from the array form");
     }
 }
