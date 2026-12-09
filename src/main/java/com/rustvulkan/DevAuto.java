@@ -273,6 +273,68 @@ public final class DevAuto {
                 if (colon > 0 && Integer.parseInt(entry.substring(0, colon).trim()) == now) {
                     String c = entry.substring(colon + 1).trim();
                     RustVulkanMod.LOGGER.info("Dev automation (tick {}): {}", now, c);
+                    if (c.equals("entities")) {
+                        // What is around the player, as the client sees it:
+                        // identifies things in a screenshot without guessing.
+                        for (net.minecraft.entity.Entity e : mc.world.loadedEntityList) {
+                            if (e != mc.player && e.getDistanceSq(mc.player) < 100.0) {
+                                RustVulkanMod.LOGGER.info("Dev entities: {} at {} {} {} {}",
+                                        e.getClass().getSimpleName(), String.format("%.1f", e.posX),
+                                        String.format("%.1f", e.posY), String.format("%.1f", e.posZ),
+                                        e instanceof net.minecraft.entity.item.EntityItem item
+                                                ? item.getItem().toString() : "");
+                            }
+                        }
+                        try {
+                            java.util.Map<String, Integer> kinds = new java.util.TreeMap<>();
+                            for (java.lang.reflect.Field f : mc.effectRenderer.getClass().getDeclaredFields()) {
+                                f.setAccessible(true);
+                                Object v = f.get(mc.effectRenderer);
+                                if (v instanceof Object[] outer) {
+                                    for (Object mid : outer) {
+                                        if (mid instanceof Object[] inner) {
+                                            for (Object q : inner) {
+                                                if (q instanceof java.util.Collection<?> list) {
+                                                    for (Object particle : list) {
+                                                        kinds.merge(particle.getClass().getName(), 1, Integer::sum);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            RustVulkanMod.LOGGER.info("Dev entities: particles {}", kinds);
+                            net.minecraft.util.math.BlockPos centre = mc.player.getPosition();
+                            for (net.minecraft.util.math.BlockPos at : net.minecraft.util.math.BlockPos
+                                    .getAllInBox(centre.add(-4, -1, -4), centre.add(4, 2, 4))) {
+                                net.minecraft.block.state.IBlockState state = mc.world.getBlockState(at);
+                                if (state.getBlock() != net.minecraft.init.Blocks.AIR
+                                        && state.getBlock() != net.minecraft.init.Blocks.STONE) {
+                                    RustVulkanMod.LOGGER.info("Dev entities: block {} at {}", state, at);
+                                }
+                            }
+                            for (net.minecraft.entity.Entity e : mc.world.loadedEntityList) {
+                                if (e != mc.player && e.getDistanceSq(mc.player) < 400.0) {
+                                    RustVulkanMod.LOGGER.info("Dev entities: near {} at {} {} {}",
+                                            e.getClass().getSimpleName(), String.format("%.1f", e.posX),
+                                            String.format("%.1f", e.posY), String.format("%.1f", e.posZ));
+                                }
+                            }
+                            RustVulkanMod.LOGGER.info("Dev entities: player effects {} riding {} passengers {}",
+                                    mc.player.getActivePotionEffects(), mc.player.getRidingEntity(),
+                                    mc.player.getPassengers());
+                        } catch (ReflectiveOperationException | RuntimeException unreadable) {
+                            RustVulkanMod.LOGGER.info("Dev entities: particles unreadable {}", unreadable.toString());
+                        }
+                        for (net.minecraft.tileentity.TileEntity te : mc.world.loadedTileEntityList) {
+                            if (te.getPos().distanceSq(mc.player.getPosition()) < 100.0) {
+                                RustVulkanMod.LOGGER.info("Dev entities: tile {} at {}",
+                                        te.getClass().getSimpleName(), te.getPos());
+                            }
+                        }
+                        continue;
+                    }
                     if (c.equals("screenshot")) {
                         // The game's own F2 path (screenshots/ in the game
                         // directory): the same image source in the vanilla

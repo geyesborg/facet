@@ -4377,3 +4377,49 @@ backticked words; rewritten through the file tool.)
   reference shot. Spider eyes and the end portal in fog not looked at.
 - Dev properties are re-read while the game runs: restoring the file before a
   `timedCommands` entry fires cancels it.
+
+### Vanilla comparison of the test platform (2026-12-09, morning)
+
+Same positions and angles, renderer on vs `rustvulkan-disable`, game
+screenshots (854x480).
+
+- Matches by eye in both views: first-person diamond sword (size and
+  position, the long-standing "oversized hand item" worry is closed for this
+  item), slime, sheep, wolf, horse, boat, armor stand with armour, ender
+  crystal, villager, witch, blaze, wither and boss bar, iron golem, enderman
+  carrying TNT, dropped diamond pickaxe, skull, banner, enchanting table, ender
+  chest, end portal and gateway, clouds, sky, HUD, JourneyMap minimap.
+- ONE DIFFERENCE, UNIDENTIFIED: four small markers (about 10x16 px) in a
+  diamond pattern. Vanilla: white with a black outline. Java: only a white
+  outline with two small prongs, hollow.
+  What is known:
+  - they keep their place relative to the camera when the player moves 5
+    blocks, and move vertically with pitch, so they are far away (or drawn
+    from a far position), about 13 degrees left of south and 29 degrees below
+    the horizon from the platform;
+  - they are not client entities within 20 blocks, not tile entities, and no
+    spell-type particles exist (particle classes present: Explosion, Portal,
+    SmokeLarge, SmokeNormal, Suspend);
+  - they are not in `JavaWorldMesh` (the only mesh draws were JourneyMap's
+    red waypoint beams, 16 vertices, POSITION_TEX_COLOR, V coordinates around
+    1.45 million, and one 88-vertex entity-scope draw), and not among the HUD
+    mesh-floor draws probed (those were minimap tiles and icons);
+  - JourneyMap here is Matthew's fork with a render-backend layer
+    (`journeymap/client/render/backend/mc12`); its immediate renderer uses the
+    Tessellator.
+  Best guess, NOT confirmed: JourneyMap's screen-space icons for the four
+  death waypoints, drawn through a semantic GUI path (textured rect), where a
+  second pass or a colour is lost. An earlier note called these XP orbs, then
+  arrows (a `/testfor` from the server console measures from the world origin,
+  not the player); both were wrong.
+- `/tp @p @e[type=arrow,c=1]` from the dev command sender teleported the
+  player to the arrow nearest the WORLD ORIGIN (underground at 0,-0.4,-4)
+  twice; the player was moved back. Use `/execute @p ~ ~ ~ ...` or absolute
+  coordinates.
+- DevAuto `timedCommands` entry `entities`: logs client entities within 20
+  blocks, tile entities within 10, particle classes, non-stone blocks around
+  the player, and the player's potion effects.
+- Temporary draw probes in `JavaWorldMesh` and `GuiCapture` were removed.
+- Test items were added on the platform at z=303.5 (two spawn eggs, an egg,
+  a snowball, no gravity, no pickup), and hotbar slot 1 now holds a diamond
+  sword.
