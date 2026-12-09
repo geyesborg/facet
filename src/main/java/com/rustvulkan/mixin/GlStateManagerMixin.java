@@ -108,7 +108,7 @@ public abstract class GlStateManagerMixin {
     @Inject(method = "glTexImage2D", at = @At("RETURN"))
     private static void rustvulkan$onTextureImage(int target, int level, int internalFormat, int width, int height,
             int border, int format, int type, IntBuffer pixels, CallbackInfo ci) {
-        EntityTextures.changed(target, level);
+        EntityTextures.imageSpecified(target, level, width, height, format, type, pixels);
     }
 
     @Inject(method = "glTexSubImage2D", at = @At("RETURN"))

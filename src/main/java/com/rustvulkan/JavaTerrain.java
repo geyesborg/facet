@@ -100,6 +100,7 @@ public final class JavaTerrain {
         frameOpen = false;
         terrainBegun = false;
         JavaClouds.beginFrame();
+        JavaSky.endFrame();
         JavaEntities.endFrame();
         JavaWorldMesh.endFrame();
     }
@@ -183,7 +184,9 @@ public final class JavaTerrain {
         JavaWeather.beginFrame(pj, mv, FOG, viewX, viewY, viewZ);
         JavaLeashes.beginFrame(viewX, viewY, viewZ);
         JavaNameplates.beginFrame(viewX, viewY, viewZ);
-        JavaWorldMesh.beginFrame();
+        // Not a reset: the sky scope may already have recorded meshes.
+        JavaWorldMesh.ensureFrame();
+        JavaWorldMesh.worldFog();
         lightmapGlId = ((com.rustvulkan.mixin.EntityRendererAccessor) net.minecraft.client.Minecraft.getMinecraft()
                 .entityRenderer).rvLightmapTexture().getGlTextureId();
         frameOpen = true;
@@ -294,6 +297,9 @@ public final class JavaTerrain {
             skyTarget.draw(pass, JavaSky.frame(), JavaSky.MVP, JavaSky.MV, JavaSky.FOG,
                     JavaTextures.viewFor(JavaSky.sunTexture), JavaTextures.viewFor(JavaSky.moonTexture));
         }
+        // A sky drawn by the game itself (the End's, a mod dimension's sky
+        // renderer): its meshes, behind everything.
+        JavaWorldMesh.draw(pass, surfaceWidth, surfaceHeight, JavaWorldMesh.SKY);
         if (clouds != null && JavaClouds.beforeTerrain) {
             clouds.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
         }

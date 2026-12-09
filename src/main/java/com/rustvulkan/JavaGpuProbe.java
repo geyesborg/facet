@@ -275,6 +275,20 @@ public final class JavaGpuProbe {
         worldMeshPipeline = new com.rustvulkan.javagpu.MeshPipeline(device, queue, arena, format);
         JavaWorldMesh.attach(worldMeshPipeline);
         JavaTextures.attachWorldMeshes(worldMeshPipeline);
+        // Pipeline variants earlier sessions compiled on first use are
+        // compiled now, while the game is still loading.
+        long warmBegan = System.nanoTime();
+        itemPipeline.warm();
+        meshPipeline.warm();
+        worldMeshPipeline.warm();
+        entityPipeline.warm();
+        int warmed = com.rustvulkan.javagpu.Warmup.coldPipelines;
+        if (warmed > 0) {
+            System.err.println("[rustvulkan] warm-up: " + warmed + " pipeline variants in "
+                    + (System.nanoTime() - warmBegan) / 1_000_000 + " ms");
+        }
+        com.rustvulkan.javagpu.Warmup.coldPipelines = 0;
+        com.rustvulkan.javagpu.Warmup.coldPipelineNanos = 0;
         postPipeline = new com.rustvulkan.javagpu.PostPipeline(device, queue, format);
         panoramaPipeline = new com.rustvulkan.javagpu.PanoramaPipeline(device, queue, format);
         JavaPanorama.attach(panoramaPipeline);
@@ -370,6 +384,7 @@ public final class JavaGpuProbe {
             return;
         }
         JavaPerf.frame();
+        LoadWarmup.frame();
         long renderStart = System.nanoTime();
         if (GpuContext.deviceLost()) {
             failed = true;

@@ -79,10 +79,38 @@ public final class JavaWorldMesh {
         }
         target.beginFrame();
         offsets = null;
-        FogCapture.snapshot(FOG);
-        target.setFog(FOG);
         runs = 0;
         frameOpen = true;
+        worldFog();
+    }
+
+    /** Opens the frame unless something earlier in it (the sky scope, which
+     * runs before the terrain) already did. */
+    public static void ensureFrame() {
+        if (!frameOpen) {
+            beginFrame();
+        }
+    }
+
+    /** The fog state now is the world's: fogged meshes use it. */
+    public static void worldFog() {
+        MeshPipeline target = pipeline;
+        if (target != null) {
+            FogCapture.snapshot(FOG);
+            target.setFog(FOG);
+        }
+    }
+
+    /** A draw in the sky or cloud scope that is not vanilla's surface sky:
+     * the End sky, a dimension's own sky or cloud renderer. */
+    static boolean skyScope(java.nio.ByteBuffer data, int vertices, int stride, int[] elements,
+            int elementEntries, int mode, boolean clouds) {
+        if (pipeline == null || GlState.program() != 0 || GuiCapture.fboBlit() || GuiCapture.offscreen()) {
+            return false;
+        }
+        ensureFrame();
+        emit(data, vertices, stride, elements, elementEntries, mode, clouds ? LATE : SKY);
+        return true;
     }
 
     /** The probe consumed the frame (presented or skipped). */
@@ -134,6 +162,7 @@ public final class JavaWorldMesh {
     public static final int ENTITY = 0;
     public static final int LATE = 1;
     public static final int HAND = 2;
+    public static final int SKY = 3;
 
     /** A draw inside the first-person hand scope that no pose path took (the
      * held map's paper and picture, a mod's hand overlay): drawn with the

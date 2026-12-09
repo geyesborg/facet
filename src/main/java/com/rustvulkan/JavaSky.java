@@ -254,6 +254,13 @@ public final class JavaSky {
         return FRAME.valid;
     }
 
+    /** Frame end: a sky is drawn only in a frame that recorded one. Without
+     * this the overworld's last sky (dome, sun, the dark void box) kept
+     * drawing in dimensions with no surface sky, such as the End. */
+    public static void endFrame() {
+        FRAME.valid = false;
+    }
+
     public static Frame frame() {
         return FRAME;
     }

@@ -383,7 +383,12 @@ public final class ParticlePipeline implements AutoCloseable {
             staging.set(ValueLayout.JAVA_FLOAT, 64 + i * 4L, proj[i]);
         }
         for (int i = 0; i < 4; i++) {
-            staging.set(ValueLayout.JAVA_FLOAT, 128 + i * 4L, fog[i]);
+            // FogCapture.snapshot is (mode, start, end, density); the shader
+            // block is (start, end, density, mode), as in TerrainPipeline.
+            // Copied straight, the shader read start = mode and end = the
+            // real start: everything fogged out far too close (in the End,
+            // within ten blocks).
+            staging.set(ValueLayout.JAVA_FLOAT, 128 + i * 4L, fog[(i + 1) & 3]);
             staging.set(ValueLayout.JAVA_FLOAT, 144 + i * 4L, fog[4 + i]);
         }
     }

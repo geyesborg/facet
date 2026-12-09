@@ -156,6 +156,12 @@ public final class JavaPerf {
     private static long clickEventNanos;
     private static int clickFrames;
     private static int clickBudget = 60;
+    // First-use work counters at the click, to attribute a slow one.
+    private static long clickClasses;
+    private static int clickTextures;
+    private static long clickTextureNanos;
+    private static int clickPipelines;
+    private static long clickPipelineNanos;
 
     /** A screen is handling a mouse press (client thread). {@code eventNanos}
      * is the input event's own timestamp. The first 60 clicks are logged. */
@@ -164,6 +170,11 @@ public final class JavaPerf {
             clickHandledNanos = System.nanoTime();
             clickEventNanos = eventNanos;
             clickFrames = 0;
+            clickClasses = ManagementFactory.getClassLoadingMXBean().getTotalLoadedClassCount();
+            clickTextures = com.rustvulkan.javagpu.Warmup.coldTextures;
+            clickTextureNanos = com.rustvulkan.javagpu.Warmup.coldTextureNanos;
+            clickPipelines = com.rustvulkan.javagpu.Warmup.coldPipelines;
+            clickPipelineNanos = com.rustvulkan.javagpu.Warmup.coldPipelineNanos;
         }
     }
 
@@ -190,7 +201,15 @@ public final class JavaPerf {
                         + (queued >= 0 && queued < 5_000_000_000L
                                 ? String.format(Locale.ROOT, "%.1f ms", queued / 1e6) : "n/a")
                         + ", frames between " + clickFrames + ", render cpu "
-                        + String.format(Locale.ROOT, "%.1f", renderNanos / 1e6) + " ms");
+                        + String.format(Locale.ROOT, "%.1f", renderNanos / 1e6) + " ms; first-use: classes "
+                        + (ManagementFactory.getClassLoadingMXBean().getTotalLoadedClassCount() - clickClasses)
+                        + ", textures " + (com.rustvulkan.javagpu.Warmup.coldTextures - clickTextures) + " ("
+                        + String.format(Locale.ROOT, "%.1f",
+                                (com.rustvulkan.javagpu.Warmup.coldTextureNanos - clickTextureNanos) / 1e6)
+                        + " ms), pipelines " + (com.rustvulkan.javagpu.Warmup.coldPipelines - clickPipelines)
+                        + " (" + String.format(Locale.ROOT, "%.1f",
+                                (com.rustvulkan.javagpu.Warmup.coldPipelineNanos - clickPipelineNanos) / 1e6)
+                        + " ms)");
             }
         }
         RENDER.add(renderNanos);
@@ -255,5 +274,6 @@ public final class JavaPerf {
         PRESENTS.reset();
         RENDER.reset();
         windowStartNanos = now;
+        LoadWarmup.save();
     }
 }

@@ -167,6 +167,7 @@ public final class GuiQuadCapture {
         }
         BakedQuad[] claimed = Arrays.copyOf(quads, n);
         int[] claimedColors = Arrays.copyOf(colors, n);
+        boolean javaDrew = false;
         // Java-owned emission: one tessellator draw is one item under one
         // transform, so the modelview rows are snapshotted once here. Quads
         // that fail conversion skip the Java path exactly like they fall back
@@ -206,8 +207,12 @@ public final class GuiQuadCapture {
                 // Flag bit 32, func in [8], ref bits in [9]; ALWAYS is a no-op.
                 int alphaFunc = (glState[0] & 32) != 0 && glState[8] != 519 ? glState[8] : 0;
                 float alphaRef = Float.intBitsToFloat(glState[9]);
+                javaDrew = true;
                 for (int i = 0; i < n; i++) {
                     float[] converted = ItemModels.convert(claimed[i]);
+                    if (converted == null) {
+                        javaDrew = false;
+                    }
                     if (converted != null) {
                         if (transformUv) {
                             for (int v = 0; v < 4; v++) {
@@ -222,6 +227,13 @@ public final class GuiQuadCapture {
                     }
                 }
             }
+        }
+        // The Java renderer drew every quad: the Rust renderer's copy of the
+        // draw (a retained mesh plus a 908-byte state record per call, the
+        // largest remaining source of client-thread allocation) is skipped.
+        // -Drustvulkan.feed=true keeps it for comparing the two renderers.
+        if (javaDrew && !GuiCapture.wire()) {
+            return;
         }
         IdentityKey identity = new IdentityKey(claimed, claimedColors);
         Run run = BY_IDENTITY.get(identity);

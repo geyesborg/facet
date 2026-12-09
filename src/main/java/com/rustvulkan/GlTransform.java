@@ -20,8 +20,21 @@ import com.rustvulkan.gl.GlState;
  */
 public final class GlTransform implements IClassTransformer {
 
+    // Class loads after start-up are recorded for next launch's warm-up
+    // (LoadWarmup). Only JDK types here: a helper class would be loaded
+    // through this very transformer while it runs (ClassCircularityError).
+    private static volatile java.util.Set<String> loads;
+
+    static void recordLoads(java.util.Set<String> sink) {
+        loads = sink;
+    }
+
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
+        java.util.Set<String> sink = loads;
+        if (sink != null && basicClass != null && transformedName != null && sink.size() < 4096) {
+            sink.add(transformedName);
+        }
         try {
             return rewrite(transformedName, basicClass);
         } catch (Throwable t) {

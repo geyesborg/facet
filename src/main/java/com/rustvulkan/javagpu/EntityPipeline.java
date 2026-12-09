@@ -424,6 +424,7 @@ public final class EntityPipeline implements AutoCloseable {
         if (known != null) {
             return known;
         }
+        long began = System.nanoTime();
         boolean cull = (key & 1) != 0;
         boolean depthWrite = (key & 2) != 0;
         int depthFunc = (int) ((key >>> 2) & 7) + 512;
@@ -490,7 +491,19 @@ public final class EntityPipeline implements AutoCloseable {
         MemorySegment created = createPipeline(vertex, primitive, multisample, fragment, depthStencil,
                 "entity variant " + key);
         variants.put(key, created);
+        Warmup.pipelineCreated("entity", key, System.nanoTime() - began);
         return created;
+    }
+
+    /** Compiles the variants earlier sessions needed, at start-up. */
+    public void warm() {
+        for (long key : Warmup.pipelineKeys("entity")) {
+            try {
+                variant(key);
+            } catch (RuntimeException stale) {
+                // A key from another build: skipped, recompiled on demand.
+            }
+        }
     }
 
     private static int operationWgpu(int index) {
@@ -686,7 +699,7 @@ public final class EntityPipeline implements AutoCloseable {
     /** Starts a frame: writes the camera block into the ring staging.
      * {@code proj} column-major 16, {@code light0}/{@code light1} eye-space
      * xyz light directions (camera rotation applied), {@code fog} the terrain
-     * block (start, end, density, mode, r, g, b, radial flag). Returns false
+     * fog in FogCapture.snapshot order (mode, start, end, density, r, g, b, radial). Returns false
      * when the ring can't fit the frame. */
     public boolean beginFrame(float[] proj, float[] light0, float[] light1, float[] fog) {
         drawCount = 0;
@@ -695,7 +708,12 @@ public final class EntityPipeline implements AutoCloseable {
             staging.set(ValueLayout.JAVA_FLOAT, i * 4L, proj[i]);
         }
         for (int i = 0; i < 4; i++) {
-            staging.set(ValueLayout.JAVA_FLOAT, 64 + i * 4L, fog[i]);
+            // FogCapture.snapshot is (mode, start, end, density); the shader
+            // block is (start, end, density, mode), as in TerrainPipeline.
+            // Copied straight, the shader read start = mode and end = the
+            // real start: everything fogged out far too close (in the End,
+            // within ten blocks).
+            staging.set(ValueLayout.JAVA_FLOAT, 64 + i * 4L, fog[(i + 1) & 3]);
             staging.set(ValueLayout.JAVA_FLOAT, 80 + i * 4L, fog[4 + i]);
             staging.set(ValueLayout.JAVA_FLOAT, 96 + i * 4L, i < 3 ? light0[i] : 0);
             staging.set(ValueLayout.JAVA_FLOAT, 112 + i * 4L, i < 3 ? light1[i] : 0);

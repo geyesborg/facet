@@ -295,6 +295,7 @@ public final class ItemPipeline implements AutoCloseable {
         if (existing != null) {
             return existing;
         }
+        long began = System.nanoTime();
         int compare = compareFor(stateKey & 7);
         boolean write = (stateKey & 8) != 0;
         boolean depthTest = (stateKey & 16) != 0;
@@ -337,7 +338,19 @@ public final class ItemPipeline implements AutoCloseable {
         MemorySegment created = Wgpu.require(WebGPU.wgpuDeviceCreateRenderPipeline(device, descriptor),
                 "item pipeline variant" + stateKey);
         variants.put(stateKey, created);
+        Warmup.pipelineCreated("item", stateKey, System.nanoTime() - began);
         return created;
+    }
+
+    /** Compiles the variants earlier sessions needed, at start-up. */
+    public void warm() {
+        for (long key : Warmup.pipelineKeys("item")) {
+            try {
+                pipelineFor((int) key);
+            } catch (RuntimeException stale) {
+                // A key from another build: skipped, recompiled on demand.
+            }
+        }
     }
 
     /** Same GL-enum-to-ordinal mapping as {@code JavaText.blendOrdinal}:

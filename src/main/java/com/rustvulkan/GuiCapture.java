@@ -289,6 +289,14 @@ public final class GuiCapture {
     /** The open {@link Scope}, or null. Scopes don't nest. */
     private static Scope scope;
 
+    private static final boolean WIRE = Boolean.getBoolean("rustvulkan.feed");
+
+    /** Whether draws the Java renderer already took are still also sent to
+     * the Rust renderer. */
+    static boolean wire() {
+        return WIRE || !JavaGpuProbe.active();
+    }
+
     /** The open scope's token, for diagnostics. */
     static String scopeName() {
         return scope == null ? "none" : scope.token;
@@ -1331,6 +1339,13 @@ public final class GuiCapture {
         // World geometry drawn after the entity pass belongs to the world pass.
         if (active && fboLane == 0 && (scope == Scope.WORLD_LAST || scope == Scope.BORDER)
                 && JavaWorldMesh.worldScope(data, vertexCount, stride, elements, elementEntries, drawMode)) {
+            return;
+        }
+        // A sky or cloud layer the game draws itself (not the surface sky the
+        // Java renderer replaces) is world geometry too.
+        if (active && fboLane == 0 && (scope == Scope.SKY || scope == Scope.CLOUDS) && JavaGpuProbe.active()
+                && JavaWorldMesh.skyScope(data, vertexCount, stride, elements, elementEntries, drawMode,
+                        scope == Scope.CLOUDS)) {
             return;
         }
         // Whatever the hand scope tessellates draws with the hand.

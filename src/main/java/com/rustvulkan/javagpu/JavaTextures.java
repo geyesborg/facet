@@ -68,6 +68,104 @@ public final class JavaTextures {
 
     private static final Map<Integer, Entry> ENTRIES = new HashMap<>();
 
+    // --- Uploads at the source -------------------------------------------
+    // The game's own texture uploads (glTexImage2D / glTexSubImage2D through
+    // GlStateManager, in vanilla's BGRA int format) go straight to the wgpu
+    // texture. Without this a texture was read back out of the GL layer the
+    // first time a draw used it (a hitch on the first open of a screen), and
+    // every later glTexSubImage2D threw the wgpu copy and its bind groups
+    // away for a full re-read. Uploads in any other form keep that path.
+
+    /** Textures allocated with no pixels (vanilla allocates, then fills with
+     * glTexSubImage2D): glId to width << 32 | height. */
+    private static final Map<Integer, Long> BLANK = new HashMap<>();
+    private static boolean mipUpload;
+
+    /** {@code TextureUtil.uploadTextureMipmap} is running: its hook already
+     * wrote every level of the region. */
+    public static void mipUpload(boolean running) {
+        mipUpload = running;
+    }
+
+    /** {@code glTexImage2D} for level 0 returned, after the old copy was
+     * invalidated. */
+    public static void allocated(int glId, int width, int height, int format, int type,
+            java.nio.IntBuffer pixels) {
+        if (device == null || glId <= 0 || width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE) {
+            return;
+        }
+        if (pixels == null) {
+            BLANK.put(glId, (long) width << 32 | height);
+        } else if (vanillaFormat(format, type) && pixels.remaining() >= width * height && plainUnpack()) {
+            Entry entry = upload(glId, width, height, rgba(pixels, width * height), 1);
+            if (entry != null) {
+                entry.samplerDirty = true;
+                ENTRIES.put(glId, entry);
+            }
+        }
+    }
+
+    /** {@code glTexSubImage2D} for level 0 of the bound texture. True when the
+     * wgpu copy is current afterwards, so nothing needs invalidating. */
+    public static boolean subImage(int glId, int x, int y, int width, int height, int format, int type,
+            java.nio.IntBuffer pixels) {
+        if (device == null || glId <= 0) {
+            return false;
+        }
+        Entry entry = ENTRIES.get(glId);
+        if (entry != null && mipUpload) {
+            return true;
+        }
+        if (entry != null && entry.levels > 1 || width <= 0 || height <= 0 || pixels == null
+                || !vanillaFormat(format, type) || pixels.remaining() < width * height || !plainUnpack()) {
+            return false;
+        }
+        if (entry == null) {
+            Long size = BLANK.remove(glId);
+            if (size == null) {
+                // Content this class never saw: the first use reads it back.
+                return false;
+            }
+            entry = upload(glId, (int) (size >>> 32), (int) (long) size, null, 1);
+            if (entry == null) {
+                return false;
+            }
+            // The sampler state is read when a draw first uses the texture.
+            entry.samplerDirty = true;
+            ENTRIES.put(glId, entry);
+        }
+        if (x < 0 || y < 0 || x + width > entry.width || y + height > entry.height) {
+            return false;
+        }
+        writeLevel(entry, 0, width, height, rgba(pixels, width * height), x, y);
+        return true;
+    }
+
+    private static boolean vanillaFormat(int format, int type) {
+        return format == 0x80E1 /* GL_BGRA */ && type == 0x8367 /* GL_UNSIGNED_INT_8_8_8_8_REV */;
+    }
+
+    /** No pixel-unpack state that would make the client buffer mean something
+     * other than tightly packed rows. */
+    private static boolean plainUnpack() {
+        return GL11.glGetInteger(0x0CF2 /* GL_UNPACK_ROW_LENGTH */) == 0
+                && GL11.glGetInteger(0x0CF3 /* GL_UNPACK_SKIP_ROWS */) == 0
+                && GL11.glGetInteger(0x0CF4 /* GL_UNPACK_SKIP_PIXELS */) == 0
+                && GL11.glGetInteger(0x88EF /* GL_PIXEL_UNPACK_BUFFER_BINDING */) == 0;
+    }
+
+    /** ARGB ints (from the buffer's position) as RGBA bytes. */
+    private static ByteBuffer rgba(java.nio.IntBuffer argb, int count) {
+        ByteBuffer out = ByteBuffer.allocateDirect(count * 4);
+        int from = argb.position();
+        for (int i = 0; i < count; i++) {
+            int c = argb.get(from + i);
+            out.put(i * 4, (byte) (c >> 16)).put(i * 4 + 1, (byte) (c >> 8)).put(i * 4 + 2, (byte) c)
+                    .put(i * 4 + 3, (byte) (c >>> 24));
+        }
+        return out;
+    }
+
     /** Vanilla's own mip levels 1+ per GL texture (ARGB ints, full level size),
      * recorded from {@code TextureUtil.uploadTextureMipmap}: per-sprite,
      * gamma-correct blending that a box filter over the composed atlas can't
@@ -317,9 +415,11 @@ public final class JavaTextures {
         if (width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE) {
             return;
         }
+        long began = System.nanoTime();
         ByteBuffer pixels = EntityTextures.readBoundLevel0(width, height);
         int maxLevels = 32 - Integer.numberOfLeadingZeros(Math.min(width, height));
         Entry entry = upload(glId, width, height, pixels, Math.max(1, Math.min(levels, maxLevels)));
+        Warmup.textureCaptured(System.nanoTime() - began);
         if (entry != null) {
             entry.sampler = queryBoundSampler();
             ENTRIES.put(glId, entry);
@@ -403,7 +503,9 @@ public final class JavaTextures {
         entry.width = width;
         entry.height = height;
         entry.levels = levels;
-        write(glId, entry, pixels);
+        if (pixels != null) {
+            write(glId, entry, pixels);
+        }
         return entry;
     }
 
@@ -553,6 +655,7 @@ public final class JavaTextures {
      * paths, which the GL hooks already funnel through. */
     public static void invalidate(int glId) {
         com.rustvulkan.JavaText.textureInvalidated(glId);
+        BLANK.remove(glId);
         Entry entry = ENTRIES.remove(glId);
         if (entry == null || pipeline == null) {
             return;

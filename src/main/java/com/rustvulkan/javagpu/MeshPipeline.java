@@ -385,6 +385,7 @@ public final class MeshPipeline implements AutoCloseable {
         if (existing != null) {
             return existing;
         }
+        long began = System.nanoTime();
         int compare = compareFor(stateKey & 7);
         boolean write = (stateKey & 8) != 0;
         boolean depthTest = (stateKey & 16) != 0;
@@ -420,7 +421,19 @@ public final class MeshPipeline implements AutoCloseable {
         MemorySegment created = createPipeline(vertexState, primitiveState, multisampleState, fragment,
                 depthStencil, "mesh pipeline variant" + stateKey);
         variants.put(stateKey, created);
+        Warmup.pipelineCreated("mesh", stateKey, System.nanoTime() - began);
         return created;
+    }
+
+    /** Compiles the variants earlier sessions needed, at start-up. */
+    public void warm() {
+        for (long key : Warmup.pipelineKeys("mesh")) {
+            try {
+                pipelineFor((int) key);
+            } catch (RuntimeException stale) {
+                // A key from another build: skipped, recompiled on demand.
+            }
+        }
     }
 
     /** wgpu blend factor for a 4-bit ordinal from the mesh key (GL mapping:

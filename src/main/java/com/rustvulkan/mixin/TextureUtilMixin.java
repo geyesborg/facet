@@ -34,5 +34,12 @@ public abstract class TextureUtilMixin {
             com.rustvulkan.javagpu.JavaTextures.writeRegion(texture, level, levels[level],
                     width >> level, height >> level, x >> level, y >> level);
         }
+        com.rustvulkan.javagpu.JavaTextures.mipUpload(true);
+    }
+
+    @Inject(method = "uploadTextureMipmap", at = @At("RETURN"))
+    private static void rustvulkan(int[][] levels, int width, int height, int x, int y,
+            boolean blur, boolean clamp, CallbackInfo ci) {
+        com.rustvulkan.javagpu.JavaTextures.mipUpload(false);
     }
 }

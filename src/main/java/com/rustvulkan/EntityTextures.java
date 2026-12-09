@@ -462,12 +462,26 @@ public final class EntityTextures {
                 : GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
     }
 
+    /** {@code GlStateManager.glTexImage2D} RETURN: the old copies are
+     * invalidated, then the Java renderer takes the new image at the source. */
+    public static void imageSpecified(int target, int level, int width, int height, int format, int type,
+            java.nio.IntBuffer pixels) {
+        changed(target, level);
+        if (target == GL11.GL_TEXTURE_2D && level == 0 && !GuiCapture.foreign()) {
+            com.rustvulkan.javagpu.JavaTextures.allocated(boundTexture2d(), width, height, format, type, pixels);
+        }
+    }
+
+    /** The Java renderer's copy was updated in place: {@link #changed} must
+     * not throw it away. */
+    private static boolean javaCurrent;
+
     public static void changed(int target, int level) {
         if (GuiCapture.foreign()) {
             return;
         }
         paramVersion++;
-        if (target == GL11.GL_TEXTURE_2D && level == 0) {
+        if (target == GL11.GL_TEXTURE_2D && level == 0 && !javaCurrent) {
             com.rustvulkan.javagpu.JavaTextures.invalidate(boundTexture2d());
         }
         if (feed != null && target == GL11.GL_TEXTURE_2D && level == 0 && !SENT.isEmpty()) {
@@ -489,6 +503,17 @@ public final class EntityTextures {
         if (GuiCapture.foreign()) {
             return;
         }
+        javaCurrent = target == GL11.GL_TEXTURE_2D && level == 0 && com.rustvulkan.javagpu.JavaTextures
+                .subImage(boundTexture2d(), x, y, width, height, format, type, pixelsBuffer);
+        try {
+            subImageWire(target, level, x, y, width, height, format, type, pixelsBuffer);
+        } finally {
+            javaCurrent = false;
+        }
+    }
+
+    private static void subImageWire(int target, int level, int x, int y, int width, int height,
+            int format, int type, java.nio.IntBuffer pixelsBuffer) {
         if (feed == null || target != GL11.GL_TEXTURE_2D || level != 0 || SENT.isEmpty()) {
             return;
         }

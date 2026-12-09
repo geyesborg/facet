@@ -4275,3 +4275,45 @@ nothing about the mod on stock is known yet. The stock instance has no
   `latest.log` is BuildCraft's `mj_dynamo` recipe (unrelated). Not looked at
   on screen (pre-splash hand-over to the Rust window), no world entered, and
   the Java renderer was not tried there (add `javagpu=true`).
+
+### Warm-up, uploads at the source, End fixes (2026-12-08, late)
+
+- **End rendering** (Matthew: blue sky, dark band at the top, gray endermen):
+  -  kept drawing the overworld's last recorded sky (dome and the
+    dark void box = the band) in dimensions with no surface sky. 
+    now invalidates it every frame.
+  - The End sky (and any provider sky/cloud renderer) is tessellated in the
+    SKY/CLOUDS scopes; those draws were dropped in Java mode. They go to
+     (kind , drawn first; clouds as ). The mesh
+    frame opens lazily () because the sky runs before terrain.
+    Verified: the End shows its dark static sky.
+  -  and  copied 
+    (mode, start, end, density) straight into a shader block laid out as
+    (start, end, density, mode): entities and particles fogged between 1 block
+    and the real fog START, in every dimension (in the End with the dragon's
+    fog: fully fogged within ~10 blocks, hence gray endermen). Fixed to the
+    same remap  uses. NOT yet seen in game after the fix
+    (Matthew had the inventory open).
+  - End stone looking dark olive is probably correct (End lightmap 0.22
+    ambient at default brightness); not compared with vanilla.
+- **Texture uploads at the source** ( / ,
+  from the  /  hooks, vanilla's
+  BGRA int format only): pixels go straight to the wgpu texture; a
+  glTexSubImage2D updates the copy in place. Other upload forms keep the
+  read-back-on-first-use path.
+- **Warm-up** (, , file
+  ): pipeline variant keys and lazily loaded
+  class names from earlier sessions. Variants are compiled at probe init
+  (measured: 49 variants in 10 ms, so pipelines were never the hitch);
+  classes are loaded (not initialised) in 2 ms slices per frame after
+  loading (3368 classes, 177 ms total; most were already loaded by then
+  because of autoJoin, so the benefit is unproven).
+- **Click line** now attributes first-use work: classes loaded, textures
+  read back, pipelines compiled between the click and the present. One
+  sample: 21 ms click with zero of each, i.e. the time was game-side
+  (opening the creative inventory with HEI).
+- **Rust feed**: GUI item quads the Java renderer drew are no longer also
+  sent to the Rust renderer (, 
+  restores it). The rest of the feed is still written.
+- Mobs "popping in and out" with camera movement: reported once, then
+  reported fixed by Matthew after a relaunch; cause not identified.
