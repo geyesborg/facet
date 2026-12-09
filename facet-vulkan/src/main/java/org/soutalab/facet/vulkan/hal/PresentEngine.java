@@ -514,6 +514,7 @@ public final class PresentEngine {
                     .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT))
                     .pSignalSemaphores(stack.longs(signalSemaphore));
             this.submits++;
+            org.soutalab.facet.vulkan.VulkanContext.rawPresentSubmits++;
             int submitted = vkQueueSubmit(this.queue, submit, VK_NULL_HANDLE);
             if (submitted != VK_SUCCESS) {
                 return submitted;

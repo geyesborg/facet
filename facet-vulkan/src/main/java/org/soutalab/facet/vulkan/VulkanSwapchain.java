@@ -3388,6 +3388,7 @@ public final class VulkanSwapchain {
             submit.pSignalSemaphores(signals);
         }
         this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.PRESENT);
+        VulkanContext.rawPresentSubmits++;
         int result = vkQueueSubmit(this.context.queue(), submit, VK_NULL_HANDLE);
         return result == VK_SUCCESS ? null : "present image: vkQueueSubmit failed with " + result;
     }
