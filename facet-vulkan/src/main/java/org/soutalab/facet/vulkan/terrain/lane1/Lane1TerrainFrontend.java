@@ -516,6 +516,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private final boolean sampleCaptureArmed;
     private final VulkanHostBuffer sampleCaptureBuffer;
+    /** q-0909 vertex light capture: shares the capture set family, adds binding 11. */
+    private final boolean vertexCaptureArmed;
+    private final VulkanHostBuffer vertexCaptureBuffer;
+    private long vertexCaptureFillFrame = Long.MIN_VALUE;
+
+    private boolean captureFamilyArmed() {
+        return sampleCaptureArmed || vertexCaptureArmed;
+    }
     private final long captureSetLayout;
     private final long capturePipelineLayout;
     private final long captureDescriptorPool;
@@ -808,30 +816,41 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.lightLutValid = false;
         this.setLayout = createSetLayout(false);
         this.pipelineLayout = createPipelineLayout(setLayout);
-        this.descriptorPool = createDescriptorPool(false);
+        this.descriptorPool = createDescriptorPool(false, false);
         allocateSets(sets, setLayout, descriptorPool);
         // R-125 sampling instrument: the parallel capture machinery exists only when
         // armed; the production path above is built identically either way.
         this.sampleCaptureArmed = SampledTexelCapture.armed();
-        if (sampleCaptureArmed) {
-            this.sampleCaptureBuffer = new VulkanHostBuffer(context, SampledTexelCapture.BUFFER_BYTES,
-                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-            this.captureSetLayout = createSetLayout(true);
+        this.vertexCaptureArmed = VertexLightCapture.armed();
+        if (captureFamilyArmed()) {
+            this.sampleCaptureBuffer = sampleCaptureArmed
+                    ? new VulkanHostBuffer(context, SampledTexelCapture.BUFFER_BYTES,
+                            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                    : null;
+            this.vertexCaptureBuffer = vertexCaptureArmed
+                    ? new VulkanHostBuffer(context, VertexLightCapture.BUFFER_BYTES,
+                            VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                    : null;
+            this.captureSetLayout = createSetLayout(sampleCaptureArmed, vertexCaptureArmed);
             this.capturePipelineLayout = createPipelineLayout(captureSetLayout);
-            this.captureDescriptorPool = createDescriptorPool(true);
+            this.captureDescriptorPool = createDescriptorPool(sampleCaptureArmed, vertexCaptureArmed);
             allocateSets(captureSets, captureSetLayout, captureDescriptorPool);
-            writeBufferDescriptors(captureSets, true);
+            writeBufferDescriptors(captureSets, sampleCaptureArmed, vertexCaptureArmed);
         } else {
             this.sampleCaptureBuffer = null;
+            this.vertexCaptureBuffer = null;
             this.captureSetLayout = 0L;
             this.capturePipelineLayout = 0L;
             this.captureDescriptorPool = 0L;
         }
         this.atlasSampler = createAtlasSampler(ATLAS_SAMPLER_INITIAL_MAX_LOD);
         this.lightmapSampler = createSampler(VK10.VK_FILTER_LINEAR, false);
+        org.soutalab.facet.vulkan.DrawSampleAudit.noteSamplerParams(
+                "lightmapSampler=" + Long.toHexString(lightmapSampler)
+                        + " filter=LINEAR mipmapMode=NEAREST maxLod=0.0 addr=CLAMP_TO_EDGE aniso=false");
         buildPrograms();
         rebuildDrawStage();
-        writeBufferDescriptors(sets, false);
+        writeBufferDescriptors(sets, false, false);
         // Final-form Step 5: the staging pool exists only for device-local slabs
         // (on UMA the legacy path already writes the final memory) and only with
         // the probe on; a creation failure degrades to the legacy path, never to
@@ -1198,6 +1217,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // R-125 sampling instrument Part A: the capture buffer's drain, at the
             // same presentation-time seat as the slab re-reads above.
             dumpSampledTexelCapture();
+            dumpVertexLightCapture();
+        }
+    }
+
+    private void dumpVertexLightCapture() {
+        if (vertexCaptureBuffer == null) {
+            return;
+        }
+        MemorySegment segment = MemorySegment.ofAddress(vertexCaptureBuffer.mappedAddress())
+                .reinterpret(VertexLightCapture.BUFFER_BYTES);
+        IntBuffer entries = segment.asByteBuffer()
+                .order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer();
+        for (String line : VertexLightCapture.aggregate(entries)) {
+            System.out.println("[Facet] " + line);
         }
     }
 
@@ -1528,7 +1561,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         uploadFrameDescriptors(slot);
         if (PERSISTENT_DESCRIPTORS) {
-            int families = sampleCaptureArmed ? 2 : 1;
+            int families = captureFamilyArmed() ? 2 : 1;
             boolean rewritten = imageDescriptorRewriteNeeded(imageTupleWritten[slot], writtenImageTuples[slot],
                     atlasView, lightmapView, atlasSampler, lightmapSampler, families);
             if (rewritten) {
@@ -1574,6 +1607,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
                 VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, barrier, null);
+                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            }
+        }
+        if (vertexCaptureArmed && this.frameId != vertexCaptureFillFrame) {
+            vertexCaptureFillFrame = this.frameId;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VK10.vkCmdFillBuffer(commandBuffer, vertexCaptureBuffer.buffer(), 0L,
+                        VertexLightCapture.BUFFER_BYTES, 0);
+                VkBufferMemoryBarrier.Buffer barrier = VkBufferMemoryBarrier.calloc(1, stack);
+                bufferBarrier(barrier.get(0), vertexCaptureBuffer.buffer(),
+                        VertexLightCapture.BUFFER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+                VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, null, barrier, null);
                 org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
             }
         }
@@ -4392,10 +4439,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     org.soutalab.facet.vulkan.PresentFlip.frontFace(FRONT_FACE, flip));
             // R-125 sampling instrument: armed draws bind the capture set family
             // through the capture pipeline layout; off, the production pair as before.
-            long layout = sampleCaptureArmed ? capturePipelineLayout : pipelineLayout;
-            long boundSet = sampleCaptureArmed
+            long layout = captureFamilyArmed() ? capturePipelineLayout : pipelineLayout;
+            long boundSet = captureFamilyArmed()
                     ? captureSets[slot][kindOrdinal][general ? 1 : 0]
                     : sets[slot][kindOrdinal][general ? 1 : 0];
+            org.soutalab.facet.vulkan.DrawSampleAudit.noteBind(slot, kindOrdinal, general, boundSet, layout);
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 java.nio.LongBuffer set = stack.longs(boundSet);
                 VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -4443,8 +4491,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // ------------------------------------------------------------------
 
     private void buildPrograms() {
-        int[] axisWords = words(ModShaderCompiler.compile(Lane1Shaders.AXIS_VERTEX, true));
-        int[] generalWords = words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_VERTEX, true));
+        int[] axisWords = words(ModShaderCompiler.compile(vertexCaptureArmed
+                ? Lane1Shaders.AXIS_VERTEX_CAPTURE : Lane1Shaders.AXIS_VERTEX, true));
+        int[] generalWords = words(ModShaderCompiler.compile(vertexCaptureArmed
+                ? Lane1Shaders.GENERAL_VERTEX_CAPTURE : Lane1Shaders.GENERAL_VERTEX, true));
         // R-125 sampling instrument Part A: when armed, the capture fragment variants
         // replace the production fragment stages (same vertex stages, same shading);
         // when off, the production sources compile exactly as before.
@@ -4464,7 +4514,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 : words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE, false));
         AttachmentFormatKey formats = AttachmentFormatKey.of(
                 new int[]{context.facet$frameColorFormat()}, VulkanFormatDepth(), 0);
-        DescriptorBindingPlan plan = sampleCaptureArmed ? captureBindingPlan() : bindingPlan();
+        DescriptorBindingPlan plan = captureFamilyArmed() ? captureBindingPlan(sampleCaptureArmed, vertexCaptureArmed) : bindingPlan();
         for (int kind = 0; kind < KIND_COUNT; kind++) {
             TerrainPassKind passKind = TerrainPassKind.values()[kind];
             boolean solid = kind == 0;
@@ -4522,9 +4572,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     /** The production plan plus the capture buffer's binding (R-125 sampling instrument). */
     static DescriptorBindingPlan captureBindingPlan() {
+        return captureBindingPlan(true, false);
+    }
+
+    private DescriptorBindingPlan captureBindingPlan(boolean sampleCapture, boolean vertexCapture) {
         List<DescriptorBindingPlan.Binding> bindings = new ArrayList<>(bindingPlan().bindings());
-        bindings.add(new DescriptorBindingPlan.Binding(SampledTexelCapture.CAPTURE_BINDING,
-                DescriptorBindingPlan.Kind.STORAGE_BUFFER, EnumSet.of(ShaderStage.FRAGMENT), 1));
+        if (sampleCapture) {
+            bindings.add(new DescriptorBindingPlan.Binding(SampledTexelCapture.CAPTURE_BINDING,
+                    DescriptorBindingPlan.Kind.STORAGE_BUFFER, EnumSet.of(ShaderStage.FRAGMENT), 1));
+        }
+        if (vertexCapture) {
+            bindings.add(new DescriptorBindingPlan.Binding(VertexLightCapture.CAPTURE_BINDING,
+                    DescriptorBindingPlan.Kind.STORAGE_BUFFER, EnumSet.of(ShaderStage.VERTEX), 1));
+        }
         return new DescriptorBindingPlan(bindings);
     }
 
@@ -4716,7 +4776,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .pDepthStencilState(depth)
                     .pColorBlendState(blend)
                     .pDynamicState(dynamic)
-                    .layout(sampleCaptureArmed ? capturePipelineLayout : pipelineLayout);
+                    .layout(captureFamilyArmed() ? capturePipelineLayout : pipelineLayout);
             java.nio.LongBuffer out = stack.mallocLong(1);
             check(PipelineCreateCensus.createGraphicsUncached(context.device(),
                     createInfo, out, "lane1-terrain"), "create lane1 terrain pipeline");
@@ -4773,7 +4833,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * vertex stage and rendered vanilla terrain black (q-facet-v040-0913).
      */
     static List<SetLayoutBinding> setLayoutBindings(boolean capture) {
-        DescriptorBindingPlan plan = capture ? captureBindingPlan() : bindingPlan();
+        return setLayoutBindings(capture ? captureBindingPlan() : bindingPlan());
+    }
+
+    static List<SetLayoutBinding> setLayoutBindings(DescriptorBindingPlan plan) {
         List<SetLayoutBinding> rows = new ArrayList<>();
         for (DescriptorBindingPlan.Binding binding : plan.bindings()) {
             rows.add(new SetLayoutBinding(binding.binding(), descriptorType(binding.kind()),
@@ -4804,6 +4867,30 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             };
         }
         return flags;
+    }
+
+    /** Capture-family layout for the actually-armed captures (q-0909 semantic port). */
+    private long createSetLayout(boolean sampleCapture, boolean vertexCapture) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            List<SetLayoutBinding> rows = setLayoutBindings(captureBindingPlan(sampleCapture, vertexCapture));
+            VkDescriptorSetLayoutBinding.Buffer layoutBindings =
+                    VkDescriptorSetLayoutBinding.calloc(rows.size(), stack);
+            for (int i = 0; i < rows.size(); i++) {
+                SetLayoutBinding row = rows.get(i);
+                layoutBindings.get(i)
+                        .binding(row.binding())
+                        .descriptorCount(row.descriptorCount())
+                        .descriptorType(row.descriptorType())
+                        .stageFlags(row.stageFlags());
+            }
+            VkDescriptorSetLayoutCreateInfo info = VkDescriptorSetLayoutCreateInfo.calloc(stack)
+                    .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO)
+                    .pBindings(layoutBindings);
+            java.nio.LongBuffer out = stack.mallocLong(1);
+            check(VK10.vkCreateDescriptorSetLayout(context.device(), info, null, out),
+                    "create lane1 capture set layout");
+            return out.get(0);
+        }
     }
 
     private long createSetLayout(boolean capture) {
@@ -4847,14 +4934,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
-    private long createDescriptorPool(boolean capture) {
+    private long createDescriptorPool(boolean capture, boolean vertexCapture) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             int setCount = FRAME_SLOTS * KIND_COUNT * 2;
             VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(3, stack);
             // Seven storage buffers per production set; the capture family adds the
             // binding-10 capture buffer as an eighth.
             sizes.get(0).type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
-                    .descriptorCount(setCount * (capture ? 8 : 7));
+                    .descriptorCount(setCount * (7 + (capture ? 1 : 0) + (vertexCapture ? 1 : 0)));
             sizes.get(1).type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(setCount * 2);
             // Two uniform buffers per set: FogBlock (binding 8) and the C3-LUT light LUT (binding 11).
             sizes.get(2).type(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(setCount * 2);
@@ -4893,7 +4980,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
-    private void writeBufferDescriptors(long[][][] target, boolean capture) {
+    private void writeBufferDescriptors(long[][][] target, boolean capture, boolean vertexCapture) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             List<VkWriteDescriptorSet> writes = new ArrayList<>();
             for (int slot = 0; slot < FRAME_SLOTS; slot++) {
@@ -4917,6 +5004,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         if (capture) {
                             writes.add(bufferWrite(stack, set, SampledTexelCapture.CAPTURE_BINDING,
                                     sampleCaptureBuffer.buffer(), SampledTexelCapture.BUFFER_BYTES));
+                        }
+                        if (vertexCapture) {
+                            writes.add(bufferWrite(stack, set, VertexLightCapture.CAPTURE_BINDING,
+                                    vertexCaptureBuffer.buffer(), VertexLightCapture.BUFFER_BYTES));
                         }
                     }
                 }
@@ -4963,7 +5054,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // The capture set family (R-125 sampling instrument) binds the same images;
             // it is written alongside the production family whenever the views change.
-            int families = sampleCaptureArmed ? 2 : 1;
+            int families = captureFamilyArmed() ? 2 : 1;
             VkWriteDescriptorSet.Buffer writes =
                     VkWriteDescriptorSet.calloc(KIND_COUNT * 2 * 2 * families, stack);
             int index = 0;
@@ -5272,10 +5363,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         VK10.vkDestroyDescriptorPool(context.device(), descriptorPool, null);
         VK10.vkDestroyPipelineLayout(context.device(), pipelineLayout, null);
         VK10.vkDestroyDescriptorSetLayout(context.device(), setLayout, null);
-        if (sampleCaptureArmed) {
+        if (captureFamilyArmed()) {
             // R-125 sampling instrument: the capture family's teardown mirrors its
             // construction; nothing here exists when the instrument is off.
-            sampleCaptureBuffer.delete();
+            if (sampleCaptureBuffer != null) {
+                sampleCaptureBuffer.delete();
+            }
+            if (vertexCaptureBuffer != null) {
+                vertexCaptureBuffer.delete();
+            }
             VK10.vkDestroyDescriptorPool(context.device(), captureDescriptorPool, null);
             VK10.vkDestroyPipelineLayout(context.device(), capturePipelineLayout, null);
             VK10.vkDestroyDescriptorSetLayout(context.device(), captureSetLayout, null);
