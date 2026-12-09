@@ -1306,6 +1306,82 @@ public final class VulkanContext {
     /** Records that a {@code VkImageView} or {@code VkSampler} on this context has been retired or destroyed. */
     public void noteImageViewRetired() {
         this.imageViewRetireGeneration.incrementAndGet();
+        this.unattributedRetireSerial = this.viewRetireSerial.incrementAndGet();
+    }
+
+    // -- handle-carrying retirement records (H3, NEON-FINALFORM 問4-H3) ------------
+    // The generation above answers "did anything retire"; the compiled pack
+    // graph needs the narrower question "did a view a live variant names
+    // retire", so retirements that know their handle record it here under a
+    // serial. The pack executor is the only drainer (one live executor per
+    // context): it drains with a watermark serial, and records at or below
+    // the watermark are pruned by the drain. A retirement recorded without
+    // a handle stays visible through unattributedRetireSerial and degrades
+    // the executor's check to the conservative full drop, so correctness
+    // never depends on every site carrying its handle.
+
+    /** Serial of the most recent recorded retirement; also the drain currency. */
+    private final java.util.concurrent.atomic.AtomicLong viewRetireSerial =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** Retired view/sampler handle -> the serial it retired at. */
+    private final java.util.concurrent.ConcurrentHashMap<Long, Long> retiredViewSerials =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    /** Serial of the most recent retirement recorded without a handle, or -1. */
+    private volatile long unattributedRetireSerial = -1L;
+
+    /**
+     * Records the retirement of one specific {@code VkImageView} or
+     * {@code VkSampler} handle (H3). A zero handle degrades to the
+     * unattributed form.
+     */
+    public void noteImageViewRetired(long handle) {
+        this.imageViewRetireGeneration.incrementAndGet();
+        if (handle != 0L) {
+            this.retiredViewSerials.put(handle, this.viewRetireSerial.incrementAndGet());
+        } else {
+            this.unattributedRetireSerial = this.viewRetireSerial.incrementAndGet();
+        }
+    }
+
+    /**
+     * One retirement drain (H3): the handles retired in the window, whether
+     * an unattributed retirement landed in it, and the watermark the
+     * drainer must pass to the next drain.
+     */
+    public record RetiredViews(long[] handles, boolean unattributed, long watermark) {
+    }
+
+    /**
+     * Drains the retirements recorded after {@code sinceSerial}: returns
+     * their handles and advances the watermark only over records this
+     * drain actually observed, so a record can never be skipped unseen.
+     * Records at or below {@code sinceSerial} are pruned - the single
+     * drainer has consumed them, and a retirement can only endanger
+     * variants built before it, all of which predate the drain. Recording
+     * and draining both run on the render thread, as every retirement
+     * site and the pack executor do.
+     */
+    public RetiredViews drainRetiredViews(long sinceSerial) {
+        long watermark = sinceSerial;
+        java.util.ArrayList<Long> drained = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<Long, Long> entry : this.retiredViewSerials.entrySet()) {
+            long serial = entry.getValue();
+            if (serial > sinceSerial) {
+                drained.add(entry.getKey());
+                watermark = Math.max(watermark, serial);
+            } else {
+                this.retiredViewSerials.remove(entry.getKey(), serial);
+            }
+        }
+        boolean unattributed = this.unattributedRetireSerial > sinceSerial;
+        if (unattributed) {
+            watermark = Math.max(watermark, this.unattributedRetireSerial);
+        }
+        long[] handles = new long[drained.size()];
+        for (int i = 0; i < handles.length; i++) {
+            handles[i] = drained.get(i);
+        }
+        return new RetiredViews(handles, unattributed, watermark);
     }
 
     /**
