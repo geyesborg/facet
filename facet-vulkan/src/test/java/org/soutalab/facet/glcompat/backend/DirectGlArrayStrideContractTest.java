@@ -118,7 +118,9 @@ class DirectGlArrayStrideContractTest {
 
         FloatBuffer out = FloatBuffer.allocate(9);
         store.getUniformfv(program, store.getUniformLocation(program, "palette"), out);
-        out.flip();
+        // The store writes through a duplicate view, so this buffer's position never
+        // moved; absolute gets below read what was written.
+        out.clear();
         for (int i = 0; i < 9; i++) {
             assertEquals(i + 1f, out.get(i), "readback value " + i + " is the packed guest value");
         }
