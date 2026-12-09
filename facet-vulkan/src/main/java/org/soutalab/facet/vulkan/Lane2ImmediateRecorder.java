@@ -13019,7 +13019,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // the shared full-bright constant, and a captured payload must not
         // alias it.
         float[] capturedLightmap = this.owner.facet$lightmapForCapture();
-        float[] lightmap = capturedLightmap != null && capturedLightmap.length >= 2
+        // q-0961: the sky and cloud batches are not lit by the world light map
+        // under GL. The sky dome is drawn with the light-map unit disabled,
+        // and the cloud draw binds Forge's COLOR_TEX (a 1x1 cloud-colour tint,
+        // white in the q-0941 leg's upload census) on the light-map unit at a
+        // fixed coordinate - neither reads the world light texel the captured
+        // coordinate names. Adopting the captured world-light pair for these
+        // kinds multiplied both by whatever texel the last entity draw had
+        // left behind (measured Facet/GL ratios 0.84/0.75/0.64, a warm dim
+        // texel: grey slabs for clouds, a desaturated sky band, q-0941).
+        // Full-bright is the GL-faithful constant for both; the cloud tint
+        // itself travels as the unit-1 1x1 tint, not as a light coordinate.
+        boolean unlitSkyOrCloud = kind == org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.CLOUD
+                || kind == org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.SKY;
+        float[] lightmap = !unlitSkyOrCloud && capturedLightmap != null && capturedLightmap.length >= 2
                 ? new float[]{capturedLightmap[0], capturedLightmap[1]}
                 : new float[]{240.0f, 240.0f};
         var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
