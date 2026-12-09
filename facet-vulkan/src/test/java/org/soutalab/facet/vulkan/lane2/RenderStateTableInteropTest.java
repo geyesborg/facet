@@ -11,6 +11,7 @@ import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.ImmediateFogState;
 import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.NativeTextureBindings;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,6 +60,9 @@ class RenderStateTableInteropTest {
         fog.parameter(0x0B63, 0.0f);
         fog.parameter(0x0B64, 1.0f);
         fog.color(0.0f, 0.0f, 0.0f);
+        // The excursion seed reads the game's active unit from the native texture
+        // ledger (q-0957), so the ledger is part of the household this reset owns.
+        NativeTextureBindings.current().activeUnit(0);
         this.table = RenderStateTable.current();
         this.table.reset();
         this.table.setFlushOnChange(true);
@@ -74,6 +78,9 @@ class RenderStateTableInteropTest {
      */
     @AfterEach
     void restoreImmediateMatrixStacks() {
+        // The native texture ledger's unit is a JVM-wide singleton the excursion
+        // seed now reads (q-0957): hand it back at the default unit.
+        NativeTextureBindings.current().activeUnit(0);
         Lane2ImmediateState immediate = this.mirror.immediate();
         // The texture stacks are per-unit: identity both units the household uses.
         for (int unit : new int[]{0, 1}) {
@@ -108,6 +115,10 @@ class RenderStateTableInteropTest {
         this.table.setColorMask(false, true, false, true);
         this.mirror.setActiveTextureUnit(2);
         this.table.setActiveTextureUnit(2);
+        // In production the GSM route reaches the native texture ledger through the
+        // GL body the mixin mirrors, so the ledger's unit moves with the mirror's;
+        // the excursion seed reads the unit from that ledger (q-0957).
+        NativeTextureBindings.current().activeUnit(2);
         this.mirror.setCullEnabled(true);
         this.mirror.setCullFace(Lane2StateMirror.GL_FRONT);
         this.table.setCullEnabled(true);
