@@ -35,7 +35,7 @@ import java.util.Objects;
  * <p>The strict checks above only skip the shadow stage when the scene is provably
  * unchanged, so in dynamic scenes (flight with chunk streaming, a moving sun) reuse
  * rarely fires and the shadow stage runs nearly every frame. The cadence layer
- * ({@code -Dfacet.vulkan.shadowUpdateInterval = N}, default {@code 1}) adds the
+ * ({@code -Dfacet.vulkan.shadowUpdateInterval = N}, default {@code 2}) adds the
  * scheduled thinning the #429 §9 ruling pre-registered for v0.4.1: with {@code N >= 2}
  * the shadow stage rebuilds <em>on schedule</em> — at most once every {@code N}
  * frames — and soft changes (sun drift within {@link #CADENCE_GROSS_SUN_DRIFT_DEGREES},
@@ -111,8 +111,19 @@ final class ShadowMapReuseController {
     /** Per-window rebuild-time target property, in microseconds (adaptation signal). */
     static final String REBUILD_BUDGET_TARGET_PROPERTY = "facet.vulkan.packShadowRebuildTargetMicros";
 
-    /** Default cadence: {@code 1} = rebuild whenever the strict checks demand it (cadence layer inert). */
-    static final int DEFAULT_UPDATE_INTERVAL = 1;
+    /**
+     * Default cadence: {@code 2} = the shadow stage rebuilds at most once every
+     * 2 frames (staleness bounded to 1 frame, inside the #429 §9 ceiling of 4).
+     * Raised from {@code 1} on 2026-12-10 (Neon ruling NEON-ROAD-TO-2X-2026-12-10,
+     * HD pack 2x line, q-facet-v040-0992): in flight the strict form rebuilds
+     * nearly every frame, so the pre-registered thinning ships as the default.
+     * An explicit property value of {@code 1} still disables the cadence layer
+     * (the strict A/B form); see {@link #parseInterval(String)}.
+     */
+    static final int DEFAULT_UPDATE_INTERVAL = 2;
+
+    /** Parse floor for an explicit interval value: {@code 1} keeps the cadence layer inert. */
+    static final int MIN_UPDATE_INTERVAL = 1;
 
     /**
      * Cadence ceiling: staleness is bounded by {@code interval - 1} frames, and the
@@ -502,7 +513,7 @@ final class ShadowMapReuseController {
         } catch (NumberFormatException ignored) {
             return DEFAULT_UPDATE_INTERVAL;
         }
-        return Math.max(DEFAULT_UPDATE_INTERVAL, Math.min(MAX_UPDATE_INTERVAL, parsed));
+        return Math.max(MIN_UPDATE_INTERVAL, Math.min(MAX_UPDATE_INTERVAL, parsed));
     }
 
     /** Forces invalidation (e.g., on explicit pack identity change or error recovery). */
@@ -592,7 +603,11 @@ final class ShadowMapReuseController {
                 isRebuildBudgetEnabled());
     }
 
-    /** Package-private overload allowing deterministic unit testing of the A/B switch. */
+    /**
+     * Package-private overload allowing deterministic unit testing of the A/B switch.
+     * Pins the strict form (interval {@link #MIN_UPDATE_INTERVAL}, cadence inert)
+     * regardless of the shipped default, so the strict-path tests keep their meaning.
+     */
     Decision evaluate(ShaderFrameState state,
                       String packIdentity,
                       String dimensionName,
@@ -600,7 +615,7 @@ final class ShadowMapReuseController {
                       PackTerrainDriver terrainDriver,
                       boolean cacheEnabled) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                0L, false, cacheEnabled, DEFAULT_UPDATE_INTERVAL, false);
+                0L, false, cacheEnabled, MIN_UPDATE_INTERVAL, false);
     }
 
     /** Package-private overload allowing deterministic unit testing of the cadence layer. */
