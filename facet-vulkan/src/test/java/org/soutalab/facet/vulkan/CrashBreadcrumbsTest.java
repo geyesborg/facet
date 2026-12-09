@@ -70,24 +70,67 @@ class CrashBreadcrumbsTest {
                 CrashBreadcrumbs.describe(CrashBreadcrumbs.WINDOW_PASS, 0x2aL, 0x10L, extent, signature));
     }
 
+    /** Polls the write-through file until its content carries {@code needle} (the writer is asynchronous). */
+    private static String awaitWindowPassContent(java.nio.file.Path file, String needle) throws Exception {
+        String content = "";
+        long deadline = System.nanoTime() + 10L * 1000L * 1000L * 1000L;
+        while (System.nanoTime() < deadline) {
+            if (java.nio.file.Files.isRegularFile(file)) {
+                content = java.nio.file.Files.readString(file);
+                if (content.contains(needle)) {
+                    return content;
+                }
+            }
+            Thread.sleep(10L);
+        }
+        fail("write-through file never carried " + needle + "; last content: " + content);
+        return content;
+    }
+
     @Test
     void windowPassAttachmentSignatureChangeRewritesTheLine(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
             throws Exception {
         java.nio.file.Path file = dir.resolve("facet-last-window-pass.log");
+        CrashBreadcrumbs.resetWindowPassWriteThroughForTest();
         CrashBreadcrumbs.windowPassFileForTest = file;
         try {
             long extent = (1920L << 32) | 1080L;
             long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
             CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
-            String first = java.nio.file.Files.readString(file);
-            assertTrue(first.contains("colorCount=1"), first);
+            String first = awaitWindowPassContent(file, "colorCount=1");
             CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
             assertEquals(first, java.nio.file.Files.readString(file),
                     "an unchanged tuple inside the interval is not rewritten");
             CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent,
                     Lane2ImmediateRecorder.facet$immediateTargetKey(37, 2, 130));
-            String changed = java.nio.file.Files.readString(file);
+            String changed = awaitWindowPassContent(file, "colorCount=2");
             assertTrue(changed.contains("colorCount=2"), changed);
+        } finally {
+            CrashBreadcrumbs.windowPassFileForTest = null;
+        }
+    }
+
+    @Test
+    void windowPassBurstIsCoalescedUnderTheWriteCapAndTheFinalTupleLands(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        // S3 tail IO-A: dozens of tuple changes inside one interval must not become dozens of file
+        // writes on any thread, and the burst's final tuple must still reach the file (trailing write),
+        // because that final tuple is the one a crash would be diagnosed from.
+        java.nio.file.Path file = dir.resolve("facet-last-window-pass.log");
+        CrashBreadcrumbs.resetWindowPassWriteThroughForTest();
+        CrashBreadcrumbs.windowPassFileForTest = file;
+        try {
+            long extent = (1920L << 32) | 1080L;
+            long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
+            for (int i = 1; i <= 64; i++) {
+                CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0x1000L + i, 0xbbbbL, extent, signature);
+            }
+            String landed = awaitWindowPassContent(file, "colorView=0x1040");
+            assertTrue(landed.contains("depthView=0xbbbb"), landed);
+            long writes = CrashBreadcrumbs.windowPassWriteCountForTest();
+            assertTrue(writes >= 1 && writes <= 3,
+                    "64 tuple changes inside one interval must coalesce to a bounded number of writes, got "
+                            + writes);
         } finally {
             CrashBreadcrumbs.windowPassFileForTest = null;
         }
@@ -109,21 +152,20 @@ class CrashBreadcrumbsTest {
         // hold the latest tuple after each change, and an unchanged tuple inside the heartbeat interval must
         // not be rewritten (the sequence number in the line would move if it were).
         java.nio.file.Path file = dir.resolve("facet-last-window-pass.log");
+        CrashBreadcrumbs.resetWindowPassWriteThroughForTest();
         CrashBreadcrumbs.windowPassFileForTest = file;
         try {
             long extent = (1920L << 32) | 1080L;
             long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
             CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
-            String first = java.nio.file.Files.readString(file);
-            assertTrue(first.contains("colorView=0xaaaa"), first);
+            String first = awaitWindowPassContent(file, "colorView=0xaaaa");
             assertTrue(first.contains("depthView=0xbbbb"), first);
             assertTrue(first.contains("extent=1920x1080"), first);
             CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
             assertEquals(first, java.nio.file.Files.readString(file),
                     "an unchanged tuple inside the interval is not rewritten");
             CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xccccL, 0xddddL, extent, signature);
-            String changed = java.nio.file.Files.readString(file);
-            assertTrue(changed.contains("colorView=0xcccc"), changed);
+            String changed = awaitWindowPassContent(file, "colorView=0xcccc");
             assertTrue(changed.contains("depthView=0xdddd"), changed);
         } finally {
             CrashBreadcrumbs.windowPassFileForTest = null;

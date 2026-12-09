@@ -161,18 +161,24 @@ public final class CrashBreadcrumbs {
         }
     }
 
-    // ---- the window-pass write-through (item 536) ----------------------------------------------------------
+    // ---- the window-pass write-through (item 536, S3 tail IO-A) --------------------------------------------
     //
-    // A native crash during begin rendering can kill the process before the ring is dumped.
-    // Write the latest window's views, extent and attachment signature to a file before recording begin.
+    // A native crash during begin rendering can kill the process before the ring is dumped, so the latest
+    // window's views, extent and attachment signature are also kept in a file beside the game.
     //
-    // A window is begun dozens of times a frame, so the file is not rewritten for every one: it is rewritten when
-    // the tuple changes, and otherwise at most once per interval as a heartbeat carrying the current sequence
-    // number. A crash inside a window whose tuple repeats an earlier one still finds that tuple in the file -
-    // the values are the fatal window's own - and only the sequence number can lag, by less than the interval.
+    // A window is begun dozens of times a frame, and shader packs / raw FBOs can change the tuple several
+    // times within one frame. Writing synchronously on every change put an open/write/close syscall set on
+    // the render thread at an unbounded rate, so the render thread now only records the newest tuple as
+    // pending (latest wins, coalescing a burst into one snapshot) and a dedicated daemon writer performs the
+    // file write, at most once per interval. The pending snapshot is always written eventually: a tuple that
+    // arrives inside the interval is not dropped, it is the trailing write the writer makes when the interval
+    // elapses. The cost of the bound is staleness, not loss - the file can lag the newest tuple by less than
+    // one interval (plus one write), the same lag the heartbeat below always accepted for the sequence
+    // number. An unchanged tuple is refreshed at most once per interval as that heartbeat.
 
-    /** How long an unchanged window-pass tuple may go unrewritten before the heartbeat refresh (nanoseconds). */
+    /** Minimum spacing between window-pass write-through writes, and the unchanged-tuple heartbeat period. */
     private static final long WINDOW_PASS_WRITE_INTERVAL_NANOS = 250L * 1000L * 1000L;
+    private static final Object WINDOW_PASS_WRITE_LOCK = new Object();
     private static long windowPassSeq;
     private static boolean windowPassLineWritten;
     private static long windowPassWrittenFirst;
@@ -180,35 +186,135 @@ public final class CrashBreadcrumbs {
     private static long windowPassWrittenThird;
     private static long windowPassWrittenFourth;
     private static long windowPassLastWriteNanos;
+    /** The newest tuple waiting for the writer, guarded by {@link #WINDOW_PASS_WRITE_LOCK}. */
+    private static boolean windowPassPending;
+    private static long windowPassPendingSeq;
+    private static long windowPassPendingFirst;
+    private static long windowPassPendingSecond;
+    private static long windowPassPendingThird;
+    private static long windowPassPendingFourth;
+    private static java.nio.file.Path windowPassPendingPath;
+    private static Thread windowPassWriter;
+    /** How many write-through writes the writer has performed; read by the contract test's frequency cap. */
+    private static long windowPassWrites;
     /** Test hook: where the write-through line goes instead of beside the game. */
     static volatile java.nio.file.Path windowPassFileForTest;
 
     private static void facet$writeThroughWindowPass(long colorView, long depthView, long extentPacked,
             long formatAndCount) {
-        windowPassSeq++;
-        boolean changed = !windowPassLineWritten
-                || colorView != windowPassWrittenFirst
-                || depthView != windowPassWrittenSecond
-                || extentPacked != windowPassWrittenThird
-                || formatAndCount != windowPassWrittenFourth;
-        long now = System.nanoTime();
-        if (!changed && now - windowPassLastWriteNanos < WINDOW_PASS_WRITE_INTERVAL_NANOS) {
-            return;
-        }
-        windowPassLineWritten = true;
-        windowPassWrittenFirst = colorView;
-        windowPassWrittenSecond = depthView;
-        windowPassWrittenThird = extentPacked;
-        windowPassWrittenFourth = formatAndCount;
-        windowPassLastWriteNanos = now;
-        try {
-            java.nio.file.Path path = windowPassFileForTest != null
+        synchronized (WINDOW_PASS_WRITE_LOCK) {
+            windowPassSeq++;
+            // Compare against the pending snapshot when one exists: it is newer than what is in the file.
+            boolean haveKnown = windowPassPending || windowPassLineWritten;
+            long knownFirst = windowPassPending ? windowPassPendingFirst : windowPassWrittenFirst;
+            long knownSecond = windowPassPending ? windowPassPendingSecond : windowPassWrittenSecond;
+            long knownThird = windowPassPending ? windowPassPendingThird : windowPassWrittenThird;
+            long knownFourth = windowPassPending ? windowPassPendingFourth : windowPassWrittenFourth;
+            boolean changed = !haveKnown
+                    || colorView != knownFirst
+                    || depthView != knownSecond
+                    || extentPacked != knownThird
+                    || formatAndCount != knownFourth;
+            boolean heartbeatDue = windowPassLineWritten && !windowPassPending
+                    && System.nanoTime() - windowPassLastWriteNanos >= WINDOW_PASS_WRITE_INTERVAL_NANOS;
+            if (!changed && !heartbeatDue) {
+                return;
+            }
+            windowPassPendingSeq = windowPassSeq;
+            windowPassPendingFirst = colorView;
+            windowPassPendingSecond = depthView;
+            windowPassPendingThird = extentPacked;
+            windowPassPendingFourth = formatAndCount;
+            windowPassPendingPath = windowPassFileForTest != null
                     ? windowPassFileForTest
                     : java.nio.file.Paths.get("facet-last-window-pass.log");
-            java.nio.file.Files.write(path, windowPassLine(windowPassSeq, colorView, depthView, extentPacked,
-                    formatAndCount).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        } catch (RuntimeException | java.io.IOException ignored) {
-            // A diagnostic that cannot be written must not change how the pass is recorded.
+            windowPassPending = true;
+            if (windowPassWriter == null) {
+                windowPassWriter = new Thread(CrashBreadcrumbs::facet$windowPassWriterLoop,
+                        "facet-crash-breadcrumb-writer");
+                windowPassWriter.setDaemon(true);
+                windowPassWriter.start();
+            }
+            WINDOW_PASS_WRITE_LOCK.notifyAll();
+        }
+    }
+
+    /** The write-through writer: waits for a pending snapshot, enforces the interval, writes the newest one. */
+    private static void facet$windowPassWriterLoop() {
+        while (true) {
+            long seq;
+            long first;
+            long second;
+            long third;
+            long fourth;
+            java.nio.file.Path path;
+            synchronized (WINDOW_PASS_WRITE_LOCK) {
+                while (true) {
+                    if (!windowPassPending) {
+                        try {
+                            WINDOW_PASS_WRITE_LOCK.wait();
+                        } catch (InterruptedException ignored) {
+                            // A diagnostic writer has nothing to clean up; keep waiting for work.
+                        }
+                        continue;
+                    }
+                    long remaining = windowPassLastWriteNanos == 0L ? 0L
+                            : windowPassLastWriteNanos + WINDOW_PASS_WRITE_INTERVAL_NANOS - System.nanoTime();
+                    if (remaining > 0L) {
+                        try {
+                            WINDOW_PASS_WRITE_LOCK.wait(remaining / 1000000L, (int) (remaining % 1000000L));
+                        } catch (InterruptedException ignored) {
+                            // Recompute the remaining interval on the next pass.
+                        }
+                        continue;
+                    }
+                    break;
+                }
+                seq = windowPassPendingSeq;
+                first = windowPassPendingFirst;
+                second = windowPassPendingSecond;
+                third = windowPassPendingThird;
+                fourth = windowPassPendingFourth;
+                path = windowPassPendingPath;
+                windowPassPending = false;
+                windowPassLineWritten = true;
+                windowPassWrittenFirst = first;
+                windowPassWrittenSecond = second;
+                windowPassWrittenThird = third;
+                windowPassWrittenFourth = fourth;
+                windowPassLastWriteNanos = System.nanoTime();
+            }
+            try {
+                java.nio.file.Files.write(path, windowPassLine(seq, first, second, third, fourth)
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (RuntimeException | java.io.IOException ignored) {
+                // A diagnostic that cannot be written must not change how the pass is recorded.
+            }
+            synchronized (WINDOW_PASS_WRITE_LOCK) {
+                windowPassWrites++;
+            }
+        }
+    }
+
+    /** Test hook: how many write-through writes have been performed since the last reset. */
+    static long windowPassWriteCountForTest() {
+        synchronized (WINDOW_PASS_WRITE_LOCK) {
+            return windowPassWrites;
+        }
+    }
+
+    /** Test hook: forgets the written/pending state so a test starts from a clean write-through slate. */
+    static void resetWindowPassWriteThroughForTest() {
+        synchronized (WINDOW_PASS_WRITE_LOCK) {
+            windowPassSeq = 0L;
+            windowPassLineWritten = false;
+            windowPassWrittenFirst = 0L;
+            windowPassWrittenSecond = 0L;
+            windowPassWrittenThird = 0L;
+            windowPassWrittenFourth = 0L;
+            windowPassLastWriteNanos = 0L;
+            windowPassPending = false;
+            windowPassWrites = 0L;
         }
     }
 
