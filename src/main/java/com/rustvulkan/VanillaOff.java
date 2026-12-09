@@ -55,6 +55,7 @@ final class VanillaOff {
      * readiness check for nothing — this re-synchronises every few thousand
      * calls instead, on the same order as the poll gate. */
     private static int callsUntilRefresh;
+    private static boolean javaDefaults;
 
     static boolean enabled(String token) {
         Answers cache = answers;
@@ -67,6 +68,14 @@ final class VanillaOff {
                 answers = cache;
             }
         }
+        // The defaults depend on which renderer presents: answers cached
+        // before the Java renderer came up are dropped once.
+        boolean javaMode = JavaGpuProbe.active();
+        if (javaMode != javaDefaults) {
+            javaDefaults = javaMode;
+            cache = new Answers(cache.tokens, cache.ready, new String[0], new boolean[0]);
+            answers = cache;
+        }
         String[] keys = cache.keys;
         for (int i = 0; i < keys.length; i++) {
             if (keys[i] == token) {
@@ -75,8 +84,16 @@ final class VanillaOff {
         }
         Set<String> live = cache.tokens;
         boolean ready = cache.ready;
+        // With the Java renderer the terrain is vanilla's own chunk compile
+        // drawn by JavaTerrain, lit by vanilla's lightmap: the Rust-era
+        // "terrain" and "lightmap" cancellations default off and "javaterrain"
+        // on. Without this an instance with no token file showed no terrain.
+        boolean byDefault = javaMode
+                ? token.equals("javaterrain")
+                        || DEFAULT.contains(token) && !token.equals("terrain") && !token.equals("lightmap")
+                : DEFAULT.contains(token);
         boolean known = live != null && (live.contains(token)
-                || !(live.contains("-" + token) || live.contains("*")) && DEFAULT.contains(token) && ready);
+                || !(live.contains("-" + token) || live.contains("*")) && byDefault && ready);
         // Only interned (literal) tokens are cached, so the identity scan stays exact and bounded.
         if (token == token.intern() && keys.length < 64) {
             String[] nextKeys = java.util.Arrays.copyOf(keys, keys.length + 1);
