@@ -124,6 +124,13 @@ final class PackRepackCache implements AutoCloseable {
         float[] constTex;
         float[] constLightmap;
         byte[] sourceBytes;
+        // The direct-input form (H5, q-facet-v040-0892): a native span instead
+        // of a heap array - sourceAddress != 0 (or byteLength == 0 with
+        // spanBacked set) while sourceBytes == null. Only the reusable probe
+        // key ever carries this form; snapshot() materializes the byte[] form
+        // before a key is stored, so stored keys are always array-backed.
+        long sourceAddress;
+        boolean spanBacked;
 
         CacheKey() {
         }
@@ -154,6 +161,8 @@ final class PackRepackCache implements AutoCloseable {
                  PackVertexRepack.DrawConstants constants,
                  List<PackVertexRepack.Attribute> attributes, int attrHash) {
             this.sourceBytes = sourceBytes;
+            this.sourceAddress = 0L;
+            this.spanBacked = false;
             this.byteLength = sourceBytes.length;
             this.formatId = formatId;
             this.drawMode = drawMode;
@@ -167,7 +176,41 @@ final class PackRepackCache implements AutoCloseable {
                     this.constColor, this.constTex, this.constLightmap, attrHash);
         }
 
+        /** The native-span twin of {@link #set}: identical key facts and hash. */
+        void setSpan(long sourceAddress, int byteLength, int formatId, int drawMode,
+                     int entityId, PackVertexRepack.DrawConstants constants,
+                     List<PackVertexRepack.Attribute> attributes, int attrHash) {
+            this.sourceBytes = null;
+            this.sourceAddress = sourceAddress;
+            this.spanBacked = true;
+            this.byteLength = byteLength;
+            this.formatId = formatId;
+            this.drawMode = drawMode;
+            this.entityId = entityId;
+            this.attrHash = attrHash;
+            this.attributes = attributes;
+            this.constColor = constants != null ? constants.color() : null;
+            this.constTex = constants != null ? constants.texCoord() : null;
+            this.constLightmap = constants != null ? constants.lightmap() : null;
+            this.fastHash = computeFastHashNative(sourceAddress, byteLength, formatId,
+                    drawMode, entityId, this.constColor, this.constTex,
+                    this.constLightmap, attrHash);
+        }
+
         CacheKey snapshot() {
+            if (spanBacked) {
+                // The one heap copy on the span path, paid only when a missed
+                // probe's key is actually stored: the span aliases the capture
+                // ring, whose bytes the next frame overwrites, so a stored key
+                // must own its bytes exactly as a legacy payload key did.
+                byte[] owned = new byte[byteLength];
+                if (byteLength > 0) {
+                    org.lwjgl.system.MemoryUtil.memByteBuffer(sourceAddress, byteLength)
+                            .get(owned);
+                }
+                return new CacheKey(owned, formatId, drawMode, entityId,
+                        constColor, constTex, constLightmap, attributes, attrHash, fastHash);
+            }
             return new CacheKey(sourceBytes, formatId, drawMode, entityId,
                     constColor, constTex, constLightmap, attributes, attrHash, fastHash);
         }
@@ -197,7 +240,30 @@ final class PackRepackCache implements AutoCloseable {
                 return false;
             }
             CacheKey other = (CacheKey) o;
-            return Arrays.equals(this.sourceBytes, other.sourceBytes);
+            if (this.sourceBytes != null && other.sourceBytes != null) {
+                return Arrays.equals(this.sourceBytes, other.sourceBytes);
+            }
+            // Cross-form equality (span probe against a stored array key, or
+            // the reverse): byte identity read in place, no copy either way.
+            return spanBytesEqual(this, other);
+        }
+
+        private static boolean spanBytesEqual(CacheKey a, CacheKey b) {
+            if (a.byteLength != b.byteLength) {
+                return false;
+            }
+            for (int i = 0; i < a.byteLength; i++) {
+                if (a.byteAt(i) != b.byteAt(i)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private byte byteAt(int i) {
+            return spanBacked
+                    ? org.lwjgl.system.MemoryUtil.memGetByte(sourceAddress + i)
+                    : sourceBytes[i];
         }
 
         private boolean otherMatch(Object o) {
@@ -361,6 +427,36 @@ final class PackRepackCache implements AutoCloseable {
 
     CacheKey materializeProbeKey() {
         return probeKey.snapshot();
+    }
+
+    /**
+     * The direct-input twin of {@link #lookupProbe(byte[], int, int, int,
+     * PackVertexRepack.DrawConstants, List)}: the source is a native span (a
+     * capture ring entry) probed in place, so a ring-backed draw pays no heap
+     * copy of its vertices on a cache hit or miss alike (H5, q-facet-v040-0892).
+     * On a miss the caller materializes the owned key through
+     * {@link #materializeProbeKey()} as with the array form.
+     */
+    Hit lookupProbe(MemorySegment source, int formatId, int drawMode, int entityId,
+                    PackVertexRepack.DrawConstants constants,
+                    List<PackVertexRepack.Attribute> attributes) {
+        probeKey.setSpan(source.address(), (int) source.byteSize(), formatId, drawMode,
+                entityId, constants, attributes, resolveAttrHash(attributes));
+        Hit intra = intraFrame.get(probeKey);
+        if (intra != null) {
+            intraFrameHits++;
+            return intra;
+        }
+        if (persistentMode != PersistentMode.DISABLED) {
+            PersistentEntry entry = persistent.get(probeKey);
+            if (entry != null) {
+                persistentHits++;
+                intraFrame.put(probeKey.snapshot(), entry.hit);
+                return entry.hit;
+            }
+        }
+        misses++;
+        return null;
     }
 
     Hit lookup(CacheKey key) {
@@ -577,6 +673,62 @@ final class PackRepackCache implements AutoCloseable {
             }
         }
         return (int) (h ^ (h >>> 32));
+    }
+
+    /**
+     * The native-span twin of {@link #computeFastHash}: identical mixing and
+     * identical slice sampling over a capture ring span, so a ring-backed draw
+     * and a heap-backed draw over the same bytes hash to the same key. The
+     * sampled words are assembled byte by byte in little-endian order - the
+     * same words the array form composes - so the equality is by construction,
+     * not by platform byte order.
+     */
+    static int computeFastHashNative(long address, int byteLength, int formatId,
+                                     int drawMode, int entityId,
+                                     float[] constColor, float[] constTex,
+                                     float[] constLightmap, int attrHash) {
+        long h = 0x9E3779B97F4A7C15L;
+        h = mix(h ^ byteLength);
+        h = mix(h ^ ((long) formatId << 32) ^ (drawMode & 0xFFFFFFFFL));
+        h = mix(h ^ ((long) entityId << 32) ^ (attrHash & 0xFFFFFFFFL));
+        h = mixFloats(h, constColor);
+        h = mixFloats(h, constTex);
+        h = mixFloats(h, constLightmap);
+        int len = byteLength;
+        if (len > 0) {
+            h = hashSliceNative(h, address, 0, Math.min(len, 64));
+            if (len > 96) {
+                int mid = (len >>> 1) - 16;
+                h = hashSliceNative(h, address, mid, 32);
+                h = hashSliceNative(h, address, len - 32, 32);
+            } else if (len > 64) {
+                h = hashSliceNative(h, address, 64, len - 64);
+            }
+        }
+        return (int) (h ^ (h >>> 32));
+    }
+
+    private static long hashSliceNative(long h, long address, int off, int count) {
+        int end = off + count;
+        int i = off;
+        while (i + 8 <= end) {
+            long base = address + i;
+            long word = (org.lwjgl.system.MemoryUtil.memGetByte(base) & 0xFFL)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 1) & 0xFFL) << 8)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 2) & 0xFFL) << 16)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 3) & 0xFFL) << 24)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 4) & 0xFFL) << 32)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 5) & 0xFFL) << 40)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 6) & 0xFFL) << 48)
+                    | ((org.lwjgl.system.MemoryUtil.memGetByte(base + 7) & 0xFFL) << 56);
+            h = mix(h ^ word);
+            i += 8;
+        }
+        while (i < end) {
+            h = mix(h ^ ((long) org.lwjgl.system.MemoryUtil.memGetByte(address + i) & 0xFFL));
+            i++;
+        }
+        return h;
     }
 
     private static long hashSlice(long h, byte[] b, int off, int count) {
