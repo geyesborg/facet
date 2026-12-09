@@ -18,20 +18,21 @@ class Lane4DynamicRenderingContractTest {
         String source = readSource("terrain/lane4/Lane4LodFrontend.java");
         assertFalse(source.contains("long renderPass"));
         assertFalse(source.contains(".renderPass("));
-        assertTrue(source.contains("new VanillaPipelineKey(colorFormat, depthFormat, translucent)"));
+        assertTrue(source.contains("new VanillaPipelineKey(colorFormat, depthFormat, translucent, zeroToOne)"));
         assertTrue(source.contains("createGraphicsPipeline(k.colorFormat(), k.depthFormat(), "
-                + "fragVanillaModule, k.translucent(), false)"));
+                + "fragVanillaModule, k.translucent(),"));
+        assertTrue(source.contains("false, lodDepthCompareOp(k.reversedDepth())"));
         assertTrue(source.contains("VulkanDynamicRendering.pipelineRenderingInfo(stack, colorFormat, 1, depthFormat)"));
         assertTrue(source.contains(".pNext(rendering.address())"));
 
         String optionA = source.substring(source.indexOf("public boolean recordOptionAPrePass("),
                 source.indexOf("public void recordPackComposePass("));
-        int opaque = optionA.indexOf("vanillaPipelineFor(colorTargetFormat, depthTargetFormat, false)");
-        int translucent = optionA.indexOf("vanillaPipelineFor(colorTargetFormat, depthTargetFormat, true)");
+        int opaque = optionA.indexOf("vanillaPipelineFor(colorTargetFormat, depthTargetFormat, false, zeroToOne)");
+        int translucent = optionA.indexOf("vanillaPipelineFor(colorTargetFormat, depthTargetFormat, true, zeroToOne)");
         int clear = optionA.indexOf("vkCmdClearAttachments(cmd, clearAtt, clearRect)");
         assertTrue(opaque >= 0 && opaque < translucent && translucent < clear);
         assertTrue(optionA.contains("clearAtt.aspectMask(VK10.VK_IMAGE_ASPECT_DEPTH_BIT)"));
-        assertTrue(optionA.contains("clearAtt.clearValue().depthStencil().depth(1.0f)"));
+        assertTrue(optionA.contains("clearAtt.clearValue().depthStencil().depth(farClearDepth(zeroToOne))"));
         assertFalse(optionA.contains("beginRendering(") || optionA.contains("vkCmdBeginRendering("));
         assertFalse(optionA.contains("endRendering(") || optionA.contains("vkCmdEndRendering("));
         assertFalse(optionA.contains("ensureTransientLodDepth("));
