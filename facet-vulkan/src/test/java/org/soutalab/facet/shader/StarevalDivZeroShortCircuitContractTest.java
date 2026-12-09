@@ -5,6 +5,8 @@ import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
 import org.soutalab.facet.shader.parsing.IrisFunctions;
 import org.soutalab.facet.shader.parsing.IrisOptions;
+import org.soutalab.facet.shader.parsing.VectorType;
+import org.soutalab.facet.shader.stareval.element.ExpressionElement;
 import org.soutalab.facet.shader.stareval.expression.Expression;
 import org.soutalab.facet.shader.stareval.function.FunctionContext;
 import org.soutalab.facet.shader.stareval.function.FunctionReturn;
@@ -100,22 +102,31 @@ class StarevalDivZeroShortCircuitContractTest {
     }
 
     @Test
-    void intVectorRemainderGuardsZeroComponents() {
-        ShaderFrameState state = new ShaderFrameState();
-        state.worldTime = 6000L;
+    void intVectorRemainderGuardsZeroComponents() throws Exception {
+        // The vectorized remainder runs the guarded scalar lambda per
+        // component. This is exercised at resolver level in the array
+        // vector form: a declared ivec2 uniform carries the JOML I_VEC2
+        // type, which the array-form vectorized ops can never resolve to
+        // (the type duality documented in IrisFunctions), so the packer
+        // layout cannot carry this case.
+        ExpressionElement element = Parser.parse("ivec2(17, 18) % ivec2(0, 5)", IrisOptions.options);
+        ExpressionResolver resolver = new ExpressionResolver(IrisFunctions.functions, name -> null, true);
+        Expression expression = resolver.resolveExpression(new VectorType.ArrayVector(Type.Int, 2), element);
+        FunctionReturn functionReturn = new FunctionReturn();
+        expression.evaluateTo(new FunctionContext() {
+            @Override
+            public Expression getVariable(String name) {
+                return null;
+            }
 
-        CustomUniforms.Builder builder = new CustomUniforms.Builder();
-        builder.addVariable("ivec2", "vecRem", "ivec2(17, 18) % ivec2(worldTime - worldTime, 5)", true);
-
-        Std140UniformPacker packer = packerWith(state, builder);
-        PackUniformLayout layout = packer.layout();
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
-            assertDoesNotThrow(() -> packer.writeFrame(ubo, new FrameContext(1L, 1, 0.5f), state));
-            int offset = layout.fieldNamed("vecRem").orElseThrow().offsetBytes();
-            assertEquals(0, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, offset));
-            assertEquals(3, ubo.get(ValueLayout.JAVA_INT_UNALIGNED, offset + 4));
-        }
+            @Override
+            public boolean hasVariable(String name) {
+                return false;
+            }
+        }, functionReturn);
+        int[] result = (int[]) functionReturn.objectReturn;
+        assertEquals(0, result[0], "17 % 0 must yield the guarded 0, not throw");
+        assertEquals(3, result[1]);
     }
 
     /** A variable whose evaluation is observable and would fail the test if reached. */
@@ -133,10 +144,26 @@ class StarevalDivZeroShortCircuitContractTest {
         };
     }
 
+    /** A constant boolean, served as a variable: stareval has no boolean
+     * literals, so {@code true}/{@code false} reach the resolver as
+     * identifiers and must be declared and supplied like variables. */
+    private static Expression constantBoolean(boolean value) {
+        return new Expression() {
+            @Override
+            public void evaluateTo(FunctionContext context, FunctionReturn functionReturn) {
+                functionReturn.booleanReturn = value;
+            }
+
+            @Override
+            public void listVariables(java.util.Collection<? super org.soutalab.facet.shader.stareval.expression.VariableExpression> variables) {
+            }
+        };
+    }
+
     private static boolean evalBoolean(String source, AtomicBoolean trapEvaluated) throws Exception {
         ExpressionResolver resolver = new ExpressionResolver(
                 IrisFunctions.functions,
-                name -> "trap".equals(name) ? Type.Boolean : null);
+                name -> ("trap".equals(name) || "true".equals(name) || "false".equals(name)) ? Type.Boolean : null);
         Expression expression = resolver.resolveExpression(Type.Boolean, Parser.parse(source, IrisOptions.options));
         FunctionContext context = new FunctionContext() {
             @Override
@@ -144,12 +171,18 @@ class StarevalDivZeroShortCircuitContractTest {
                 if ("trap".equals(name)) {
                     return trapExpression(trapEvaluated);
                 }
+                if ("true".equals(name)) {
+                    return constantBoolean(true);
+                }
+                if ("false".equals(name)) {
+                    return constantBoolean(false);
+                }
                 throw new RuntimeException("Unknown variable: " + name);
             }
 
             @Override
             public boolean hasVariable(String name) {
-                return "trap".equals(name);
+                return "trap".equals(name) || "true".equals(name) || "false".equals(name);
             }
         };
         FunctionReturn functionReturn = new FunctionReturn();
