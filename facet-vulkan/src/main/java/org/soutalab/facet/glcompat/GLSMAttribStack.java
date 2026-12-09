@@ -111,7 +111,11 @@ public final class GLSMAttribStack {
     }
 
     public static void glPushAttrib() {
-        glPushAttrib(GL11.GL_ENABLE_BIT);
+        // Vanilla GlStateManager.pushAttrib() passes 8256 to GL11.glPushAttrib; the
+        // converted no-arg form must push the same mask. Pushing GL_ENABLE_BIT alone
+        // (the inherited Angelica shape, Actinium xaero line - census q-facet-v040-0943
+        // seat (d)) drops the rest of vanilla's mask from the saved set.
+        glPushAttrib(8256);
     }
 
     public static void registerModifiedState(int id) {
