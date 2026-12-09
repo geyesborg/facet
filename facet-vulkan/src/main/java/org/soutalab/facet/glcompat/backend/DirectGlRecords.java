@@ -77,6 +77,19 @@ final class DirectGlRecords {
         boolean immutable;
         int usage;
         /**
+         * The recorded map state behind glGetBufferParameteri's GL_BUFFER_ACCESS /
+         * GL_BUFFER_MAPPED / GL_BUFFER_ACCESS_FLAGS / GL_BUFFER_MAP_OFFSET /
+         * GL_BUFFER_MAP_LENGTH answers (S7 glGet inventory, 2026-12-09). mapAccess
+         * starts at GL's initial GL_READ_WRITE and takes the access of the last
+         * glMapBuffer; the flags/offset/length trio describes the last
+         * glMapBufferRange and is cleared with it on unmap.
+         */
+        int mapAccess = 0x88BA; // GL_READ_WRITE
+        int mapAccessFlags;
+        boolean mapped;
+        long mapOffset;
+        long mapLength;
+        /**
          * The guest deleted this buffer while a vertex array still references it: GL
          * flags it for deletion and keeps it alive until the last array releases it
          * (BH4-3). The name is dead (queries and name-based operations refuse it);

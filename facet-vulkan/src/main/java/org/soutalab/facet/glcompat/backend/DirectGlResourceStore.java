@@ -1393,6 +1393,7 @@ final class DirectGlResourceStore {
         return switch (pname) {
             case GL_TEXTURE_WIDTH -> Math.max(1, rec.width >> level);
             case GL_TEXTURE_HEIGHT -> Math.max(1, rec.height >> level);
+            case 0x8071 -> Math.max(1, rec.depth >> level); // GL_TEXTURE_DEPTH: the record holds the depth
             case GL_TEXTURE_INTERNAL_FORMAT -> rec.internalFormat;
             default -> 0;
         };
@@ -2232,6 +2233,11 @@ final class DirectGlResourceStore {
         if (rec == null || rec.shadow == null) {
             return null;
         }
+        rec.mapped = true;
+        rec.mapAccess = access;
+        rec.mapAccessFlags = 0;
+        rec.mapOffset = 0L;
+        rec.mapLength = rec.shadow.capacity();
         syncComputeShadow(rec);
         ByteBuffer view = rec.shadow.duplicate();
         view.position(0);
@@ -2255,6 +2261,10 @@ final class DirectGlResourceStore {
         if (offset + length > view.capacity()) {
             return null;
         }
+        rec.mapped = true;
+        rec.mapAccessFlags = access;
+        rec.mapOffset = offset;
+        rec.mapLength = length;
         view.position((int) offset);
         view.limit((int) (offset + length));
         ByteBuffer slice = view.slice();
@@ -2275,6 +2285,10 @@ final class DirectGlResourceStore {
         if (rec == null) {
             return false;
         }
+        rec.mapped = false;
+        rec.mapAccessFlags = 0;
+        rec.mapOffset = 0L;
+        rec.mapLength = 0L;
         // The shadow is the mapped memory itself, so unmapping is the flush to the sink.
         if (rec.sinkCreated && this.shell.sink() != null && rec.shadow != null) {
             ByteBuffer view = rec.shadow.duplicate();
@@ -2389,6 +2403,11 @@ final class DirectGlResourceStore {
         return switch (pname) {
             case GL_BUFFER_SIZE -> rec.shadow == null ? 0 : rec.shadow.capacity();
             case GL_BUFFER_USAGE -> rec.usage;
+            case 0x88BB -> rec.mapAccess; // GL_BUFFER_ACCESS
+            case 0x88BC -> rec.mapped ? 1 : 0; // GL_BUFFER_MAPPED
+            case 0x88FD -> rec.mapAccessFlags; // GL_BUFFER_ACCESS_FLAGS
+            case 0x88BD -> (int) rec.mapOffset; // GL_BUFFER_MAP_OFFSET (the 64-bit form has no entrance yet)
+            case 0x88BE -> (int) rec.mapLength; // GL_BUFFER_MAP_LENGTH
             default -> 0;
         };
     }

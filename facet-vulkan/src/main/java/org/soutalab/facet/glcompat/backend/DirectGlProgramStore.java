@@ -742,6 +742,12 @@ final class DirectGlProgramStore {
             case GL_VALIDATE_STATUS -> rec.validateStatus >= 0 ? rec.validateStatus : rec.linked ? 1 : 0;
             case GL_ACTIVE_UNIFORMS -> rec.compiled == null ? 0 : rec.compiled.uniforms().size();
             case GL_ACTIVE_ATTRIBUTES -> rec.compiled == null ? 0 : rec.compiled.attributes().size();
+            // The max-length pnames answer from the same compiled tables the counts and
+            // glGetActiveUniform/Attrib read, plus one for the NUL terminator GL counts in.
+            // Until now they fell to the blanket 0, which callers read as "no name fits"
+            // and sized their name buffers to nothing (S7 glGet inventory, 2026-12-09).
+            case 0x8B87 -> rec.compiled == null ? 0 : longestUniformName(rec.compiled); // GL_ACTIVE_UNIFORM_MAX_LENGTH
+            case 0x8B8A -> rec.compiled == null ? 0 : longestAttributeName(rec.compiled); // GL_ACTIVE_ATTRIBUTE_MAX_LENGTH
             case GL_INFO_LOG_LENGTH -> rec.infoLog.length();
             case GL_ATTACHED_SHADERS -> rec.attachedShaders.size();
             default -> 0;
@@ -752,6 +758,24 @@ final class DirectGlProgramStore {
         if (params.hasRemaining()) {
             params.put(params.position(), getProgrami(program, pname));
         }
+    }
+
+    /** Longest active-uniform name in the compiled table, counting the NUL terminator GL includes. */
+    private static int longestUniformName(DirectGlShaderCompiler.CompiledProgram compiled) {
+        int longest = 0;
+        for (var uniform : compiled.uniforms()) {
+            longest = Math.max(longest, uniform.name().length());
+        }
+        return longest == 0 ? 0 : longest + 1;
+    }
+
+    /** Longest active-attribute name in the compiled table, counting the NUL terminator GL includes. */
+    private static int longestAttributeName(DirectGlShaderCompiler.CompiledProgram compiled) {
+        int longest = 0;
+        for (var attribute : compiled.attributes()) {
+            longest = Math.max(longest, attribute.name().length());
+        }
+        return longest == 0 ? 0 : longest + 1;
     }
 
     public void bindAttribLocation(int program, int index, CharSequence name) {
