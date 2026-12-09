@@ -24788,7 +24788,7 @@ this.frame.frameBufferOpen = false;
             org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(
                     org.soutalab.facet.vulkan.pack.ShaderPackRuntime.SeatCloseReason.BOUNDARY);
         }
-        this.context.facet$flushBatchedSubmits();
+        this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.PRESENT);
     }
 
     /** The game's main framebuffer's own size, reported on its bind; 0 until it has been reported. */

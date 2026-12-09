@@ -2589,7 +2589,7 @@ public final class VulkanSwapchain {
                     this.lastPresentSucceeded = true;
                     return formatDirectAsyncResult(imageIndex);
                 }
-                this.context.facet$flushBatchedSubmits();
+                this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.PRESENT);
                 submitError = null;
             } catch (RuntimeException submitFailure) {
                 // Error-semantics contract (S5-D1 design section 3.1, review condition 5): a batched
@@ -3387,7 +3387,7 @@ public final class VulkanSwapchain {
             }
             submit.pSignalSemaphores(signals);
         }
-        this.context.facet$flushBatchedSubmits();
+        this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.PRESENT);
         int result = vkQueueSubmit(this.context.queue(), submit, VK_NULL_HANDLE);
         return result == VK_SUCCESS ? null : "present image: vkQueueSubmit failed with " + result;
     }

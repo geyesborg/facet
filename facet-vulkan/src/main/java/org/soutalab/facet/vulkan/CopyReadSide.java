@@ -279,7 +279,7 @@ final class CopyReadSide {
             org.lwjgl.vulkan.VkCommandBuffer submitted = commands;
             commands = null;
             frame.context.facet$submitDeferred(submitted, 0L);
-            frame.context.facet$flushBatchedSubmits();
+            frame.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.READBACK);
         } catch (RuntimeException | LinkageError error) {
             if (commands != null && !frame.context.facet$isDeviceLost()) {
                 frame.context.facet$abandonCommands(commands);
@@ -602,7 +602,7 @@ final class CopyReadSide {
             funnel.submitOpenFrameBuffer();
             if (frame.frameBufferOpen
                     || frame.commandState.recording()) return false;
-            frame.context.facet$flushBatchedSubmits();
+            frame.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.READBACK);
             return !frame.gpuStalled
                     && !frame.context.facet$isDeviceLost();
         }

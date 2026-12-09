@@ -663,6 +663,22 @@ public final class VulkanContext {
     private final java.util.ArrayList<Long> framePreludeTextureSlices = new java.util.ArrayList<Long>();
     /** Texture batches that rode the open frame buffer instead of submitting their own. */
     private long texturePreludeBatches;
+
+    /**
+     * Who forced a {@link #facet$flushBatchedSubmits()} flush, for the caller census in
+     * {@link #uploadBatchSummary()}: the batched submits a frame still costs several queue
+     * submissions, and the census names which path each one came from instead of only counting
+     * them (H6-residual, NEON-H6-JUDGMENT-2026-12-09 section 1).
+     */
+    public enum FlushSubmitCaller {
+        PRESENT, TEXTURE_STANDALONE, HIZ_SEED, READBACK, DIRECT_GL, OTHER
+    }
+
+    /** Flushes that took a batch, split by {@link FlushSubmitCaller}. */
+    private final long[] flushBatchedSubmitCallers = new long[FlushSubmitCaller.values().length];
+    /** The caller tag in force on the calling thread; {@link FlushSubmitCaller#OTHER} unless a tagged entry set it. */
+    private final ThreadLocal<FlushSubmitCaller> flushSubmitCaller =
+            ThreadLocal.withInitial(() -> FlushSubmitCaller.OTHER);
     /** Flushes that recorded into the open frame buffer instead of submitting their own command buffer. */
     private long preludeFlushes;
     /** Copies those prelude flushes carried. */
@@ -863,7 +879,7 @@ public final class VulkanContext {
             }
         }
         long token = facet$submitDeferred(commandBuffer, 0L);
-        facet$flushBatchedSubmits();
+        facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
         for (TextureUploadService.ResolvedUpload resolved : batch) {
@@ -2595,7 +2611,7 @@ public final class VulkanContext {
     // actual timeline value before adding a compute wait to a later graphics batch.
     public void facet$flushPendingHiZSeed() {
         if (this.pendingHiZReduction != null) {
-            facet$flushBatchedSubmits();
+            facet$flushBatchedSubmits(FlushSubmitCaller.HIZ_SEED);
         }
     }
 
@@ -2618,6 +2634,21 @@ public final class VulkanContext {
     }
 
     /**
+     * {@link #facet$flushBatchedSubmits()} under a caller tag, for the caller census in
+     * {@link #uploadBatchSummary()}. The tag is thread-local and restored on exit, so a flush
+     * forced from inside another flush keeps the outer caller's tag.
+     */
+    public void facet$flushBatchedSubmits(FlushSubmitCaller caller) {
+        FlushSubmitCaller previous = this.flushSubmitCaller.get();
+        this.flushSubmitCaller.set(caller);
+        try {
+            facet$flushBatchedSubmits();
+        } finally {
+            this.flushSubmitCaller.set(previous);
+        }
+    }
+
+    /**
      * Submits every queued deferred submission in one {@code vkQueueSubmit} call: one VkSubmitInfo per entry, each
      * keeping its own command buffer and wait/signal semaphores, and the batch's single confirmation armed by the
      * call - the shared fence on the fallback path, the timeline signal on a timeline device. The render thread
@@ -2634,6 +2665,7 @@ public final class VulkanContext {
         if (this.pendingBatchedSubmits.isEmpty()) {
             return;
         }
+        this.flushBatchedSubmitCallers[this.flushSubmitCaller.get().ordinal()]++;
         SharedBatch batch = this.pendingBatch;
         this.pendingBatch = null;
         java.util.ArrayList<DeferredSubmit> entries = this.flushBatchScratch;
@@ -8176,6 +8208,13 @@ public final class VulkanContext {
                 + " uploadCopiesBatched=" + this.uploadCopiesBatched + " uploadCopiesFlushed=" + this.uploadCopiesFlushed
                 + " uploadFlushes=" + this.uploadFlushes + " uploadFlushMillis=" + this.uploadFlushMillis
                 + " preludeFlushes=" + this.preludeFlushes + " preludeCopies=" + this.preludeCopies
+                + " texturePreludeBatches=" + this.texturePreludeBatches
+                + " flushBatchedSubmitCallers=[present=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.PRESENT.ordinal()]
+                + " textureStandalone=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.TEXTURE_STANDALONE.ordinal()]
+                + " hizSeed=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.HIZ_SEED.ordinal()]
+                + " readback=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.READBACK.ordinal()]
+                + " directGl=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.DIRECT_GL.ordinal()]
+                + " other=" + this.flushBatchedSubmitCallers[FlushSubmitCaller.OTHER.ordinal()] + "]"
                 + " uploadFlushWorstMillis=" + this.uploadFlushWorstMillis
                 + " uploadBytesByKind=[arena=" + this.uploadBytesByKind[0] + " copies=" + this.uploadCopiesByKind[0]
                 + " buffer=" + this.uploadBytesByKind[1] + " copies=" + this.uploadCopiesByKind[1] + "]"
