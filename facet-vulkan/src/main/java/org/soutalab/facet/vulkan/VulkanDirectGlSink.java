@@ -961,8 +961,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             // (A PointerBuffer argument is a plain type error, but JDK 25's javac
             // reports it as an internal TransTypes NPE instead of an error.)
             java.nio.LongBuffer pipelines = stack.callocLong(1);
-            int result = VK10.vkCreateComputePipelines(this.device,
-                    VK_NULL_HANDLE, createInfo, null, pipelines);
+            int result = PipelineCreateCensus.createComputeUncached(this.device,
+                    createInfo, pipelines, "directgl-compute");
             if (result == VK_SUCCESS) {
                 rec.computePipeline = pipelines.get(0);
                 return true;
@@ -1816,7 +1816,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             // VulkanContext's wrapper supplies the persistent VkPipelineCache (and the
             // FACET_PIPELINE_CREATE identity line) - the converter's pipelines ride it.
             LongBuffer pipelines = stack.longs(0);
-            int result = VulkanContext.createGraphicsPipelines(this.device, createInfo, pipelines);
+            int result = VulkanContext.createGraphicsPipelines(this.device, createInfo, pipelines, "directgl");
             if (result != VK_SUCCESS) {
                 return VK_NULL_HANDLE;
             }

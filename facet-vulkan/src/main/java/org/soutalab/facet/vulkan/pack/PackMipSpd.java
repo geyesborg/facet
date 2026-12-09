@@ -21,6 +21,7 @@ import org.lwjgl.vulkan.VkPushConstantRange;
 import org.lwjgl.vulkan.VkSamplerCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
+import org.soutalab.facet.vulkan.PipelineCreateCensus;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
@@ -448,7 +449,7 @@ final class PackMipSpd implements AutoCloseable {
                             .stage(VK_SHADER_STAGE_COMPUTE_BIT)
                             .module(module)
                             .pName(stack.UTF8("main")));
-            res = vkCreateComputePipelines(device, VK_NULL_HANDLE, pipeInfo, null, handle);
+            res = PipelineCreateCensus.createComputeUncached(device, pipeInfo, handle, "pack-mipspd");
             if (res != VK_SUCCESS) {
                 throw new IllegalStateException("vkCreateComputePipelines(PackMipSpd) failed: " + res);
             }
