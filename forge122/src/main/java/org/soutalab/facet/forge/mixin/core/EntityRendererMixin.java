@@ -243,6 +243,49 @@ public abstract class EntityRendererMixin {
     private void facet$handPassTimedBegin(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("hand");
+        facet$pinHandBrightness();
+    }
+
+    /**
+     * Pins the light-map residue to the local player's own brightness at the start of the hand section
+     * (item 29(b): the GVCR2 family of held-item renderers).
+     * <p>
+     * A first-person renderer that supplies no light-map coordinate of its own - GVCLib's gun and arm meshes
+     * write no per-vertex brightness at all (measured against the mod's own sources: no
+     * {@code setLightmapTextureCoords} / {@code glMultiTexCoord} / {@code OpenGlHelper} anywhere in its render
+     * path) - shades with whatever unit-1 coordinate happens to be resident when it draws. Real GL holds the
+     * pair vanilla's own held-item supply wrote ({@code ItemRenderer} feeds {@code getBrightnessForRender()}
+     * of the entity holding the item), but in this renderer's hand section that supply does not precede the
+     * event-driven draws, so the residue is an unrelated draw's leftover - another entity's per-entity
+     * brightness, a full-bright muzzle flash, the GUI's (240, 240) - and the gun alone stays noon-bright at
+     * midnight while everything it sits in front of is dark.
+     * <p>
+     * Re-supplying the player's pair here restores exactly the residue real GL would hold for the whole
+     * first-person scope: a renderer that does supply its own coordinate overwrites this pin later in the
+     * section and is unaffected, and the Lane 2 ITEM path keeps preferring its captured per-group
+     * coordinates, so the families that already render correctly (the Flan's guns among them) do not move.
+     * The transfer is the same dual form {@code LightmapCoordsMixin} uses - the backend's current coordinate
+     * and the GLSM mirror's {@code lastBrightness} - because the two consumers read different mirrors.
+     * Guarded like every hint in this class: a pin must never break the frame it feeds.
+     */
+    private static void facet$pinHandBrightness() {
+        try {
+            net.minecraft.client.entity.EntityPlayerSP player = Minecraft.getMinecraft().player;
+            if (player == null) {
+                return;
+            }
+            int packed = player.getBrightnessForRender();
+            float x = packed & 0xFFFF;
+            float y = (packed >> 16) & 0xFFFF;
+            FacetBackend backend = FacetBackends.current();
+            if (backend != null) {
+                backend.setLightmapCoords(x, y);
+            }
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.setLightmapTextureCoords(
+                    net.minecraft.client.renderer.OpenGlHelper.lightmapTexUnit, x, y);
+        } catch (RuntimeException | LinkageError ignored) {
+            // A hint must never break the frame.
+        }
     }
 
     @Inject(method = "func_78476_b", at = @At("RETURN"), require = 0)
