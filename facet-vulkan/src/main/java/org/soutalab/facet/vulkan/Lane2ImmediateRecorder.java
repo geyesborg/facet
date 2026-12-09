@@ -9705,7 +9705,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
                 && this.vanillaFastPath.size() > 0) {
             this.vanillaFastPath.markWorldEnd();
-            facet$replayVanillaFastPath(false);
+            facet$executeVanillaFastPath(false);
         }
         this.worldPassActive = false;
         // The world-to-GUI ordering rule (task-14/37). A group offered inside the world pass tests against the depth
@@ -10667,14 +10667,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The fast path's take test at the submit seat (H1, q-facet-v040-0899). The batch is
-     * taken only when the switch-over probe is on, no replay is in progress, no font run
-     * is held (its ordering rule belongs to the recorder path), the offer targets the
-     * main target, and the frame ring is available. The state key is derived here, at
-     * offer time, from the single state table: the table's whole-state hash folded with
-     * its packed {@link org.soutalab.facet.vulkan.lane2.RenderStateTable#key()}. A
-     * refusal by {@link org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath#append}
-     * (ring full, arithmetic overflow) leaves the batch on the recorder path below.
+     * The fast path's take test at the submit seat (H1, q-facet-v040-0899; direct
+     * issuance landed as the H1 main implementation). The batch is taken only when
+     * the switch-over probe is on, no execution is in progress, no font run is held
+     * (its ordering rule belongs to the recorder path), the offer targets the main
+     * target, and the frame ring is available. A taken batch carries a
+     * {@link org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.StateSnapshot}:
+     * the full offer-time capture the group path would have stamped at group open,
+     * taken here from the same sources, so the executor at the window end builds
+     * the draw from the batch's own state and never re-reads the live mirrors.
+     * Contexts the snapshot cannot reproduce exactly - a texture affine in force,
+     * the texgen layout, point/line modes (whose group captures are the live point
+     * size and line width), a colour-format offer without a mirrored colour, and a
+     * texture whose mirror is not complete (the recorder path supplies it first) -
+     * refuse here and keep the batch on the recorder path below, as does a refusal
+     * by {@link org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath#append} (ring
+     * full, arithmetic overflow).
      */
     private boolean facet$tryVanillaFastPath(int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode) {
@@ -10687,28 +10695,119 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || facet$shadowSupplySweepActive()) {
             return false;
         }
+        if (formatId == org.soutalab.facet.vulkan.VulkanImmediateFormats.POSITION_COLOR_TEXGEN
+                || drawMode == org.lwjgl.opengl.GL11.GL_POINTS
+                || drawMode == org.lwjgl.opengl.GL11.GL_LINES
+                || drawMode == org.lwjgl.opengl.GL11.GL_LINE_STRIP
+                || drawMode == org.lwjgl.opengl.GL11.GL_LINE_LOOP
+                || this.groupChange.facet$textureAffine() != null) {
+            return false;
+        }
         org.soutalab.facet.vulkan.hal.FrameLinearRingAccess ring =
                 this.context.facet$frameLinearRingOrNull();
         if (ring == null) {
             return false;
         }
+        // The same materialisation the slow path performs before its preflight:
+        // after it, the scratch state and the key derived from it are this batch's own.
+        facet$materializeOfferState();
+        int[] state = this.facet$stateScratch;
+        long stateKey = facet$stateKey(formatId, state);
+        int boundTexture = this.immediateState.boundTextureName();
+        org.soutalab.facet.vulkan.VulkanGlTexture live = null;
+        if (boundTexture > 0) {
+            if (this.textureRegistry == null) {
+                return false;
+            }
+            live = this.owner.facet$registry().get(boundTexture);
+            if (live == null || !live.hasFullContent()) {
+                // The recorder path supplies the mirror first; a taken batch must
+                // already be preparable, because the executor cannot supply it later.
+                return false;
+            }
+        }
+        // Preparability is proven at offer time, while the state is the batch's own:
+        // the executor re-prepares from the snapshot at the window end and the keyed
+        // cache answers with this same entry. A refusal here keeps the batch on the
+        // recorder path, which owns the supply and refusal machinery.
+        if (prepareImmediate(formatId, boundTexture, stateKey, state, live, true) == null) {
+            return false;
+        }
+        boolean preTransformed = facet$allowPreTransform(false, false,
+                facet$preTransformable(formatId, state));
+        float[] projection = this.glProjection.clone();
+        float[] modelView;
+        float[] bakeModelView = null;
+        if (preTransformed) {
+            // The group path stores identity for a pre-transformed group and bakes
+            // the live model view into the vertices on append; the snapshot keeps
+            // both halves of that arrangement.
+            modelView = new float[16];
+            modelView[0] = 1.0f;
+            modelView[5] = 1.0f;
+            modelView[10] = 1.0f;
+            modelView[15] = 1.0f;
+            bakeModelView = this.glModelView.clone();
+        } else {
+            modelView = this.glModelView.clone();
+        }
+        float[] color = null;
+        if (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4) {
+            if (!this.colorMirrorHasValue) {
+                // The group path falls back to a GL read for these formats; the
+                // snapshot has no GL to read at the window end, so the batch stays
+                // on the recorder path.
+                return false;
+            }
+            color = this.groupColor(this.immediateState.colorRed(), this.immediateState.colorGreen(),
+                    this.immediateState.colorBlue(), this.immediateState.colorAlpha());
+        }
+        int[] liveScissor = this.rasterState.scissorBoxScratch();
+        org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.StateSnapshot snapshot =
+                new org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.StateSnapshot(
+                        stateKey, state.clone(), boundTexture, live,
+                        projection, modelView, bakeModelView,
+                        org.soutalab.facet.vulkan.ClipControlState.current().depthMode(),
+                        this.fog.snapshot(), null, color, null,
+                        facet$resolveUnit1Tint(formatId),
+                        org.soutalab.facet.vulkan.VulkanImmediateFormats.carriesNormal(formatId)
+                                ? this.lighting.facet$lightParams(state, modelView) : null,
+                        this.immediateState.lightGeneration(),
+                        this.owner.facet$lightmapForGroup(),
+                        liveScissor == null ? null : facet$shareScissor(liveScissor),
+                        liveScissor != null && this.rasterState.scissorTest(),
+                        this.rasterState.polygonOffsetCalled()
+                                && this.rasterState.polygonOffsetFillEnabled(),
+                        this.rasterState.polygonOffsetFactor(),
+                        this.rasterState.polygonOffsetUnits(),
+                        this.immediateStatistics.blendObserved() ? this.observedBlendSrc
+                                : org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA,
+                        this.immediateStatistics.blendObserved() ? this.observedBlendDst
+                                : org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                        1.0f, 1.0f,
+                        this.targetRegistry.currentIdentity(), this.currentViewportKey,
+                        currentViewport(), preTransformed);
         org.soutalab.facet.vulkan.lane2.RenderStateTable table =
                 org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
-        long stateKey = table.stateHash() ^ ((long) table.key().value() << 32);
-        return this.vanillaFastPath.append(ring, this.frame.frameSlot, stateKey, vertexAddress,
-                vertexCount, vertexStride, formatId, drawMode);
+        long tableKey = table.stateHash() ^ ((long) table.key().value() << 32);
+        return this.vanillaFastPath.append(ring, this.frame.frameSlot, tableKey, vertexAddress,
+                vertexCount, vertexStride, formatId, drawMode, snapshot);
     }
 
     /**
-     * Replays one fast-path window in bulk through the recorder's own geometry funnel:
-     * each row's ring bytes are re-offered to {@link #submitGeometryBatch} in append
-     * order. The state key travels with the row for the executor-side state derivation;
-     * until that derivation lands, the funnel rebuilds state from the live mirrors, so
-     * the replay must run inside the window the rows were offered in (world rows at
-     * {@link #endWorldPass}, GUI rows at the pre-present flush) - the ordering the
-     * windows exist to preserve.
+     * Executes one fast-path window directly (H1 main implementation): each row's
+     * draw is built from the row's own offer-time snapshot by
+     * {@link #facet$submitFastPathRow} - the batch never re-enters
+     * {@link #submitGeometryBatch}'s accept machinery (capture seat, mirror supply,
+     * merge predicate, offer brackets), and no state is re-derived from the live
+     * mirrors, which is what let two batches offered under different GL states in
+     * one window overwrite each other under the re-offer replay this replaces. A
+     * row whose snapshot execution refuses (or which carries no snapshot) falls
+     * back to the funnel re-offer, so a row is never lost to the executor.
+     * World rows execute at {@link #endWorldPass}, GUI rows at the pre-present
+     * flush - the ordering the windows exist to preserve.
      */
-    private void facet$replayVanillaFastPath(boolean guiWindow) {
+    private void facet$executeVanillaFastPath(boolean guiWindow) {
         if (this.vanillaFastPath.size() == 0 || this.vanillaFastPathReplaying) {
             return;
         }
@@ -10719,17 +10818,111 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         this.vanillaFastPathReplaying = true;
         try {
-            org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ReplaySink sink =
-                    (stateKey, ringAddress, count, stride, formatId, drawMode) ->
-                            submitGeometryBatch(null, stride, formatId, ringAddress, count, drawMode, null);
+            org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.RowSink sink =
+                    (row, ringAddress) -> {
+                        org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.StateSnapshot snapshot =
+                                this.vanillaFastPath.snapshot(row);
+                        if (snapshot == null || !facet$submitFastPathRow(row, snapshot, ringAddress)) {
+                            submitGeometryBatch(null, this.vanillaFastPath.stride(row),
+                                    this.vanillaFastPath.formatId(row), ringAddress,
+                                    this.vanillaFastPath.vertexCount(row),
+                                    this.vanillaFastPath.drawMode(row), null);
+                        }
+                    };
             if (guiWindow) {
-                this.vanillaFastPath.drainGui(ring, this.frame.frameSlot, sink);
+                this.vanillaFastPath.drainGuiRows(ring, this.frame.frameSlot, sink);
             } else {
-                this.vanillaFastPath.drainWorld(ring, this.frame.frameSlot, sink);
+                this.vanillaFastPath.drainWorldRows(ring, this.frame.frameSlot, sink);
             }
         } finally {
             this.vanillaFastPathReplaying = false;
         }
+    }
+
+    /**
+     * Builds one fast-path row's draw from its offer-time snapshot: the snapshot's
+     * captures are installed into the group-open fields exactly as the accept path
+     * would have stamped them for this batch, the row's ring bytes are appended
+     * through the same vertex conversion the accept path uses, and the group is
+     * closed through the ordinary close, so the queued group is indistinguishable
+     * from an accept-path group of one batch. The prepare is re-run from the
+     * snapshot's own inputs (the keyed cache answers with the entry the offer-time
+     * preflight stored), never from the live mirrors.
+     *
+     * @return {@code false} when the row could not be executed from its snapshot
+     *         (the caller re-offers it through the funnel instead)
+     */
+    private boolean facet$submitFastPathRow(int row,
+            org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.StateSnapshot snapshot,
+            long ringAddress) {
+        int formatId = this.vanillaFastPath.formatId(row);
+        int vertexStride = this.vanillaFastPath.stride(row);
+        int vertexCount = this.vanillaFastPath.vertexCount(row);
+        int drawMode = this.vanillaFastPath.drawMode(row);
+        PreparedImmediate prepared = prepareImmediate(formatId, snapshot.texture, snapshot.stateKey,
+                snapshot.state, snapshot.textureImage, true);
+        if (prepared == null) {
+            return false;
+        }
+        if (this.currentImmediateMesh != null) {
+            // The executor runs at a window boundary, where the funnel would have
+            // closed the open group first.
+            closeCurrentImmediateGroup();
+        }
+        this.currentGroupFormatId = formatId;
+        this.currentGroupTexture = snapshot.texture;
+        this.currentGroupStateKey = snapshot.stateKey;
+        if (this.currentGroupState.length != snapshot.state.length) {
+            this.currentGroupState = new int[snapshot.state.length];
+        }
+        System.arraycopy(snapshot.state, 0, this.currentGroupState, 0, snapshot.state.length);
+        System.arraycopy(snapshot.projection, 0, this.currentGroupProjection, 0, 16);
+        System.arraycopy(snapshot.modelView, 0, this.currentGroupModelView, 0, 16);
+        this.currentGroupClipDepthMode = snapshot.clipDepthMode;
+        this.currentGroupFog = snapshot.fog;
+        this.currentGroupTexMatrix = snapshot.texMatrix;
+        this.currentGroupTexGen = null;
+        this.currentGroupColor = snapshot.color;
+        this.currentGroupUnit1Tint = snapshot.unit1Tint;
+        this.currentGroupScissor = snapshot.scissorBox;
+        this.currentGroupScissorEnabled = snapshot.scissorEnabled;
+        this.currentGroupPolygonOffsetEnabled = snapshot.polygonOffsetEnabled;
+        this.currentGroupPolygonOffsetFactor = snapshot.polygonOffsetFactor;
+        this.currentGroupPolygonOffsetUnits = snapshot.polygonOffsetUnits;
+        this.currentGroupLightParams = snapshot.lightParams;
+        this.currentGroupLightGeneration = snapshot.lightGeneration;
+        this.currentGroupLightmapCoords = snapshot.lightmapCoords;
+        this.currentGroupBlendSrc = snapshot.blendSrc;
+        this.currentGroupBlendDst = snapshot.blendDst;
+        this.currentGroupDrawMode = drawMode;
+        this.currentGroupPointSize = snapshot.pointSize;
+        this.currentGroupLineWidth = snapshot.lineWidth;
+        this.currentGroupTarget = snapshot.target;
+        this.currentGroupViewport = snapshot.viewportKey;
+        this.currentGroupViewportValues = snapshot.viewportValues;
+        this.currentGroupTextureIndex = -1;
+        this.currentGroupTextureImage = snapshot.textureImage;
+        this.currentPreparedImmediate = prepared;
+        this.currentGroupPreTransformed = snapshot.preTransformed;
+        this.currentGroupBatches = 1;
+        this.currentGeometryLease = null;
+        this.currentGroupIndexFlushExempt = false;
+        this.currentGroupCensusStack = null;
+        this.currentImmediateMesh = facet$newImmediateMesh();
+        this.currentGroupUsed = false;
+        float[] bakedModelView = snapshot.preTransformed && snapshot.bakeModelView != null
+                && !facet$isAffineIdentity(snapshot.bakeModelView) ? snapshot.bakeModelView : null;
+        boolean appended = facet$appendGroupVertices(ringAddress, vertexStride, vertexCount,
+                drawMode, bakedModelView,
+                org.soutalab.facet.vulkan.VulkanImmediateFormats.alphaOffset(formatId));
+        if (!appended) {
+            this.currentImmediateMesh.delete();
+            this.currentImmediateMesh = null;
+            return false;
+        }
+        this.currentGroupUsed = true;
+        closeCurrentImmediateGroup();
+        return true;
     }
 
     /**
@@ -15377,7 +15570,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // replayed too: drainGui covers the whole list.)
         if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
                 && this.vanillaFastPath.size() > 0 && !this.vanillaFastPathReplaying) {
-            facet$replayVanillaFastPath(true);
+            facet$executeVanillaFastPath(true);
         }
         this.flushBeforeGlDrawCalls++;
         // The entrance kind the bind that led here stamped; taken and reset at the head so it is spent by
