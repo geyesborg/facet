@@ -43,6 +43,7 @@ import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.vulkan.PipelineCreateCensus;
 import org.soutalab.facet.vulkan.SelectionMatrixDump;
 import org.soutalab.facet.vulkan.VulkanDepthFormat;
 import org.soutalab.facet.core.frame.CameraPose;
@@ -3875,7 +3876,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 pipelineInfo.get(0).sType$Default().layout(layout);
                 pipelineInfo.get(0).stage().sType$Default().stage(VK10.VK_SHADER_STAGE_COMPUTE_BIT)
                         .module(module).pName(stack.UTF8("main"));
-                check(VK10.vkCreateComputePipelines(context.device(), VK10.VK_NULL_HANDLE, pipelineInfo, null, out),
+                check(PipelineCreateCensus.createComputeUncached(context.device(), pipelineInfo, out, "lane1-compute"),
                         "create lane1 compute pipeline");
                 pipeline = out.get(0);
             } catch (RuntimeException | LinkageError error) {
@@ -4301,8 +4302,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .pDynamicState(dynamic)
                     .layout(sampleCaptureArmed ? capturePipelineLayout : pipelineLayout);
             java.nio.LongBuffer out = stack.mallocLong(1);
-            check(VK10.vkCreateGraphicsPipelines(context.device(), VK10.VK_NULL_HANDLE,
-                    createInfo, null, out), "create lane1 terrain pipeline");
+            check(PipelineCreateCensus.createGraphicsUncached(context.device(),
+                    createInfo, out, "lane1-terrain"), "create lane1 terrain pipeline");
             long pipeline = out.get(0);
             pipelines.put(key, pipeline);
             return pipeline;

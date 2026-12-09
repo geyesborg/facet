@@ -27,6 +27,7 @@ import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.shader.GlVertexLayout;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.PackVertexRepack;
+import org.soutalab.facet.vulkan.PipelineCreateCensus;
 import org.soutalab.facet.vulkan.SpirvShaders;
 import org.soutalab.facet.vulkan.VulkanContext;
 
@@ -645,7 +646,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
                         .stage(VK_SHADER_STAGE_COMPUTE_BIT)
                         .module(module)
                         .pName(stack.UTF8("main"));
-                check(vkCreateComputePipelines(device, VK_NULL_HANDLE, cpInfo, null, handle),
+                check(PipelineCreateCensus.createComputeUncached(device, cpInfo, handle, "pack-repack"),
                         "create pack vertex repack compute pipeline");
                 this.pipeline = handle.get(0);
             } finally {

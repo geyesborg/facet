@@ -34,6 +34,7 @@ import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.facet.core.shader.PackExecutionPlan.UpsampleMode;
+import org.soutalab.facet.vulkan.PipelineCreateCensus;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
@@ -537,7 +538,7 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     .layout(pipelineLayout);
 
             LongBuffer out = stack.mallocLong(1);
-            int res = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, pipeInfo, null, out);
+            int res = PipelineCreateCensus.createGraphicsUncached(device, pipeInfo, out, "pack-bilateral");
             if (res != VK_SUCCESS) {
                 throw new IllegalStateException("vkCreateGraphicsPipelines(PackBilateralUpsampler) failed: " + res);
             }

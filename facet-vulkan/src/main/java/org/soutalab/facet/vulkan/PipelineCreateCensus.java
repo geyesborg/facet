@@ -47,8 +47,12 @@ import static org.lwjgl.vulkan.VK10.vkCreateGraphicsPipelines;
  * While disabled, every entry point is the original call with the original arguments (the bypass
  * and compute helpers call the native create directly, with the null cache they always used), so
  * the off path creates pipelines exactly as before; the only cost is one static-boolean read.
+ * <p>
+ * The class and its two uncached helpers are public only so the direct-call sites in subpackages
+ * (terrain lane1/lane4, the pack factory family) can route through them; the ledger and the
+ * wrapper-side note entry stay package-private.
  */
-final class PipelineCreateCensus {
+public final class PipelineCreateCensus {
     static final boolean ENABLED = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.pipelineCreateCensus");
     /** A creation at or over this duration counts towards the slow subtotal. */
     static final long SLOW_NANOS =
@@ -75,7 +79,7 @@ final class PipelineCreateCensus {
      * behaviour is intentionally unchanged: routing this call through the device pipeline cache
      * is D3's candidate fix, not part of its instrument.
      */
-    static int createGraphicsUncached(VkDevice device, VkGraphicsPipelineCreateInfo.Buffer info,
+    public static int createGraphicsUncached(VkDevice device, VkGraphicsPipelineCreateInfo.Buffer info,
             LongBuffer pipelines, String site) {
         if (!ENABLED) {
             return vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, info, null, pipelines);
@@ -94,7 +98,7 @@ final class PipelineCreateCensus {
      * {@code vkCreateComputePipelines} with a null cache - the only shape compute creation has in
      * this renderer - timed and counted under {@code site} while enabled; the plain call while not.
      */
-    static int createComputeUncached(VkDevice device, VkComputePipelineCreateInfo.Buffer info,
+    public static int createComputeUncached(VkDevice device, VkComputePipelineCreateInfo.Buffer info,
             LongBuffer pipelines, String site) {
         if (!ENABLED) {
             return vkCreateComputePipelines(device, VK_NULL_HANDLE, info, null, pipelines);
