@@ -52,6 +52,7 @@
 		"ChunkRenderContainerAccessor",
 		"VboRenderListMixin",
 		"GlStateManagerTexGenMixin",
+		"GuiScreenClickMixin",
 		"LoadingTrackerMixin",
 		"ViewFrustumAccessor",
 		"RenderAccessor",

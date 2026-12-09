@@ -109,6 +109,9 @@ public final class JavaPerf {
             }
         }
         lastFrameNanos = now;
+        if (clickHandledNanos != 0) {
+            clickFrames++;
+        }
         if (windowStartNanos == 0) {
             windowStartNanos = now;
             snapshotCounters();
@@ -149,6 +152,21 @@ public final class JavaPerf {
         }
     }
 
+    private static long clickHandledNanos;
+    private static long clickEventNanos;
+    private static int clickFrames;
+    private static int clickBudget = 60;
+
+    /** A screen is handling a mouse press (client thread). {@code eventNanos}
+     * is the input event's own timestamp. The first 60 clicks are logged. */
+    public static void click(long eventNanos) {
+        if (clickHandledNanos == 0) {
+            clickHandledNanos = System.nanoTime();
+            clickEventNanos = eventNanos;
+            clickFrames = 0;
+        }
+    }
+
     /** A frame was presented; {@code renderNanos} is the client-thread time
      * the renderer spent recording, submitting and presenting it. */
     static void presented(long renderNanos) {
@@ -158,6 +176,23 @@ public final class JavaPerf {
         }
         lastPresentNanos = now;
         titlePresents++;
+        if (clickHandledNanos != 0) {
+            // Click latency: from the screen handling the press to this
+            // present returning. "queued" is how long the event had waited
+            // before it was handled, when the event clock is comparable.
+            long handled = clickHandledNanos;
+            clickHandledNanos = 0;
+            if (clickBudget > 0) {
+                clickBudget--;
+                long queued = handled - clickEventNanos;
+                System.err.println("[rustvulkan] click: handled-to-present "
+                        + String.format(Locale.ROOT, "%.1f", (now - handled) / 1e6) + " ms, queued "
+                        + (queued >= 0 && queued < 5_000_000_000L
+                                ? String.format(Locale.ROOT, "%.1f ms", queued / 1e6) : "n/a")
+                        + ", frames between " + clickFrames + ", render cpu "
+                        + String.format(Locale.ROOT, "%.1f", renderNanos / 1e6) + " ms");
+            }
+        }
         RENDER.add(renderNanos);
     }
 
