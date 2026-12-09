@@ -117,6 +117,78 @@ class VanillaLane2FastPathTest {
         }
     }
 
+    /** A snapshot whose every field carries {@code marker}, so a mix-up between rows is visible in any field. */
+    private static VanillaLane2FastPath.StateSnapshot snapshot(long stateKey, int texture, int marker) {
+        int[] state = new int[16];
+        java.util.Arrays.fill(state, marker);
+        float[] projection = new float[16];
+        java.util.Arrays.fill(projection, marker);
+        float[] modelView = new float[16];
+        java.util.Arrays.fill(modelView, marker + 100);
+        return new VanillaLane2FastPath.StateSnapshot(
+                stateKey, state, texture, null,
+                projection, modelView, null, 0x935E,
+                null, null, null, null, null, null, 0, null,
+                null, false, false, 0.0f, 0.0f,
+                0, 0, 1.0f, 1.0f,
+                0L, -1L, null, false);
+    }
+
+    /**
+     * The mixed-state contract the direct executor stands on: two batches offered
+     * under different GL states inside one window keep their own snapshots - by
+     * identity and by value - in append order, across both window drains. This is
+     * the case the re-offer replay got wrong by rebuilding state from the live
+     * mirrors at replay time (the second batch's state overwrote the first's).
+     */
+    @Test
+    void mixedStatesInOneWindowKeepTheirOwnSnapshots() {
+        FakeRing ring = new FakeRing(8192);
+        ByteBuffer source = MemoryUtil.memAlloc(64);
+        try {
+            long sourceAddress = MemoryUtil.memAddress(source);
+            VanillaLane2FastPath path = new VanillaLane2FastPath();
+            VanillaLane2FastPath.StateSnapshot first = snapshot(101L, 7, 1);
+            VanillaLane2FastPath.StateSnapshot second = snapshot(202L, 9, 2);
+            assertTrue(path.append(ring, 0, 11L, sourceAddress, 2, 16, 1, 4, first));
+            assertTrue(path.append(ring, 0, 22L, sourceAddress, 2, 16, 1, 4, second));
+            path.markWorldEnd();
+            // A snapshot-less row (the legacy append) reports no snapshot.
+            assertTrue(path.append(ring, 0, 33L, sourceAddress, 2, 16, 6, 4));
+            assertEquals(null, path.snapshot(2));
+
+            java.util.List<Integer> executed = new java.util.ArrayList<>();
+            VanillaLane2FastPath.RowSink sink = (row, address) -> {
+                executed.add(row);
+                VanillaLane2FastPath.StateSnapshot snap = path.snapshot(row);
+                if (row == 0) {
+                    org.junit.jupiter.api.Assertions.assertSame(first, snap);
+                    assertEquals(101L, snap.stateKey);
+                    assertEquals(7, snap.texture);
+                    assertEquals(1, snap.state[3]);
+                    assertEquals(1.0f, snap.projection[5]);
+                } else if (row == 1) {
+                    org.junit.jupiter.api.Assertions.assertSame(second, snap);
+                    assertEquals(202L, snap.stateKey);
+                    assertEquals(9, snap.texture);
+                    assertEquals(2, snap.state[3]);
+                    assertEquals(102.0f, snap.modelView[5]);
+                } else {
+                    assertEquals(null, snap);
+                }
+            };
+            assertEquals(2, path.drainWorldRows(ring, 0, sink));
+            assertEquals(java.util.List.of(0, 1), executed);
+            assertEquals(1, path.drainGuiRows(ring, 0, sink));
+            assertEquals(java.util.List.of(0, 1, 2), executed);
+            // The GUI drain closed the frame and released the snapshot references.
+            assertEquals(0, path.size());
+        } finally {
+            MemoryUtil.memFree(source);
+            ring.free();
+        }
+    }
+
     @Test
     void windowsAndReset() {
         FakeRing ring = new FakeRing(8192);

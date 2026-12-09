@@ -81,14 +81,17 @@ public final class VanillaLane2FastPath {
         public final org.soutalab.facet.vulkan.VulkanGlTexture textureImage;
         public final float[] projection;
         public final float[] modelView;
-        public final boolean zeroToOneClip;
+        /** The live model view at offer time when {@link #preTransformed} (the group
+         *  carries identity; this matrix is baked into the vertices on append). */
+        public final float[] bakeModelView;
+        public final int clipDepthMode;
         public final float[] fog;
         public final float[] texMatrix;
         public final float[] color;
         public final float[] combineColor;
         public final float[] unit1Tint;
         public final float[] lightParams;
-        public final int lightGeneration;
+        public final long lightGeneration;
         public final float[] lightmapCoords;
         public final int[] scissorBox;
         public final boolean scissorEnabled;
@@ -100,25 +103,27 @@ public final class VanillaLane2FastPath {
         public final float pointSize;
         public final float lineWidth;
         public final long target;
-        public final int viewportKey;
+        public final long viewportKey;
+        public final int[] viewportValues;
         public final boolean preTransformed;
 
         public StateSnapshot(long stateKey, int[] state, int texture,
                 org.soutalab.facet.vulkan.VulkanGlTexture textureImage,
-                float[] projection, float[] modelView, boolean zeroToOneClip,
+                float[] projection, float[] modelView, float[] bakeModelView, int clipDepthMode,
                 float[] fog, float[] texMatrix, float[] color, float[] combineColor,
-                float[] unit1Tint, float[] lightParams, int lightGeneration,
+                float[] unit1Tint, float[] lightParams, long lightGeneration,
                 float[] lightmapCoords, int[] scissorBox, boolean scissorEnabled,
                 boolean polygonOffsetEnabled, float polygonOffsetFactor, float polygonOffsetUnits,
                 int blendSrc, int blendDst, float pointSize, float lineWidth,
-                long target, int viewportKey, boolean preTransformed) {
+                long target, long viewportKey, int[] viewportValues, boolean preTransformed) {
             this.stateKey = stateKey;
             this.state = state;
             this.texture = texture;
             this.textureImage = textureImage;
             this.projection = projection;
             this.modelView = modelView;
-            this.zeroToOneClip = zeroToOneClip;
+            this.bakeModelView = bakeModelView;
+            this.clipDepthMode = clipDepthMode;
             this.fog = fog;
             this.texMatrix = texMatrix;
             this.color = color;
@@ -138,6 +143,7 @@ public final class VanillaLane2FastPath {
             this.lineWidth = lineWidth;
             this.target = target;
             this.viewportKey = viewportKey;
+            this.viewportValues = viewportValues;
             this.preTransformed = preTransformed;
         }
     }
