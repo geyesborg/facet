@@ -58,7 +58,7 @@ class FastPathGateRefusalWiringTest {
                 "the report reads the per-gate totals from the recorder");
         assertTrue(report.contains("Lane2ImmediateRecorder.FAST_PATH_GATE_NAMES[gate]"),
                 "the report names each seat from the recorder's own name table");
-        assertTrue(report.contains("\\\" fastPathGateRefusals=\\\" + fastPathGateRefusalsDelta"),
+        assertTrue(report.contains("\" fastPathGateRefusals=\" + fastPathGateRefusalsDelta"),
                 "the FACET_FRAME_STATS line carries the fastPathGateRefusals key");
     }
 
