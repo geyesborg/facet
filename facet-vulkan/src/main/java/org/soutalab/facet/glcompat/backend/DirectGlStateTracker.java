@@ -786,6 +786,23 @@ final class DirectGlStateTracker {
             case 0x8CA5 -> this.stencilBackWriteMask; // GL_STENCIL_BACK_WRITEMASK
             case 0x0BF0 -> this.logicOp; // GL_LOGIC_OP_MODE
             case 0x0B91 -> this.clearStencil; // GL_STENCIL_CLEAR_VALUE
+            // The texture binding family answers from the resource store's per-(unit, target)
+            // binding record: a texture bound to a non-2D target stays bound to that target
+            // while the unit's other targets are rebound, so each pname reads its own target's
+            // slot. Until this family landed here, the GLSM fallback for every non-2D target
+            // (and this entrance's own 2D answer) read the blanket 0 below even though the
+            // bind had been recorded (S7 glGet inventory, 2026-12-09; the F1 residual of q-0959).
+            case 0x8068 -> textureBinding(0x0DE0); // GL_TEXTURE_BINDING_1D <- GL_TEXTURE_1D
+            case 0x8069 -> textureBinding(0x0DE1); // GL_TEXTURE_BINDING_2D <- GL_TEXTURE_2D
+            case 0x806A -> textureBinding(0x806F); // GL_TEXTURE_BINDING_3D <- GL_TEXTURE_3D
+            case 0x8514 -> textureBinding(0x8513); // GL_TEXTURE_BINDING_CUBE_MAP <- GL_TEXTURE_CUBE_MAP
+            case 0x8C1C -> textureBinding(0x8C18); // GL_TEXTURE_BINDING_1D_ARRAY <- GL_TEXTURE_1D_ARRAY
+            case 0x8C1D -> textureBinding(0x8C1A); // GL_TEXTURE_BINDING_2D_ARRAY <- GL_TEXTURE_2D_ARRAY
+            case 0x84F6 -> textureBinding(0x84F5); // GL_TEXTURE_BINDING_RECTANGLE <- GL_TEXTURE_RECTANGLE
+            case 0x8C2C -> textureBinding(0x8C2A); // GL_TEXTURE_BINDING_BUFFER <- GL_TEXTURE_BUFFER
+            case 0x9101 -> textureBinding(0x9100); // GL_TEXTURE_BINDING_2D_MULTISAMPLE
+            case 0x9105 -> textureBinding(0x9102); // GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY
+            case 0x900A -> textureBinding(0x9009); // GL_TEXTURE_BINDING_CUBE_MAP_ARRAY
             default -> 0;
         };
     }
@@ -807,6 +824,13 @@ final class DirectGlStateTracker {
             default:
                 return null;
         }
+    }
+
+    /** The texture bound to {@code target} on the active unit, from the resource store's binding record. */
+    private int textureBinding(int target) {
+        Integer id = this.shell.resourceStore.boundTextures.get(
+                textureKey(this.shell.resourceStore.activeTextureUnit, target));
+        return id == null ? 0 : id.intValue();
     }
 
     public void getInteger(int pname, IntBuffer params) {

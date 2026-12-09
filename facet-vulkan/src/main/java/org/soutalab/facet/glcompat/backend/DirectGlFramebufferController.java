@@ -390,6 +390,28 @@ final class DirectGlFramebufferController {
         attachRenderbuffer(boundFramebufferId(target), attachment, renderbuffer);
     }
 
+    /**
+     * Answers glGetRenderbufferParameteriv from the bound renderbuffer's record
+     * (S7 glGet inventory, 2026-12-09): the GLSM stack had no entrance for this
+     * query at all, so a guest asking for the storage shape of its own
+     * renderbuffer got nothing even though renderbufferStorage recorded it.
+     * The component-size pnames have no record of their own and stay 0 rather
+     * than being derived here.
+     */
+    public int getRenderbufferParameteri(int target, int pname) {
+        DirectGlRecords.Renderbuffer rec = this.shell.resourceStore.renderbuffers.get(this.boundRenderbuffer);
+        if (rec == null) {
+            return 0;
+        }
+        return switch (pname) {
+            case 0x8D42 -> rec.width; // GL_RENDERBUFFER_WIDTH
+            case 0x8D43 -> rec.height; // GL_RENDERBUFFER_HEIGHT
+            case 0x8D44 -> rec.internalFormat; // GL_RENDERBUFFER_INTERNAL_FORMAT
+            case 0x8CAB -> rec.samples; // GL_RENDERBUFFER_SAMPLES
+            default -> 0;
+        };
+    }
+
     public int checkFramebufferStatus(int target) {
         DirectGlRecords.Framebuffer rec = currentFramebuffer(target);
         if (rec == null) {

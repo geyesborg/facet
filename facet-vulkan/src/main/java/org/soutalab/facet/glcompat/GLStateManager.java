@@ -3628,6 +3628,12 @@ public class GLStateManager {
 
     public static int glGetFramebufferAttachmentParameteri(int target, int attachment, int pname) { return GLSMFramebuffer.glGetFramebufferAttachmentParameteri(target, attachment, pname); }
 
+    public static int glGetRenderbufferParameteri(int target, int pname) { return GLSMFramebuffer.glGetRenderbufferParameteri(target, pname); }
+
+    public static void glGetRenderbufferParameteriv(int target, int pname, IntBuffer params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
+
+    public static void glGetRenderbufferParameteriv(int target, int pname, int[] params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
+
     public static void glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glFramebufferTexture2D(target, attachment, textarget, texture, level); }
 
     public static void glFramebufferTextureFace(int target, int attachment, int texture, int level, int face) { GLSMFramebuffer.glFramebufferTextureFace(target, attachment, texture, level, face); }

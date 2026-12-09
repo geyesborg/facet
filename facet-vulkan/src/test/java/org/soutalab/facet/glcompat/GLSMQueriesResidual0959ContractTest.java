@@ -25,7 +25,9 @@ import org.soutalab.facet.vulkan.GlDeviceLimits;
  * <p>F1: per-target texture bindings. The 2D binding was the only one answered from the
  * tracked state; 1D / 3D / cube-map and the array family now answer from the active unit's
  * slot while it holds that target, and from the backend's binding query otherwise (the
- * fallback shape the 2D reader already had).
+ * fallback shape the 2D reader already had). The backend half originally answered 0 for
+ * every non-slot target; since the S7 follow-up it answers from the backend's own
+ * per-target binding record, so a binding survives the slot moving to another target.
  *
  * <p>F2: glSampleCoverage's parameters. The executor's sampleCoverage is an empty sink, so
  * the values are retained on the context state and the VALUE / INVERT queries answer from it.
@@ -55,10 +57,14 @@ final class GLSMQueriesResidual0959ContractTest {
                     "the 1D binding query answers the name bound to the 1D target");
             // The unit's single slot now holds the 1D target, so the 3D query leaves the
             // tracked state for the backend's binding query - the same fallback shape the
-            // 2D reader has always had. The backend ledger holds no binding pname, so it
-            // answers 0; what it must never do is leak the slot's foreign (1D) name.
-            assertEquals(0, GLSMQueries.glGetInteger(GL12.GL_TEXTURE_BINDING_3D),
-                    "a non-slot target answers from the backend ledger, not the slot's foreign binding");
+            // 2D reader has always had. The original F1 landing pinned this fallback to 0
+            // because the backend ledger held no binding pname; the S7 follow-up
+            // (2026-12-09) taught the backend tracker the binding family, answering from
+            // its per-(unit, target) binding record, so the 3D name now survives the
+            // slot's move to another target - and still never leaks the slot's foreign
+            // (1D) name.
+            assertEquals(tex3d, GLSMQueries.glGetInteger(GL12.GL_TEXTURE_BINDING_3D),
+                    "a non-slot target answers its own recorded binding from the backend ledger");
 
             GLSMTextures.glBindTexture(GL13.GL_TEXTURE_CUBE_MAP, texCube);
             assertEquals(texCube, GLSMQueries.glGetInteger(GL13.GL_TEXTURE_BINDING_CUBE_MAP),

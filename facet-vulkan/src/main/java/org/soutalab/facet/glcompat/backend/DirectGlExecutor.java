@@ -581,6 +581,10 @@ public final class DirectGlExecutor {
         return this.runtime.framebufferController.getFramebufferAttachmentParameteri(target, attachment, pname);
     }
 
+    public int getRenderbufferParameteri(int target, int pname) {
+        return this.runtime.framebufferController.getRenderbufferParameteri(target, pname);
+    }
+
     public int createShader(int type) {
         return this.runtime.programStore.createShader(type);
     }
