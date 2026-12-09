@@ -32,12 +32,14 @@ import org.soutalab.facet.vulkan.hal.FrameLinearRingAccess;
  * {@code false} having written nothing, and the caller keeps the batch on the existing
  * recorder path. The fast path never grows the ring and never waits.
  *
- * <p>Gated by the {@code facet.vulkan.vanillaLane2FastPath} probe (default off) until the
- * executor-side switch-over lands; see the successor item for the wiring.
+ * <p>Gated by the {@code facet.vulkan.vanillaLane2FastPath} probe (default off). The
+ * switch-over wiring landed with q-facet-v040-0899: {@code Lane2ImmediateRecorder}
+ * takes eligible batches at its submit seat, and drains this list at the world end
+ * and the GUI end.
  */
 public final class VanillaLane2FastPath {
 
-    /** Whether the fast path may take batches at all. Off until the executor switch-over lands. */
+    /** Whether the fast path may take batches at all. Off until a leg verifies the switch-over. */
     public static final boolean ENABLED =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.vanillaLane2FastPath");
 
@@ -48,9 +50,17 @@ public final class VanillaLane2FastPath {
     private int[] counts = new int[INITIAL_CAPACITY];
     private int[] formatModes = new int[INITIAL_CAPACITY];
 
+    /** One replayed row: the sink re-offers the row's ring bytes to the draw machinery. */
+    @FunctionalInterface
+    public interface ReplaySink {
+        void replay(long stateKey, long ringAddress, int vertexCount, int stride, int formatId, int drawMode);
+    }
+
     private int size;
     /** Rows below this index belong to the world window; the rest are the GUI window. */
     private int worldEndIndex;
+    /** Rows below this index have already been replayed in this frame. */
+    private int drainCursor;
     private long appended;
     private long refused;
 
@@ -107,6 +117,43 @@ public final class VanillaLane2FastPath {
     public void reset() {
         this.size = 0;
         this.worldEndIndex = 0;
+        this.drainCursor = 0;
+    }
+
+    /**
+     * Replays the world window's rows in bulk: every row appended since the last drain
+     * up to {@link #markWorldEnd()}'s mark is handed to {@code sink} in append order,
+     * with the row's ring address resolved against {@code ring}/{@code slot}.
+     *
+     * @return how many rows were replayed
+     */
+    public int drainWorld(FrameLinearRingAccess ring, int slot, ReplaySink sink) {
+        int end = Math.min(this.worldEndIndex, this.size);
+        int replayed = drain(ring, slot, sink, end);
+        return replayed;
+    }
+
+    /**
+     * Replays the GUI window's rows (everything past the world window) in bulk and
+     * closes the frame: the list resets for the next frame.
+     *
+     * @return how many rows were replayed
+     */
+    public int drainGui(FrameLinearRingAccess ring, int slot, ReplaySink sink) {
+        int replayed = drain(ring, slot, sink, this.size);
+        reset();
+        return replayed;
+    }
+
+    private int drain(FrameLinearRingAccess ring, int slot, ReplaySink sink, int end) {
+        int replayed = 0;
+        while (this.drainCursor < end) {
+            int row = this.drainCursor++;
+            sink.replay(this.stateKeys[row], ring.mappedAddress(slot, this.offsets[row]),
+                    this.counts[row], stride(row), formatId(row), drawMode(row));
+            replayed++;
+        }
+        return replayed;
     }
 
     /**

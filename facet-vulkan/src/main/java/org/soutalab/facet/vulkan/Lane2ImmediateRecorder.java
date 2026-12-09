@@ -1467,6 +1467,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     final FontBatch fontBatch = new FontBatch();
 
+    /**
+     * H1 switch-over (q-facet-v040-0899): the vanilla fast path's per-frame SoA command
+     * list. Batches the fast path takes at {@link #submitImmediateBatch} are appended
+     * here instead of entering this recorder's group machinery, and are replayed in
+     * bulk at the world end ({@link #endWorldPass}) and at the GUI end (the pre-present
+     * flush funnel, {@link #flushPendingBeforeGlDraw}). Inert while
+     * {@link org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath#ENABLED} is off.
+     */
+    private final org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath vanillaFastPath =
+            new org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath();
+
+    /** True while a fast-path drain is replaying rows, so a replayed row is never re-taken. */
+    private boolean vanillaFastPathReplaying;
+
 
     /** The font domain's fragment of the verification line (refactoring plan R2, stage 1). */
     final FontStatistics fontStats = new FontStatistics(this.fontBatch);
@@ -9682,6 +9696,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.fontBatch.facet$hasPendingWork()) {
             facet$flushPendingFontBatch("boundary");
         }
+        // H1 switch-over (q-facet-v040-0899): the world window closes here. Mark it and
+        // replay the fast path's world rows in bulk, before the GUI stage can draw over
+        // the terrain depth - the same ordering rule the pending-group flush below keeps.
+        if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                && this.vanillaFastPath.size() > 0) {
+            this.vanillaFastPath.markWorldEnd();
+            facet$replayVanillaFastPath(false);
+        }
         this.worldPassActive = false;
         // The world-to-GUI ordering rule (task-14/37). A group offered inside the world pass tests against the depth
         // the terrain pass wrote, and that depth is only valid until the GUI stage draws. One of the GUI stage's quads
@@ -10623,6 +10645,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             NullRenderer.noteImmediateBatchDropped(vertexCount);
             return true;
         }
+        if (facet$tryVanillaFastPath(vertexStride, formatId, vertexAddress, vertexCount, drawMode)) {
+            // Taken by the fast path: the batch's bytes are in the frame ring and one SoA
+            // row names it; the recorder's group machinery never sees it. It is drawn by
+            // the bulk replay at the world end / GUI end of this frame.
+            return true;
+        }
         boolean accepted = submitGeometryBatch(vertexFormat, vertexStride, formatId, vertexAddress,
                 vertexCount, drawMode, null);
         if (!accepted) {
@@ -10634,6 +10662,70 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return accepted;
     }
 
+
+    /**
+     * The fast path's take test at the submit seat (H1, q-facet-v040-0899). The batch is
+     * taken only when the switch-over probe is on, no replay is in progress, no font run
+     * is held (its ordering rule belongs to the recorder path), the offer targets the
+     * main target, and the frame ring is available. The state key is derived here, at
+     * offer time, from the single state table: the table's whole-state hash folded with
+     * its packed {@link org.soutalab.facet.vulkan.lane2.RenderStateTable#key()}. A
+     * refusal by {@link org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath#append}
+     * (ring full, arithmetic overflow) leaves the batch on the recorder path below.
+     */
+    private boolean facet$tryVanillaFastPath(int vertexStride, int formatId, long vertexAddress,
+                                             int vertexCount, int drawMode) {
+        if (!org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                || this.vanillaFastPathReplaying
+                || this.fontBatch.facet$hasPendingWork()
+                || !this.targetRegistry.currentIsMain()
+                || this.frame.gpuStalled) {
+            return false;
+        }
+        org.soutalab.facet.vulkan.hal.FrameLinearRingAccess ring =
+                this.context.facet$frameLinearRingOrNull();
+        if (ring == null) {
+            return false;
+        }
+        org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        long stateKey = table.stateHash() ^ ((long) table.key().value() << 32);
+        return this.vanillaFastPath.append(ring, this.frame.frameSlot, stateKey, vertexAddress,
+                vertexCount, vertexStride, formatId, drawMode);
+    }
+
+    /**
+     * Replays one fast-path window in bulk through the recorder's own geometry funnel:
+     * each row's ring bytes are re-offered to {@link #submitGeometryBatch} in append
+     * order. The state key travels with the row for the executor-side state derivation;
+     * until that derivation lands, the funnel rebuilds state from the live mirrors, so
+     * the replay must run inside the window the rows were offered in (world rows at
+     * {@link #endWorldPass}, GUI rows at the pre-present flush) - the ordering the
+     * windows exist to preserve.
+     */
+    private void facet$replayVanillaFastPath(boolean guiWindow) {
+        if (this.vanillaFastPath.size() == 0 || this.vanillaFastPathReplaying) {
+            return;
+        }
+        org.soutalab.facet.vulkan.hal.FrameLinearRingAccess ring =
+                this.context.facet$frameLinearRingOrNull();
+        if (ring == null) {
+            return;
+        }
+        this.vanillaFastPathReplaying = true;
+        try {
+            org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ReplaySink sink =
+                    (stateKey, ringAddress, count, stride, formatId, drawMode) ->
+                            submitGeometryBatch(null, stride, formatId, ringAddress, count, drawMode, null);
+            if (guiWindow) {
+                this.vanillaFastPath.drainGui(ring, this.frame.frameSlot, sink);
+            } else {
+                this.vanillaFastPath.drainWorld(ring, this.frame.frameSlot, sink);
+            }
+        } finally {
+            this.vanillaFastPathReplaying = false;
+        }
+    }
 
     /**
      * Whether fixed-function lighting is on in the mirror right now: a Mod's client-array geometry carries normals in
@@ -15257,6 +15349,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     void flushPendingBeforeGlDraw() {
+        // H1 switch-over (q-facet-v040-0899): the GUI window's end is this funnel - the
+        // last flush before the frame's remaining draws and the present. Replay the fast
+        // path's GUI rows in bulk first, so they keep their append order against the
+        // groups this flush is about to draw, then close the fast path's frame list.
+        // (World rows still pending here - a frame whose endWorldPass never ran - are
+        // replayed too: drainGui covers the whole list.)
+        if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                && this.vanillaFastPath.size() > 0 && !this.vanillaFastPathReplaying) {
+            facet$replayVanillaFastPath(true);
+        }
         this.flushBeforeGlDrawCalls++;
         // The entrance kind the bind that led here stamped; taken and reset at the head so it is spent by
         // this call whether or not this call turns out to hold any groups.
