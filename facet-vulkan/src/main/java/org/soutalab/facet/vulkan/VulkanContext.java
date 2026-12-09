@@ -410,6 +410,15 @@ public final class VulkanContext {
         private VkCommandBuffer commandBuffer;
         private long fence;
         private long uploadSlotMask;
+        /**
+         * Texture staging slices a frame-riding texture batch (H6) recorded into this entry's
+         * frame buffer, with the service that owns their pool: the batch's completion stamp is
+         * this entry's batch identity, resolved onto the slices at reclaim
+         * ({@link TextureStagingPool#resolveFrameRiding(long, long)}). Null for every entry
+         * that carries no texture batch.
+         */
+        private long[] textureStagingSlices;
+        private TextureUploadService textureStagingService;
         /** Wait/signal sets carried until the batch flush records them into its VkSubmitInfo array. */
         private long[] waitSemaphores;
         private int[] waitStages;
@@ -645,6 +654,15 @@ public final class VulkanContext {
             true;
     /** Ring slot mask accumulated by prelude flushes into the currently open frame buffer, drained by its submit. */
     private long framePreludeUploadSlotMask;
+    /**
+     * Texture staging slices accumulated by frame-riding texture batches (H6) into the
+     * currently open frame buffer, drained into the frame's deferred entry by
+     * {@link #facet$submitDeferredFrame} and stamped with that entry's batch identity at its
+     * reclaim - the texture form of {@link #framePreludeUploadSlotMask}'s ledger.
+     */
+    private final java.util.ArrayList<Long> framePreludeTextureSlices = new java.util.ArrayList<Long>();
+    /** Texture batches that rode the open frame buffer instead of submitting their own. */
+    private long texturePreludeBatches;
     /** Flushes that recorded into the open frame buffer instead of submitting their own command buffer. */
     private long preludeFlushes;
     /** Copies those prelude flushes carried. */
@@ -812,6 +830,18 @@ public final class VulkanContext {
      * @return the completion stamp: the batch's timeline value, or its serial on the fence path
      */
     private long facet$submitTextureBatch(java.util.List<TextureUploadService.ResolvedUpload> batch) {
+        if (UNIFIED_TRANSFER_PRELUDE && !this.textureDrainActive) {
+            // Final-form Step 3 / H6 (Transfer Prelude, texture form): the unified frame
+            // buffer is recording, so the batch joins it at this flush point instead of
+            // opening a command buffer of its own - no extra vkQueueSubmit, the frame's own
+            // submission carries the copies. The drain drivers force the standalone submit
+            // below: a drain awaits batch stamps, and a frame-riding batch's stamp does not
+            // exist until the frame's reclaim, so a seat that may wait never rides.
+            VkCommandBuffer frameBuffer = facet$openFrameBuffer();
+            if (frameBuffer != null) {
+                return facet$recordTextureBatchIntoFrame(frameBuffer, batch);
+            }
+        }
         VkCommandBuffer commandBuffer = beginCommands();
         long batchBytes = 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -843,6 +873,46 @@ public final class VulkanContext {
             }
         }
         return token;
+    }
+
+    /**
+     * The frame-riding form of {@link #facet$submitTextureBatch}: the same staging writes and
+     * the same recordings, into the open frame buffer instead of a one-shot buffer of the
+     * batch's own. The batch's slices accumulate into {@link #framePreludeTextureSlices}; the
+     * frame's deferred entry takes them over at its submit and its reclaim stamps them with
+     * the batch's completion identity, so the pool retires them on the frame's confirmation -
+     * one frame later than the standalone batch's own submission, never earlier. The budget
+     * ledger and the deferred-note settling mirror the standalone submit exactly, so the
+     * accounting reads the same whichever vehicle carried the batch.
+     *
+     * @return {@link TextureUploadService.BatchSubmitter#FRAME_RIDING}
+     */
+    private long facet$recordTextureBatchIntoFrame(VkCommandBuffer frameBuffer,
+            java.util.List<TextureUploadService.ResolvedUpload> batch) {
+        long batchBytes = 0L;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            for (TextureUploadService.ResolvedUpload resolved : batch) {
+                TextureUploadService.UploadRequest request = resolved.request;
+                MemoryUtil.memCopy(request.sourceAddress,
+                        this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
+                if (request.generateMips) {
+                    facet$recordTextureUploadWhole(frameBuffer, stack, request, resolved.stagingOffset);
+                } else {
+                    facet$recordTextureUploadLevel(frameBuffer, stack, request, resolved.stagingOffset);
+                }
+                this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
+                batchBytes += request.byteCount;
+            }
+        }
+        UploadBudgetLedger ledger = facet$uploadBudget();
+        ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            if (this.textureDeferredNoted.remove(resolved.request)) {
+                ledger.noteDeferredIssued(resolved.request.byteCount);
+            }
+        }
+        this.texturePreludeBatches++;
+        return TextureUploadService.BatchSubmitter.FRAME_RIDING;
     }
 
     /** The shader stages that may sample a mirrored texture (the texture path's SAMPLING_STAGES). */
@@ -992,6 +1062,12 @@ public final class VulkanContext {
 
     /** Set while a texture flush driver runs, so a nested driver call (a poll inside an await) returns instead of recursing. */
     private boolean textureFlushDriving;
+    /**
+     * Set while a wait-driving texture drain runs: its batches must submit standalone
+     * ({@link #facet$submitTextureBatch} reads this), because the drain awaits the stamps it
+     * is handed and a frame-riding batch has no stamp until the frame's reclaim.
+     */
+    private boolean textureDrainActive;
 
     /**
      * Awaits one texture staging stamp: a timeline value on the timeline path, a batch serial on
@@ -1048,6 +1124,7 @@ public final class VulkanContext {
             return;
         }
         this.textureFlushDriving = true;
+        this.textureDrainActive = true;
         try {
             while (!drained.getAsBoolean()) {
                 TextureUploadService.FlushResult result = service.flush(facet$textureUploadCompletedValue(),
@@ -1060,6 +1137,15 @@ public final class VulkanContext {
                     facet$awaitTextureStamp(oldest);
                 } else if (result.blockedOnValue() > 0L) {
                     facet$awaitTextureStamp(result.blockedOnValue());
+                } else if (service.stagingPool().hasFrameRiding()) {
+                    // The only space-holder is a batch riding the open frame: its slices
+                    // resolve at the frame's reclaim, which this thread cannot await - the
+                    // frame submits when the recording this drain is nested in unwinds to
+                    // its boundary. Waiting here would deadlock against that boundary, so
+                    // the drain yields to it: the queued requests land at the next flush
+                    // after the frame's submission, the frame-boundary deferral the prelude
+                    // form prescribes for exactly this seat.
+                    return;
                 } else {
                     throw new IllegalStateException("texture upload drain made no progress: "
                             + service.pendingRequests() + " request(s) queued, nothing in flight");
@@ -1067,6 +1153,7 @@ public final class VulkanContext {
             }
         } finally {
             this.textureFlushDriving = false;
+            this.textureDrainActive = false;
         }
     }
 
@@ -2104,6 +2191,19 @@ public final class VulkanContext {
         // than the upload batch it replaces and never earlier.
         entry.uploadSlotMask = this.framePreludeUploadSlotMask;
         this.framePreludeUploadSlotMask = 0L;
+        // Final-form Step 3 / H6: texture batches a prelude flush recorded into this buffer
+        // read staging slices whose offsets the flush accumulated on the context; the entry
+        // takes them over here, and its reclaim stamps them with this batch's completion
+        // identity - the same ledger as the ring slots above, resolved at the same point.
+        if (!this.framePreludeTextureSlices.isEmpty()) {
+            long[] slices = new long[this.framePreludeTextureSlices.size()];
+            for (int i = 0; i < slices.length; i++) {
+                slices[i] = this.framePreludeTextureSlices.get(i).longValue();
+            }
+            entry.textureStagingSlices = slices;
+            entry.textureStagingService = this.textureUploadService;
+            this.framePreludeTextureSlices.clear();
+        }
         this.pendingBatchedSubmits.add(entry);
         this.deferredSubmits.add(entry);
         this.deferredSubmitsOutstanding++;
@@ -2263,6 +2363,28 @@ public final class VulkanContext {
             // reaches it past a confirmed head), so the fence path's completion watermark
             // advances to its serial: the texture staging pool's stamps are batch serials there.
             this.deferredConfirmedSerial = entry.batch.serial;
+        }
+        if (entry.textureStagingSlices != null) {
+            // Final-form Step 3 / H6: this frame entry carried texture batches that rode its
+            // buffer; their staging slices have waited unstamped for exactly this point -
+            // the batch is confirmed here, so its completion identity (the timeline value on
+            // the timeline path, the batch serial on the fence path, the same currency
+            // facet$submitTextureBatch returns for a standalone batch) is both allocated and
+            // reached, and stamping the slices with it can only retire them late, never
+            // early. A missing identity leaves the slices riding rather than freeing them
+            // against a guess.
+            long[] textureSlices = entry.textureStagingSlices;
+            TextureUploadService textureService = entry.textureStagingService;
+            entry.textureStagingSlices = null;
+            entry.textureStagingService = null;
+            if (textureService != null && entry.batch != null) {
+                long stamp = this.frameTimeline != null ? entry.batch.timelineValue : entry.batch.serial;
+                if (stamp > 0L) {
+                    for (int i = 0; i < textureSlices.length; i++) {
+                        textureService.stagingPool().resolveFrameRiding(textureSlices[i], stamp);
+                    }
+                }
+            }
         }
         if (entry.batch != null) {
             // The fence is the batch's: armed once for every entry it carried, it returns to the pool only when the
@@ -6752,18 +6874,6 @@ public final class VulkanContext {
      */
     public void flushUploads() {
         facet$flushUploads(true);
-    }
-
-    /**
-     * The frame boundary's flush (FrameCoordinator's {@code facet$finishFrameBuffer}): the copies
-     * still pending there go out as a standalone submission ahead of the frame buffer's own, never
-     * folded into it. A copy appended to the open frame buffer at this point would be recorded
-     * after the draws that read it - the frame is fully recorded by now - so the prelude seat must
-     * not take it; queue order ahead of the frame's submit is the ordering those copies need, and
-     * it costs an extra submission only in frames where copies actually remain at the boundary.
-     */
-    public void flushUploadsStandalone() {
-        facet$flushUploads(false);
     }
 
     /**

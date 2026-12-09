@@ -108,26 +108,59 @@ class TransferPreludeOrderingTest {
     }
 
     @Test
-    void boundaryFlushIsStandaloneAndLane1FlushesAheadOfItsDraws() throws IOException {
+    void boundaryLeavesPendingCopiesToTheNextHeadPrelude() throws IOException {
         String context = read(CONTEXT);
-        String standalone = methodBody(context, "public void flushUploadsStandalone()",
-                "private void facet$flushUploads");
-        assertTrue(standalone.contains("facet$flushUploads(false);"),
-                "the boundary flush must force the standalone submit, never the prelude fold");
+        assertFalse(context.contains("flushUploadsStandalone"),
+                "H6 removes the boundary standalone flush outright: no method, no caller");
         String coordinator = read(COORDINATOR);
         int finish = coordinator.indexOf("void facet$finishFrameBuffer()");
         assertTrue(finish >= 0, "the frame boundary seat must exist");
         String boundary = coordinator.substring(finish, finish + 1600);
-        assertTrue(boundary.contains("this.context.flushUploadsStandalone();"),
-                "finishFrameBuffer flushes standalone, ahead of the frame buffer's own submit");
-        assertTrue(!boundary.contains("this.context.flushUploads();"),
-                "finishFrameBuffer must not take the prelude-eligible flush: folded into the "
-                        + "buffer here, the copies would record after the draws that read them");
+        assertTrue(!boundary.contains("this.context.flushUploads"),
+                "finishFrameBuffer must not flush at the boundary at all: copies still pending "
+                        + "stay pending for the next frame's head prelude, which records them "
+                        + "ahead of every draw of that frame - and folding them into this "
+                        + "buffer would record them after the draws that read them");
         String frontend = read(LANE1_FRONTEND);
         assertTrue(frontend.contains(
                 "if (!FrameCoordinator.frameBufferOpenAny() || VulkanContext.UNIFIED_TRANSFER_PRELUDE) {"),
                 "Lane 1's descriptor seat flushes under the prelude, so the copies record into "
                         + "the frame buffer ahead of the cull/draw commands that consume them");
+    }
+
+    @Test
+    void textureBatchesRideTheFrameBufferAndResolveAtItsReclaim() throws IOException {
+        String context = read(CONTEXT);
+        String submit = methodBody(context, "private long facet$submitTextureBatch",
+                "private long facet$recordTextureBatchIntoFrame");
+        assertTrue(submit.contains("facet$recordTextureBatchIntoFrame(frameBuffer, batch)"),
+                "the texture submitter records into the open frame buffer under the prelude");
+        assertTrue(submit.contains("!this.textureDrainActive"),
+                "a wait-driving drain forces the standalone submit: it awaits the stamps it "
+                        + "is handed, and a riding batch has none until the frame's reclaim");
+        String record = methodBody(context, "private long facet$recordTextureBatchIntoFrame",
+                "private void facet$recordTextureUploadWhole");
+        assertTrue(record.contains("this.framePreludeTextureSlices.add"),
+                "a riding batch accumulates its staging slices onto the frame's ledger");
+        assertTrue(record.contains("return TextureUploadService.BatchSubmitter.FRAME_RIDING;"),
+                "the submitter reports the ride, so the service marks the slices unstamped");
+        String frameSubmit = methodBody(context, "public long facet$submitDeferredFrame",
+                "public boolean facet$submitDeferredExternal");
+        assertTrue(frameSubmit.contains("entry.textureStagingSlices = slices;"),
+                "the frame's deferred entry takes the accumulated texture slices over");
+        assertTrue(frameSubmit.contains("this.framePreludeTextureSlices.clear();"),
+                "and the accumulator is drained, so the next frame starts empty");
+        String reclaim = methodBody(context, "private void facet$reclaimDeferred",
+                "private DeferredSubmit takeDeferredEntry");
+        assertTrue(reclaim.contains("resolveFrameRiding(textureSlices[i], stamp)"),
+                "the frame's reclaim stamps the riding slices with the batch's identity");
+        String coordinator = read(COORDINATOR);
+        int begin = coordinator.indexOf("this.frameBufferOpen = true;");
+        assertTrue(begin >= 0, "beginFrame must mark the frame buffer open");
+        String head = coordinator.substring(begin, begin + 2600);
+        assertTrue(head.contains("this.context.facet$flushTextureUploads();"),
+                "the frame head drives the texture queue too, so uploads queued before the "
+                        + "frame land at the single frame buffer's head, ahead of every draw");
     }
 
     @Test

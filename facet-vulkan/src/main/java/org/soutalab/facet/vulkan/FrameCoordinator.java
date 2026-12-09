@@ -1106,6 +1106,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 // it instead of submitting a buffer of its own; with the probe off this seat does not exist
                 // and the frame's first flush submits exactly as it always did.
                 this.context.flushUploads();
+                // H6: the texture form of the same seat. Texture uploads queued before this
+                // frame (between frames, or left pending at the previous frame's boundary)
+                // are driven out here, and the texture submitter records them into this
+                // buffer at its head - the single frame command buffer's head the final
+                // form prescribes for every transfer, buffer and image alike.
+                this.context.facet$flushTextureUploads();
             }
             // S3-b D7: the native pack frame seat opens with the frame's unified buffer -
             // the one point where the context, the begun buffer and the frame id are all
@@ -1445,11 +1451,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
         markStage(Stage.UPLOAD);
         this.context.facet$supplyUploadBudgetFrameKey(this.frameId);
-        // The boundary flush goes out standalone, ahead of this buffer's own submit: anything
-        // still pending here was filed after the frame's last in-frame flush point, and folding
-        // it into this buffer (the Transfer Prelude's seat) would record the copies after the
-        // draws that read them. The extra submission is paid only when copies actually remain.
-        this.context.flushUploadsStandalone();
+        // Final-form Step 3 / H6: the boundary standalone flush is gone. Copies still pending
+        // here were filed after the frame's last in-frame flush point; folding them into this
+        // buffer would record them after the draws that read them, and a standalone submit
+        // ahead of this frame's own was the old answer. The prelude form leaves them pending:
+        // the next frame's head seat (beginCommands) records them ahead of every draw of that
+        // frame, so a frame costs one submit for its copies as well as its draws. A caller
+        // that cannot wait a frame uses settleUploads, which still submits standalone and
+        // waits - the correctness seats never rode the boundary flush.
         // S3 HiZBuild's seat: the fixed template's last stage records here, after the main
         // stage's depth exists and before the buffer ends. The host records the actual
         // MAX-reduction pyramid build into this bracket (D8-a).

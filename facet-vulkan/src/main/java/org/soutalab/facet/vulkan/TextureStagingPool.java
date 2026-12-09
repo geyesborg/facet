@@ -40,6 +40,14 @@ public final class TextureStagingPool {
     private static final int IN_FLIGHT = 1;
     /** A slice nobody reads; the only state {@link #allocate(long)} hands out. */
     private static final int FREE = 2;
+    /**
+     * A slice a frame-riding batch reads (final-form Step 3 / H6): the batch was recorded into
+     * the frame's own command buffer, whose completion stamp exists only once that frame's
+     * submission is reclaimed, so the slice carries no stamp yet. It is never reusable and
+     * never awaitable in this state - {@link #resolveFrameRiding(long, long)} stamps it at the
+     * frame's reclaim, from where it is an ordinary {@link #IN_FLIGHT} slice.
+     */
+    private static final int FRAME_RIDING = 3;
 
     /** One contiguous run of the staging space. The segment list is kept sorted by offset. */
     private static final class Segment {
@@ -151,6 +159,55 @@ public final class TextureStagingPool {
     }
 
     /**
+     * Marks the RESERVED slice at {@code offset} as read by a frame-riding batch: the batch
+     * was recorded into the frame's own command buffer, so no completion stamp exists yet.
+     * The slice leaves the reusable set exactly as a submitted slice does, but
+     * {@link #releaseCompleted(long)} never retires it and {@link #oldestInFlightValue()}
+     * never names it - the frame's own reclaim resolves it through
+     * {@link #resolveFrameRiding(long, long)} first.
+     *
+     * @throws IllegalStateException when no reserved slice starts at {@code offset}
+     */
+    public void markSubmittedFrameRiding(long offset) {
+        for (Segment segment : this.segments) {
+            if (segment.offset == offset && segment.state == RESERVED) {
+                segment.state = FRAME_RIDING;
+                return;
+            }
+        }
+        throw new IllegalStateException("no reserved staging slice at offset " + offset);
+    }
+
+    /**
+     * Stamps a frame-riding slice with the completion value its frame's submission carries,
+     * called from that submission's reclaim - the one point the value is both allocated and
+     * confirmed, so the slice can only ever be retired late, never early. From here the slice
+     * is an ordinary in-flight slice and {@link #releaseCompleted(long)} retires it.
+     *
+     * @throws IllegalStateException when no frame-riding slice starts at {@code offset}
+     */
+    public void resolveFrameRiding(long offset, long timelineValue) {
+        for (Segment segment : this.segments) {
+            if (segment.offset == offset && segment.state == FRAME_RIDING) {
+                segment.state = IN_FLIGHT;
+                segment.stamp = timelineValue;
+                return;
+            }
+        }
+        throw new IllegalStateException("no frame-riding staging slice at offset " + offset);
+    }
+
+    /** {@return whether any slice is riding a frame submission whose stamp has not resolved}. */
+    public boolean hasFrameRiding() {
+        for (Segment segment : this.segments) {
+            if (segment.state == FRAME_RIDING) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Retires every in-flight slice whose stamp is at or below {@code completedValue} and merges
      * the free runs that produces. The owner calls this with the frame timeline's completed
      * value; passing a value the device has not actually reached would hand the CPU bytes the
@@ -211,7 +268,7 @@ public final class TextureStagingPool {
         return oldest;
     }
 
-    /** {@return whether any slice is reserved or in flight}. */
+    /** {@return whether any slice is reserved, in flight or frame-riding}. */
     public boolean hasOutstanding() {
         for (Segment segment : this.segments) {
             if (segment.state != FREE) {
