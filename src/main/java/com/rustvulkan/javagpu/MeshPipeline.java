@@ -131,7 +131,9 @@ public final class MeshPipeline implements AutoCloseable {
                     keep_part = exp(-k * k);
                 }
             }
-            out.fog = vec4<f32>(viewport.fog_color.rgb, clamp(keep_part, 0.0, 1.0));
+            // pad0 == 2: the draw's fog colour is black (additive layers).
+            out.fog = vec4<f32>(select(viewport.fog_color.rgb, vec3<f32>(0.0), q.pad0 == 2u),
+                    clamp(keep_part, 0.0, 1.0));
             // GL's NDC z is [-w, w], wgpu's [0, w]: remap so depth comparisons
             // and clipping match the captured fixed-function state exactly.
             // Monotonic either way, so depth ordering is preserved even where
@@ -640,7 +642,7 @@ public final class MeshPipeline implements AutoCloseable {
             boolean viewported, int vx, int vy, int vw, int vh,
             int depthKey, int blendKey, int alphaFunc, float alphaRef) {
         return mesh(canonical, verts, mvp16, rgba, mode, scissored, sx, sy, sw, sh, viewported, vx, vy, vw, vh,
-                depthKey, blendKey, alphaFunc, alphaRef, false);
+                depthKey, blendKey, alphaFunc, alphaRef, 0);
     }
 
     private final float[] fog = new float[8];
@@ -654,7 +656,7 @@ public final class MeshPipeline implements AutoCloseable {
     public boolean mesh(float[] canonical, int verts, float[] mvp16, int rgba, int mode,
             boolean scissored, int sx, int sy, int sw, int sh,
             boolean viewported, int vx, int vy, int vw, int vh,
-            int depthKey, int blendKey, int alphaFunc, float alphaRef, boolean fogged) {
+            int depthKey, int blendKey, int alphaFunc, float alphaRef, int fogged) {
         if ((meshCount >= meshCapacity || vertexCount + verts > vertexCapacity) && !grow(verts)) {
             return false;
         }
@@ -669,7 +671,7 @@ public final class MeshPipeline implements AutoCloseable {
         instances.set(ValueLayout.JAVA_INT, instanceAt + 76, mode);
         instances.set(ValueLayout.JAVA_FLOAT, instanceAt + 80, alphaRef);
         instances.set(ValueLayout.JAVA_INT, instanceAt + 84, alphaFunc);
-        instances.set(ValueLayout.JAVA_INT, instanceAt + 88, fogged ? 1 : 0);
+        instances.set(ValueLayout.JAVA_INT, instanceAt + 88, fogged);
         instances.set(ValueLayout.JAVA_INT, instanceAt + 92, 0);
         drawState[meshCount] = depthKey | (blendKey << 5);
         long vertexAt = (long) vertexCount * VERTEX_FLOATS * 4;

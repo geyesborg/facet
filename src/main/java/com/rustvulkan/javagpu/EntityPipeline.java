@@ -187,7 +187,9 @@ public final class EntityPipeline implements AutoCloseable {
                     let k = cam.fog.z * input.fog_dist;
                     f = exp(-k * k);
                 }
-                rgb = mix(cam.fog_color.rgb, rgb, clamp(f, 0.0, 1.0));
+                // Flag 4: this draw's fog colour is black (additive layers).
+                let fog_rgb = select(cam.fog_color.rgb, vec3<f32>(0.0), (d.flags & 4u) != 0u);
+                rgb = mix(fog_rgb, rgb, clamp(f, 0.0, 1.0));
             }
             return vec4<f32>(rgb, c.a);
         }

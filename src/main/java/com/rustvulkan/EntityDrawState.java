@@ -21,6 +21,11 @@ final class EntityDrawState {
     /** Set while RenderGlobal.renderEntityOutline replays glowing entities — the
      * call belongs to the outline mask, not the scene. */
     static final int OUTLINE = 1 << 17;
+    /** The fog colour is black for this draw (Java renderer only). Vanilla's
+     * {@code setupFogColor(true)} does that around additive layers (enderman
+     * and spider eyes, the end portal), so they fade out with distance
+     * instead of adding the fog colour over the whole model. */
+    static final int FOG_BLACK = 1 << 18;
 
     private static final FloatBuffer COLOR = BufferUtils.createFloatBuffer(16);
     private static final ByteBuffer MASK = BufferUtils.createByteBuffer(16);

@@ -108,7 +108,7 @@ public final class EntityModels {
             tex = tex == null ? IDENTITY.clone() : finite(tex, 16).clone();
             blend = blend.clone();
             if (blend.length != 6 || !Float.isFinite(alphaRef) || alphaRef < 0 || alphaRef > 1
-                    || (flags & ~(8191 | EntityDrawState.FOG)) != 0 || depth < 512 || depth > 519 || alphaFunc < 512 || alphaFunc > 519
+                    || (flags & ~(8191 | EntityDrawState.FOG | EntityDrawState.FOG_BLACK)) != 0 || depth < 512 || depth > 519 || alphaFunc < 512 || alphaFunc > 519
                     || (sampler & ~0xFFF) != 0 || ((sampler >>> 2) & 3) == 3 || ((sampler >>> 4) & 3) == 3) {
                 throw new IllegalArgumentException("Invalid model material");
             }
@@ -170,7 +170,8 @@ public final class EntityModels {
             out[i++] = sampler;
             for (float v : color) out[i++] = Float.floatToRawIntBits(v);
             for (float v : lightmap) out[i++] = Float.floatToRawIntBits(v);
-            out[i++] = flags;
+            // FOG_BLACK is the Java renderer's own bit: not part of the wire.
+            out[i++] = flags & ~EntityDrawState.FOG_BLACK;
             out[i++] = depth;
             for (int v : blend) out[i++] = v;
             out[i++] = alphaFunc;
@@ -186,7 +187,7 @@ public final class EntityModels {
             target.putInt(texture).putInt(sampler);
             floats(target, color);
             floats(target, lightmap);
-            target.putInt(flags).putInt(depth).putInts(blend, blend.length).putInt(alphaFunc).putInt(Float.floatToRawIntBits(alphaRef));
+            target.putInt(flags & ~EntityDrawState.FOG_BLACK).putInt(depth).putInts(blend, blend.length).putInt(alphaFunc).putInt(Float.floatToRawIntBits(alphaRef));
             floats(target, blendColor);
             // The shared 64-byte draw state ends with polygon offset factor/units;
             // model poses never use polygon offset, so the pair stays zero.

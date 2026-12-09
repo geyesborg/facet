@@ -4355,3 +4355,25 @@ backticked words; rewritten through the file tool.)
     endermen, HUD and boss bar look the same by eye. Entities had moved
     between the runs, so this is not a pixel diff.
 - `build/pixstats.ps1`: mean/sd/min/max per channel of an image region.
+
+### Distant endermen grey: per-draw black fog (2026-12-08, ~22:45)
+
+- Cause: `LayerEndermanEyes` (also spider eyes, the end portal's additive
+  layers) is drawn with blend ONE/ONE between `setupFogColor(true)` and
+  `setupFogColor(false)`: vanilla makes the fog colour BLACK for additive
+  layers so they fade out. The Java renderer used one fog colour per frame, so
+  the eyes layer, which redraws the whole model, added the fog colour over the
+  enderman, more with distance.
+- Fix: `EntityDrawState.FOG_BLACK` (bit 18, Java renderer only, stripped from
+  the Rust wire in `EntityModels.Material`), set in
+  `JavaModelCapture.stateFlags` when fog is enabled and `FogCapture.black()`;
+  entity shader flag 4 and mesh instance `pad0 == 2` select black as the fog
+  colour. The material fast path compares the bit, since the fog colour is not
+  part of the mirrored state version.
+- The first build of this crashed the game on world join ("Invalid model
+  material": the `Material` validator rejected the new bit). Fixed before this
+  entry; mentioned because Matthew's session was killed by it.
+- Verified: End ground view, distant endermen are dark as in the vanilla
+  reference shot. Spider eyes and the end portal in fog not looked at.
+- Dev properties are re-read while the game runs: restoring the file before a
+  `timedCommands` entry fires cancels it.

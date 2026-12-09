@@ -913,7 +913,7 @@ public final class JavaText {
                 true, vx, vy, vw, vh, depthKey, blendKey, alphaFuncOut, alphaRef,
                 // World meshes fog like GL would; widened lines are already
                 // in NDC, where clip w no longer carries the eye depth.
-                lighting && !lines && (glFlags & EntityDrawState.FOG) != 0)) {
+                !lighting || lines || (glFlags & EntityDrawState.FOG) == 0 ? 0 : FogCapture.black() ? 2 : 1)) {
             return meshStart;
         }
         meshSkipped++;

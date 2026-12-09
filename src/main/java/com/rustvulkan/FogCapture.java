@@ -80,6 +80,11 @@ public final class FogCapture {
         out[7] = Math.max(shadowRadial, 0.0f);
     }
 
+    /** The current GL fog colour is black. */
+    public static boolean black() {
+        return SHADOW_COLOR[0] == 0.0F && SHADOW_COLOR[1] == 0.0F && SHADOW_COLOR[2] == 0.0F;
+    }
+
     /** {@code GlStateManager.glFog(pname, FloatBuffer)} — fog colour is the only
      * pnamed float parameter vanilla passes. */
     public static void fogParams(int pname, FloatBuffer params) {

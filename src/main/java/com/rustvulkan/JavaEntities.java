@@ -243,7 +243,7 @@ public final class JavaEntities {
         int flags = material.flags();
         int shaderFlags = (flags & 16) != 0 ? 1 : 0; // GL lighting bit
         if ((flags & EntityDrawState.FOG) != 0) {
-            shaderFlags |= 2;
+            shaderFlags |= (flags & EntityDrawState.FOG_BLACK) != 0 ? 2 | 4 : 2;
         }
         int alphaFunc = (flags & 32) != 0 ? material.alphaFunc() : 519;
         float alphaRef = material.alphaRef();
@@ -392,7 +392,7 @@ public final class JavaEntities {
         int flags = material.flags();
         int shaderFlags = (flags & 16) != 0 ? 1 : 0;
         if ((flags & EntityDrawState.FOG) != 0) {
-            shaderFlags |= 2;
+            shaderFlags |= (flags & EntityDrawState.FOG_BLACK) != 0 ? 2 | 4 : 2;
         }
         int alphaFunc = (flags & 32) != 0 ? material.alphaFunc() : 519;
         float alphaRef = material.alphaRef();
@@ -448,7 +448,7 @@ public final class JavaEntities {
         int flags = material.flags();
         int shaderFlags = (flags & 16) != 0 ? 1 : 0;
         if ((flags & EntityDrawState.FOG) != 0) {
-            shaderFlags |= 2;
+            shaderFlags |= (flags & EntityDrawState.FOG_BLACK) != 0 ? 2 | 4 : 2;
         }
         int alphaFunc = (flags & 32) != 0 ? material.alphaFunc() : 519;
         float alphaRef = material.alphaRef();

@@ -750,6 +750,8 @@ public final class JavaModelCapture {
         long texVersion = GlState.textureMatrixVersion(texUnit);
         boolean texKnown = texUnit == lastMaterialTexUnit && texVersion == lastMaterialTexVersion;
         if (lastMaterial != null && version == lastMaterialVersion && bound.texture() == lastMaterial.texture()
+                && ((lastMaterial.flags() & EntityDrawState.FOG_BLACK) != 0)
+                        == ((lastMaterial.flags() & EntityDrawState.FOG) != 0 && FogCapture.black())
                 && bound.sampler() == lastMaterial.sampler() && java.util.Arrays.equals(color, lastMaterial.rawColor())
                 && java.util.Arrays.equals(lightmap, lastMaterial.rawLightmap())
                 && (texKnown || java.util.Arrays.equals(tex, lastMaterialTex))) {
@@ -787,7 +789,7 @@ public final class JavaModelCapture {
             }
         }
         overlay = overlay.clone();
-        int flags = m[0] & (8191 | EntityDrawState.FOG);
+        int flags = stateFlags(m);
         boolean blending = (flags & 8) != 0;
         boolean alphaTest = (flags & 32) != 0;
         // Disabled fixed-function state cannot affect the draw. GL renderers often
@@ -847,9 +849,16 @@ public final class JavaModelCapture {
         OWNER_MATERIALS.remove(owner);
     }
 
+    /** The material's state word: the GL flags plus whether the fog colour
+     * is black right now (it is not part of the mirrored state word). */
+    private static int stateFlags(int[] m) {
+        int flags = m[0] & (8191 | EntityDrawState.FOG);
+        return (flags & EntityDrawState.FOG) != 0 && FogCapture.black() ? flags | EntityDrawState.FOG_BLACK : flags;
+    }
+
     private static boolean sameMaterial(EntityModels.Material p, EntityTextures.Binding bound, float[] color,
             float[] lightmap, int[] m, float[] overlay, float[] tex, boolean texKnown) {
-        int flags = m[0] & (8191 | EntityDrawState.FOG);
+        int flags = stateFlags(m);
         if (p.texture() != bound.texture() || p.sampler() != bound.sampler()
                 || p.flags() != flags || p.depth() != m[1]) {
             return false;
