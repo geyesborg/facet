@@ -111,6 +111,21 @@ public final class SlabAllocator {
      */
     static final int FIXED_SLAB_INDEX_BASE = 1024;
 
+    /**
+     * Slabs created by every allocator of every pool since the process started. The per-allocator
+     * censuses answer "which pool grew"; this one answers the threshold instruments' narrower question
+     * - "did any slab come into existence inside this interval" - without walking every pool, which a
+     * per-window delta cannot pay for. Incremented only where a slab's memory actually exists
+     * ({@link #createSlab}'s success exit), so a refused allocation never counts as a creation.
+     */
+    private static final java.util.concurrent.atomic.AtomicLong SLABS_CREATED =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** {@return slabs created so far across all allocators}; see {@link #SLABS_CREATED}. */
+    public static long totalSlabsCreated() {
+        return SLABS_CREATED.get();
+    }
+
     private final VulkanContext context;
     private final String name;
     private final int memoryTypeIndex;
@@ -687,6 +702,7 @@ public final class SlabAllocator {
             }
             throw error;
         }
+        SLABS_CREATED.incrementAndGet();
         return new SlabRecord(slabIndex, sizeBytes, oversized, memory, mapped);
     }
 
