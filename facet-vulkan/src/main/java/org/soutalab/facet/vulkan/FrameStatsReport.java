@@ -35,6 +35,7 @@ final class FrameStatsReport {
     long lastDrawFormBinds;
     long lastFastPathAppended;
     long lastFastPathRefused;
+    long[] lastFastPathGateRefusals;
     long lastGenericDrawCount;
     long lastGenericDrawNanos;
     long lastImmediateSubmitNanos;
@@ -124,6 +125,23 @@ final class FrameStatsReport {
         long fastPathRefusedDelta = funnel.vanillaFastPathRefused() - this.lastFastPathRefused;
         this.lastFastPathAppended = funnel.vanillaFastPathAppended();
         this.lastFastPathRefused = funnel.vanillaFastPathRefused();
+        // Which take-test gate refused the offers this window (q-facet-v040-0982): only the
+        // non-zero seats are printed, so a window where the fast path never refused stays short.
+        long[] gateRefusalsNow = funnel.vanillaFastPathGateRefusals();
+        StringBuilder fastPathGateRefusalsDelta = new StringBuilder("[");
+        for (int gate = 0; gate < gateRefusalsNow.length; gate++) {
+            long gateDelta = gateRefusalsNow[gate]
+                    - (this.lastFastPathGateRefusals == null ? 0L : this.lastFastPathGateRefusals[gate]);
+            if (gateDelta != 0L) {
+                if (fastPathGateRefusalsDelta.length() > 1) {
+                    fastPathGateRefusalsDelta.append(", ");
+                }
+                fastPathGateRefusalsDelta.append(Lane2ImmediateRecorder.FAST_PATH_GATE_NAMES[gate])
+                        .append('=').append(gateDelta);
+            }
+        }
+        fastPathGateRefusalsDelta.append(']');
+        this.lastFastPathGateRefusals = gateRefusalsNow;
         long textureCountDelta = funnel.textureDrawCount - this.lastTextureDrawCount;
         long itemCountDelta = funnel.itemDrawCount - this.lastItemDrawCount;
         long blockCountDelta = funnel.blockDrawCount - this.lastBlockDrawCount;
@@ -297,6 +315,7 @@ final class FrameStatsReport {
                 // only infer firing from frame-time movement (q-facet-v040-0981).
                 + " fastPathAppended=" + fastPathAppendedDelta
                 + " fastPathRefused=" + fastPathRefusedDelta
+                + " fastPathGateRefusals=" + fastPathGateRefusalsDelta
                 + " binds[pipelineMs=" + (pipelineBindDelta / 1_000_000L)
                 + " descriptorMs=" + (descriptorBindDelta / 1_000_000L) + "]"
                 + " variants[textureMs=" + (textureDrawDelta / 1_000_000L)
