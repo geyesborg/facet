@@ -20101,6 +20101,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * than read from the window. Every other pass passes the frame's extent, which is what this always used.
      */
     void setViewportAndScissor(MemoryStack stack, int areaWidth, int areaHeight) {
+        setViewportAndScissor(stack, areaWidth, areaHeight, facet$currentTargetFlipped());
+    }
+
+    /**
+     * The same issuance with the flip predicate supplied by the caller. The Lane 1 layer pass
+     * (VulkanBackendAdapter.facet$lane1DrawLayer) is the one caller that must not read
+     * {@link #facet$currentTargetFlipped()} here: that predicate keys off the active immediate
+     * target, which at the layer seat can still name a preceding window, while the layer pass
+     * always attaches the frame's main target - so the adapter passes the main target's live
+     * present borrow, the source its front-face seat already uses (Neon §3-2 (ii)).
+     */
+    void setViewportAndScissor(MemoryStack stack, int areaWidth, int areaHeight, boolean flip) {
         // Both are dynamic state, and dynamic state is not reset by vkCmdBeginRendering: within one command buffer
         // the values a previous window set are still in force. The trackers below already hold what the buffer has
         // (they are reset to their never-matching sentinels at beginCommands), so a window that wants the same
@@ -20114,7 +20126,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // rectangle here is GL order. The full-rect scissor is its own flip, so only the viewport
         // values differ; the trackers hold the issued values, so a borrowed window and an owned
         // window never dedup against each other.
-        boolean flip = facet$currentTargetFlipped();
         int vpY = flip ? PresentFlip.flipViewportY(areaHeight, 0) : 0;
         int vpHeight = flip ? -areaHeight : areaHeight;
         if (this.passVpX == 0 && this.passVpY == vpY && this.passVpW == areaWidth
