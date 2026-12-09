@@ -274,7 +274,7 @@ final class ModelReplay {
             if (ModelReplayFastPath.sameVersions(fastPath.probe(), fastPath.cached())) {
                 ModelReplayFastPath.Probe resolved = fastPath.probe();
                 b.facet$stateSignature(resolved.signature);
-                resolved.colourValid = b.colorMirrorHasValue;
+                resolved.colourValid = b.hasColorMirrorValue();
                 if (resolved.colourValid) {
                     resolved.colour[0] = b.immediateState.colorRed();
                     resolved.colour[1] = b.immediateState.colorGreen();
@@ -465,7 +465,7 @@ final class ModelReplay {
         // not the mix toward red the fixed pipeline (and Iris's entityColor)
         // performs - and a program that never reads the modulator showed no
         // flash at all.
-        float[] color = b.colorMirrorHasValue
+        float[] color = b.hasColorMirrorValue()
                 ? new float[]{b.immediateState.colorRed(), b.immediateState.colorGreen(),
                         b.immediateState.colorBlue(), b.immediateState.colorAlpha()}
                 : null;
@@ -667,7 +667,7 @@ final class ModelReplay {
         // glColor(1,1,1,0.25) was dropped here and drew the gel opaque white, and the hurt red never reached the model
         // vertices either. The lit vertex shader multiplies this into v_Color (skipped while a combine owns the
         // colour slots, so the red flash constant cannot tint twice).
-        group.color = b.colorMirrorHasValue
+        group.color = b.hasColorMirrorValue()
                 ? b.groupColor(b.immediateState.colorRed(), b.immediateState.colorGreen(),
                         b.immediateState.colorBlue(), b.immediateState.colorAlpha())
                 : null;
@@ -848,7 +848,7 @@ final class ModelReplay {
             open = group;
         }
         float[] colour = null;
-        if (b.colorMirrorHasValue) {
+        if (b.hasColorMirrorValue()) {
             colour = b.modelInstanceColour;
             colour[0] = b.immediateState.colorRed();
             colour[1] = b.immediateState.colorGreen();
@@ -935,7 +935,7 @@ final class ModelReplay {
         boolean versionsProven = ModelReplayFastPath.sameVersions(probe, fast.cached());
         if (!versionsProven) {
             b.facet$stateSignature(probe.signature);
-            probe.colourValid = b.colorMirrorHasValue;
+            probe.colourValid = b.hasColorMirrorValue();
             if (probe.colourValid) {
                 probe.colour[0] = b.immediateState.colorRed();
                 probe.colour[1] = b.immediateState.colorGreen();
