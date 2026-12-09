@@ -44,6 +44,30 @@ class TextureStagingPoolTest {
     }
 
     @Test
+    void aFrameRidingSliceIsHeldUntilTheResolveStampsIt() {
+        TextureStagingPool pool = new TextureStagingPool(512L, 1L);
+        long offset = pool.allocate(512L);
+        pool.markSubmittedFrameRiding(offset);
+        assertTrue(pool.hasFrameRiding());
+        assertTrue(pool.hasOutstanding());
+        assertEquals(-1L, pool.allocate(1L), "a frame-riding slice is not reusable");
+        assertEquals(0L, pool.oldestInFlightValue(),
+                "a frame-riding slice names no stamp a waiter could await");
+        pool.releaseCompleted(Long.MAX_VALUE / 4L);
+        assertEquals(-1L, pool.allocate(1L),
+                "no completed value retires a slice whose stamp does not exist yet");
+        pool.resolveFrameRiding(offset, 9L);
+        assertFalse(pool.hasFrameRiding());
+        pool.releaseCompleted(8L);
+        assertEquals(-1L, pool.allocate(1L), "the resolved stamp governs from the resolve on");
+        pool.releaseCompleted(9L);
+        assertEquals(0L, pool.allocate(512L),
+                "the slice is reusable once its resolved stamp completes");
+        assertThrows(IllegalStateException.class, () -> pool.resolveFrameRiding(0L, 1L),
+                "resolving a slice that is not frame-riding is refused");
+    }
+
+    @Test
     void releasedNeighboursCoalesceIntoOneRun() {
         TextureStagingPool pool = new TextureStagingPool(1024L, 1L);
         long a = pool.allocate(256L);

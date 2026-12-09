@@ -119,6 +119,23 @@ public final class PackCaptureRing {
     }
 
     /**
+     * One entry's bytes as a native segment view over the ring's store - the
+     * direct input the repack and its cache consume without a heap copy (H5,
+     * q-facet-v040-0892). The view aliases the ring: it is valid only until the
+     * ring is reset or grown, which is exactly the consuming window's lifetime
+     * (entries are consumed within their capture frame). An empty or
+     * out-of-range entry answers a zero-length segment.
+     */
+    public java.lang.foreign.MemorySegment entrySegment(int index) {
+        int length = entryByteLength(index);
+        if (length <= 0) {
+            return java.lang.foreign.MemorySegment.ofArray(new byte[0]);
+        }
+        return java.lang.foreign.MemorySegment.ofAddress(this.address + this.byteOffsets[index])
+                .reinterpret(length);
+    }
+
+    /**
      * Copies one entry's bytes into a fresh {@code byte[]} - the materialization
      * the session performs the first time a window asks for the payload. This is
      * the only place the ring's bytes return to the heap, and it happens at most

@@ -88,10 +88,7 @@ public final class RenderStateTable {
 
     /** {@code facet.state.singleTable}: the mixin writes only this table and cancels the body. */
     public static final boolean SINGLE_TABLE =
-            FacetDebugFlags.probeBool("facet.state.singleTable", true);
-    /** {@code facet.state.singleTableParity}: the legacy route stays authoritative; this table shadows it. */
-    public static final boolean PARITY =
-            FacetDebugFlags.probeBool("facet.state.singleTableParity");
+            true;
 
     private static final RenderStateTable CURRENT = new RenderStateTable();
 
@@ -123,10 +120,17 @@ public final class RenderStateTable {
     private float colorAlpha = 1.0f;
 
     // -- texture --------------------------------------------------------------------
-    // The mirror keeps one texture-2D flag for the household; GL keeps the enable per unit, but
-    // the only consumer distinction the household ever made is the active unit's, so the table
-    // keeps the mirror's single flag and per-unit bindings.
-    private boolean texture2dEnabled = true;
+    // GL keeps the texture-2D enable per unit, and the table does too: the reduction to one
+    // flag was measured wrong (FF-FINAL-JAR section 12). The game's lightmap pair
+    // (EntityRenderer.enableLightmap/disableLightmap) toggles the enable on unit 1 and
+    // restores unit 0 as the active unit, so a single flag ends every frame reading
+    // "disabled" although unit 0's texturing was never switched off - and the immediate
+    // path, which reads the base sampler's flag to decide the white-texture substitution,
+    // then drew the whole HUD (crosshair, hotbar) with the white stand-in while the world,
+    // whose draws interleave with unit-0 enables, stayed correct. The mirror still keeps
+    // one flag for the household; it is adopted into, and published from, unit 0's slot,
+    // the base sampler the household's consumers read.
+    private final boolean[] texture2dEnabled = new boolean[TEXTURE_UNITS];
     private int activeTextureUnit;
     private final int[] boundTextureIds = new int[TEXTURE_UNITS];
 
@@ -157,6 +161,27 @@ public final class RenderStateTable {
     private float fogBlue;
     private float fogAlpha = 1.0f;
     private boolean fogRadialRequested;
+    /**
+     * Whether a fog parameter or colour was genuinely supplied to this table - by the GlStateManager
+     * fog mixin, the game's own setters - as opposed to mirrored in from the fog owner's syncTable
+     * (which republishes the owner's whole record, initial tuple included, on any fog write). The
+     * terrain feed's never-parameterised guard reads this beside the owner's own flag: in
+     * single-table mode the mixin's parameter writes land here, while an enable toggle alone -
+     * which still triggers the write-through of the initial tuple into the owner - must not count
+     * (q-facet-v040-0924).
+     */
+    private boolean fogParametersFed;
+    /** Depth of {@code ImmediateFogState.syncTable} mirror writes currently in flight. */
+    private int fogMirrorSyncDepth;
+
+    /** Marks the start of the fog owner's mirror sync: fog writes inside it are not genuine feeds. */
+    public void beginFogMirrorSync() { this.fogMirrorSyncDepth++; }
+
+    /** Marks the end of the fog owner's mirror sync. */
+    public void endFogMirrorSync() { this.fogMirrorSyncDepth--; }
+
+    /** {@return whether a genuine fog parameter or colour supply reached this table}. */
+    public boolean fogParametersFed() { return this.fogParametersFed; }
 
     // -- matrices ---------------------------------------------------------------------------
     private int matrixMode = GL_MODELVIEW;
@@ -203,6 +228,7 @@ public final class RenderStateTable {
     private final float[] scratchOut = new float[MATRIX_FLOATS];
 
     public RenderStateTable() {
+        java.util.Arrays.fill(this.texture2dEnabled, true);
         writeIdentity(this.modelviewStack, 0);
         writeIdentity(this.projectionStack, 0);
         writeIdentity(this.textureStack0, 0);
@@ -216,11 +242,6 @@ public final class RenderStateTable {
     /** Whether the single-table cutover is in force for this process. */
     public static boolean singleTable() {
         return SINGLE_TABLE;
-    }
-
-    /** Whether the parity shadow is in force for this process. */
-    public static boolean parity() {
-        return PARITY;
     }
 
     /** Test and audit seat: whether this instance flushes before a change (SM-2). */
@@ -511,17 +532,33 @@ public final class RenderStateTable {
 
     // -- texture ---------------------------------------------------------------------------------
 
+    /**
+     * {@code GlStateManager.enableTexture2D/disableTexture2D}: as in GL, the change lands
+     * on the <em>active</em> unit's flag - the lightmap pair's toggles belong to unit 1 and
+     * must not reach the base sampler's flag (section 12 of the final-form record).
+     */
     public void setTexture2dEnabled(boolean enabled) {
-        if (this.texture2dEnabled == enabled) {
+        if (this.texture2dEnabled[this.activeTextureUnit] == enabled) {
             return;
         }
         flushBeforeChange();
-        this.texture2dEnabled = enabled;
+        boolean oldValue = this.texture2dEnabled[this.activeTextureUnit];
+        this.texture2dEnabled[this.activeTextureUnit] = enabled;
         markDirty(DIRTY_TEXTURE);
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            org.soutalab.facet.vulkan.GuiTexTrace.tex2dSet(enabled);
+            org.soutalab.facet.vulkan.GuiTexTrace.tex2dTransition("setter", oldValue, enabled);
+        }
     }
 
+    /** {@return whether texturing is enabled on unit 0}, the base sampler's flag. */
     public boolean texture2dEnabled() {
-        return this.texture2dEnabled;
+        return this.texture2dEnabled[0];
+    }
+
+    /** {@return whether texturing is enabled on {@code unit}}. */
+    public boolean texture2dEnabled(int unit) {
+        return this.texture2dEnabled[unit];
     }
 
     public void setActiveTextureUnit(int unit) {
@@ -798,6 +835,9 @@ public final class RenderStateTable {
 
     /** A {@code glFog} parameter by pname, the fog mixin's own routing (0x0B65 mode, 0x0B62 density, 0x0B63 start, 0x0B64 end, 0x855A fog-distance mode). */
     public void setFogParameter(int pname, float value) {
+        if (this.fogMirrorSyncDepth == 0) {
+            this.fogParametersFed = true;
+        }
         switch (pname) {
             case 0x0B65:
                 if (this.fogGlMode == (int) value) {
@@ -844,6 +884,9 @@ public final class RenderStateTable {
     }
 
     public void setFogColor(float r, float g, float b, float a) {
+        if (this.fogMirrorSyncDepth == 0) {
+            this.fogParametersFed = true;
+        }
         if (this.fogRed == r && this.fogGreen == g && this.fogBlue == b && this.fogAlpha == a) {
             return;
         }
@@ -875,13 +918,24 @@ public final class RenderStateTable {
             return;
         }
         ImmediateFogState fog = ImmediateFogState.current();
-        fog.enabled(this.fogEnabled);
-        fog.parameter(0x0B65, this.fogGlMode);
-        fog.parameter(0x0B62, this.fogDensity);
-        fog.parameter(0x0B63, this.fogStart);
-        fog.parameter(0x0B64, this.fogEnd);
-        fog.parameter(0x855A, this.fogRadialRequested ? 0x855B : 0x855C);
-        fog.color(this.fogRed, this.fogGreen, this.fogBlue, this.fogAlpha);
+        // The write-through runs under the owner's mirror-sync guard: each mirrored entry would
+        // otherwise fire the owner's syncTable echo, which republishes the owner's pre-write
+        // record into this table and rolls the genuine values being written through back to the
+        // stale tuple (q-facet-v040-0923).
+        fog.beginTableMirrorSync();
+        try {
+            fog.enabled(this.fogEnabled);
+            // Mirrored entries: this write-through republishes the table's whole record on any fog
+            // change, so it must not by itself mark the owner parameter-fed (q-facet-v040-0924).
+            fog.parameterMirrored(0x0B65, this.fogGlMode);
+            fog.parameterMirrored(0x0B62, this.fogDensity);
+            fog.parameterMirrored(0x0B63, this.fogStart);
+            fog.parameterMirrored(0x0B64, this.fogEnd);
+            fog.parameterMirrored(0x855A, this.fogRadialRequested ? 0x855B : 0x855C);
+            fog.colorMirrored(this.fogRed, this.fogGreen, this.fogBlue, this.fogAlpha);
+        } finally {
+            fog.endTableMirrorSync();
+        }
     }
 
     public int fogGlMode() {
@@ -1188,7 +1242,7 @@ public final class RenderStateTable {
         this.colorGreen = 1.0f;
         this.colorBlue = 1.0f;
         this.colorAlpha = 1.0f;
-        this.texture2dEnabled = true;
+        java.util.Arrays.fill(this.texture2dEnabled, true);
         this.activeTextureUnit = 0;
         java.util.Arrays.fill(this.boundTextureIds, 0);
         this.shadeModel = GL_SMOOTH;
@@ -1279,7 +1333,14 @@ public final class RenderStateTable {
         this.colorGreen = mirror.colorGreen();
         this.colorBlue = mirror.colorBlue();
         this.colorAlpha = mirror.colorAlpha();
-        this.texture2dEnabled = mirror.texture2dEnabled();
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED
+                && this.texture2dEnabled[0] != mirror.texture2dEnabled()) {
+            org.soutalab.facet.vulkan.GuiTexTrace.tex2dTransition(
+                    "household-adoption", this.texture2dEnabled[0], mirror.texture2dEnabled());
+        }
+        // The mirror's one flag describes the base sampler: it is adopted into unit 0's
+        // slot, and the other units' flags are the game's own per-unit state.
+        this.texture2dEnabled[0] = mirror.texture2dEnabled();
         int registerTextureUnit = mirror.register().key().activeTextureUnit();
         if (SINGLE_TABLE) {
             // The active unit is game-owned state in single-table mode: the GlStateManager
@@ -1371,7 +1432,7 @@ public final class RenderStateTable {
         mirror.setColorMask((this.colorWriteMask & 1) != 0, (this.colorWriteMask & 2) != 0,
                 (this.colorWriteMask & 4) != 0, (this.colorWriteMask & 8) != 0);
         mirror.setColor(this.colorRed, this.colorGreen, this.colorBlue, this.colorAlpha);
-        mirror.setTexture2dEnabled(this.texture2dEnabled);
+        mirror.setTexture2dEnabled(this.texture2dEnabled());
         mirror.setActiveTextureUnit(this.activeTextureUnit);
         mirror.bindTexture(this.boundTextureIds[this.activeTextureUnit]);
         // The texture-name registry the native route answers from: in single-table mode
@@ -1384,7 +1445,7 @@ public final class RenderStateTable {
             bindings.bindTexture2d(this.boundTextureIds[unit]);
         }
         bindings.activeUnit(this.activeTextureUnit);
-        bindings.enabled2d(this.texture2dEnabled);
+        bindings.enabled2d(this.texture2dEnabled());
         // The matrices the household keeps outside the funnel: the register's modelview
         // top and the mirror's projection top. The texture tops and the matrix mode live
         // only in the funnel, whose reads delegate here, so they need no adoption.
@@ -1427,7 +1488,7 @@ public final class RenderStateTable {
         h = mix(h, Float.floatToIntBits(this.colorGreen));
         h = mix(h, Float.floatToIntBits(this.colorBlue));
         h = mix(h, Float.floatToIntBits(this.colorAlpha));
-        h = mix(h, this.texture2dEnabled ? 1 : 0);
+        h = mix(h, this.texture2dEnabled() ? 1 : 0);
         h = mix(h, this.activeTextureUnit);
         h = mix(h, boundTextureId());
         h = mix(h, this.shadeModel);

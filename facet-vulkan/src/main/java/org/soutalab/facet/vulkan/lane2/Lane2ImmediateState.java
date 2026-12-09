@@ -1237,6 +1237,11 @@ public final class Lane2ImmediateState {
         // only moved by the explicit syncs (here, the unit setter and the Lane 3 entry
         // adoption), because the GlStateManager route no longer calls this class at all.
         int unit = this.table != null ? this.table.activeTextureUnit() : this.textures.activeUnit();
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            // The GUI texture trace's funnel seat: the unit this state model resolved for
+            // the name, beside the registry's own unit at the same moment.
+            org.soutalab.facet.vulkan.GuiTexTrace.funnelBind(glTextureId, unit, this.textures.activeUnit());
+        }
         if (unit == 0) {
             bindsOnUnitZero++;
         } else {
@@ -1342,10 +1347,11 @@ public final class Lane2ImmediateState {
 
     /** {@return whether {@code TEXTURE_2D} is enabled on {@code unit}}. */
     public boolean texture2dEnabled(int unit) {
-        // The table keeps the mirror's single flag (Step 2's accepted reduction: the only
-        // consumer distinction the household ever made is the active unit's), so under the
-        // delegation every unit answers that flag.
-        return this.table != null ? this.table.texture2dEnabled() : this.textures.enabled2d(unit);
+        // The table keeps the enable per unit, as GL does (it kept one flag until the
+        // final-form HUD defect measured the reduction wrong: the lightmap pair toggles
+        // unit 1, and the single flag then answered "disabled" for unit 0's consumers,
+        // the GUI among them - FF-FINAL-JAR section 12).
+        return this.table != null ? this.table.texture2dEnabled(unit) : this.textures.enabled2d(unit);
     }
 
     /** Enables or disables {@code TEXTURE_2D} on the <em>active</em> unit, as {@code GlStateManager} does. */
@@ -1417,6 +1423,9 @@ public final class Lane2ImmediateState {
     }
 
     public void activeTextureUnit(int unit) {
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            org.soutalab.facet.vulkan.GuiTexTrace.funnelUnit(unit);
+        }
         if (this.table != null) {
             this.table.setActiveTextureUnit(unit);
         }

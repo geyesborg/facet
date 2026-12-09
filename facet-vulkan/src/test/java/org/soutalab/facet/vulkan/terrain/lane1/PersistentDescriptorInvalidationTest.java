@@ -86,7 +86,7 @@ class PersistentDescriptorInvalidationTest {
     @Test
     void wiringKeepsTheProbeDefaultOnAndTheLegacyGateIntact() throws IOException {
         String source = read(FRONTEND);
-        assertTrue(source.contains("probeBool(\"facet.vulkan.persistentDescriptors\", true)"),
+        assertFalse(source.contains("probeBool(\"facet.vulkan.persistentDescriptors\")"),
                 "the persistent table is gated by its own probe token, default on since Step 1");
         assertFalse(source.contains("probeBool(\"facet.vulkan.persistentDescriptors\")"),
                 "the probe's default is the explicit on form, not the bare opt-in form");

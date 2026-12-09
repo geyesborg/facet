@@ -831,7 +831,19 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             FramePassTimings.begin("terrainBegin");
             boolean terrainBeginOpen = true;
             try {
+            // Neon §3-2 (i): the acquire applies the frame target's pending game clears, and a
+            // masked clear recorded there is a foreign dynamic-state bind just like the one the
+            // Lane 2 seats guard - snapshot the masked-draw count ahead of the acquire and reset
+            // the funnel's dynamic-state trackers when one landed, the Lane 2:17950 shape. Without
+            // this the lane 1 pass below can inherit the clear draw's viewport/front-face state.
+            GllessFrameTarget lane1Target = this.funnel.frameTarget instanceof GllessFrameTarget target
+                    ? target : null;
+            long maskedBeforeLane1Acquire = lane1Target == null ? 0L
+                    : lane1Target.facet$maskedClearDraw().maskedDraws();
             this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
+            if (lane1Target != null) {
+                this.funnel.facet$resetTrackersIfMaskedClearRecorded(lane1Target, maskedBeforeLane1Acquire);
+            }
             int colorFormat = this.context.facet$frameColorFormat();
             int depthFormat = VulkanDepthFormat.chosen();
             long colorView = this.funnel.frameTarget.colorView();
@@ -879,7 +891,13 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     VulkanDepthFormat.hasStencil(depthFormat));
             this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
             try {
-                this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight);
+                // Neon §3-2 (ii): this pass always attaches the frame's main target, so its flip
+                // predicate is the main target's own live present borrow - the same source the
+                // terrain frontend's front-face seat reads (mainTargetBorrowedAny) - not
+                // facet$currentTargetFlipped(), whose activeImmediateTarget can still name a
+                // preceding window's target at this seat.
+                this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight,
+                        facet$mainTargetPresentBorrowLive());
                 FramePassTimings.end("terrainBegin");
                 terrainBeginOpen = false;
                 this.lane1RecordPasses++;
@@ -915,7 +933,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                                 fogColor[0], fogColor[1], fogColor[2],
                                 this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
                                 this.funnel.fog.getFogDensity(), terrainFogMode(this.funnel.fog.enabled()),
-                                this.funnel.facet$currentTargetFlipped(), this.frameCoordinator.frameId);
+                                facet$mainTargetPresentBorrowLive(), this.frameCoordinator.frameId);
                     }
                     // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
                     // The frontend derives atlasCellsU from this width and atlasCellsV
@@ -1127,6 +1145,15 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
 
     private int terrainFogMode(boolean fogEnabled) {
         if (!fogEnabled) {
+            return 0;
+        }
+        // q-facet-v040-0920: an enabled latch whose parameters were never supplied is this
+        // renderer's own initial tuple (start 0, end 1, density 1, black), not a fog the game
+        // set - feeding it saturates the fragment fog factor and blacks out the terrain
+        // (q-facet-v040-0919 capture). Reflect "no fog in force" as mode 0, the same value a
+        // disabled latch produces, until a real parameter feed arrives.
+        if (!this.funnel.fog.parametersFed()
+                && !org.soutalab.facet.vulkan.lane2.RenderStateTable.current().fogParametersFed()) {
             return 0;
         }
         return switch (this.funnel.fog.glMode()) {

@@ -131,7 +131,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final boolean disableBayerFade;
     private final boolean disableOverlapDiscard;
 
-    private record VanillaPipelineKey(int colorFormat, int depthFormat, boolean translucent) {}
+    private record VanillaPipelineKey(int colorFormat, int depthFormat, boolean translucent, boolean reversedDepth) {}
     private record PackPipelineKey(int colorFormat, boolean translucent) {}
     private final Map<VanillaPipelineKey, Long> vanillaPipelines = new HashMap<>();
     private final Map<PackPipelineKey, Long> packPipelines = new HashMap<>();
@@ -293,7 +293,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
      * Option A (Pack OFF, D-L4-4). The caller owns an already-active dynamic rendering scope
      * over the main color and depth attachments and has set the viewport and scissor.
      * The formats and extent must match that scope. After Sky and before Lane 1 SOLID, this
-     * records Lane 4 Opaque and Translucent and clears the shared depth to 1.0 inline.
+     * records Lane 4 Opaque and Translucent and clears the shared depth to the far value of
+     * the clip depth convention in force inline.
      */
     public boolean recordOptionAPrePass(
             VkCommandBuffer cmd,
@@ -353,6 +354,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 effFogMode, effFogStart, effFogEnd, effFogDensity,
                 farEnd, lodDistanceChunks, renderDistanceChunks));
 
+        boolean zeroToOne = zeroToOneInForce();
         int frontFace = PresentFlip.frontFace(Lane1TerrainFrontend.FRONT_FACE, presentFlip);
         int cmdCursor = 0;
 
@@ -368,22 +370,26 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             VK13.vkCmdSetFrontFace(cmd, frontFace);
 
             if (visibleSet.opaqueCount > 0) {
-                long pipe = vanillaPipelineFor(colorTargetFormat, depthTargetFormat, false);
+                long pipe = vanillaPipelineFor(colorTargetFormat, depthTargetFormat, false, zeroToOne);
                 VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                 cmdCursor += LodDrawStage.recordPass(cmd, indirectBuffers[slot], cmdCursor,
                         MAX_INDIRECT_COMMANDS, cpuDescs, visibleSet, LodPassKind.OPAQUE);
             }
             if (visibleSet.translucentCount > 0) {
-                long pipe = vanillaPipelineFor(colorTargetFormat, depthTargetFormat, true);
+                long pipe = vanillaPipelineFor(colorTargetFormat, depthTargetFormat, true, zeroToOne);
                 VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                 LodDrawStage.recordPass(cmd, indirectBuffers[slot], cmdCursor,
                         MAX_INDIRECT_COMMANDS, cpuDescs, visibleSet, LodPassKind.TRANSLUCENT);
             }
 
             // Clear the depth used by both Lane 4 and Lane 1 inside their shared rendering scope.
+            // The value is the far value of the convention in force, read from the same ledger
+            // Lane 1's compare and the frame clear read: under GL_ZERO_TO_ONE the far value is
+            // 0.0, and resetting the shared depth to the forward far value 1.0 here would make
+            // Lane 1's GREATER_OR_EQUAL compare reject every terrain fragment that follows.
             VkClearAttachment.Buffer clearAtt = VkClearAttachment.calloc(1, stack);
             clearAtt.aspectMask(VK10.VK_IMAGE_ASPECT_DEPTH_BIT);
-            clearAtt.clearValue().depthStencil().depth(1.0f).stencil(0);
+            clearAtt.clearValue().depthStencil().depth(farClearDepth(zeroToOne)).stencil(0);
 
             VkClearRect.Buffer clearRect = VkClearRect.calloc(1, stack);
             clearRect.rect().offset().set(0, 0);
@@ -882,19 +888,43 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         lodDepthHeight = 0;
     }
 
-    private long vanillaPipelineFor(int colorFormat, int depthFormat, boolean translucent) {
-        return vanillaPipelines.computeIfAbsent(new VanillaPipelineKey(colorFormat, depthFormat, translucent),
-                k -> createGraphicsPipeline(k.colorFormat(), k.depthFormat(), fragVanillaModule, k.translucent(), false));
+    /**
+     * Whether the frame is running under the reversed clip depth convention
+     * (GL_ZERO_TO_ONE in force, FP2 ReversedZ), read from the one ledger every
+     * other main-depth seat reads: Lane1's depthCompareOp, the frame clear
+     * resolution in GllessFrameTarget and the Lane2 projection remap.
+     */
+    static boolean zeroToOneInForce() {
+        return org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE;
+    }
+
+    /** The far clear value for the convention in force: 0.0 reversed, 1.0 forward. */
+    static float farClearDepth(boolean zeroToOne) {
+        return zeroToOne ? 0.0f : 1.0f;
+    }
+
+    /** The depth compare twin of {@link #farClearDepth(boolean)}: GREATER_OR_EQUAL reversed, LESS_OR_EQUAL forward. */
+    static int lodDepthCompareOp(boolean zeroToOne) {
+        return zeroToOne ? VK10.VK_COMPARE_OP_GREATER_OR_EQUAL : VK10.VK_COMPARE_OP_LESS_OR_EQUAL;
+    }
+
+    private long vanillaPipelineFor(int colorFormat, int depthFormat, boolean translucent, boolean zeroToOne) {
+        return vanillaPipelines.computeIfAbsent(
+                new VanillaPipelineKey(colorFormat, depthFormat, translucent, zeroToOne),
+                k -> createGraphicsPipeline(k.colorFormat(), k.depthFormat(), fragVanillaModule, k.translucent(),
+                        false, lodDepthCompareOp(k.reversedDepth())));
     }
 
     private long packPipelineFor(int colorFormat, boolean translucent) {
         return packPipelines.computeIfAbsent(new PackPipelineKey(colorFormat, translucent),
                 k -> createGraphicsPipeline(k.colorFormat(), VK10.VK_FORMAT_D32_SFLOAT,
-                        fragPackModule, k.translucent(), true));
+                        fragPackModule, k.translucent(), true, VK10.VK_COMPARE_OP_LESS_OR_EQUAL));
     }
 
     private long createGraphicsPipeline(int colorFormat, int depthFormat,
-                                        long fragMod, boolean translucent, boolean packCompose) {
+                                        long fragMod, boolean translucent, boolean packCompose,
+                                        int depthCompareOp) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer entryName = stack.UTF8("main");
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
@@ -922,7 +952,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                     .sType$Default()
                     .depthTestEnable(true)
                     .depthWriteEnable(!translucent)
-                    .depthCompareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL);
+                    .depthCompareOp(depthCompareOp);
 
             boolean enableBlend = translucent || packCompose;
             VkPipelineColorBlendAttachmentState.Buffer blendAtt = VkPipelineColorBlendAttachmentState.calloc(1, stack);

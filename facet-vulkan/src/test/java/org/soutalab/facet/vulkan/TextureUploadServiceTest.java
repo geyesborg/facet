@@ -35,6 +35,39 @@ class TextureUploadServiceTest {
         }
     }
 
+    /** Records every batch into the frame buffer instead of submitting it: no stamp exists yet. */
+    private static final class FrameRidingSubmitter implements TextureUploadService.BatchSubmitter {
+        final List<List<TextureUploadService.ResolvedUpload>> batches =
+                new ArrayList<List<TextureUploadService.ResolvedUpload>>();
+
+        @Override
+        public long submit(List<TextureUploadService.ResolvedUpload> batch) {
+            this.batches.add(new ArrayList<TextureUploadService.ResolvedUpload>(batch));
+            return FRAME_RIDING;
+        }
+    }
+
+    @Test
+    void aFrameRidingBatchHoldsItsSlicesUntilTheOwnerResolvesThem() {
+        TextureUploadService service = new TextureUploadService(4096L, 1L);
+        FrameRidingSubmitter submitter = new FrameRidingSubmitter();
+        service.enqueue(request(11L, 4096L, TextureUploadService.Urgency.DEFERRABLE));
+        TextureUploadService.FlushResult result = service.flush(0L, submitter);
+        assertEquals(1, result.batchesSubmitted());
+        assertEquals(0, service.pendingRequests(), "a riding batch still leaves the queue");
+        assertTrue(service.stagingPool().hasFrameRiding());
+        service.enqueue(request(12L, 16L, TextureUploadService.Urgency.DEFERRABLE));
+        TextureUploadService.FlushResult held = service.flush(Long.MAX_VALUE / 4L, submitter);
+        assertEquals(0, held.batchesSubmitted(),
+                "the riding batch's slices are not freed by any completed value while unstamped");
+        assertEquals(1, service.pendingRequests());
+        service.stagingPool().resolveFrameRiding(0L, 42L);
+        TextureUploadService.FlushResult landed = service.flush(42L, submitter);
+        assertEquals(1, landed.batchesSubmitted(),
+                "once the resolve stamps the slices, the completion currency retires them");
+        assertEquals(0, service.pendingRequests());
+    }
+
     private static TextureUploadService.UploadRequest request(long image, long bytes,
             TextureUploadService.Urgency urgency) {
         return new TextureUploadService.UploadRequest(image, 0, 7, false, urgency,

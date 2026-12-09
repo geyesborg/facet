@@ -23,6 +23,28 @@ public final class ImmediateFogState {
         syncTable();
     }
     public void parameter(int pname, float value) {
+        parameterInternal(pname, value, true);
+    }
+
+    /**
+     * The table write-through's entry (see {@code RenderStateTable.writeFogToOwner}): the same state
+     * update as {@link #parameter} but NOT a parameter feed. The table mirrors its whole fog record
+     * into this owner on any fog change - including an enable toggle alone, whose record still holds
+     * the table's initial tuple - so counting it as a feed made {@link #parametersFed()} true from the
+     * first {@code enableFog} of a session and defeated the q-0920 guard (q-facet-v040-0924 census).
+     */
+    public void parameterMirrored(int pname, float value) {
+        parameterInternal(pname, value, false);
+    }
+
+    private void parameterInternal(int pname, float value, boolean genuine) {
+        if (genuine) {
+            this.parametersFed = true;
+            this.paramArrivals++;
+            if (this.firstParamCaller == null) this.firstParamCaller = callerStack();
+        } else {
+            this.mirrorParamArrivals++;
+        }
         float old;
         switch (pname) {
             case 0x0B65: old = this.glMode; value = (int) value; break;
@@ -47,6 +69,22 @@ public final class ImmediateFogState {
     private final float[] cachedFogColor = new float[] {0.0f, 0.0f, 0.0f, 1.0f};
     public void color(float r, float g, float b) { color(r, g, b, 1.0f); }
     public void color(float r, float g, float b, float a) {
+        colorInternal(r, g, b, a, true);
+    }
+
+    /** The table write-through's colour entry: same update as {@link #color}, not a feed (see {@link #parameterMirrored}). */
+    public void colorMirrored(float r, float g, float b, float a) {
+        colorInternal(r, g, b, a, false);
+    }
+
+    private void colorInternal(float r, float g, float b, float a, boolean genuine) {
+        if (genuine) {
+            this.parametersFed = true;
+            this.colorArrivals++;
+            if (this.firstColorCaller == null) this.firstColorCaller = callerStack();
+        } else {
+            this.mirrorColorArrivals++;
+        }
         if (this.red != r || this.green != g || this.blue != b) this.boundaries.flushBeforeChange();
         this.red = r; this.green = g; this.blue = b; this.alpha = a; this.mirrored = true;
         this.cachedFogColor[0] = r;
@@ -64,12 +102,34 @@ public final class ImmediateFogState {
      * cannot recurse. With the probe off nothing is written and this owner stays the only
      * fog store, exactly as before the cutover.
      */
+    /** Depth of {@code RenderStateTable.writeFogToOwner} write-throughs currently in flight. */
+    private int tableMirrorSyncDepth;
+
+    /**
+     * Marks the start of the table's write-through into this owner: writes inside it are the
+     * table's record arriving, so the owner's own mirror sync back into the table must not run -
+     * it republishes this owner's whole record, and during a write-through that record is still
+     * the pre-write one, so the echo rolled the table's just-written genuine values back to the
+     * stale tuple on every fog call (q-facet-v040-0923: 16,218 genuine table arrivals in the
+     * q-0926 leg, tuple never moved). The table is the origin of the write; there is nothing
+     * for the echo to add.
+     */
+    public void beginTableMirrorSync() { this.tableMirrorSyncDepth++; }
+
+    /** Marks the end of the table's write-through into this owner. */
+    public void endTableMirrorSync() { this.tableMirrorSyncDepth--; }
+
     private void syncTable() {
+        if (this.tableMirrorSyncDepth > 0) {
+            return;
+        }
         if (!org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             return;
         }
         org.soutalab.facet.vulkan.lane2.RenderStateTable table =
                 org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        table.beginFogMirrorSync();
+        try {
         table.setFogEnabled(this.enabled);
         table.setFogParameter(0x0B65, this.glMode);
         table.setFogParameter(0x0B62, this.density);
@@ -77,9 +137,24 @@ public final class ImmediateFogState {
         table.setFogParameter(0x0B64, this.end);
         table.setFogParameter(0x855A, this.radialRequested ? 0x855B : 0x855C);
         table.setFogColor(this.red, this.green, this.blue, this.alpha);
+        } finally {
+            table.endFogMirrorSync();
+        }
     }
     public float colorAlpha() { return this.alpha; }
     public boolean enabled() { return this.enabled; }
+    /**
+     * Whether any fog parameter (mode, density, start, end or colour) has ever been supplied to
+     * this owner, by any route. The enable toggle alone does not set it: a frame can latch
+     * {@code enabled == true} while every parameter still holds this class's initial values
+     * (start 0, end 1, density 1, black colour, EXP mode) because the game's {@code setupFog}
+     * parameter calls never arrived - the q-facet-v040-0919 capture measured exactly that tuple
+     * applied to the terrain FogBlock, where it saturates the fragment fog factor to 1.0 and
+     * mixes every fragment to black. Such a tuple is not a fog the game asked for, and the
+     * terrain feed treats it as no fog (mode 0). A real {@code setupFog} always supplies
+     * parameters before terrain draws, so a genuine fog is never suppressed by this check.
+     */
+    public boolean parametersFed() { return this.parametersFed; }
     /** Whether radial fog distance was requested (GL_FOG_DISTANCE_MODE 0x855A); read by the state table's household sync. */
     public boolean radialRequested() { return this.radialRequested; }
     public int glMode() { return this.glMode; }
@@ -113,6 +188,25 @@ public final class ImmediateFogState {
     private static final int LOG_LIMIT = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.immediateFogLog", 8).intValue();
 
     boolean enabled;
+    /** Set the first time a fog parameter or colour arrives; see {@link #parametersFed()}. */
+    boolean parametersFed;
+    // --- q-facet-v040-0924 arrival census: who actually supplies parameters to this owner. ---
+    // Genuine arrivals enter through parameter()/color() (the raw-GL route and the capture replay);
+    // mirrored arrivals enter through parameterMirrored()/colorMirrored() from the table
+    // write-through. The first genuine caller of each kind is kept once, as a stack line.
+    int paramArrivals;
+    int colorArrivals;
+    int mirrorParamArrivals;
+    int mirrorColorArrivals;
+    private String firstParamCaller;
+    private String firstColorCaller;
+
+    public int paramArrivals() { return this.paramArrivals; }
+    public int colorArrivals() { return this.colorArrivals; }
+    public int mirrorParamArrivals() { return this.mirrorParamArrivals; }
+    public int mirrorColorArrivals() { return this.mirrorColorArrivals; }
+    public String firstParamCaller() { return this.firstParamCaller; }
+    public String firstColorCaller() { return this.firstColorCaller; }
     /** The GL fog mode: 9729 LINEAR, 2048 EXP, 2049 EXP2 - the values {@code GlStateManager.FogState} carries. */
     int glMode = 2048;
     float density = 1.0f;
@@ -386,6 +480,11 @@ public final class ImmediateFogState {
                     + " density=" + this.density + " colour=" + this.red + "," + this.green + "," + this.blue
                     + " feedEnable=" + this.feedEnable + " feedDisable=" + this.feedDisable
                     + " latchEnabled=" + this.latchEnabled + " latchDisabled=" + this.latchDisabled
+                    + " parametersFed=" + this.parametersFed
+                    + " paramArrivals=" + this.paramArrivals + " colorArrivals=" + this.colorArrivals
+                    + " mirrorParam=" + this.mirrorParamArrivals + " mirrorColor=" + this.mirrorColorArrivals
+                    + " firstParamCaller=" + this.firstParamCaller
+                    + " firstColorCaller=" + this.firstColorCaller
                     + " stateId=" + Integer.toHexString(stateId()));
         }
     }

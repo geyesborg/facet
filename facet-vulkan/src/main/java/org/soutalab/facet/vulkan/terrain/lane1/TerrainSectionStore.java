@@ -171,7 +171,7 @@ public final class TerrainSectionStore {
      * region state below is touched and the table behaves exactly as before.
      */
     public static final boolean LOGICAL_REGIONS =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.logicalRegions", true);
+            true;
     private final RegionSlotAllocator regionSlots = new RegionSlotAllocator();
 
     /**
@@ -184,7 +184,7 @@ public final class TerrainSectionStore {
      * the historical SlabRegions and no cull path changes.
      */
     public static final boolean REGION_HIERARCHY =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.regionHierarchy", true);
+            true;
 
     private int[] activeSlots = new int[INITIAL_SLOT_CAP];
     private int[] slotToActiveIdx = new int[INITIAL_SLOT_CAP];

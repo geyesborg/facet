@@ -298,8 +298,10 @@ public final class Lane2CaptureSession {
     // session, the heap payload otherwise - without materializing a ring
     // entry's byte[] / float[16] copies. Consumers that only need facts
     // (eligibility, classification, fingerprints, uniform patching) read
-    // through this view; payload(long) remains for the consumers whose APIs
-    // genuinely take the heap form (the CPU repack and its cache). Absent
+    // through this view; since H5 (q-facet-v040-0892) the CPU repack and its
+    // cache also take the direct segment form (inputVertexSegment), so no
+    // production consumer materializes a payload - payload(long) remains as
+    // the settlement/test form. Absent
     // ids answer the neutral value of each type; callers that must tell
     // absence from a real zero check inputPresent(long) first, exactly as
     // they checked payload(long) for null before.
@@ -335,6 +337,30 @@ public final class Lane2CaptureSession {
     public long inputVertexAddress(long id) {
         return inputRingBacked(id)
                 ? this.captureRing.entryAddress((int) (id - 1L)) : 0L;
+    }
+
+    /**
+     * One input's vertex bytes as a native segment read in place, or null when
+     * the input is not ring-backed (a heap-backed input's bytes live in its
+     * payload's array - see {@link #inputVertexBytes(long)}). The segment
+     * aliases the capture ring and is valid for the consuming window's
+     * lifetime, exactly like the ring entry it views.
+     */
+    public java.lang.foreign.MemorySegment inputVertexSegment(long id) {
+        return inputRingBacked(id)
+                ? this.captureRing.entrySegment((int) (id - 1L)) : null;
+    }
+
+    /**
+     * One input's heap vertex array without materializing anything: the
+     * payload's own array for a heap-backed input (or for a ring entry whose
+     * payload was already materialized), null when the input is absent or is a
+     * ring entry never materialized - the caller then takes the segment form
+     * through {@link #inputVertexSegment(long)} instead.
+     */
+    public byte[] inputVertexBytes(long id) {
+        Payload payload = slot((int) (id - 1L));
+        return payload != null ? payload.vertices() : null;
     }
 
     /** The byte length of one input's vertex span (0 when absent). */
@@ -478,6 +504,17 @@ public final class Lane2CaptureSession {
             System.arraycopy(payload.modelView(), 0, dest, 0,
                     Math.min(16, payload.modelView().length));
         }
+    }
+
+    /** The projection twin of {@link #inputModelViewPresent(long)}. */
+    public boolean inputProjectionPresent(long id) {
+        int index = (int) (id - 1L);
+        if (inputRingBacked(id)) {
+            return true;
+        }
+        Payload payload = slot(index);
+        return payload != null && payload.projection() != null
+                && payload.projection().length > 14;
     }
 
     /** The projection twin of {@link #inputModelViewInto(long, float[])}. */

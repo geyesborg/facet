@@ -180,6 +180,16 @@ public final class TextureUploadService {
      *         slices when the completed value reaches it
      */
     public interface BatchSubmitter {
+        /**
+         * The submit result for a batch that was recorded into the frame's own command
+         * buffer instead of a submission of its own (final-form Step 3 / H6): no completion
+         * stamp exists yet - the frame's submission carries it, and the owner resolves the
+         * batch's slices at that submission's reclaim
+         * ({@link TextureStagingPool#resolveFrameRiding(long, long)}). A submitter returns
+         * this only when it actually recorded the batch into a live frame buffer.
+         */
+        long FRAME_RIDING = -1L;
+
         long submit(java.util.List<ResolvedUpload> batch);
     }
 
@@ -374,7 +384,11 @@ public final class TextureUploadService {
             }
             long stamp = submitter.submit(java.util.Collections.unmodifiableList(batch));
             for (ResolvedUpload resolved : batch) {
-                this.pool.markSubmitted(resolved.stagingOffset, stamp);
+                if (stamp == BatchSubmitter.FRAME_RIDING) {
+                    this.pool.markSubmittedFrameRiding(resolved.stagingOffset);
+                } else {
+                    this.pool.markSubmitted(resolved.stagingOffset, stamp);
+                }
                 this.queue.pollFirst();
                 this.pendingBytes -= resolved.request.byteCount;
             }

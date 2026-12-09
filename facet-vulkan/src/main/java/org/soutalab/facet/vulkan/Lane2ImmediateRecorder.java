@@ -1467,6 +1467,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     final FontBatch fontBatch = new FontBatch();
 
+    /**
+     * H1 switch-over (q-facet-v040-0899): the vanilla fast path's per-frame SoA command
+     * list. Batches the fast path takes at {@link #submitImmediateBatch} are appended
+     * here instead of entering this recorder's group machinery, and are replayed in
+     * bulk at the world end ({@link #endWorldPass}) and at the GUI end (the pre-present
+     * flush funnel, {@link #flushPendingBeforeGlDraw}). Inert while
+     * {@link org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath#ENABLED} is off.
+     */
+    private final org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath vanillaFastPath =
+            new org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath();
+
+    /** True while a fast-path drain is replaying rows, so a replayed row is never re-taken. */
+    private boolean vanillaFastPathReplaying;
+
 
     /** The font domain's fragment of the verification line (refactoring plan R2, stage 1). */
     final FontStatistics fontStats = new FontStatistics(this.fontBatch);
@@ -5172,6 +5186,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     public void announceDynamicTexture(int glTextureId, int[] pixels, int width, int height, boolean fromSplash) {
         if (pixels == null || glTextureId == 0 || width <= 0 || height <= 0 || pixels.length < width * height) {
             return;
+        }
+        if (LightmapMirrorCensus.enabled() && glTextureId == LightmapIdSource.lightmapTextureId()) {
+            LightmapMirrorCensus.noteAnnounce(pixels);
         }
         if (width == 1 && height == 1) {
             this.unit1SinglePixelTextures.put(glTextureId, pixels[0]);
@@ -9682,6 +9699,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.fontBatch.facet$hasPendingWork()) {
             facet$flushPendingFontBatch("boundary");
         }
+        // H1 switch-over (q-facet-v040-0899): the world window closes here. Mark it and
+        // replay the fast path's world rows in bulk, before the GUI stage can draw over
+        // the terrain depth - the same ordering rule the pending-group flush below keeps.
+        if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                && this.vanillaFastPath.size() > 0) {
+            this.vanillaFastPath.markWorldEnd();
+            facet$replayVanillaFastPath(false);
+        }
         this.worldPassActive = false;
         // The world-to-GUI ordering rule (task-14/37). A group offered inside the world pass tests against the depth
         // the terrain pass wrote, and that depth is only valid until the GUI stage draws. One of the GUI stage's quads
@@ -10623,6 +10648,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             NullRenderer.noteImmediateBatchDropped(vertexCount);
             return true;
         }
+        if (facet$tryVanillaFastPath(vertexStride, formatId, vertexAddress, vertexCount, drawMode)) {
+            // Taken by the fast path: the batch's bytes are in the frame ring and one SoA
+            // row names it; the recorder's group machinery never sees it. It is drawn by
+            // the bulk replay at the world end / GUI end of this frame.
+            return true;
+        }
         boolean accepted = submitGeometryBatch(vertexFormat, vertexStride, formatId, vertexAddress,
                 vertexCount, drawMode, null);
         if (!accepted) {
@@ -10634,6 +10665,72 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return accepted;
     }
 
+
+    /**
+     * The fast path's take test at the submit seat (H1, q-facet-v040-0899). The batch is
+     * taken only when the switch-over probe is on, no replay is in progress, no font run
+     * is held (its ordering rule belongs to the recorder path), the offer targets the
+     * main target, and the frame ring is available. The state key is derived here, at
+     * offer time, from the single state table: the table's whole-state hash folded with
+     * its packed {@link org.soutalab.facet.vulkan.lane2.RenderStateTable#key()}. A
+     * refusal by {@link org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath#append}
+     * (ring full, arithmetic overflow) leaves the batch on the recorder path below.
+     */
+    private boolean facet$tryVanillaFastPath(int vertexStride, int formatId, long vertexAddress,
+                                             int vertexCount, int drawMode) {
+        if (!org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                || this.vanillaFastPathReplaying
+                || this.fontBatch.facet$hasPendingWork()
+                || !this.targetRegistry.currentIsMain()
+                || this.frame.gpuStalled
+                || this.frame.captureActive()
+                || facet$shadowSupplySweepActive()) {
+            return false;
+        }
+        org.soutalab.facet.vulkan.hal.FrameLinearRingAccess ring =
+                this.context.facet$frameLinearRingOrNull();
+        if (ring == null) {
+            return false;
+        }
+        org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        long stateKey = table.stateHash() ^ ((long) table.key().value() << 32);
+        return this.vanillaFastPath.append(ring, this.frame.frameSlot, stateKey, vertexAddress,
+                vertexCount, vertexStride, formatId, drawMode);
+    }
+
+    /**
+     * Replays one fast-path window in bulk through the recorder's own geometry funnel:
+     * each row's ring bytes are re-offered to {@link #submitGeometryBatch} in append
+     * order. The state key travels with the row for the executor-side state derivation;
+     * until that derivation lands, the funnel rebuilds state from the live mirrors, so
+     * the replay must run inside the window the rows were offered in (world rows at
+     * {@link #endWorldPass}, GUI rows at the pre-present flush) - the ordering the
+     * windows exist to preserve.
+     */
+    private void facet$replayVanillaFastPath(boolean guiWindow) {
+        if (this.vanillaFastPath.size() == 0 || this.vanillaFastPathReplaying) {
+            return;
+        }
+        org.soutalab.facet.vulkan.hal.FrameLinearRingAccess ring =
+                this.context.facet$frameLinearRingOrNull();
+        if (ring == null) {
+            return;
+        }
+        this.vanillaFastPathReplaying = true;
+        try {
+            org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ReplaySink sink =
+                    (stateKey, ringAddress, count, stride, formatId, drawMode) ->
+                            submitGeometryBatch(null, stride, formatId, ringAddress, count, drawMode, null);
+            if (guiWindow) {
+                this.vanillaFastPath.drainGui(ring, this.frame.frameSlot, sink);
+            } else {
+                this.vanillaFastPath.drainWorld(ring, this.frame.frameSlot, sink);
+            }
+        } finally {
+            this.vanillaFastPathReplaying = false;
+        }
+    }
 
     /**
      * Whether fixed-function lighting is on in the mirror right now: a Mod's client-array geometry carries normals in
@@ -11348,6 +11445,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (BATCH_TIMINGS) facet$noteAcceptPart(PART_MATRIX, System.nanoTime() - matrixCaptureStart);
             int boundTexture = this.immediateState.boundTextureName();
             boolean usesWhiteTexture = !this.immediateState.texture2dEnabled() || facet$layoutHasNoTexture(formatId);
+            if (GuiTexTrace.ENABLED) {
+                // The GUI texture trace's accept seat: the name on entry, the substitution
+                // branch taken and the stand-in ids, inside the overlay window only.
+                GuiTexTrace.acceptRead(formatId, boundTexture, usesWhiteTexture,
+                        this.immediateState.texture2dEnabled(), this.whiteTextureGlId,
+                        this.blackTextureGlId);
+            }
             if (usesWhiteTexture) {
                 // Vanilla draws the sky with texturing switched off and the gradient in the vertex colours. Sampling
                 // the texture that happens to be bound then washes that out - measured as the sky going flat, 74.7% of
@@ -11840,9 +11944,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.groupChange.facet$textureAffineMoved(), this.groupChange.facet$fogMoved(), lightParamsMoved));
                 // A new matrix pair means a new group: mixing them is what placed geometry off-screen.
                 closeCurrentImmediateGroup();
-                if (GuiDrawCensus.ENABLED) {
+                if (GuiDrawCensus.ENABLED || GuiTexTrace.ENABLED) {
                     // The R-118 census's caller stack for the group opening here: this offer is its
                     // first batch, so the stack above the accept path names the drawing caller.
+                    // The GUI texture trace reads the same capture at the close seat below.
                     this.currentGroupCensusStack = GuiDrawCensus.callerStack();
                 }
                 long groupCreateStart = BATCH_TIMINGS ? System.nanoTime() : 0;
@@ -12535,6 +12640,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         this.groupQueueMutation++;
             this.immediateGroups.clear();
+        if (this.vanillaFastPath != null && !this.vanillaFastPathReplaying) {
+            this.vanillaFastPath.reset();
+        }
     }
 
     /**
@@ -13561,7 +13669,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int[] facet$captureState() {
         // Final-form Step 2's parity seat: this capture is the per-draw state read, so it is where the
         // single table and the legacy household are hash-compared. A no-op unless the parity probe is on.
-        org.soutalab.facet.vulkan.lane2.StateParityAudit.checkDraw("captureState");
         int[] signature = this.facet$stateSignature;
         facet$stateSignature(signature);
         int[] state = this.facet$stateScratch;
@@ -15249,6 +15356,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     void flushPendingBeforeGlDraw() {
+        // H1 switch-over (q-facet-v040-0899): the GUI window's end is this funnel - the
+        // last flush before the frame's remaining draws and the present. Replay the fast
+        // path's GUI rows in bulk first, so they keep their append order against the
+        // groups this flush is about to draw, then close the fast path's frame list.
+        // (World rows still pending here - a frame whose endWorldPass never ran - are
+        // replayed too: drainGui covers the whole list.)
+        if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                && this.vanillaFastPath.size() > 0 && !this.vanillaFastPathReplaying) {
+            facet$replayVanillaFastPath(true);
+        }
         this.flushBeforeGlDrawCalls++;
         // The entrance kind the bind that led here stamped; taken and reset at the head so it is spent by
         // this call whether or not this call turns out to hold any groups.
@@ -16225,11 +16342,55 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean facet$uploadLightmapOwnerPixels(org.soutalab.facet.vulkan.VulkanGlTexture image,
             int[] pixels, int side) {
+        return facet$uploadLightmapOwnerPixels(image, pixels, side, false);
+    }
+
+    /**
+     * Re-supplies the owner's current light map pixels into the established mirror, without
+     * the pixel-hash skip (q-facet-v040-0891).
+     * <p>
+     * The per-frame refresh's establishment call only re-registers the mirror: its
+     * announcement-skip arm answers "the announced pixels are already in this image" from
+     * bookkeeping (the fully-initialized mark and the committed pixel hash), and that
+     * bookkeeping is written when an announcement is accepted, not when its bytes land. A
+     * mirror established from an all-zero owner array therefore stayed at those zeros while
+     * full announcements arrived every tick - the pack-off all-black terrain. The owner's
+     * array is the same content the announcements carry, read at this seat, so re-supplying
+     * it through the unconditional door makes the mirror's content follow the game whatever
+     * the announcement bookkeeping claims. The light map is 16x16 and this runs on the
+     * refresh's existing every-other-frame cadence, which is the per-frame refresh this
+     * mirror's own documentation promises.
+     *
+     * @return whether the mirror now holds the owner's whole content
+     */
+    boolean facet$refreshLightmapContent() {
+        if (this.lightmapTexture == null || !this.lightmapTexture.hasFullContent()) {
+            return false;
+        }
+        int[] ownerPixels = LightmapIdSource.lightmapPixels();
+        int ownerSide = LightmapExtent.squareSide(ownerPixels);
+        if (ownerSide < LightmapExtent.MINIMUM_SIDE) {
+            return true;
+        }
+        return facet$uploadLightmapOwnerPixels(this.lightmapTexture, ownerPixels, ownerSide, true);
+    }
+
+    private boolean facet$uploadLightmapOwnerPixels(org.soutalab.facet.vulkan.VulkanGlTexture image,
+            int[] pixels, int side, boolean unconditional) {
+        // The census's ownerSupply seat is the establishment supply, and its line is
+        // unthrottled: the per-frame refresh supply must not report through it.
+        if (!unconditional) {
+            LightmapMirrorCensus.noteOwnerSupply(pixels);
+        }
         boolean usable = image != null && side >= LightmapExtent.MINIMUM_SIDE
                 && image.width() == side && image.height() == side;
         if (usable) {
             try {
-                image.uploadFromImage(side, side, facet$argbToRgba(pixels));
+                if (unconditional) {
+                    image.uploadFromImageUnconditional(side, side, facet$argbToRgba(pixels));
+                } else {
+                    image.uploadFromImage(side, side, facet$argbToRgba(pixels));
+                }
             } catch (RuntimeException | LinkageError error) {
                 this.lastLightmapSupplyFailure = "the owner's light map pixels would not upload: " + error;
                 usable = false;
@@ -17193,6 +17354,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // The R-118 census's queueing seat: groups built off the accept path (the native
             // framebuffer composite, the model replays) are examined here instead.
             GuiDrawCensus.noteGroup("lane2q", this.frame.frameId, group, null);
+        }
+        if (GuiTexTrace.ENABLED) {
+            GuiTexTrace.group("lane2q", this.frame.frameId, group.texture, group.drawMode,
+                    group.formatId, group.mesh == null ? 0 : group.mesh.vertexCount(), null,
+                    this.immediateState.boundTextureName(), this.immediateState.boundTextureName(1));
         }
     }
 
@@ -18499,6 +18665,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // The R-118 census's accept-path seat: every group the immediate path closes is
                 // examined here, with the caller stack captured where the group opened.
                 GuiDrawCensus.noteGroup("lane2", this.frame.frameId, group, this.currentGroupCensusStack);
+            }
+            if (GuiTexTrace.ENABLED) {
+                // The GUI texture trace's accept-path seat: the group's resolved texture
+                // beside the funnel's unit names at close time, inside the overlay window.
+                GuiTexTrace.group("lane2", this.frame.frameId, group.texture, group.drawMode,
+                        group.formatId, group.mesh == null ? 0 : group.mesh.vertexCount(),
+                        this.currentGroupCensusStack, this.immediateState.boundTextureName(),
+                        this.immediateState.boundTextureName(1));
             }
         } else if (this.currentGeometryLease != null) {
             this.currentGeometryLease.close();
@@ -19927,6 +20101,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * than read from the window. Every other pass passes the frame's extent, which is what this always used.
      */
     void setViewportAndScissor(MemoryStack stack, int areaWidth, int areaHeight) {
+        setViewportAndScissor(stack, areaWidth, areaHeight, facet$currentTargetFlipped());
+    }
+
+    /**
+     * The same issuance with the flip predicate supplied by the caller. The Lane 1 layer pass
+     * (VulkanBackendAdapter.facet$lane1DrawLayer) is the one caller that must not read
+     * {@link #facet$currentTargetFlipped()} here: that predicate keys off the active immediate
+     * target, which at the layer seat can still name a preceding window, while the layer pass
+     * always attaches the frame's main target - so the adapter passes the main target's live
+     * present borrow, the source its front-face seat already uses (Neon §3-2 (ii)).
+     */
+    void setViewportAndScissor(MemoryStack stack, int areaWidth, int areaHeight, boolean flip) {
         // Both are dynamic state, and dynamic state is not reset by vkCmdBeginRendering: within one command buffer
         // the values a previous window set are still in force. The trackers below already hold what the buffer has
         // (they are reset to their never-matching sentinels at beginCommands), so a window that wants the same
@@ -19940,7 +20126,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // rectangle here is GL order. The full-rect scissor is its own flip, so only the viewport
         // values differ; the trackers hold the issued values, so a borrowed window and an owned
         // window never dedup against each other.
-        boolean flip = facet$currentTargetFlipped();
         int vpY = flip ? PresentFlip.flipViewportY(areaHeight, 0) : 0;
         int vpHeight = flip ? -areaHeight : areaHeight;
         if (this.passVpX == 0 && this.passVpY == vpY && this.passVpW == areaWidth

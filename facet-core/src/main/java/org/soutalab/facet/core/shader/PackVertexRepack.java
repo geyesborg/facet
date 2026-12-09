@@ -341,10 +341,59 @@ public final class PackVertexRepack {
                                          int drawMode, List<Attribute> attributes,
                                          int entityId, DrawConstants constants,
                                          MemorySegment target, long targetOffset) {
+        if (source == null) {
+            return -1;
+        }
+        return repackExpandedInto(
+                ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN), source.length,
+                formatId, vertexCount, drawMode, attributes, entityId, constants,
+                target, targetOffset);
+    }
+
+    /**
+     * The direct-input twin of {@link #repackExpandedInto(byte[], int, int, int, List,
+     * int, DrawConstants, MemorySegment, long)}: the source is a native span (a
+     * capture ring entry) read in place, so a ring-backed draw repacks without
+     * materializing a heap {@code byte[]} copy of its vertices first (H5,
+     * q-facet-v040-0892). The segment is the draw's whole source span; the same
+     * validation and the same bytes as the array form.
+     */
+    public static int repackExpandedInto(MemorySegment source, int formatId, int vertexCount,
+                                         int drawMode, List<Attribute> attributes,
+                                         int entityId, DrawConstants constants,
+                                         MemorySegment target, long targetOffset) {
+        if (source == null) {
+            return -1;
+        }
+        return repackExpandedInto(
+                source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), source.byteSize(),
+                formatId, vertexCount, drawMode, attributes, entityId, constants,
+                target, targetOffset);
+    }
+
+    /** The direct-input twin, writing into the caller's reusable {@code byte[]} scratch. */
+    public static int repackExpandedInto(MemorySegment source, int formatId, int vertexCount,
+                                         int drawMode, List<Attribute> attributes,
+                                         int entityId, DrawConstants constants,
+                                         byte[] target, int targetOffset) {
+        if (source == null) {
+            return -1;
+        }
+        return repackExpandedInto(
+                source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), source.byteSize(),
+                formatId, vertexCount, drawMode, attributes, entityId, constants,
+                target, targetOffset);
+    }
+
+    private static int repackExpandedInto(ByteBuffer in, long sourceByteLength,
+                                          int formatId, int vertexCount,
+                                          int drawMode, List<Attribute> attributes,
+                                          int entityId, DrawConstants constants,
+                                          MemorySegment target, long targetOffset) {
         GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
         int expanded = topologyVertexCount(drawMode, vertexCount);
-        if (layout == null || expanded < 0 || source == null || target == null
-                || source.length < (long) layout.strideBytes() * vertexCount) {
+        if (layout == null || expanded < 0 || target == null
+                || sourceByteLength < (long) layout.strideBytes() * vertexCount) {
             return -1;
         }
         int stride = expandedStrideBytes(attributes);
@@ -353,8 +402,31 @@ public final class PackVertexRepack {
                 || byteSize > target.byteSize() - targetOffset) {
             return -1;
         }
-        ByteBuffer in = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN);
         ByteBuffer out = target.asSlice(targetOffset, byteSize).asByteBuffer()
+                .order(ByteOrder.LITTLE_ENDIAN);
+        fillExpanded(in, out, layout, expanded, attributes, entityId, constants,
+                drawMode, vertexCount, null);
+        return expanded;
+    }
+
+    private static int repackExpandedInto(ByteBuffer in, long sourceByteLength,
+                                          int formatId, int vertexCount,
+                                          int drawMode, List<Attribute> attributes,
+                                          int entityId, DrawConstants constants,
+                                          byte[] target, int targetOffset) {
+        GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
+        int expanded = topologyVertexCount(drawMode, vertexCount);
+        if (layout == null || expanded < 0 || target == null
+                || sourceByteLength < (long) layout.strideBytes() * vertexCount) {
+            return -1;
+        }
+        int stride = expandedStrideBytes(attributes);
+        long byteSize = (long) stride * Math.max(expanded, 0);
+        if (stride == 0 || targetOffset < 0
+                || byteSize > (long) target.length - targetOffset) {
+            return -1;
+        }
+        ByteBuffer out = ByteBuffer.wrap(target, targetOffset, (int) byteSize)
                 .order(ByteOrder.LITTLE_ENDIAN);
         fillExpanded(in, out, layout, expanded, attributes, entityId, constants,
                 drawMode, vertexCount, null);
@@ -373,24 +445,13 @@ public final class PackVertexRepack {
                                          int drawMode, List<Attribute> attributes,
                                          int entityId, DrawConstants constants,
                                          byte[] target, int targetOffset) {
-        GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
-        int expanded = topologyVertexCount(drawMode, vertexCount);
-        if (layout == null || expanded < 0 || source == null || target == null
-                || source.length < (long) layout.strideBytes() * vertexCount) {
+        if (source == null) {
             return -1;
         }
-        int stride = expandedStrideBytes(attributes);
-        long byteSize = (long) stride * Math.max(expanded, 0);
-        if (stride == 0 || targetOffset < 0
-                || byteSize > (long) target.length - targetOffset) {
-            return -1;
-        }
-        ByteBuffer in = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN);
-        ByteBuffer out = ByteBuffer.wrap(target, targetOffset, (int) byteSize)
-                .order(ByteOrder.LITTLE_ENDIAN);
-        fillExpanded(in, out, layout, expanded, attributes, entityId, constants,
-                drawMode, vertexCount, null);
-        return expanded;
+        return repackExpandedInto(
+                ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN), source.length,
+                formatId, vertexCount, drawMode, attributes, entityId, constants,
+                target, targetOffset);
     }
 
     /**
