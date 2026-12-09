@@ -4278,42 +4278,56 @@ nothing about the mod on stock is known yet. The stock instance has no
 
 ### Warm-up, uploads at the source, End fixes (2026-12-08, late)
 
+(This section was first appended through a shell heredoc that executed its
+backticked words; rewritten through the file tool.)
+
 - **End rendering** (Matthew: blue sky, dark band at the top, gray endermen):
-  -  kept drawing the overworld's last recorded sky (dome and the
-    dark void box = the band) in dimensions with no surface sky. 
-    now invalidates it every frame.
+  - `JavaSky` kept drawing the overworld's last recorded sky (the dome, and
+    the dark void box, which was the band) in dimensions with no surface sky.
+    `JavaSky.endFrame` now invalidates it every frame.
   - The End sky (and any provider sky/cloud renderer) is tessellated in the
     SKY/CLOUDS scopes; those draws were dropped in Java mode. They go to
-     (kind , drawn first; clouds as ). The mesh
-    frame opens lazily () because the sky runs before terrain.
-    Verified: the End shows its dark static sky.
-  -  and  copied 
+    `JavaWorldMesh` (kind `SKY`, drawn first; clouds as `LATE`). The mesh
+    frame opens lazily (`ensureFrame`) because the sky runs before terrain.
+    Verified: the End shows its dark static sky. Matthew finds it "grainy";
+    NOT compared with vanilla (see the reference-run note below).
+  - `EntityPipeline` and `ParticlePipeline` copied `FogCapture.snapshot`
     (mode, start, end, density) straight into a shader block laid out as
     (start, end, density, mode): entities and particles fogged between 1 block
-    and the real fog START, in every dimension (in the End with the dragon's
-    fog: fully fogged within ~10 blocks, hence gray endermen). Fixed to the
-    same remap  uses. NOT yet seen in game after the fix
-    (Matthew had the inventory open).
-  - End stone looking dark olive is probably correct (End lightmap 0.22
-    ambient at default brightness); not compared with vanilla.
-- **Texture uploads at the source** ( / ,
-  from the  /  hooks, vanilla's
+    and the real fog START, in every dimension. Fixed to the remap
+    `TerrainPipeline` uses. Verified in the End: endermen are black again.
+  - The fog distances are the game's own, captured, not re-derived: at render
+    distance 32 with the dragon alive the log shows start 25.6, end 96.0,
+    radial. That is vanilla's boss fog (`setupFog`: start = far * 0.05,
+    end = min(far, 192) * 0.5); without the boss bar it is far * 0.75 .. far.
+  - End stone looking dark olive is vanilla: the End lightmap floor is
+    (0.22, 0.28, 0.25); the log's lightmap texel is 3d/4c/44, which matches.
+- **Vanilla reference run does not work**: `-Drustvulkan.disable=true`
+  crashes at start-up in the current tree (`GL11.glGetString` with no GL
+  context while Minecraft builds a crash report). A marker-file switch for it
+  was tried and removed. A working vanilla baseline is needed to settle
+  "does this look like vanilla" questions such as the End sky.
+- **Texture uploads at the source** (`JavaTextures.allocated` / `subImage`,
+  from the `GlStateManager.glTexImage2D` / `glTexSubImage2D` hooks, vanilla's
   BGRA int format only): pixels go straight to the wgpu texture; a
   glTexSubImage2D updates the copy in place. Other upload forms keep the
   read-back-on-first-use path.
-- **Warm-up** (, , file
-  ): pipeline variant keys and lazily loaded
+- **Warm-up** (`javagpu/Warmup`, `LoadWarmup`, file
+  `config/rustvulkan-warmup.txt`): pipeline variant keys and lazily loaded
   class names from earlier sessions. Variants are compiled at probe init
   (measured: 49 variants in 10 ms, so pipelines were never the hitch);
   classes are loaded (not initialised) in 2 ms slices per frame after
-  loading (3368 classes, 177 ms total; most were already loaded by then
-  because of autoJoin, so the benefit is unproven).
+  loading (3368 classes, 177 ms in total; with autoJoin most were already
+  loaded by then, so the benefit is unproven).
 - **Click line** now attributes first-use work: classes loaded, textures
   read back, pipelines compiled between the click and the present. One
-  sample: 21 ms click with zero of each, i.e. the time was game-side
+  sample: a 21 ms click with zero of each, i.e. the time was game-side
   (opening the creative inventory with HEI).
 - **Rust feed**: GUI item quads the Java renderer drew are no longer also
-  sent to the Rust renderer (, 
+  sent to the Rust renderer (`GuiCapture.wire()`; `-Drustvulkan.feed=true`
   restores it). The rest of the feed is still written.
 - Mobs "popping in and out" with camera movement: reported once, then
   reported fixed by Matthew after a relaunch; cause not identified.
+- Agent shell: `$NAME` variables are eaten in the exec shell. A command that
+  wrote to "$G/..." wrote to the WSL root instead (cleaned up). Use literal
+  paths.
