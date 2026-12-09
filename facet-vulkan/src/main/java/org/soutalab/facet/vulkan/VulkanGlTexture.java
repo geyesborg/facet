@@ -3505,7 +3505,7 @@ public final class VulkanGlTexture {
         if (this.sampler != 0L) {
             final long retiredSampler = this.sampler;
             final VkDevice device = this.context.device();
-            this.context.noteImageViewRetired();
+            this.context.noteImageViewRetired(retiredSampler);
             VulkanRetireQueue.retire(device.address(), () -> org.lwjgl.vulkan.VK10.vkDestroySampler(device, retiredSampler, null));
             this.sampler = 0L;
         }
@@ -3697,7 +3697,7 @@ public final class VulkanGlTexture {
         releaseForeignImage();
         if (sampler != 0L) {
             final long retiredSampler = sampler;
-            context.noteImageViewRetired();
+            context.noteImageViewRetired(retiredSampler);
             VulkanRetireQueue.retire(context.device().address(), () -> vkDestroySampler(context.device(), retiredSampler, null));
             sampler = 0L;
         }
@@ -4017,7 +4017,7 @@ public final class VulkanGlTexture {
         if (view != 0L) {
             // Retired rather than destroyed: a command buffer recorded earlier may still name this view (audit S12).
             final long retiredView = view;
-            context.noteImageViewRetired();
+            context.noteImageViewRetired(retiredView);
             VulkanRetireQueue.retire(device.address(), () -> vkDestroyImageView(device, retiredView, null));
             view = 0L;
         }
