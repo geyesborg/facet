@@ -2291,7 +2291,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                     && this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget
                     && gllessTarget.hasLivePresentBorrow();
             if (!holdBatchForPresent) {
-                this.context.facet$flushBatchedSubmits();
+                this.context.facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.PRESENT);
             }
             // Deferred pipeline/pool teardowns run here rather than in a mid-frame wait: this is the point where the
             // frame's recording has been ended and submitted, so nothing can still name the old pipeline, its pools
