@@ -706,16 +706,21 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                     hash = hashVertexBytesNative(hash,
                             session.inputVertexAddress(input.id()),
                             session.inputByteLength(input.id()));
-                } else {
-                    Lane2CaptureSession.Payload payload = session.payload(input.id());
-                    if (payload != null) {
-                        hash = mixHash(hash, payload.entityId());
-                        hash = mixHash(hash, payload.player() ? 1L : 0L);
-                        hash = hashCasterTransform(hash, payload.modelView(),
-                                hasInvView ? scratchInvViewMatrix : null,
-                                scratchWorldMatrix, camX, camY, camZ);
-                        hash = hashVertexBytes(hash, payload.vertices());
+                } else if (session.inputPresent(input.id())) {
+                    // The heap form through the same view: the payload's own
+                    // facts and array, read in place - no materialization
+                    // exists on this store to pay for (H5, q-facet-v040-0892).
+                    hash = mixHash(hash, session.inputEntityId(input.id()));
+                    hash = mixHash(hash, session.inputPlayer(input.id()) ? 1L : 0L);
+                    float[] heapModelView = null;
+                    if (session.inputModelViewPresent(input.id())) {
+                        session.inputModelViewInto(input.id(), viewModelView);
+                        heapModelView = viewModelView;
                     }
+                    hash = hashCasterTransform(hash, heapModelView,
+                            hasInvView ? scratchInvViewMatrix : null,
+                            scratchWorldMatrix, camX, camY, camZ);
+                    hash = hashVertexBytes(hash, session.inputVertexBytes(input.id()));
                 }
             }
         }
@@ -1173,11 +1178,19 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (!session.inputPresent(input.id()) || attributes == null) {
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
-        // The heap payload is materialized only at the one seat below whose
-        // APIs consume the byte[] form (the repack cache probe and the fresh
-        // CPU repack); every other path in this method reads the input's
-        // facts through the session's zero-copy view.
-        Lane2CaptureSession.Payload payload = null;
+        // Every path in this method reads the input through the session's
+        // zero-copy view (H5, q-facet-v040-0892): the facts directly, the
+        // vertex bytes as the ring span's segment for a ring-backed input or
+        // the heap payload's own array otherwise. No payload is materialized
+        // on either store - the repack cache probe and the fresh CPU repack
+        // both take the segment form for ring-backed inputs.
+        int srcFormatId = session.inputFormatId(input.id());
+        int srcDrawMode = session.inputDrawMode(input.id());
+        int srcEntityId = session.inputEntityId(input.id());
+        PackVertexRepack.DrawConstants srcConstants = session.inputConstants(input.id());
+        int srcVertexCount = session.inputVertexCount(input.id());
+        MemorySegment srcSegment = session.inputVertexSegment(input.id());
+        byte[] srcBytes = srcSegment == null ? session.inputVertexBytes(input.id()) : null;
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
         // Repack avoidance, in order (C-12): the GPU compute repack prepared at
         // the head of the frame (device-local output), the O(1) cross-pass staged
@@ -1196,15 +1209,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (gpuPrepared == null) {
             stagedIdx = findCachedStagedVertexIndex(input.id(), attributes);
             if (stagedIdx < 0) {
-                // The materialization seat: the repack cache's probe key and
-                // the fresh CPU repack below both consume the heap byte[]
-                // form, so a ring-backed input is materialized here - once;
-                // the session memoizes it for the frame's later windows.
-                payload = session.payload(input.id());
+                // The probe seat: the cache probe reads the input's bytes in
+                // place on either store (segment form for the ring span,
+                // array form for the heap payload's own array).
                 cache = executor.repackCache();
-                cacheHit = cache.lookupProbe(
-                        payload.vertices(), payload.formatId(), payload.drawMode(),
-                        payload.entityId(), payload.constants(), attributes);
+                cacheHit = srcSegment != null
+                        ? cache.lookupProbe(srcSegment, srcFormatId, srcDrawMode,
+                                srcEntityId, srcConstants, attributes)
+                        : cache.lookupProbe(srcBytes, srcFormatId, srcDrawMode,
+                                srcEntityId, srcConstants, attributes);
                 if (cacheHit == null) {
                     cacheKey = cache.materializeProbeKey();
                 }
@@ -1242,9 +1255,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             // strided per-attribute loops never churn write-combining GPU memory and
             // persistent-cache promotion never reads back from WC memory; then commit
             // to the staging chain with one sequential copy when not promoted.
-            int payloadVertexCount = payload.vertexCount();
+            int payloadVertexCount = srcVertexCount;
             long byteSize = PackVertexRepack.expandedByteSize(
-                    payload.drawMode(), payloadVertexCount, attributes);
+                    srcDrawMode, payloadVertexCount, attributes);
             if (byteSize < 0L) {
                 return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
             }
@@ -1254,10 +1267,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             }
             if (byteSize <= Integer.MAX_VALUE) {
                 byte[] scratch = ensureRepackScratch((int) byteSize);
-                vertexCount = PackVertexRepack.repackExpandedInto(
-                        payload.vertices(), payload.formatId(), payloadVertexCount,
-                        payload.drawMode(), attributes, payload.entityId(), payload.constants(),
-                        scratch, 0);
+                vertexCount = srcSegment != null
+                        ? PackVertexRepack.repackExpandedInto(
+                                srcSegment, srcFormatId, payloadVertexCount,
+                                srcDrawMode, attributes, srcEntityId, srcConstants,
+                                scratch, 0)
+                        : PackVertexRepack.repackExpandedInto(
+                                srcBytes, srcFormatId, payloadVertexCount,
+                                srcDrawMode, attributes, srcEntityId, srcConstants,
+                                scratch, 0);
                 if (vertexCount <= 0) {
                     return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
                 }
@@ -1278,10 +1296,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 if (staged == null) {
                     return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
                 }
-                vertexCount = PackVertexRepack.repackExpandedInto(
-                        payload.vertices(), payload.formatId(), payloadVertexCount,
-                        payload.drawMode(), attributes, payload.entityId(), payload.constants(),
-                        staged.segment(), 0L);
+                vertexCount = srcSegment != null
+                        ? PackVertexRepack.repackExpandedInto(
+                                srcSegment, srcFormatId, payloadVertexCount,
+                                srcDrawMode, attributes, srcEntityId, srcConstants,
+                                staged.segment(), 0L)
+                        : PackVertexRepack.repackExpandedInto(
+                                srcBytes, srcFormatId, payloadVertexCount,
+                                srcDrawMode, attributes, srcEntityId, srcConstants,
+                                staged.segment(), 0L);
                 if (vertexCount <= 0) {
                     return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
                 }
@@ -1304,30 +1327,23 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // in RAM, and commit with one sequential 352-byte copy to mapped GPU memory.
         MemorySegment template = executor.windowDrawTemplate(slot, slice);
         MemorySegment.copy(template, 0L, drawRecordScratch, 0L, PackDrawData.STRIDE_BYTES);
-        // The record patch's per-draw facts, through the zero-copy view
-        // whenever the payload was never materialized: a ring-backed input
-        // stages its matrices into the view scratches; a heap-backed input
-        // the prepared/staged paths skipped still reads its payload's own
-        // arrays (a list get, no copy - the legacy capture owns them).
-        int drawRenderedItemId;
-        PackVertexRepack.DrawConstants drawConstants;
-        float[] drawModelView;
-        float[] drawProjection;
-        if (payload == null && session.inputRingBacked(input.id())) {
-            drawRenderedItemId = session.inputRenderedItemId(input.id());
-            drawConstants = session.inputConstants(input.id());
+        // The record patch's per-draw facts, through the zero-copy view on
+        // both stores (H5, q-facet-v040-0892): the scalar facts directly, the
+        // matrices staged into the view scratches - patchUniforms reads its
+        // matrix inputs without mutating them, so the scratch staging is the
+        // payload form's values, term for term. An input whose capture left a
+        // matrix absent keeps the null the payload form passed.
+        int drawRenderedItemId = session.inputRenderedItemId(input.id());
+        PackVertexRepack.DrawConstants drawConstants = session.inputConstants(input.id());
+        float[] drawModelView = null;
+        if (session.inputModelViewPresent(input.id())) {
             session.inputModelViewInto(input.id(), viewModelView);
-            session.inputProjectionInto(input.id(), viewProjection);
             drawModelView = viewModelView;
+        }
+        float[] drawProjection = null;
+        if (session.inputProjectionPresent(input.id())) {
+            session.inputProjectionInto(input.id(), viewProjection);
             drawProjection = viewProjection;
-        } else {
-            if (payload == null) {
-                payload = session.payload(input.id());
-            }
-            drawRenderedItemId = payload.renderedItemId();
-            drawConstants = payload.constants();
-            drawModelView = payload.modelView();
-            drawProjection = payload.projection();
         }
         patchUniforms(drawRecordScratch, executor.frameUniformSegment(slot, slice),
                 input, shadow, drawRenderedItemId, drawConstants,
