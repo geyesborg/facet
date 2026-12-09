@@ -53,6 +53,11 @@ public class FacetMod {
         FacetCompetitors.checkPluginShadowing(loader);
         FacetCompetitors.check(loader);
         VERSION = Loader.instance().getIndexedModList().get(MODID).getVersion();
+        // The GLSM texture-bind mirror's host half (q-facet-v040-0948): converted raw-GL
+        // binds must keep vanilla's GlStateManager texture mirror current for the mods
+        // that read it reflectively. Construction is the earliest Facet-owned hook, so
+        // the registration is in place before any converted bind can be observed.
+        org.soutalab.facet.forge.VanillaTextureMirrorSync.install();
         MinecraftForge.EVENT_BUS.register(new FacetF3Overlay());
         MinecraftForge.EVENT_BUS.register(org.soutalab.facet.forge.hud.HudCacheController.INSTANCE);
         // #429 section 2 producer (PERF-BUG-HUNT C-3): the baked block-entity shapes
