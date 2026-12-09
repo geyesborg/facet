@@ -720,6 +720,22 @@ public final class GLSMTextures {
             return EXECUTOR.getInteger(GL11.GL_TEXTURE_BINDING_2D);
         }
 
+    /**
+     * Get the texture bound to {@code target} on the active texture unit for server-side state operations.
+     * Every target shares the unit's single cached slot, so the cached name answers only while the slot holds
+     * exactly this target; for any other target the driver keeps a separate binding the slot cannot see, and
+     * the query falls through to the backend's own binding query for that target (the shape the 2D reader
+     * above already uses when the slot holds a non-2D target).
+     */
+    public static int getBoundTextureForTargetForServerState(int target) {
+            if (isCachingEnabled()) {
+                final GLContextState glCtx = ctx();
+                final TextureBindingStack unit = glCtx.textures.getTextureUnitBindings(glCtx.activeTextureUnit.getValue());
+                if (unit.getTarget() == target) return unit.getBinding();
+            }
+            return EXECUTOR.getInteger(TextureTargets.bindingQuery(target));
+        }
+
     public static int getBoundTextureForServerState(int unit) {
             if (!isCachingEnabled()) return -1;
             final TextureBindingStack binding = ctx().textures.getTextureUnitBindings(unit);

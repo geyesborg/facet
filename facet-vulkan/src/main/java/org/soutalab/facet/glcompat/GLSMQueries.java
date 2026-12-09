@@ -24,6 +24,10 @@ import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL21;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL31;
+import org.lwjgl.opengl.GL32;
+import org.lwjgl.opengl.GL40;
+import org.soutalab.facet.vulkan.GlDeviceLimits;
 
 import java.nio.ByteBuffer;
 import java.nio.DoubleBuffer;
@@ -49,6 +53,7 @@ import static org.soutalab.facet.glcompat.GLStateManager.drawFramebufferAttachme
 import static org.soutalab.facet.glcompat.GLStateManager.getActiveTextureUnit;
 import static org.soutalab.facet.glcompat.GLStateManager.getActiveTextureUnitForServerState;
 import static org.soutalab.facet.glcompat.GLStateManager.getBoundTextureForServerState;
+import static org.soutalab.facet.glcompat.GLStateManager.getBoundTextureForTargetForServerState;
 import static org.soutalab.facet.glcompat.GLStateManager.getFogMode;
 import static org.soutalab.facet.glcompat.GLStateManager.getListMode;
 import static org.soutalab.facet.glcompat.GLStateManager.getMatrixStackDepth;
@@ -146,6 +151,7 @@ public final class GLSMQueries {
             case GL13.GL_SAMPLE_ALPHA_TO_COVERAGE -> ctx().sampleAlphaToCoverageState.isEnabled();
             case GL13.GL_SAMPLE_ALPHA_TO_ONE -> ctx().sampleAlphaToOneState.isEnabled();
             case GL13.GL_SAMPLE_COVERAGE -> ctx().sampleCoverageState.isEnabled();
+            case GL13.GL_SAMPLE_COVERAGE_INVERT -> ctx().sampleCoverageInvert;
             case GL11.GL_SCISSOR_TEST -> ctx().scissorTest.isEnabled();
             case GL11.GL_STENCIL_TEST -> ctx().stencilTest.isEnabled();
             case GL11.GL_TEXTURE_1D -> ctx().textures.getTexture1DStates(ctx().activeTextureUnit.getValue()).isEnabled();
@@ -215,6 +221,17 @@ public final class GLSMQueries {
             case GL11.GL_MATRIX_MODE -> ctx().matrixMode.getMode();
             case GL11.GL_SHADE_MODEL -> ctx().shadeModelState.getValue();
             case GL11.GL_TEXTURE_BINDING_2D -> getBoundTextureForServerState();
+            case GL11.GL_TEXTURE_BINDING_1D -> getBoundTextureForTargetForServerState(GL11.GL_TEXTURE_1D);
+            case GL12.GL_TEXTURE_BINDING_3D -> getBoundTextureForTargetForServerState(GL12.GL_TEXTURE_3D);
+            case GL13.GL_TEXTURE_BINDING_CUBE_MAP -> getBoundTextureForTargetForServerState(GL13.GL_TEXTURE_CUBE_MAP);
+            case GL30.GL_TEXTURE_BINDING_1D_ARRAY -> getBoundTextureForTargetForServerState(GL30.GL_TEXTURE_1D_ARRAY);
+            case GL30.GL_TEXTURE_BINDING_2D_ARRAY -> getBoundTextureForTargetForServerState(GL30.GL_TEXTURE_2D_ARRAY);
+            case GL31.GL_TEXTURE_BINDING_RECTANGLE -> getBoundTextureForTargetForServerState(GL31.GL_TEXTURE_RECTANGLE);
+            case GL31.GL_TEXTURE_BINDING_BUFFER -> getBoundTextureForTargetForServerState(GL31.GL_TEXTURE_BUFFER);
+            case GL32.GL_TEXTURE_BINDING_2D_MULTISAMPLE -> getBoundTextureForTargetForServerState(GL32.GL_TEXTURE_2D_MULTISAMPLE);
+            case GL32.GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY -> getBoundTextureForTargetForServerState(GL32.GL_TEXTURE_2D_MULTISAMPLE_ARRAY);
+            case GL40.GL_TEXTURE_BINDING_CUBE_MAP_ARRAY -> getBoundTextureForTargetForServerState(GL40.GL_TEXTURE_CUBE_MAP_ARRAY);
+            case GL13.GL_SAMPLE_COVERAGE_INVERT -> ctx().sampleCoverageInvert ? 1 : 0;
             case GL13.GL_ACTIVE_TEXTURE -> GL13.GL_TEXTURE0 + getActiveTextureUnitForServerState();
             case GL11.GL_COLOR_MATERIAL_FACE -> ctx().colorMaterialFace.getValue();
             case GL11.GL_COLOR_MATERIAL_PARAMETER -> ctx().colorMaterialParameter.getValue();
@@ -324,6 +341,13 @@ public final class GLSMQueries {
         switch (pname) {
             case GL11.GL_VIEWPORT -> ctx().viewportState.get(params);
             case GL11.GL_SCISSOR_BOX -> ctx().scissorState.get(params);
+            case GL11.GL_COLOR_WRITEMASK -> {
+                final int pos = params.position();
+                params.put(pos, ctx().colorMask.red ? 1 : 0);
+                params.put(pos + 1, ctx().colorMask.green ? 1 : 0);
+                params.put(pos + 2, ctx().colorMask.blue ? 1 : 0);
+                params.put(pos + 3, ctx().colorMask.alpha ? 1 : 0);
+            }
             case GL11.GL_POLYGON_MODE -> {
                 final int pos = params.position();
                 params.put(pos, ctx().polygonState.getFrontMode());
@@ -359,6 +383,12 @@ public final class GLSMQueries {
         switch (pname) {
             case GL11.GL_VIEWPORT, GL11.GL_SCISSOR_BOX -> copyTrackedVector(pname, 4, params);
             case GL11.GL_POLYGON_MODE -> copyTrackedVector(pname, 2, params);
+            case GL11.GL_COLOR_WRITEMASK -> {
+                final boolean[] mask = {ctx().colorMask.red, ctx().colorMask.green, ctx().colorMask.blue, ctx().colorMask.alpha};
+                for (int i = 0; i < mask.length && i < params.length; i++) {
+                    params[i] = mask[i] ? 1 : 0;
+                }
+            }
             default -> {
                 if (LegacyQueries.desc(pname) != 0) {
                     LegacyQueries.getIntegerv(ctx(), pname, params);
@@ -438,6 +468,26 @@ public final class GLSMQueries {
                 params.put(pos + 2, fogBuf.get(2));
                 params.put(pos + 3, fogBuf.get(3));
             }
+            case GL11.GL_TEXTURE_ENV_COLOR -> {
+                final var envState = ctx().textures.getTexEnvState(getActiveTextureUnit());
+                final int pos = params.position();
+                params.put(pos, envState.envColorR);
+                params.put(pos + 1, envState.envColorG);
+                params.put(pos + 2, envState.envColorB);
+                params.put(pos + 3, envState.envColorA);
+            }
+            case GL11.GL_COLOR_WRITEMASK -> {
+                final int pos = params.position();
+                params.put(pos, ctx().colorMask.red ? 1.0f : 0.0f);
+                params.put(pos + 1, ctx().colorMask.green ? 1.0f : 0.0f);
+                params.put(pos + 2, ctx().colorMask.blue ? 1.0f : 0.0f);
+                params.put(pos + 3, ctx().colorMask.alpha ? 1.0f : 0.0f);
+            }
+            case GL11.GL_LINE_WIDTH_RANGE, GL12.GL_ALIASED_LINE_WIDTH_RANGE -> {
+                final int pos = params.position();
+                params.put(pos, GlDeviceLimits.lineWidthMin());
+                params.put(pos + 1, GlDeviceLimits.lineWidthMax());
+            }
             case GL11.GL_LIGHT_MODEL_AMBIENT -> ctx().lightModel.ambient.get(params.position(), params);
             case GL14.GL_POINT_DISTANCE_ATTENUATION -> {
                 final int pos = params.position();
@@ -498,8 +548,10 @@ public final class GLSMQueries {
             }
             case GL11.GL_MODELVIEW_MATRIX, GL11.GL_PROJECTION_MATRIX, GL11.GL_TEXTURE_MATRIX -> widenFromFloat(pname, params, 16);
             case GL11.GL_COLOR_CLEAR_VALUE, GL11.GL_CURRENT_COLOR, GL11.GL_CURRENT_TEXTURE_COORDS, GL11.GL_FOG_COLOR,
-                GL11.GL_LIGHT_MODEL_AMBIENT, GL14.GL_BLEND_COLOR, GL14.GL_CURRENT_SECONDARY_COLOR -> widenFromFloat(pname, params, 4);
+                GL11.GL_LIGHT_MODEL_AMBIENT, GL14.GL_BLEND_COLOR, GL14.GL_CURRENT_SECONDARY_COLOR,
+                GL11.GL_TEXTURE_ENV_COLOR, GL11.GL_COLOR_WRITEMASK -> widenFromFloat(pname, params, 4);
             case GL11.GL_CURRENT_NORMAL, GL14.GL_POINT_DISTANCE_ATTENUATION -> widenFromFloat(pname, params, 3);
+            case GL11.GL_LINE_WIDTH_RANGE, GL12.GL_ALIASED_LINE_WIDTH_RANGE -> widenFromFloat(pname, params, 2);
             default -> {
                 if (!HAS_MULTIPLE_SET.contains(pname)) {
                     params.put(pos, glGetDouble(pname));
@@ -541,6 +593,10 @@ public final class GLSMQueries {
             case GL11.GL_FOG_END -> ctx().fogState.getEnd();
             case GL11.GL_DEPTH_CLEAR_VALUE -> (float) ctx().depthState.getClearValue();
             case GL11.GL_LINE_WIDTH -> ctx().lineState.getWidth();
+            // The capture router answers the same constant for this pname; the two query stacks
+            // must not disagree, and the device publication carries no line granularity.
+            case GL11.GL_LINE_WIDTH_GRANULARITY -> 1.0f;
+            case GL13.GL_SAMPLE_COVERAGE_VALUE -> ctx().sampleCoverageValue;
             case GL11.GL_MAX_CLIP_PLANES -> MAX_CLIP_PLANES;
             case GL11.GL_POINT_SIZE -> ctx().pointState.getSize();
             case GL14.GL_POINT_SIZE_MIN -> ctx().pointState.getMinSize();
