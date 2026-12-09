@@ -54,7 +54,7 @@ class TextureUploadWiringContractTest {
                 "the batch buffer is the context's own and submits through the normal entry");
         assertFalse(body.contains("facet$submitDeferredExternal("),
                 "the D1 external entry is for other-owned buffers and must not carry texture batches");
-        assertTrue(body.contains("facet$flushBatchedSubmits()"),
+        assertTrue(body.contains("facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE)"),
                 "the submission is flushed before its stamp is read");
     }
 
