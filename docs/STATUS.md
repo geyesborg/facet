@@ -4244,3 +4244,21 @@ while downloading from remote server: Could not download metadata for LWJGL 2
 nothing about the mod on stock is known yet. The stock instance has no
 `rustvulkan-dev.properties`, so a run there tests the Rust-window mode; add
 `javagpu=true` to test the Java renderer on stock too.
+
+### Stock Cleanroom 0.7.19 instance created and passing startup (2026-12-08, ~21:03)
+
+- New Prism instance `1.12.2 Cleanroom-0.7.19 stock rustvulkan`, built from
+  the official release pack (`cleanroom-0.7.19-alpha.zip`, GitHub release of
+  2026-12-07): Java 25 (`jdk-25.0.6.4-hotspot`), 4 GiB, mods `rustvulkan.jar`,
+  `+Fugue-0.25.5.jar`, `scalar-3.10.0.jar`, `javagpu=true`, the wide-ids
+  instance's vanilla-off tokens. The old stock instance (Forge 2864 +
+  relauncher) is left as it was; it cannot launch because Prism fails to
+  fetch its Forge/LWJGL 2 metadata.
+- Result on stock, Java renderer: loads to the main menu with no ERROR lines
+  in `latest.log`. The Java wgpu probe is active, the splash presented, the
+  panorama faces loaded, the taskbar debounce mixin applied
+  (`sent=35 debounced=3608`), and the window title showed ~1,870 fps on the
+  menu. NOT done on stock: entering a world, and the Rust-window mode (no
+  `javagpu`).
+- `dev-run.ps1 -Instance stock` still points at the old instance name; it was
+  not changed.
