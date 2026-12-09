@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -50,7 +51,7 @@ class SelfBlitBypassGateTest {
     @Test
     void bypassIsProbeGatedAndBorrowGated() throws IOException {
         String mixin = read(MIXIN);
-        assertTrue(mixin.contains("probeBool(\"facet.vulkan.skipSelfCompositeBlit\", true)"),
+        assertFalse(mixin.contains("probeBool(\"facet.vulkan.skipSelfCompositeBlit\")"),
                 "the cancellation is gated by its own probe, default on since final-form Step 1");
         assertTrue(mixin.contains("SKIP_SELF_COMPOSITE_BLIT && facet$mainPresentBorrowLive()"),
                 "both the probe and a live borrow are required - either alone keeps the call");

@@ -73,12 +73,7 @@ public final class DirectGlDispatcher {
                 // the game actually set. The exit adoption below brings the outcome back.
                 RenderStateTable.current().syncToHousehold();
             }
-            if (RenderStateTable.PARITY) {
-                // The table's seed for this excursion is the household the converter is about
-                // to be seeded from; taken before the sync so both start from the same values.
-                RenderStateTable.current().syncFromHousehold();
-            }
-            DirectGlExecutor.EXECUTOR.syncFromRegister(current);
+                        DirectGlExecutor.EXECUTOR.syncFromRegister(current);
             current.markLane3Entered();
         }
         LANE3_DEPTH.set(1);
@@ -104,7 +99,7 @@ public final class DirectGlDispatcher {
         if (current != null) {
             DirectGlExecutor.EXECUTOR.syncToRegister(current);
             current.markLane3Returned();
-            if (RenderStateTable.PARITY || RenderStateTable.SINGLE_TABLE) {
+            if (RenderStateTable.SINGLE_TABLE) {
                 // syncToRegister has just published the excursion's outcome into the household
                 // (register, raster ledger, immediate state); the table adopts that outcome, so
                 // a Lane 3 write reaches the same table the GlStateManager route writes.

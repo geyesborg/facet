@@ -168,10 +168,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setBlendEnabled(true);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setBlendEnabled(true);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setBlendEnabled(true);
@@ -188,10 +185,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setBlendEnabled(false);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setBlendEnabled(false);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setBlendEnabled(false);
@@ -208,10 +202,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setDepthWriteEnabled(mask);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setDepthWriteEnabled(mask);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setDepthMask(mask);
@@ -232,10 +223,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setCullEnabled(true);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setCullEnabled(true);
-        }
-    }
+            }
 
     @Inject(method = "func_179129_p", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableCull(CallbackInfo info) {
@@ -245,10 +233,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setCullEnabled(false);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setCullEnabled(false);
-        }
-    }
+            }
 
     @Inject(method = "func_179107_e", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$cullFace(int face, CallbackInfo info) {
@@ -258,10 +243,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setCullFace(face);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setCullFace(face);
-        }
-    }
+            }
 
     @Inject(method = "func_179097_i", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$disableDepth(CallbackInfo info) {
@@ -271,10 +253,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setDepthTestEnabled(false);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setDepthTestEnabled(false);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setDepthTest(false);
@@ -291,10 +270,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setDepthTestEnabled(true);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setDepthTestEnabled(true);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setDepthTest(true);
@@ -311,10 +287,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setAlphaFunc(glFunc, reference);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setAlphaFunc(glFunc, reference);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setAlphaFunc(glFunc, reference);
@@ -331,10 +304,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setTexture2dEnabled(true);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setTexture2dEnabled(true);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setTexture2dEnabled(true);
@@ -351,10 +321,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setTexture2dEnabled(false);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setTexture2dEnabled(false);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setTexture2dEnabled(false);
@@ -395,10 +362,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().bindTexture(glTextureId);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().bindTexture(glTextureId);
-        }
-    }
+            }
 
     @Inject(method = "func_179131_c", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$color(float red, float green, float blue, float alpha, CallbackInfo info) {
@@ -411,10 +375,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setColor(red, green, blue, alpha);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setColor(red, green, blue, alpha);
-        }
-        FacetFontGlyphCapture.currentColor(red, green, blue, alpha);
+                FacetFontGlyphCapture.currentColor(red, green, blue, alpha);
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -433,10 +394,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setDepthFunc(func);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setDepthFunc(func);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.depthFunc(func);
@@ -464,13 +422,7 @@ public abstract class GlStateManagerMixin {
             // The mirror's stack is bounded at the register's depth; a deeper vanilla stack
             // is a state the mirror reports by its absence, never a rendering failure.
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            try {
-                facet$table().pushMatrix();
-            } catch (Throwable ignored) {
-            }
-        }
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_PUSH;
+                org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_PUSH;
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -500,13 +452,7 @@ public abstract class GlStateManagerMixin {
             // the mirror keeps its base matrix and the disagreement stays observable in
             // the depth the register reports.
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            try {
-                facet$table().popMatrix();
-            } catch (Throwable ignored) {
-            }
-        }
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_POP;
+                org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_POP;
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -532,10 +478,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setBlendFuncSeparate(src, dst, srcAlpha, dstAlpha);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setBlendFuncSeparate(src, dst, srcAlpha, dstAlpha);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setBlendFunc(src, dst, srcAlpha, dstAlpha);
@@ -564,13 +507,7 @@ public abstract class GlStateManagerMixin {
         } catch (Throwable ignored) {
             // An unknown mode value is vanilla's own business; the mirror keeps its mode.
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            try {
-                facet$table().setMatrixMode(mode);
-            } catch (Throwable ignored) {
-            }
-        }
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_MODE;
+                org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_MODE;
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -590,10 +527,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().loadIdentity();
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().loadIdentity();
-        }
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_IDENTITY;
+                org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_IDENTITY;
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -614,10 +548,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().ortho(left, right, bottom, top, near, far);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().ortho(left, right, bottom, top, near, far);
-        }
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_ORTHO;
+                org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_ORTHO;
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -697,13 +628,7 @@ public abstract class GlStateManagerMixin {
             // A unit outside 0..15 is not one the register can hold; the backend call below
             // remains the only mirror of it, as before this stage.
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            try {
-                facet$table().setActiveTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
-            } catch (Throwable ignored) {
-            }
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.activeTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
@@ -747,10 +672,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setBlendFunc(sourceFactor, destinationFactor);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setBlendFunc(sourceFactor, destinationFactor);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.blendFunc(sourceFactor, destinationFactor);
@@ -768,10 +690,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setBlendFuncSeparate(sourceRgb, destRgb, sourceAlpha, destAlpha);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setBlendFuncSeparate(sourceRgb, destRgb, sourceAlpha, destAlpha);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setBlendFunc(sourceRgb, destRgb, sourceAlpha, destAlpha);
@@ -787,10 +706,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setBlendEquation(equation, equation);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.blendEquation(equation, equation);
@@ -807,10 +723,7 @@ public abstract class GlStateManagerMixin {
             return;
         }
         facet$lane2().setColorMask(red, green, blue, alpha);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setColorMask(red, green, blue, alpha);
-        }
-        int mask = (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0);
+                int mask = (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0);
         FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
@@ -916,10 +829,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setAlphaTestEnabled(true);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setAlphaTestEnabled(true);
@@ -935,10 +845,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setAlphaTestEnabled(false);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setAlphaTestEnabled(false);
@@ -954,10 +861,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setLightingEnabled(true);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setLightingEnabled(true);
@@ -973,10 +877,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setLightingEnabled(false);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setLightingEnabled(false);
@@ -992,10 +893,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setLightEnabled(index, true);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setLightEnabled(index, true);
@@ -1011,10 +909,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setLightEnabled(index, false);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setLightEnabled(index, false);
@@ -1044,14 +939,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            if (pname == 4611) { // GL_POSITION
-                facet$table().setLightPosition(index, x, y, z);
-            } else if (pname == 4609) { // GL_DIFFUSE
-                facet$table().setLightDiffuse(index, x, y, z);
-            }
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 if (pname == 4611) { // GL_POSITION
@@ -1079,10 +967,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setLightAmbient(r, g, b);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setLightAmbient(r, g, b);
@@ -1098,10 +983,7 @@ public abstract class GlStateManagerMixin {
             info.cancel();
             return;
         }
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().setShadeModel(mode);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend != null) {
             try {
                 backend.setShadeModel(mode);
@@ -1216,10 +1098,7 @@ public abstract class GlStateManagerMixin {
             return true;
         }
         facet$lane2().translate(x, y, z);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().translate(x, y, z);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend == null) {
             return false;
         }
@@ -1237,10 +1116,7 @@ public abstract class GlStateManagerMixin {
             return true;
         }
         facet$lane2().scale(x, y, z);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().scale(x, y, z);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend == null) {
             return false;
         }
@@ -1257,10 +1133,7 @@ public abstract class GlStateManagerMixin {
             return true;
         }
         facet$lane2().rotate(angle, x, y, z);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            facet$table().rotate(angle, x, y, z);
-        }
-        FacetBackend backend = facet$backendOrNull();
+                FacetBackend backend = facet$backendOrNull();
         if (backend == null) {
             return false;
         }
@@ -1297,10 +1170,7 @@ public abstract class GlStateManagerMixin {
         }
         if (matrix != null) {
             facet$lane2().multMatrix(matrix);
-            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-                facet$table().multMatrix(matrix);
-            }
-        }
+                    }
         // The native glMultMatrixf route applies mod-originated multiplies; this one is vanilla's, already mirrored
         // here, so it marks itself and the route skips exactly one call.
         org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =

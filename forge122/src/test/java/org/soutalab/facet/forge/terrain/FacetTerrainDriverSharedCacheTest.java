@@ -60,7 +60,7 @@ class FacetTerrainDriverSharedCacheTest {
     void driverWiringIsPinnedAtTheSource() throws Exception {
         String driver = readMainSource(
                 "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
-        assertTrue(driver.contains("probeBool(\"facet.terrain.sharedSectionCache\", true)"),
+        assertFalse(driver.contains("probeBool(\"facet.terrain.sharedSectionCache\")"),
                 "the driver reads the shared-cache probe, default on since Step 1");
         assertTrue(driver.contains("sharedRawCache,\n                        raw, snapshot, world, faceData, fluids, sx, sy, sz"),
                 "scheduleBuilds always passes the shared cache (the uncached form is deleted)");

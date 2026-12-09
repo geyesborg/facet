@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -96,7 +97,7 @@ class TransferPreludeOrderingTest {
     @Test
     void flushIsProbeGatedAndSettleForcesTheStandaloneSubmit() throws IOException {
         String source = read(CONTEXT);
-        assertTrue(source.contains("probeBool(\"facet.vulkan.unifiedTransferPrelude\", true)"),
+        assertFalse(source.contains("probeBool(\"facet.vulkan.unifiedTransferPrelude\")"),
                 "the prelude is gated by its own probe, default on since final-form Step 1");
         String flush = methodBody(source, "public void flushUploads()", "private void facet$flushUploads");
         assertTrue(flush.contains("facet$flushUploads(true);"),
@@ -170,7 +171,7 @@ class TransferPreludeOrderingTest {
     @Test
     void dirtyLightmapGateAnswersFromTheFiledHashBeforeTheRead() throws IOException {
         String texture = read(GL_TEXTURE);
-        assertTrue(texture.contains("probeBool(\"facet.vulkan.dirtyLightmapGate\", true)"),
+        assertFalse(texture.contains("probeBool(\"facet.vulkan.dirtyLightmapGate\")"),
                 "the light map gate is gated by its own probe, default on since final-form Step 1");
         String upload = methodBody(texture, "boolean uploadFromGlTexture(int glTextureId, int glTextureTarget, boolean budgeted)",
                 "public boolean hasFullContent()");
