@@ -29,24 +29,32 @@ import java.util.function.Predicate;
  *       order. The one per-call input - the early-Z read-only depth target -
  *       stays a per-call comparison against the op's name.</li>
  *   <li><b>Pre-bound descriptor variants</b> ({@link Variant}): one
- *       dedicated {@code VkDescriptorSet} per distinct U-2 resolution stamp
- *       a (program, slot, slice) seat actually observes, written once with
- *       the full resolved write list and then only bound. The U-2 stamp is
- *       the variant key by design: the stamp's own soundness contract (an
- *       equal stamp means resolution would reproduce the same writes) is
- *       precisely the statement that the variant's writes are the writes
- *       resolution would produce, so a ping-pong flip back to a previously
- *       seen stamp is served by the set bound for it instead of a fresh
- *       resolution plus a diffed {@code vkUpdateDescriptorSets} into the
- *       shared set.</li>
+ *       dedicated {@code VkDescriptorSet} per flip phase a (program, slot,
+ *       slice) seat actually observes, written once with the full resolved
+ *       write list and then only bound. The variant key is the seat's flip
+ *       phase - the read-side parities of the ping-pong targets the
+ *       program can read, packed into a small integer and used as a direct
+ *       array index (H3, NEON-FINALFORM 問4-H3) - together with the seat's
+ *       structure stamp, the U-2 resolution stamp minus its ping-pong
+ *       component. The pair is exactly as strong as the stamp was: the
+ *       phase is a lossless compression of the stamp's masked parity
+ *       component, and the structure stamp folds every other component
+ *       verbatim, so an equal pair means resolution would reproduce the
+ *       variant's writes. A ping-pong flip back to a previously seen phase
+ *       is served by the set bound for it instead of a fresh resolution
+ *       plus a diffed {@code vkUpdateDescriptorSets} into the shared
+ *       set.</li>
  * </ul>
  *
  * <p>Variants belong to a descriptor pool generation owned by
- * {@link PackDescriptorManager}: when the context's image-view retire
- * generation moves, every variant may name a retired view or sampler, so
- * the executor drops the whole table and the manager retires the pool
- * through the retire queue (UO-2: destruction only after the GPU timeline
- * has passed the frames that recorded the binds).
+ * {@link PackDescriptorManager}: when a view or sampler a live variant
+ * actually names is retired, the executor drops the whole table and the
+ * manager retires the pool through the retire queue (UO-2: destruction
+ * only after the GPU timeline has passed the frames that recorded the
+ * binds). Retirements of views no variant names - the common case, as
+ * the context retires views for every GL texture in the game - leave the
+ * table untouched (H3: the retire condition is limited to changes of
+ * pack-referenced views).
  */
 final class CompiledPackGraph {
 
@@ -92,19 +100,21 @@ final class CompiledPackGraph {
 
     /**
      * One pre-bound descriptor variant of one (program, slot, slice) seat:
-     * the set written for one resolution stamp, plus the fallback-census
-     * notes its resolution recorded (K-13: a variant hit replays them, so
-     * the census keeps counting one fall per bind resolution, exactly as a
-     * U-2 stamp hit does).
+     * the set written for one flip phase, the view and sampler handles its
+     * writes name (the seat's pack-referenced retire surface, H3), plus
+     * the fallback-census notes its resolution recorded (K-13: a variant
+     * hit replays them, so the census keeps counting one fall per bind
+     * resolution, exactly as a U-2 stamp hit does).
      */
     static final class Variant {
-        long stamp;
         long set;
+        long[] viewHandles;
         List<PackTextures.FallbackReason> fallbackNotes;
+        boolean built;
     }
 
     /**
-     * The per-seat variant budget. A seat's distinct stamps are its
+     * The per-seat variant budget. A seat's distinct phases are its
      * ping-pong read combinations - a handful in every real pack - and the
      * budget exists so a pathological oscillation degrades to the legacy
      * shared-set path instead of exhausting the variant pool. Variants are
@@ -113,17 +123,24 @@ final class CompiledPackGraph {
      */
     static final int MAX_VARIANTS_PER_SEAT = 4;
 
-    /** The index of the variant carrying exactly {@code stamp}, or -1. */
-    static int indexOfStamp(Variant[] variants, int count, long stamp) {
-        for (int i = 0; i < count; i++) {
-            if (variants[i].stamp == stamp) {
-                return i;
-            }
-        }
-        return -1;
+    /**
+     * The largest flip-phase table a seat may carry (H3): a program
+     * reading {@code k} ping-pong targets has {@code 1 << k} phases, and
+     * seats past this cap keep the legacy shared-set path - their phase
+     * space is too wide for direct indexing to pay for its table.
+     */
+    static final int MAX_PHASE_COUNT = 16;
+
+    /**
+     * The variant at exactly {@code phase}, or {@code null} when the phase
+     * is outside the seat's table. An unbuilt slot is returned as-is; the
+     * caller serves only {@link Variant#built} slots.
+     */
+    static Variant atPhase(Variant[] variants, int phase) {
+        return phase >= 0 && phase < variants.length ? variants[phase] : null;
     }
 
-    /** Whether a seat holding {@code count} variants may admit one more. */
+    /** Whether a seat holding {@code count} built variants may admit one more. */
     static boolean admitsVariant(int count) {
         return count < MAX_VARIANTS_PER_SEAT;
     }
