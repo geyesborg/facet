@@ -155,9 +155,8 @@ final class DirectGlStateTracker {
         // (The native ledger counts 32 units; the register key's space is 0..15, so
         // an out-of-key-range unit falls back to the key's unit rather than seeding
         // a unit the excursion's own key cannot publish back.)
-        org.soutalab.facet.vulkan.NativeTextureBindings ledger =
-                org.soutalab.facet.vulkan.NativeTextureBindings.current();
-        int gameUnit = ledger.activeUnit();
+        int gameUnit =
+                org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit();
         this.shell.resourceStore.activeTextureUnit =
                 gameUnit <= 15 ? gameUnit : key.activeTextureUnit();
         int bound = register.boundTextureId();
@@ -191,6 +190,8 @@ final class DirectGlStateTracker {
         // beforeModify, the boolean stack's setEnabled - ffpStateOnly, so
         // the seed moves no executor traffic), for the units the fragment
         // key can publish (FragmentKey.MAX_UNITS).
+        org.soutalab.facet.vulkan.NativeTextureBindings ledger =
+                org.soutalab.facet.vulkan.NativeTextureBindings.current();
         TextureUnitArray glsmTextures = GLStateManager.getTextures();
         for (int unit = 0; unit < 4; unit++) {
             TextureBindingStack unitBinding = glsmTextures.getTextureUnitBindings(unit);
