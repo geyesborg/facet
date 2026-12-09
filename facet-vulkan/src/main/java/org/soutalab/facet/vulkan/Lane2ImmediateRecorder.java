@@ -1976,6 +1976,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Whether the game has set a colour yet, i.e. whether the state mirror's colour can be trusted. */
     boolean colorMirrorHasValue;
 
+    /**
+     * Whether the mirror colour may be read for a colourless group. Under the single-table cutover
+     * ({@code RenderStateTable.SINGLE_TABLE}) the funnel's colour accessors read the table, and the
+     * {@code GlStateManager.color} hook writes every game colour into that same table while cancelling
+     * the backend call - so {@link #setColor} is never invoked and {@link #colorMirrorHasValue} stays
+     * false forever, even though the mirror holds the game's colour from the first call on (and its
+     * initial value is GL's own initial current colour). The q-0969 acceptance leg measured the cost:
+     * colourless groups fell back to a frozen {@code GL_CURRENT_COLOR} of white, so the sky dome drew
+     * white and the vignette composited at full strength. On the legacy route the flag alone decides.
+     */
+    boolean hasColorMirrorValue() {
+        return this.colorMirrorHasValue
+                || org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE;
+    }
+
     /** Which source the format-7 colour came from, reported so a run says whether the mirror is really in use. */
 
     /**
@@ -10753,7 +10768,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         float[] color = null;
         if (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4) {
-            if (!this.colorMirrorHasValue) {
+            if (!this.hasColorMirrorValue()) {
                 // The group path falls back to a GL read for these formats; the
                 // snapshot has no GL to read at the window end, so the batch stays
                 // on the recorder path.
@@ -12059,7 +12074,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 } else if (matrixMoved) {
                     this.mergeRefusal("matrix");
                 } else if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
-                        && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers()) {
+                        && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers()) {
                     this.mergeRefusal("colour");
                 } else if (affineRelevant && this.groupChange.facet$textureAffineMoved()) {
                     // Split by format and by whether the open group bakes its matrix into the vertices: an affine change
@@ -12099,7 +12114,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // take the colour from the mirror and only when the mirror has a value, which is exactly when the
                     // capture below reads it.
                     || ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
-                            && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers())
+                            && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers())
                     // BH-04, the other two halves: the texture affine and the fog are per-draw state as well, and both
                     // are captured once when the group opens. A batch offered after either changed used to be appended
                     // to the open group and drawn with the earlier value - the glint's scrolling affine and a quad drawn
@@ -12133,7 +12148,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         !this.currentGroupPreTransformed
                                 && !java.util.Arrays.equals(this.currentGroupModelView, this.glModelView),
                         (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
-                                && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers(),
+                                && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers(),
                         this.groupChange.facet$textureAffineMoved(), this.groupChange.facet$fogMoved(), lightParamsMoved));
                 // A new matrix pair means a new group: mixing them is what placed geometry off-screen.
                 closeCurrentImmediateGroup();
@@ -12377,7 +12392,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // be drawn opaque". The four elements reach the shaders at offset 96 (the block's spare vec4, which
                 // nothing reads today): writing the alpha is only half the fix, the two colourless vertex shaders
                 // have to read it.
-                if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4) && this.colorMirrorHasValue) {
+                if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4) && this.hasColorMirrorValue()) {
                     // No GL query: the colour the game last set, from the same state mirror everything else uses.
                     this.textureStats.noteColorMirrorUse();
                     this.currentGroupColor = this.groupColor(this.immediateState.colorRed(),
@@ -13520,7 +13535,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // BH-04: the current colour is group state for the colourless layouts (and for 9, the same rule as the slow path).
         if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
-                && this.colorMirrorHasValue && this.groupChange.facet$colourDiffers()) {
+                && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers()) {
             return false;
         }
         // BH-04's other halves: texture affine and fog, captured once at open. The affine only exists for a layout
