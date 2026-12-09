@@ -1366,6 +1366,20 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x8037: NativeRasterState.current().polygonOffsetFillEnabled(enabled); break; // GL_POLYGON_OFFSET_FILL
             case 0x0DE1: // GL_TEXTURE_2D
                 NativeTextureBindings.current().enabled2d(enabled);
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    // In single-table mode the table is the state store every route
+                    // writes: the raw route's binds and active-unit selections are
+                    // adopted into it (bindTextureRoute / activeTextureRoute), but
+                    // this enable never was, so the entry adoption (syncToHousehold)
+                    // republished the table's older flag over the raw caller's newer
+                    // one - a raw glDisable(GL_TEXTURE_2D) was resurrected as enabled
+                    // at every excursion entrance, and the excursion's variant gate,
+                    // seeded from the household, inherited the resurrection. The
+                    // table's setter lands on the table's active unit, which the
+                    // raw route keeps current through the same adoption.
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                            .setTexture2dEnabled(enabled);
+                }
                 // The converter's fixed-function key reads the GLSM unit state
                 // (FragmentKey.packFromState: enabled && bound), and this raw call
                 // used to land only in the native record - so a fixed-function

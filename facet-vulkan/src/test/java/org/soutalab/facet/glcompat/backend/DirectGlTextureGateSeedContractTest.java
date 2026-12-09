@@ -12,6 +12,7 @@ import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.ffp.FragmentKey;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.vulkan.NativeTextureBindings;
+import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 /**
  * The variant-gate half of the excursion texture seed (q-0980: a recorded
@@ -29,7 +30,10 @@ import org.soutalab.facet.vulkan.NativeTextureBindings;
  * reached the excursion with the gate shut: the program was built without a
  * sampler, resolution never ran, and the draw came out textureless white.
  * These pins hold the entrance bridge to seeding the gate's store from the
- * same ledger, in the GLSM's own write idiom.
+ * household: the bound names from the dual-route ledger, the enables from
+ * the household's own per-unit flags (the read Lane 2's draws use - the
+ * ledger's active slot is republished at entry from unit 0's flag and
+ * cannot answer for another unit).
  */
 class DirectGlTextureGateSeedContractTest {
 
@@ -42,24 +46,30 @@ class DirectGlTextureGateSeedContractTest {
     private final int[] savedGlsmTarget = new int[UNITS];
     private final int[] savedLedgerTexture = new int[UNITS];
     private final boolean[] savedLedgerEnabled = new boolean[UNITS];
+    private final boolean[] savedTableEnabled = new boolean[UNITS];
     private int savedLedgerActive;
+    private int savedTableActive;
 
     @BeforeEach
     void saveAndNormalize() {
         NativeTextureBindings ledger = NativeTextureBindings.current();
+        RenderStateTable table = RenderStateTable.current();
         savedLedgerActive = ledger.activeUnit();
+        savedTableActive = table.activeTextureUnit();
         for (int unit = 0; unit < UNITS; unit++) {
             savedGlsmEnabled[unit] = glsmEnabled(unit);
             savedGlsmBinding[unit] = glsmBinding(unit).getBinding();
             savedGlsmTarget[unit] = glsmBinding(unit).getTarget();
             savedLedgerTexture[unit] = ledger.texture2d(unit);
             savedLedgerEnabled[unit] = ledger.enabled2d(unit);
+            savedTableEnabled[unit] = table.texture2dEnabled(unit);
         }
-        // Both stores start empty: GLSM units disabled and unbound, the
-        // ledger holding no name on any unit the gate can publish.
+        // Every store starts empty: GLSM units disabled and unbound, the
+        // ledger holding no name, the household's flags all off.
         for (int unit = 0; unit < UNITS; unit++) {
             setGlsmUnit(unit, false, 0);
             setLedgerUnit(unit, 0, false);
+            setTableEnabled(unit, false);
         }
         ledger.activeUnit(0);
     }
@@ -70,16 +80,19 @@ class DirectGlTextureGateSeedContractTest {
         for (int unit = 0; unit < UNITS; unit++) {
             setGlsmUnit(unit, savedGlsmEnabled[unit], savedGlsmBinding[unit], savedGlsmTarget[unit]);
             setLedgerUnit(unit, savedLedgerTexture[unit], savedLedgerEnabled[unit]);
+            setTableEnabled(unit, savedTableEnabled[unit]);
         }
         ledger.activeUnit(savedLedgerActive);
+        RenderStateTable.current().setActiveTextureUnit(savedTableActive);
     }
 
     @Test
-    void bridgeSeedsTheGateStoreFromTheLedger() {
-        // The game's truth, manager route only: texture 116 bound and 2D
-        // enabled on unit 0, written to the dual-route ledger and nowhere
-        // near the GLSM unit state.
-        setLedgerUnit(0, 116, true);
+    void bridgeSeedsTheGateStoreFromTheHousehold() {
+        // The game's truth, manager route only: texture 116 bound on unit 0
+        // in the dual-route ledger and texturing enabled in the household's
+        // table - neither written anywhere near the GLSM unit state.
+        setLedgerUnit(0, 116, false);
+        setTableEnabled(0, true);
         assertFalse(glsmEnabled(0), "the gate's store starts shut");
         assertEquals(0L, packedUnitEnabledBit(0),
                 "bound in the ledger but absent from the gate keys as untextured");
@@ -87,7 +100,7 @@ class DirectGlTextureGateSeedContractTest {
         runBridge();
 
         assertTrue(glsmEnabled(0),
-                "the bridge carries the ledger's enable into the GLSM unit state");
+                "the bridge carries the household's enable into the GLSM unit state");
         assertEquals(116, glsmBinding(0).getBinding(),
                 "and the ledger's bound name into the GLSM unit binding");
         assertEquals(1L, packedUnitEnabledBit(0),
@@ -97,10 +110,11 @@ class DirectGlTextureGateSeedContractTest {
 
     @Test
     void bridgeDoesNotInventAUnitTheLedgerLeavesUnbound() {
-        // Enabled in the ledger but with nothing bound: per Mesa an enabled
-        // unit with no complete texture counts as disabled, and the bridge
-        // must not invent a binding the ledger does not hold.
-        setLedgerUnit(0, 0, true);
+        // Enabled in the household but with nothing bound in the ledger: per
+        // Mesa an enabled unit with no complete texture counts as disabled,
+        // and the bridge must not invent a binding the ledger does not hold.
+        setLedgerUnit(0, 0, false);
+        setTableEnabled(0, true);
 
         runBridge();
 
@@ -149,6 +163,13 @@ class DirectGlTextureGateSeedContractTest {
         ledger.activeUnit(unit);
         ledger.bindTexture2d(texture);
         ledger.enabled2d(enabled);
+    }
+
+    private static void setTableEnabled(int unit, boolean enabled) {
+        RenderStateTable table = RenderStateTable.current();
+        table.setActiveTextureUnit(unit);
+        table.setTexture2dEnabled(enabled);
+        table.setActiveTextureUnit(0);
     }
 
     private static long packedUnitEnabledBit(int unit) {
