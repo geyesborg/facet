@@ -2918,17 +2918,41 @@ public final class FacetTerrainDriver {
 
     private static final long UPLOAD_BUDGET_NANOS = 400_000L;
 
+    /**
+     * Whether this frame's drain may process one more completed build
+     * (S3 tail hunt CH-1, audit seats C1/C2 in S3TAIL-AUDIT-CHUNK-2026-12-09).
+     * {@code processed} counts every build the drain has actually processed
+     * this frame - accepted uploads, slab refusals, stale drops and cancelled
+     * or exceptional completions alike - not only accepted uploads. Two
+     * structural holes are closed by counting that way and by consulting
+     * this check before every build, the first one included:
+     * C1: the old check was {@code uploads > 0 && elapsed >= budget}, so the
+     * frame's first upload never faced the wall budget at all, even though
+     * that one upload pays the store's full synchronous cost (slab
+     * allocation scans, retained-array clones, the slab copy itself).
+     * C2: only successes advanced {@code uploads}, so under slab pressure a
+     * frame could pay the toRaw + allocation-scan cost of refusal after
+     * refusal - up to the whole pending cap - without either the count cap
+     * or the wall budget ever firing.
+     * An upload remains atomic once started; this check only decides
+     * whether the drain starts another one.
+     */
+    static boolean drainWithinFrameBudget(int processed, long elapsedNanos) {
+        return processed < MAX_UPLOADS_PER_FRAME && elapsedNanos < UPLOAD_BUDGET_NANOS;
+    }
+
     private void drainFinishedBuilds() {
         FacetBackend backend = FacetBackends.current();
         if (backend == null) {
             return;
         }
         int uploads = 0;
+        int processed = 0;
         long budgetStart = System.nanoTime();
         ObjectIterator<Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>>> it =
                 pending.long2ObjectEntrySet().iterator();
         while (it.hasNext() && uploads < MAX_UPLOADS_PER_FRAME) {
-            if (uploads > 0 && (System.nanoTime() - budgetStart) >= UPLOAD_BUDGET_NANOS) {
+            if (!drainWithinFrameBudget(processed, System.nanoTime() - budgetStart)) {
                 break;
             }
             Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>> entry = it.next();
@@ -2944,6 +2968,10 @@ public final class FacetTerrainDriver {
             // fastutil conversion made it a deterministic crash on the first
             // completed build the drain touched (2026-12-01, both fixtures).
             long k = entry.getLongKey();
+            // CH-1 (C2): every build removed here is processed by this frame,
+            // whatever its outcome - success, refusal, stale drop, cancelled or
+            // exceptional - so it advances the frame's drain budget counter.
+            processed++;
             it.remove();
             pendingSinceMillis.remove(k);
             int buildGeneration = pendingBuildGenerations.remove(k);

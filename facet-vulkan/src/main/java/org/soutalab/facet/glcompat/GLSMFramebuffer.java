@@ -205,6 +205,19 @@ public final class GLSMFramebuffer {
         return EXECUTOR.getFramebufferAttachmentParameteri(target, attachment, pname);
     }
 
+    public static int glGetRenderbufferParameteri(int target, int pname) {
+        rejectExitCapture();
+        return EXECUTOR.getRenderbufferParameteri(target, pname);
+    }
+
+    public static void glGetRenderbufferParameteriv(int target, int pname, IntBuffer params) {
+        params.put(params.position(), glGetRenderbufferParameteri(target, pname));
+    }
+
+    public static void glGetRenderbufferParameteriv(int target, int pname, int[] params) {
+        params[0] = glGetRenderbufferParameteri(target, pname);
+    }
+
     public static void glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) {
         rejectExitCapture();
         if (!GLSMTextureLifetime.beginAttach(target, attachment, texture)) return;

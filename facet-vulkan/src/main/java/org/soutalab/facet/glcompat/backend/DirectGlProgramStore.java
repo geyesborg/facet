@@ -742,6 +742,12 @@ final class DirectGlProgramStore {
             case GL_VALIDATE_STATUS -> rec.validateStatus >= 0 ? rec.validateStatus : rec.linked ? 1 : 0;
             case GL_ACTIVE_UNIFORMS -> rec.compiled == null ? 0 : rec.compiled.uniforms().size();
             case GL_ACTIVE_ATTRIBUTES -> rec.compiled == null ? 0 : rec.compiled.attributes().size();
+            // The max-length pnames answer from the same compiled tables the counts and
+            // glGetActiveUniform/Attrib read, plus one for the NUL terminator GL counts in.
+            // Until now they fell to the blanket 0, which callers read as "no name fits"
+            // and sized their name buffers to nothing (S7 glGet inventory, 2026-12-09).
+            case 0x8B87 -> rec.compiled == null ? 0 : longestUniformName(rec.compiled); // GL_ACTIVE_UNIFORM_MAX_LENGTH
+            case 0x8B8A -> rec.compiled == null ? 0 : longestAttributeName(rec.compiled); // GL_ACTIVE_ATTRIBUTE_MAX_LENGTH
             case GL_INFO_LOG_LENGTH -> rec.infoLog.length();
             case GL_ATTACHED_SHADERS -> rec.attachedShaders.size();
             default -> 0;
@@ -752,6 +758,24 @@ final class DirectGlProgramStore {
         if (params.hasRemaining()) {
             params.put(params.position(), getProgrami(program, pname));
         }
+    }
+
+    /** Longest active-uniform name in the compiled table, counting the NUL terminator GL includes. */
+    private static int longestUniformName(DirectGlShaderCompiler.CompiledProgram compiled) {
+        int longest = 0;
+        for (var uniform : compiled.uniforms()) {
+            longest = Math.max(longest, uniform.name().length());
+        }
+        return longest == 0 ? 0 : longest + 1;
+    }
+
+    /** Longest active-attribute name in the compiled table, counting the NUL terminator GL includes. */
+    private static int longestAttributeName(DirectGlShaderCompiler.CompiledProgram compiled) {
+        int longest = 0;
+        for (var attribute : compiled.attributes()) {
+            longest = Math.max(longest, attribute.name().length());
+        }
+        return longest == 0 ? 0 : longest + 1;
     }
 
     public void bindAttribLocation(int program, int index, CharSequence name) {
@@ -1125,15 +1149,62 @@ final class DirectGlProgramStore {
         }
     }
 
+    /**
+     * The scalar/vector component count of one array element of {@code type}, for the
+     * types the bulk writers carry; 0 for anything else (matrices have their own writer,
+     * {@link #putMatrix}, and double-precision values arrive one scalar at a time).
+     */
+    private static int elementComponents(String type) {
+        return switch (type) {
+            case "float", "int", "uint", "bool" -> 1;
+            case "vec2", "ivec2", "uvec2", "bvec2" -> 2;
+            case "vec3", "ivec3", "uvec3", "bvec3" -> 3;
+            case "vec4", "ivec4", "uvec4", "bvec4" -> 4;
+            default -> 0;
+        };
+    }
+
+    /**
+     * The byte offset of value {@code i} of a bulk write to {@code member}. A plain
+     * member's values sit contiguously, but an array member's elements sit at the
+     * member's std140 element stride (its reported size divided by its length: a
+     * {@code vec3[3]} occupies 16 bytes per element, not 12), while the guest's buffer
+     * packs the elements tight - so a bulk write that walked the block contiguously
+     * seated elements 1..n-1 inside the previous element's padding and never reached
+     * the later elements' slots at all.
+     */
+    private static int bulkOffset(
+            org.soutalab.facet.vulkan.shader.ModGlslTranslator.UniformMember member, int i) {
+        int components = elementComponents(member.type());
+        if (components == 0 || member.arrayLength() <= 1) {
+            return member.offset() + i * 4;
+        }
+        int stride = member.size() / member.arrayLength();
+        return member.offset() + (i / components) * stride + (i % components) * 4;
+    }
+
+    /** How many values a bulk transfer may move for {@code member} (an array member caps at its own length). */
+    private static int bulkCount(
+            org.soutalab.facet.vulkan.shader.ModGlslTranslator.UniformMember member, int available) {
+        int components = elementComponents(member.type());
+        if (components == 0 || member.arrayLength() <= 1) {
+            return available;
+        }
+        return Math.min(available, components * member.arrayLength());
+    }
+
     private void putFloats(int location, float[] values) {
         var member = memberOf(location);
         ByteBuffer block = blockOf(location);
         if (member == null || block == null) {
             return;
         }
-        int offset = member.offset();
-        for (int i = 0; i < values.length && offset + 4 <= block.capacity(); i++, offset += 4) {
-            block.putFloat(offset, values[i]);
+        int count = bulkCount(member, values.length);
+        for (int i = 0; i < count; i++) {
+            int offset = bulkOffset(member, i);
+            if (offset + 4 <= block.capacity()) {
+                block.putFloat(offset, values[i]);
+            }
         }
         markUniformsDirty();
     }
@@ -1144,9 +1215,12 @@ final class DirectGlProgramStore {
         if (member == null || block == null) {
             return;
         }
-        int offset = member.offset();
-        for (int i = 0; i < values.length && offset + 4 <= block.capacity(); i++, offset += 4) {
-            block.putInt(offset, values[i]);
+        int count = bulkCount(member, values.length);
+        for (int i = 0; i < count; i++) {
+            int offset = bulkOffset(member, i);
+            if (offset + 4 <= block.capacity()) {
+                block.putInt(offset, values[i]);
+            }
         }
         markUniformsDirty();
     }
@@ -1331,9 +1405,10 @@ final class DirectGlProgramStore {
         }
         var member = rec.compiled.uniforms().get(location);
         FloatBuffer view = params.duplicate();
-        int components = Math.min(view.remaining(), Math.max(1, member.size() / 4));
+        int components = Math.min(view.remaining(),
+                Math.max(1, bulkCount(member, member.size() / 4)));
         for (int i = 0; i < components; i++) {
-            view.put(rec.uniformBlock.getFloat(member.offset() + i * 4));
+            view.put(rec.uniformBlock.getFloat(bulkOffset(member, i)));
         }
     }
 
@@ -1345,9 +1420,10 @@ final class DirectGlProgramStore {
         }
         var member = rec.compiled.uniforms().get(location);
         IntBuffer view = params.duplicate();
-        int components = Math.min(view.remaining(), Math.max(1, member.size() / 4));
+        int components = Math.min(view.remaining(),
+                Math.max(1, bulkCount(member, member.size() / 4)));
         for (int i = 0; i < components; i++) {
-            view.put(rec.uniformBlock.getInt(member.offset() + i * 4));
+            view.put(rec.uniformBlock.getInt(bulkOffset(member, i)));
         }
     }
 

@@ -31,6 +31,7 @@ import org.soutalab.facet.core.shader.BlendOp;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.shader.compiler.SpirvAnvOptimizer;
+import org.soutalab.facet.vulkan.PipelineCreateCensus;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.nio.LongBuffer;
@@ -729,7 +730,7 @@ final class PackPipelineFactory implements AutoCloseable {
                         + " words=" + words.length + " entry=main}]"
                         + " layout=0x" + Long.toHexString(pipelineLayout));
             }
-            int result = vkCreateComputePipelines(device, 0L, pipelineInfos, null, handle);
+            int result = PipelineCreateCensus.createComputeUncached(device, pipelineInfos, handle, "pack-compute");
             if (PackPipelineCreationLog.ENABLED) {
                 PackPipelineCreationLog.returned("[Facet] FACET_PACK_PIPELINE_RETURN generation="
                         + generation + " kind=compute result=" + result

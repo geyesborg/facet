@@ -54,6 +54,7 @@ import org.soutalab.facet.core.lod.LodPassKind;
 import org.soutalab.facet.core.lod.LodTileDesc;
 import org.soutalab.facet.core.lod.PackLodDriver;
 import org.soutalab.facet.vulkan.FrameSubmissionScheduler;
+import org.soutalab.facet.vulkan.PipelineCreateCensus;
 import org.soutalab.facet.vulkan.PresentFlip;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.VulkanHostBuffer;
@@ -992,7 +993,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                     .layout(pipelineLayout);
 
             LongBuffer pPipe = stack.longs(0L);
-            check(VK10.vkCreateGraphicsPipelines(context.device(), VK10.VK_NULL_HANDLE, info, null, pPipe),
+            check(PipelineCreateCensus.createGraphicsUncached(context.device(), info, pPipe, "lane4-lod"),
                     "vkCreateGraphicsPipelines(Lane4)");
             return pPipe.get(0);
         }
