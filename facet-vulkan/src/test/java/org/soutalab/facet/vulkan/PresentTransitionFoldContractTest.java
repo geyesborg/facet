@@ -57,7 +57,7 @@ class PresentTransitionFoldContractTest {
         String body = window(read(SWAPCHAIN), "private String facet$presentDirect(", 12000);
         assertTrue(body.contains("facet$submitDeferredExternal("),
                 "the transition joins the batched ledger as an external entry");
-        assertTrue(body.contains("facet$flushBatchedSubmits()"),
+        assertTrue(body.contains("facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.PRESENT)"),
                 "the present's own flush is the frame's one submission");
         assertEquals(0, count(body, "submitPreRecorded("),
                 "the direct present must not submit its transition alone again");

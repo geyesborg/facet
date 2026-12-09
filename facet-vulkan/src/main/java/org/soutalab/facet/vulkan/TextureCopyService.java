@@ -617,7 +617,7 @@ public final class TextureCopyService {
                         // the host route got from waiting for the device. Measured as the main menu's panorama: with
                         // the host route the frame held 50,882 distinct colours, with the
                         // deferred blit 1,830 - a grey background.
-                        this.host.context().facet$flushBatchedSubmits();
+                        this.host.context().facet$flushBatchedSubmits(VulkanContext.FlushSubmitCaller.TEXTURE_STANDALONE);
                         this.textureCopyBlits++;
                         putCopyCache(copyCacheIndex, destName, level, xoffset, yoffset, x, y, width, height, image,
                                 copyMarker);
