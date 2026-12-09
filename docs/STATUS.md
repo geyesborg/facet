@@ -4233,3 +4233,14 @@ Known missing after this round, in rough order of how visible they are:
   was an assumption (one had been summoned and orbs follow the player). They
   are not the glow outlines of the test cows, which are elsewhere. Treat as
   not a known bug unless Matthew sees white rings himself.
+
+### Stock Cleanroom run attempted, blocked in Prism (2026-12-08, ~20:56)
+
+`dev-run-agent.ps1 -Instance stock` built and deployed the jar (dev.114) to
+`1.12.2 Cleanroom-Rust-Vulkan Mod`, but Prism never started a JVM. Its console
+says: "Instance update failed because: Component metadata update task failed
+while downloading from remote server: Could not download metadata for LWJGL 2
+2.9.4-nightly-20150209 / Forge 14.23.5.2864." No `latest.log` was written, so
+nothing about the mod on stock is known yet. The stock instance has no
+`rustvulkan-dev.properties`, so a run there tests the Rust-window mode; add
+`javagpu=true` to test the Java renderer on stock too.
