@@ -167,6 +167,13 @@ public final class JavaTextures {
         meshPipeline = meshes;
     }
 
+    private static MeshPipeline worldMeshPipeline;
+
+    /** Same registration for the world mesh floor's pipeline. */
+    public static void attachWorldMeshes(MeshPipeline meshes) {
+        worldMeshPipeline = meshes;
+    }
+
     /** Same registration for the world-space entity pipeline. */
     public static void attachEntities(EntityPipeline entities) {
         entityPipeline = entities;
@@ -295,6 +302,9 @@ public final class JavaTextures {
                 int flags = queryBoundSampler();
                 if (flags != known.sampler) {
                     known.sampler = flags;
+                    if (worldMeshPipeline != null) {
+                        worldMeshPipeline.forget(glId);
+                    }
                     if (meshPipeline != null) {
                         meshPipeline.forget(glId);
                     }
@@ -550,6 +560,9 @@ public final class JavaTextures {
         pipeline.forget(glId);
         if (itemPipeline != null) {
             itemPipeline.forget(glId);
+        }
+        if (worldMeshPipeline != null) {
+            worldMeshPipeline.forget(glId);
         }
         if (meshPipeline != null) {
             meshPipeline.forget(glId);

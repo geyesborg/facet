@@ -179,6 +179,32 @@ public final class DevAuto {
         server.getCommandManager().executeCommand(server, c);
     }
 
+    /** {@code worldTextTest=x,y,z} in the dev properties: draws a vanilla
+     * nameplate-style label at that world position from a
+     * {@code RenderWorldLastEvent} handler, the way a mod's floating text is
+     * drawn (not through an entity's nameplate). */
+    private static volatile String worldTextTest;
+
+    @SubscribeEvent
+    public void onRenderWorldLast(net.minecraftforge.client.event.RenderWorldLastEvent event) {
+        String spec = worldTextTest;
+        if (spec == null) {
+            return;
+        }
+        try {
+            String[] parts = spec.split(",");
+            Minecraft mc = Minecraft.getMinecraft();
+            net.minecraft.client.renderer.entity.RenderManager manager = mc.getRenderManager();
+            net.minecraft.client.renderer.EntityRenderer.drawNameplate(mc.fontRenderer, "World text Test 123 \u00a7cred \u00a7lbold",
+                    (float) (Double.parseDouble(parts[0].trim()) - manager.viewerPosX),
+                    (float) (Double.parseDouble(parts[1].trim()) - manager.viewerPosY),
+                    (float) (Double.parseDouble(parts[2].trim()) - manager.viewerPosZ),
+                    0, manager.playerViewY, manager.playerViewX, false, false);
+        } catch (RuntimeException malformed) {
+            worldTextTest = null;
+        }
+    }
+
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END || props.isEmpty()) {
@@ -251,6 +277,7 @@ public final class DevAuto {
                 }
             }
         }
+        worldTextTest = props.getProperty("worldTextTest");
         String crackTest = props.getProperty("crackTest");
         if (crackTest != null && mc.world != null && mc.player != null) {
             String[] parts = crackTest.split(",");

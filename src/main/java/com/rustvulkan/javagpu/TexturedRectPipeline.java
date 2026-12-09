@@ -257,19 +257,8 @@ public final class TexturedRectPipeline implements AutoCloseable {
         if (existing != null) {
             return existing;
         }
-        long bindStride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment bindings = arena.allocate(bindStride * 2).fill((byte) 0);
-        MemorySegment textureBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(textureBinding, 0);
-        WGPUBindGroupEntry.textureView(textureBinding, view);
-        MemorySegment samplerBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(samplerBinding, 1);
-        WGPUBindGroupEntry.sampler(samplerBinding, sampler);
-        MemorySegment descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupDescriptor.layout(descriptor, layout1);
-        WGPUBindGroupDescriptor.entryCount(descriptor, 2);
-        WGPUBindGroupDescriptor.entries(descriptor, bindings);
-        MemorySegment created = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, descriptor), "texrect tex group");
+        MemorySegment created = GpuBuild.group(device, layout1, "texrect tex group", GpuBuild.Bind.view(view),
+                GpuBuild.Bind.sampler(sampler));
         bindGroups.put(glId, created);
         return created;
     }

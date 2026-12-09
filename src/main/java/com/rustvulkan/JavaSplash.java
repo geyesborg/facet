@@ -41,17 +41,101 @@ public final class JavaSplash {
     private static final int BAR_HEIGHT = 20;
     private static final float TEXT_HEIGHT = 20.0F;
     private static final float BAR_OFFSET = 55.0F;
-    private static final long FRAME_NANOS = 16_000_000L;
+    private static long frameNanos;
+    private static long startNanos;
 
-    // Vanilla splash.properties defaults (config-file parsing is a follow-up).
-    private static final int BACKGROUND = 0xFFFFFF;
-    private static final int BAR_BORDER = 0xC0C0C0;
-    private static final int BAR = 0xCB3D35;
-    private static final int BAR_BACKGROUND = 0xFFFFFF;
-    private static final int MEMORY_GOOD = 0x78CB34;
-    private static final int MEMORY_WARN = 0xE6E84A;
-    private static final int MEMORY_LOW = 0xE42F2F;
-    private static final int FONT = 0x000000;
+    /** One splash frame per refresh of the fastest connected display: more
+     * would only take client-thread time away from loading. Read once. */
+    private static long frameNanos() {
+        if (frameNanos == 0) {
+            int hz = 0;
+            try {
+                for (java.awt.GraphicsDevice device
+                        : java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices()) {
+                    hz = Math.max(hz, device.getDisplayMode().getRefreshRate());
+                }
+            } catch (Throwable headless) {
+                // unknown: the fallback below
+            }
+            frameNanos = 1_000_000_000L / Math.min(Math.max(hz, 60), 1000);
+        }
+        return frameNanos;
+    }
+
+    // config/splash.properties, with Forge's SplashProgress keys and defaults.
+    private static int background = 0xFFFFFF;
+    private static int barBorder = 0xC0C0C0;
+    private static int barColor = 0xCB3D35;
+    private static int barBackground = 0xFFFFFF;
+    private static int memoryGood = 0x78CB34;
+    private static int memoryWarn = 0xE6E84A;
+    private static int memoryLow = 0xE42F2F;
+    private static int fontColor = 0x000000;
+    private static boolean rotate;
+    private static boolean showMemory = true;
+    private static int logoOffset;
+    private static String fontPath = "textures/font/ascii.png";
+    private static String logoPath = "textures/gui/title/mojang.png";
+    private static String forgePath = "fml:textures/gui/forge.png";
+    private static java.io.File miscPack = new java.io.File("resources");
+    private static boolean configLoaded;
+
+    /** Reads {@code config/splash.properties} once (the game directory is the
+     * working directory). A missing file or a malformed value keeps Forge's
+     * default for that key. */
+    private static void loadConfig() {
+        configLoaded = true;
+        java.util.Properties config = new java.util.Properties();
+        java.io.File file = new java.io.File("config/splash.properties");
+        if (file.isFile()) {
+            try (java.io.Reader in = java.nio.file.Files.newBufferedReader(file.toPath())) {
+                config.load(in);
+            } catch (java.io.IOException | IllegalArgumentException unreadable) {
+                config.clear();
+            }
+        }
+        background = hex(config, "background", background);
+        fontColor = hex(config, "font", fontColor);
+        barBorder = hex(config, "barBorder", barBorder);
+        barColor = hex(config, "bar", barColor);
+        barBackground = hex(config, "barBackground", barBackground);
+        memoryGood = hex(config, "memoryGood", memoryGood);
+        memoryWarn = hex(config, "memoryWarn", memoryWarn);
+        memoryLow = hex(config, "memoryLow", memoryLow);
+        logoOffset = hex(config, "logoOffset", 0);
+        rotate = Boolean.parseBoolean(config.getProperty("rotate", "false").trim());
+        showMemory = Boolean.parseBoolean(config.getProperty("showMemory", "true").trim());
+        fontPath = config.getProperty("fontTexture", fontPath).trim();
+        logoPath = config.getProperty("logoTexture", logoPath).trim();
+        forgePath = config.getProperty("forgeTexture", forgePath).trim();
+        miscPack = new java.io.File(config.getProperty("resourcePackPath", "resources").trim());
+    }
+
+    private static int hex(java.util.Properties config, String key, int fallback) {
+        String value = config.getProperty(key);
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            return Integer.decode(value.trim());
+        } catch (NumberFormatException malformed) {
+            return fallback;
+        }
+    }
+
+    /** A splash texture by resource location: Forge's misc resource pack
+     * folder first, then the classpath (the game and Forge jars). Null when
+     * neither has it. Resource packs are not loaded this early in vanilla either. */
+    private static java.io.InputStream open(String location) throws java.io.IOException {
+        int colon = location.indexOf(':');
+        String path = "assets/" + (colon < 0 ? "minecraft" : location.substring(0, colon)) + "/"
+                + location.substring(colon + 1);
+        java.io.File override = new java.io.File(miscPack, path);
+        if (override.isFile()) {
+            return java.nio.file.Files.newInputStream(override.toPath());
+        }
+        return JavaSplash.class.getClassLoader().getResourceAsStream(path);
+    }
 
     private static RectPipeline rects;
     private static TexturedRectPipeline texRects;
@@ -90,7 +174,7 @@ public final class JavaSplash {
             return;
         }
         long now = System.nanoTime();
-        if (now - lastFrameNanos < FRAME_NANOS) {
+        if (now - lastFrameNanos < frameNanos()) {
             return;
         }
         lastFrameNanos = now;
@@ -139,6 +223,9 @@ public final class JavaSplash {
             texRects = new TexturedRectPipeline(probe.probeDevice(), probe.probeQueue(), probe.probeArena(),
                     probe.probeFormat());
         }
+        if (!configLoaded) {
+            loadConfig();
+        }
         if (!fontTried) {
             loadFont(probe);
         }
@@ -169,9 +256,9 @@ public final class JavaSplash {
                 WGPURenderPassColorAttachment.loadOp(attachment, WebGPU.WGPULoadOp_Clear());
                 WGPURenderPassColorAttachment.storeOp(attachment, WebGPU.WGPUStoreOp_Store());
                 MemorySegment clear = WGPURenderPassColorAttachment.clearValue(attachment);
-                WGPUColor.r(clear, channel(BACKGROUND, 16));
-                WGPUColor.g(clear, channel(BACKGROUND, 8));
-                WGPUColor.b(clear, channel(BACKGROUND, 0));
+                WGPUColor.r(clear, channel(background, 16));
+                WGPUColor.g(clear, channel(background, 8));
+                WGPUColor.b(clear, channel(background, 0));
                 WGPUColor.a(clear, 1.0);
 
                 MemorySegment passDescriptor = frameArena.allocate(WGPURenderPassDescriptor.layout()).fill((byte) 0);
@@ -192,7 +279,14 @@ public final class JavaSplash {
                 pass = WebGPU.wgpuCommandEncoderBeginRenderPass(encoder, passDescriptor);
 
                 emit(width, height);
-                angle++;
+                // Forge's splash advances the logo one step per frame at its
+                // 100 fps cap; the same pace by the clock, whatever the
+                // refresh rate this splash is drawn at.
+                long clock = System.nanoTime();
+                if (startNanos == 0) {
+                    startNanos = clock;
+                }
+                angle = (int) ((clock - startNanos) / 10_000_000L);
                 long offsets = rects.upload(width, height);
                 long texOffsets = 0;
                 int total = 0;
@@ -257,10 +351,10 @@ public final class JavaSplash {
         // The mojang logo first — it sits under the bars and text, a 512x512
         // virtual quad centred on the window exactly like vanilla.
         if (texRects != null && !mojangView.equals(MemorySegment.NULL)) {
-            int white = pack(0xFFFFFF);
+            // Vanilla modulates both logos with the background colour.
             texRects.rect(cx + 320.0F - 256.0F, cy + 240.0F - 256.0F,
                     cx + 320.0F + 256.0F, cy + 240.0F + 256.0F,
-                    0, 0, 1, 1, white, 1, 0, 0, 1, 0, 0);
+                    0, 0, 1, 1, pack(background), 1, 0, 0, 1, 0, 0);
             mojangCount = 1;
         } else {
             mojangCount = 0;
@@ -272,15 +366,17 @@ public final class JavaSplash {
         long total = runtime.totalMemory();
         long used = total - runtime.freeMemory();
         float ratio = max > 0 ? (float) used / max : 0;
-        int memoryColor = ratio < 0.75F ? MEMORY_GOOD : ratio < 0.85F ? MEMORY_WARN : MEMORY_LOW;
+        int memoryColor = ratio < 0.75F ? memoryGood : ratio < 0.85F ? memoryWarn : memoryLow;
         long inner = BAR_WIDTH - 2;
         long fill = max > 0 ? inner * used / max : 0;
         long marker = max > 0 ? inner * total / max - 2 : 0;
-        float memY = cy + 20.0F;
-        text("Memory Used / Total", barX, memY, 2.0F, FONT);
-        bar(barX, memY, fill, memoryColor, marker);
-        String memLabel = String.format("%4d MB / %4d MB", used / 1048576, max / 1048576);
-        centered(memLabel, barX, memY + TEXT_HEIGHT);
+        if (showMemory) {
+            float memY = cy + 20.0F;
+            text("Memory Used / Total", barX, memY, 2.0F, fontColor);
+            bar(barX, memY, fill, memoryColor, marker);
+            String memLabel = String.format("%4d MB / %4d MB", used / 1048576, max / 1048576);
+            centered(memLabel, barX, memY + TEXT_HEIGHT);
+        }
 
         // Vanilla's SplashProgress draws at most three bars: the first, the
         // penultimate and the last — the stack never overflows the window.
@@ -304,14 +400,18 @@ public final class JavaSplash {
         logoSplit = texRects == null ? 0 : texRects.rectCount();
         if (texRects != null && !logoView.equals(MemorySegment.NULL)) {
             float fw = logoW / 2.0F;
-            float centerX = width - fw;
-            float centerY = height - fw;
+            float centerX = width - fw - logoOffset;
+            float centerY = height - fw - logoOffset;
             int frame = logoFrames > 1 ? (angle / 5) % logoFrames : 0;
             float v0 = (float) frame / logoFrames;
             float v1 = (float) (frame + 1) / logoFrames;
-            int white = pack(0xFFFFFF);
-            texRects.rect(centerX - fw, centerY - fw, centerX + fw, centerY + fw,
-                    0, v0, 1, v1, white, 1, 0, 0, 1, 0, 0);
+            // rotate=true spins the logo one degree per frame about its
+            // centre (glRotatef(angle, 0, 0, 1) in y-down pixel space).
+            double turn = rotate ? Math.toRadians(angle) : 0.0;
+            float cos = (float) Math.cos(turn);
+            float sin = (float) Math.sin(turn);
+            texRects.rect(-fw, -fw, fw, fw, 0, v0, 1, v1, pack(background),
+                    cos, sin, -sin, cos, centerX, centerY);
         }
     }
 
@@ -323,8 +423,8 @@ public final class JavaSplash {
         int steps = Integer.parseInt(bar[3]);
         long barFill = inner * (step + 1) / Math.max(1, steps + 1);
         String label = bar[1] == null || bar[1].isEmpty() ? bar[0] : bar[0] + " - " + bar[1];
-        text(label, barX, barY, 2.0F, FONT);
-        bar(barX, barY, barFill, BAR, -1);
+        text(label, barX, barY, 2.0F, fontColor);
+        bar(barX, barY, barFill, barColor, -1);
         centered(step + "/" + steps, barX, barY + TEXT_HEIGHT);
         return barY + BAR_OFFSET;
     }
@@ -334,17 +434,17 @@ public final class JavaSplash {
      * width/2 — half the visual width, i.e. true centering. */
     private static void centered(String value, float barX, float trackY) {
         int width = textWidth(value, 2.0F);
-        text(value, barX + 1 + (BAR_WIDTH - 2) / 2.0F - width / 2.0F, trackY + 3.0F, 2.0F, FONT);
+        text(value, barX + 1 + (BAR_WIDTH - 2) / 2.0F - width / 2.0F, trackY + 3.0F, 2.0F, fontColor);
     }
 
     /** One progress bar at (x, y): border, background track, optional marker,
      * fill. The label/progress text rides the TEXT_HEIGHT gap — a follow-up. */
     private static void bar(float x, float y, long fill, int fillColor, long marker) {
         float trackY = y + TEXT_HEIGHT;
-        rect(x, trackY, x + BAR_WIDTH, trackY + BAR_HEIGHT, BAR_BORDER);
-        rect(x + 1, trackY + 1, x + BAR_WIDTH - 1, trackY + BAR_HEIGHT - 1, BAR_BACKGROUND);
+        rect(x, trackY, x + BAR_WIDTH, trackY + BAR_HEIGHT, barBorder);
+        rect(x + 1, trackY + 1, x + BAR_WIDTH - 1, trackY + BAR_HEIGHT - 1, barBackground);
         if (marker >= 0) {
-            rect(x + 1 + marker, trackY + 1, x + 1 + marker + 2, trackY + BAR_HEIGHT - 1, MEMORY_LOW);
+            rect(x + 1 + marker, trackY + 1, x + 1 + marker + 2, trackY + BAR_HEIGHT - 1, memoryLow);
         }
         if (fill > 0) {
             rect(x + 1, trackY + 1, x + 1 + Math.min(fill, BAR_WIDTH - 2), trackY + BAR_HEIGHT - 1, fillColor);
@@ -355,8 +455,7 @@ public final class JavaSplash {
      * loading.rs: cell = w/16, scale = 8/cell, width = rightmost ink + 1. */
     private static void loadFont(JavaGpuProbe probe) {
         fontTried = true;
-        try (java.io.InputStream in = JavaSplash.class.getClassLoader()
-                .getResourceAsStream("assets/minecraft/textures/font/ascii.png")) {
+        try (java.io.InputStream in = open(fontPath)) {
             if (in == null) {
                 return;
             }
@@ -395,8 +494,7 @@ public final class JavaSplash {
         loadForgeLogo(probe);
         // The centered mojang logo — vanilla draws it as a 512x512 virtual
         // quad tinted with the background colour (white: unmodulated).
-        try (java.io.InputStream in = JavaSplash.class.getClassLoader()
-                .getResourceAsStream("assets/minecraft/textures/gui/title/mojang.png")) {
+        try (java.io.InputStream in = open(logoPath)) {
             if (in != null) {
                 java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(in);
                 int w = image.getWidth();
@@ -415,8 +513,7 @@ public final class JavaSplash {
      * exactly vanilla's {@code fml:textures/gui/forge.png}: a vertical strip of
      * square frames when the height is a multiple of the width. */
     private static void loadForgeLogo(JavaGpuProbe probe) {
-        try (java.io.InputStream in = JavaSplash.class.getClassLoader()
-                .getResourceAsStream("assets/fml/textures/gui/forge.png")) {
+        try (java.io.InputStream in = open(forgePath)) {
             if (in == null) {
                 return;
             }

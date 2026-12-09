@@ -26,7 +26,10 @@ public abstract class ScreenShotHelperMixin {
     @Inject(method = "createScreenshot", at = @At("HEAD"), cancellable = true)
     private static void rustvulkan$rustScreenshot(int width, int height, Framebuffer framebuffer,
             CallbackInfoReturnable<BufferedImage> cir) {
-        BufferedImage image = NativeRender.screenshot();
+        // The Java renderer owns the game window when it is active: its last
+        // presented frame is the screenshot. The Rust window is hidden then.
+        BufferedImage image = com.rustvulkan.JavaGpuProbe.active()
+                ? com.rustvulkan.JavaGpuProbe.screenshot() : NativeRender.screenshot();
         if (image != null) {
             cir.setReturnValue(image);
         }

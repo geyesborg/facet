@@ -34,6 +34,8 @@ public final class TextCapture {
     /** Whether the Java backend consumes this string's glyphs: snapshotted at
      * {@code renderString} entry, since the overlay scope cannot change mid-string. */
     private static boolean javaActive;
+    /** Whether this string's glyphs go to the world mesh floor. */
+    private static boolean worldText;
 
     private TextCapture() {
     }
@@ -76,7 +78,13 @@ public final class TextCapture {
         FontRendererAccessor fields = (FontRendererAccessor) font;
         GuiCapture.fontMetrics(fields.rvCharWidth(), fields.rvGlyphWidth());
         javaActive = JavaText.active();
-        if (!GuiCapture.textReady() && !javaActive) {
+        // Text drawn in the world (a mod's floating label, a waypoint name, a
+        // tile entity's readout): not GUI text, and not a nameplate or sign,
+        // which have their own collectors. Its glyphs become world quads under
+        // the GL state of the moment.
+        worldText = !javaActive && JavaWorldMesh.textWanted()
+                && !NameplateCapture.collecting() && !SignTextCapture.collecting();
+        if (!GuiCapture.textReady() && !javaActive && !worldText) {
             return null;
         }
         if (javaActive) {
@@ -183,6 +191,14 @@ public final class TextCapture {
             GuiCapture.glyph(packed, x, y);
             if (javaActive) {
                 JavaText.glyph(packed, x, y, javaRgba);
+            } else if (worldText) {
+                // renderDefaultChar's quad: an 8x8 cell of the 16x16 sheet.
+                float shear = italic ? 1.0F : 0.0F;
+                float wide = font.rvCharWidth()[index] - 1.01F;
+                float u = index % 16 * 8;
+                float v = index / 16 * 8;
+                JavaWorldMesh.glyph(x, y, wide, shear, u / 128.0F, v / 128.0F, (u + wide) / 128.0F,
+                        (v + 7.99F) / 128.0F);
             }
             return font.rvCharWidth()[index];
         }
@@ -195,6 +211,15 @@ public final class TextCapture {
         GuiCapture.glyph(packed, x, y);
         if (javaActive) {
             JavaText.glyph(packed, x, y, javaRgba);
+        } else if (worldText) {
+            // renderUnicodeChar's quad: a 16x16 cell of the page, drawn half size.
+            float shear = italic ? 1.0F : 0.0F;
+            float left = bounds >>> 4;
+            float span = (bounds & 15) + 1 - left - 0.02F;
+            float u = c % 16 * 16 + left;
+            float v = (c & 255) / 16 * 16;
+            JavaWorldMesh.glyph(x, y, span / 2.0F, shear, u / 256.0F, v / 256.0F, (u + span) / 256.0F,
+                    (v + 15.98F) / 256.0F);
         }
         return ((bounds & 15) + 1 - (bounds >>> 4)) / 2.0F + 1.0F;
     }

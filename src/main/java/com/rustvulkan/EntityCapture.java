@@ -739,6 +739,15 @@ public final class EntityCapture {
         armed = false;
     }
 
+    /** {@code WorldVertexBufferUploader.draw} for a buffer that did not come
+     * through {@code Tessellator.draw} (Forge's FastTESR batch, mods calling
+     * the uploader themselves): the Java renderer draws those too. */
+    public static void onUploaderDraw(BufferBuilder buffer) {
+        if (inEntityPass && compilingList == 0 && buffer.getVertexFormat() != null && buffer.getVertexCount() > 0) {
+            JavaWorldMesh.tessellator(buffer);
+        }
+    }
+
     /** Called at the head of {@code Tessellator.draw}. */
     public static void onDraw(BufferBuilder buffer) {
         if (compilingList != 0) {
@@ -765,6 +774,8 @@ public final class EntityCapture {
         }
         frameDraws++;
         frameVertices += buffer.getVertexCount();
+        // The Java renderer draws it from the vertices themselves.
+        JavaWorldMesh.tessellator(buffer);
         if (!recording || nativeEntity || ShadowCapture.scoped() || GuiCapture.fboBlit()
                 || GuiCapture.offscreen()) {
             if (drawProbeOn()) {
@@ -1288,6 +1299,11 @@ public final class EntityCapture {
      * {@code null} location clears the effect. */
     public static void postEffect(net.minecraft.util.ResourceLocation loc) {
         postEffect = loc == null ? 0 : postEffectId(loc.getPath());
+    }
+
+    /** The active vanilla post effect's native id (0 = none). */
+    public static int postEffectId() {
+        return postEffect;
     }
 
     private static int postEffectId(String path) {

@@ -26,6 +26,8 @@ public abstract class WorldVertexBufferUploaderMixin {
     private void rv$onDraw(net.minecraft.client.renderer.BufferBuilder buffer, CallbackInfo ci) {
         if (!EntityCapture.inTessDraw() && Boolean.getBoolean("rustvulkan.batchcapture")) {
             EntityCapture.onDraw(buffer);
+        } else if (!EntityCapture.inTessDraw()) {
+            EntityCapture.onUploaderDraw(buffer);
         }
     }
 

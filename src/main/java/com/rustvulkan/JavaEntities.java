@@ -71,6 +71,60 @@ public final class JavaEntities {
     private static final long[] HAND_KEY = new long[64];
     private static int handDraws;
 
+    // Glowing-entity silhouettes for the outline mask (the vanilla outline
+    // replay): flat team colour, texture alpha, no depth test - a glow shows
+    // through walls. Drawn by drawOutlines in the probe's mask pass.
+    private static final int MAX_OUTLINE = 1024;
+    private static final float[][] OUTLINE_MV = new float[MAX_OUTLINE][];
+    private static final float[][] OUTLINE_TEXMAT = new float[MAX_OUTLINE][];
+    private static final float[] OUTLINE_COLOR = new float[MAX_OUTLINE * 4];
+    private static final int[] OUTLINE_ALPHA_FUNC = new int[MAX_OUTLINE];
+    private static final float[] OUTLINE_ALPHA_REF = new float[MAX_OUTLINE];
+    private static final int[] OUTLINE_TEXTURE = new int[MAX_OUTLINE];
+    private static final int[] OUTLINE_SAMPLER = new int[MAX_OUTLINE];
+    private static final int[] OUTLINE_BASE = new int[MAX_OUTLINE];
+    private static final int[] OUTLINE_QUADS = new int[MAX_OUTLINE];
+    private static final int[] OUTLINE_CULL = new int[MAX_OUTLINE];
+    private static final float[] outlineColor = {1.0F, 1.0F, 1.0F, 1.0F};
+    private static final float[] WHITE = {1.0F, 1.0F, 1.0F, 1.0F};
+    private static final float[] OUTLINE_SCRATCH = new float[4];
+    private static final int[] NO_BLEND = {1, 0, 1, 0, 32774, 32774};
+    private static int outlineDraws;
+
+    /** The team colour of the entity whose outline poses come next (0xRRGGBB). */
+    public static void outlineColor(int rgb) {
+        outlineColor[0] = (rgb >> 16 & 255) / 255.0F;
+        outlineColor[1] = (rgb >> 8 & 255) / 255.0F;
+        outlineColor[2] = (rgb & 255) / 255.0F;
+    }
+
+    /** Whether the frame has silhouettes for the outline mask. */
+    public static boolean outlineActive() {
+        return pipeline != null && outlineDraws > 0;
+    }
+
+    /** The mask pass: every buffered silhouette in its team colour. The
+     * overlay slot replaces the texture colour entirely (alpha 1), lighting
+     * and fog are off, and depth always passes without writing. */
+    public static void drawOutlines(java.lang.foreign.MemorySegment pass, java.lang.foreign.MemorySegment lightView) {
+        EntityPipeline target = pipeline;
+        if (target == null || outlineDraws == 0) {
+            outlineDraws = 0;
+            return;
+        }
+        target.beginFrame(PROJ, LIGHT0, LIGHT1, FOG);
+        for (int i = 0; i < outlineDraws; i++) {
+            System.arraycopy(OUTLINE_COLOR, i * 4, OUTLINE_SCRATCH, 0, 4);
+            target.draw(OUTLINE_MV[i], WHITE, OUTLINE_SCRATCH, 240.0F, 240.0F, OUTLINE_ALPHA_FUNC[i],
+                    OUTLINE_ALPHA_REF[i], 0, OUTLINE_TEXTURE[i], OUTLINE_BASE[i], OUTLINE_QUADS[i], OUTLINE_CULL[i],
+                    OUTLINE_TEXMAT[i],
+                    EntityPipeline.variantKey(OUTLINE_CULL[i] != 0, false, 519, false, NO_BLEND),
+                    OUTLINE_SAMPLER[i]);
+        }
+        target.draw(pass, lightView);
+        outlineDraws = 0;
+    }
+
     // Matrix scratch, reused per pose evaluation on the client thread.
     private static final float[] BASE = new float[16];
     private static final float[] TMP = new float[16];
@@ -218,7 +272,31 @@ public final class JavaEntities {
             } else {
                 multiply(composed, COMPOSED[node.parent()], local);
             }
-            if (visible && vertices[i] >= 0) {
+            if (visible && vertices[i] >= 0 && EntityCapture.outlining()) {
+                // The glow replay: a silhouette for the outline mask, not a
+                // scene draw. Buffered until the mask pass.
+                if (outlineDraws < MAX_OUTLINE) {
+                    int slot = outlineDraws++;
+                    float[] mv = OUTLINE_MV[slot];
+                    if (mv == null) {
+                        mv = OUTLINE_MV[slot] = new float[16];
+                    }
+                    System.arraycopy(composed, 0, mv, 0, 16);
+                    float[] tm = OUTLINE_TEXMAT[slot];
+                    if (tm == null) {
+                        tm = OUTLINE_TEXMAT[slot] = new float[16];
+                    }
+                    System.arraycopy(material.rawTex(), 0, tm, 0, 16);
+                    System.arraycopy(outlineColor, 0, OUTLINE_COLOR, slot * 4, 4);
+                    OUTLINE_ALPHA_FUNC[slot] = alphaFunc;
+                    OUTLINE_ALPHA_REF[slot] = alphaRef;
+                    OUTLINE_TEXTURE[slot] = com.rustvulkan.EntityTextures.glForHandle(material.texture());
+                    OUTLINE_SAMPLER[slot] = material.sampler();
+                    OUTLINE_BASE[slot] = vertices[i];
+                    OUTLINE_QUADS[slot] = node.quads().size();
+                    OUTLINE_CULL[slot] = cull;
+                }
+            } else if (visible && vertices[i] >= 0) {
                 nodeDraws++;
                 target.draw(composed, color, overlay, lightmap[0], lightmap[1], alphaFunc, alphaRef, shaderFlags,
                         com.rustvulkan.EntityTextures.glForHandle(material.texture()), vertices[i],
@@ -297,7 +375,9 @@ public final class JavaEntities {
     public static void flatPose(int model, int entity, double x, double y, double z,
             float[] root, EntityModels.Material material, java.util.List<EntityModels.Transform> parts) {
         EntityPipeline target = pipeline;
-        if (target == null || !frameOpen) {
+        // Flat models redrawn by the glow replay would land in the scene a
+        // second time; held items do not contribute to the silhouette yet.
+        if (target == null || !frameOpen || EntityCapture.outlining()) {
             return;
         }
         int[] vertices = itemBases(target, model);
@@ -526,9 +606,13 @@ public final class JavaEntities {
         frameOpen = false;
     }
 
-    /** The light key stays frame-open across a skipped present; the next
-     * frame's begin resets the draw count, so nothing leaks. */
-    public static void frameRendered() {
+    /** {@code JavaTerrain.endFrame}: the probe consumed the frame (presented
+     * or skipped). Hand draws are buffered until {@link #drawHand}, which only
+     * runs on presented frames; dropped here, or the hands of every skipped
+     * frame replay on the next presented one (additive glint multiplied). */
+    public static void endFrame() {
         frameOpen = false;
+        handDraws = 0;
+        outlineDraws = 0;
     }
 }

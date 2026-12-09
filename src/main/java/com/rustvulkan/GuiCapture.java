@@ -108,6 +108,24 @@ public final class GuiCapture {
         guiRedrew = false;
         return redrew;
     }
+
+    /** Set whenever a HUD or screen scope ran this frame, redrawn or replayed.
+     * A frame with neither (F1 hides the HUD and no screen is open) never sets
+     * {@link #guiRedrew}, so the probe would stop presenting and the window
+     * would freeze; the probe paces such world-only frames itself. */
+    private static boolean guiScoped;
+
+    public static boolean consumeGuiScoped() {
+        boolean scoped = guiScoped;
+        guiScoped = false;
+        return scoped;
+    }
+
+    /** The retained-GUI redraw interval (the display's frame time), also the
+     * probe's pace for frames no GUI scope drives. */
+    public static long redrawIntervalNanos() {
+        return screenIntervalNanos < 0 ? screenInterval() : screenIntervalNanos;
+    }
     /** A draw-slot table: stable native mesh handles (one per slot, so
      * unchanged GUI geometry is retained) and the per-slot replay cache. The
      * retained screen has its own table, so frames that replay it neither
@@ -271,6 +289,11 @@ public final class GuiCapture {
     /** The open {@link Scope}, or null. Scopes don't nest. */
     private static Scope scope;
 
+    /** The open scope's token, for diagnostics. */
+    static String scopeName() {
+        return scope == null ? "none" : scope.token;
+    }
+
     /** A world-immediate scope is open: world-space VBO/list draws there emit
      * entity call records. */
     static boolean worldImmediate() {
@@ -304,6 +327,9 @@ public final class GuiCapture {
             return;
         }
         scope = null;
+        if (open == Scope.HAND) {
+            FirstPersonCapture.handClosed();
+        }
         clearParticleRun();
         flushGroup();
         suppressEnd();
@@ -374,6 +400,12 @@ public final class GuiCapture {
 
     /** Conservative: any other mod's mixin on the menu class may touch the
      * panorama methods, so the native path steps aside (logged once). */
+    /** Whether another mod's mixin is applied to the menu class (the Java
+     * panorama steps aside under the same rule as the Rust one). */
+    static boolean panoramaForeign() {
+        return panoramaPatched();
+    }
+
     private static boolean panoramaPatched() {
         if (panoramaPatched == null) {
             java.util.List<String> foreign = new java.util.ArrayList<>();
@@ -636,6 +668,21 @@ public final class GuiCapture {
     /** The fastest connected display's refresh rate (0 when unknown): the
      * window may sit on any of them, and redrawing faster than needed only
      * costs time, while redrawing slower would show. */
+    private static int refreshCached;
+    private static long refreshCachedAt;
+
+    /** The fastest connected display's refresh rate, re-read every few
+     * seconds (a monitor can be plugged in or switched); 60 when unknown. */
+    public static int displayRefresh() {
+        long now = System.nanoTime();
+        if (refreshCached == 0 || now - refreshCachedAt > 5_000_000_000L) {
+            int hz = displayHz();
+            refreshCached = hz > 0 ? hz : 60;
+            refreshCachedAt = now;
+        }
+        return refreshCached;
+    }
+
     private static int displayHz() {
         int hz = 0;
         try {
@@ -720,6 +767,7 @@ public final class GuiCapture {
      * code for this frame. */
     public static boolean screenBegin(Object screen, int mouseX, int mouseY) {
         screenRecording = false;
+        guiScoped = true;
         if (screenIntervalNanos < 0) {
             // First screen: the display exists by now.
             screenIntervalNanos = screenInterval();
@@ -792,6 +840,7 @@ public final class GuiCapture {
      * replayed instead — the caller skips the overlay for this frame. */
     public static boolean hudBegin() {
         hudRecording = false;
+        guiScoped = true;
         if (screenIntervalNanos < 0) {
             screenIntervalNanos = screenInterval();
             RustVulkanMod.LOGGER.info("Retained HUD/screen: redraws capped at {} Hz", screenIntervalNanos == 0
@@ -1279,6 +1328,16 @@ public final class GuiCapture {
         // pipeline instead ("the state record keeps the unsuppressed state so
         // Rust renders what the unmasked draw would show"). The minimap's tile
         // content is exactly that: suppressed in GL, visible in capture.
+        // World geometry drawn after the entity pass belongs to the world pass.
+        if (active && fboLane == 0 && (scope == Scope.WORLD_LAST || scope == Scope.BORDER)
+                && JavaWorldMesh.worldScope(data, vertexCount, stride, elements, elementEntries, drawMode)) {
+            return;
+        }
+        // Whatever the hand scope tessellates draws with the hand.
+        if (active && fboLane == 0 && scope == Scope.HAND
+                && JavaWorldMesh.handScope(data, vertexCount, stride, elements, elementEntries, drawMode)) {
+            return;
+        }
         if (!JavaText.active() || !active || offscreen() || fboLane != 0) {
             if (!active) {
                 imFloorSkipInactive++;
@@ -1946,6 +2005,9 @@ public final class GuiCapture {
                 return;
             }
         }
+        if (EntityCapture.inEntityPass()) {
+            JavaWorldMesh.immediate();
+        }
         emit();
     }
 
@@ -2035,6 +2097,11 @@ public final class GuiCapture {
     }
 
     /** Set by GlProxy.glLineWidth — width for the NEXT emitted line primitives. */
+    /** The current {@code glLineWidth} in pixels. */
+    static float lineWidthValue() {
+        return imLineWidth;
+    }
+
     static void lineWidth(float width) {
         if (!foreign()) {
             imLineWidth = width;

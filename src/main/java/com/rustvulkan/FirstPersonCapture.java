@@ -48,8 +48,22 @@ public final class FirstPersonCapture {
         fov = value;
     }
 
+    private static int openSlot = -1;
+
+    /** The hand (0 main, 1 off) whose vanilla body is running for the Java
+     * renderer, or -1. */
+    static int openSlot() {
+        return openSlot;
+    }
+
+    /** {@code renderHand} returned: no hand body is running. */
+    static void handClosed() {
+        openSlot = -1;
+    }
+
     public static boolean hand(AbstractClientPlayer player, float partialTicks, EnumHand hand, float swing,
             ItemStack stack, float equip) {
+        openSlot = -1;
         FeedBuffer feed = EntityCapture.feed();
         Minecraft mc = Minecraft.getMinecraft();
         if (feed == null || !EntityCapture.frameOpen() || !JavaModelCapture.replaceEnabled()
@@ -65,6 +79,17 @@ public final class FirstPersonCapture {
         try {
             if (stack.isEmpty()) {
                 return main && !player.isInvisible() && arm(feed, mc, player, slot, right, swing, equip, lightmap);
+            }
+            if (JavaGpuProbe.active()) {
+                // The Java renderer lets vanilla's per-hand body run: every
+                // transform (swing, equip, eating, bow draw, blocking, a mod's
+                // RenderSpecificHandEvent) lands in the GL modelview, and the
+                // item model is drawn from it when RenderItem.renderModel is
+                // reached (JavaModelCapture.handFlat). The hand-rebuilt chain
+                // below drew some items at the wrong size.
+                openSlot = slot;
+                JavaFirstPerson.captureRaw(slot, right, GlState.projection());
+                return false;
             }
             return !(stack.getItem() instanceof ItemMap)
                     && item(feed, mc, player, partialTicks, hand, slot, right, swing, stack, equip, lightmap);

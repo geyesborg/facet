@@ -24,6 +24,9 @@ public interface EntityRendererAccessor {
     @Accessor("lightmapColors")
     int[] rvLightmapColors();
 
+    @Accessor("lightmapTexture")
+    net.minecraft.client.renderer.texture.DynamicTexture rvLightmapTexture();
+
 
     @Accessor("torchFlickerX")
     float getRvTorchFlicker();

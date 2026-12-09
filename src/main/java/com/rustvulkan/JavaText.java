@@ -540,17 +540,37 @@ public final class JavaText {
                         bf0, bf1, bf2, bf3, tex1);
             });
         }
-        com.rustvulkan.javagpu.MeshPipeline target = meshes;
+        int meshStart = meshInto(meshes, glTexture, data, vertexCount, stride, elements, elementEntries, drawMode,
+                modulateRgba, mv, pj, scissored, sx, sy, sw, sh, vx, vy, vw, vh, glFlags, depthFunc, alphaFunc,
+                alphaRef, bf0, bf1, bf2, bf3, tex1, false);
+        if (meshStart >= 0) {
+            op(4, meshStart, glTexture, tex1);
+        }
+    }
+
+    /** Canonicalizes one tessellator/immediate-mode draw into {@code target}'s
+     * batch under the given fixed-function state. Returns the mesh's index in
+     * the batch, or -1 when nothing was added (unsupported mode or format, a
+     * full batch). Shared by the GUI op stream and the world mesh floor. */
+    static int meshInto(com.rustvulkan.javagpu.MeshPipeline target, int glTexture, java.nio.ByteBuffer data,
+            int vertexCount, int stride,
+            int[] elements, int elementEntries, int drawMode, int modulateRgba,
+            float[] mv, float[] pj, boolean scissored, int sx, int sy, int sw, int sh,
+            int vx, int vy, int vw, int vh, int glFlags, int depthFunc, int alphaFunc, float alphaRef,
+            int bf0, int bf1, int bf2, int bf3, int tex1, boolean lighting) {
         if (target == null || vertexCount <= 0) {
-            return;
+            return -1;
         }
-        if (drawMode != 7 && drawMode != 4 && drawMode != 5 && drawMode != 6) {
+        boolean lines = drawMode >= 1 && drawMode <= 3;
+        if (drawMode != 7 && drawMode != 4 && drawMode != 5 && drawMode != 6 && !lines) {
             meshSkipped++;
-            return;
+            return -1;
         }
-        if (drawMode == 7 && vertexCount < 4 || drawMode != 7 && vertexCount < 3) {
-            return;
+        if (lines ? vertexCount < 2 : drawMode == 7 && vertexCount < 4 || drawMode != 7 && vertexCount < 3) {
+            return -1;
         }
+        int normalOff = -1;
+        int normalType = -1;
         int posOff = -1;
         int uvOff = -1;
         int colorOff = -1;
@@ -574,6 +594,11 @@ public final class JavaText {
                 // multitexturing.
                 uv1Off = offset;
                 uv1Type = type;
+            } else if (usage == 1 && count >= 3 && (type == 2 || type == 0)) {
+                // Normals: signed bytes in tessellator formats, floats in the
+                // immediate-mode layout.
+                normalOff = offset;
+                normalType = type;
             } else if (usage == 2 && count >= 4 && (type == 1 || type == 0)) {
                 // Ubyte4 in tessellator formats, float4 in the immediate-mode
                 // layout — the conversion branches on colorType below.
@@ -583,13 +608,13 @@ public final class JavaText {
         }
         if (posOff < 0) {
             meshSkipped++;
-            return;
+            return -1;
         }
         // GL's vertex-color-wins rule: vertex-colored formats ignore the
         // fixed-function color entirely.
         int modulation = colorOff >= 0 ? 0xffffffff : modulateRgba;
-        if (meshScratch.length < vertexCount * 8) {
-            meshScratch = new float[Math.max(vertexCount * 8, meshScratch.length * 2)];
+        if (meshScratch.length < vertexCount * 9) {
+            meshScratch = new float[Math.max(vertexCount * 9, meshScratch.length * 2)];
         }
         float[] scratch = meshScratch;
         java.nio.ByteBuffer src = data.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -598,15 +623,81 @@ public final class JavaText {
         // the shader receives final coordinates. Column-major, z=0, w=1.
         float[] tm = tex1 != 0 && uv1Off >= 0
                 ? (replaying ? replayTexMatrix : com.rustvulkan.gl.GlState.textureMatrix(1)) : null;
+        // A format without unit-1 coordinates still samples an enabled unit 1:
+        // fixed-function uses the current texture coordinate, which for the
+        // lightmap is what setLightmapTextureCoords last set (entity renderers
+        // light whole draws this way: arrows, orbs, item frames).
+        boolean constantUv1 = tex1 != 0 && uv1Off < 0;
+        float constantU1 = 0.0F;
+        float constantV1 = 0.0F;
+        if (constantUv1) {
+            float[] m = replaying && replayTexMatrix != null ? replayTexMatrix
+                    : com.rustvulkan.gl.GlState.textureMatrix(1);
+            float u1 = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessX;
+            float v1 = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessY;
+            constantU1 = m[0] * u1 + m[4] * v1 + m[12];
+            constantV1 = m[1] * u1 + m[5] * v1 + m[13];
+        }
+        // Fixed-function lighting, per vertex like GL computes it: scene
+        // ambient plus, for every enabled light, its ambient and its diffuse
+        // scaled by max(n.L, 0), all modulating the vertex colour (vanilla
+        // keeps GL_COLOR_MATERIAL on). Light positions are stored in eye
+        // space; the normal goes through the modelview and is renormalised
+        // (GL_RESCALE_NORMAL). Lit draws without a normal array are left unlit.
+        boolean lit = lighting && (glFlags & 16) != 0 && normalOff >= 0;
+        int lightCount = 0;
+        if (lit) {
+            float[] ambient = com.rustvulkan.gl.GlState.lightModelAmbient();
+            LIGHT_AMBIENT[0] = ambient[0];
+            LIGHT_AMBIENT[1] = ambient[1];
+            LIGHT_AMBIENT[2] = ambient[2];
+            for (int l = 0; l < 8; l++) {
+                if (!com.rustvulkan.gl.GlState.lightEnabled(l)) {
+                    continue;
+                }
+                float[] position = com.rustvulkan.gl.GlState.lightPosition(l);
+                float length = (float) Math.sqrt(position[0] * position[0] + position[1] * position[1]
+                        + position[2] * position[2]);
+                if (!(length > 0.0F)) {
+                    continue;
+                }
+                float[] lightAmbient = com.rustvulkan.gl.GlState.lightAmbient(l);
+                float[] diffuse = com.rustvulkan.gl.GlState.lightDiffuse(l);
+                for (int i = 0; i < 3; i++) {
+                    LIGHT_AMBIENT[i] += lightAmbient[i];
+                    LIGHT_DIRECTION[lightCount * 3 + i] = position[i] / length;
+                    LIGHT_DIFFUSE[lightCount * 3 + i] = diffuse[i];
+                }
+                lightCount++;
+            }
+        }
+        boolean generated = lighting && TexGen.active();
+        float[] tm0 = generated ? com.rustvulkan.gl.GlState.textureMatrix(0) : null;
         for (int v = 0; v < vertexCount; v++) {
             int base = v * stride;
-            int o = v * 8;
+            int o = v * 9;
+            scratch[o + 6] = constantU1;
+            scratch[o + 7] = constantV1;
+            scratch[o + 8] = 1.0F;
             scratch[o] = src.getFloat(base + posOff);
             scratch[o + 1] = src.getFloat(base + posOff + 4);
             scratch[o + 2] = src.getFloat(base + posOff + 8);
             if (uvOff >= 0) {
                 scratch[o + 3] = src.getFloat(base + uvOff);
                 scratch[o + 4] = src.getFloat(base + uvOff + 4);
+            }
+            if (generated) {
+                // Generated texture coordinates (glTexGen), then the unit's
+                // texture matrix; q stays separate so the divide happens per
+                // fragment, as projective texturing needs.
+                TexGen.coordinate(scratch[o], scratch[o + 1], scratch[o + 2], mv, GENERATED);
+                float gs = GENERATED[0];
+                float gt = GENERATED[1];
+                float gr = GENERATED[2];
+                float gq = GENERATED[3];
+                scratch[o + 3] = tm0[0] * gs + tm0[4] * gt + tm0[8] * gr + tm0[12] * gq;
+                scratch[o + 4] = tm0[1] * gs + tm0[5] * gt + tm0[9] * gr + tm0[13] * gq;
+                scratch[o + 8] = tm0[3] * gs + tm0[7] * gt + tm0[11] * gr + tm0[15] * gq;
             }
             if (tm != null) {
                 float u1;
@@ -642,26 +733,46 @@ public final class JavaText {
                     packed = r | g << 8 | b << 16 | a << 24;
                 }
             }
+            if (lit) {
+                float nx;
+                float ny;
+                float nz;
+                if (normalType == 2) {
+                    nx = src.get(base + normalOff) / 127.0F;
+                    ny = src.get(base + normalOff + 1) / 127.0F;
+                    nz = src.get(base + normalOff + 2) / 127.0F;
+                } else {
+                    nx = src.getFloat(base + normalOff);
+                    ny = src.getFloat(base + normalOff + 4);
+                    nz = src.getFloat(base + normalOff + 8);
+                }
+                float ex = mv[0] * nx + mv[4] * ny + mv[8] * nz;
+                float ey = mv[1] * nx + mv[5] * ny + mv[9] * nz;
+                float ez = mv[2] * nx + mv[6] * ny + mv[10] * nz;
+                float length = (float) Math.sqrt(ex * ex + ey * ey + ez * ez);
+                if (length > 0.0F) {
+                    ex /= length;
+                    ey /= length;
+                    ez /= length;
+                }
+                float r = LIGHT_AMBIENT[0];
+                float g = LIGHT_AMBIENT[1];
+                float b = LIGHT_AMBIENT[2];
+                for (int l = 0; l < lightCount; l++) {
+                    float d = ex * LIGHT_DIRECTION[l * 3] + ey * LIGHT_DIRECTION[l * 3 + 1]
+                            + ez * LIGHT_DIRECTION[l * 3 + 2];
+                    if (d > 0.0F) {
+                        r += d * LIGHT_DIFFUSE[l * 3];
+                        g += d * LIGHT_DIFFUSE[l * 3 + 1];
+                        b += d * LIGHT_DIFFUSE[l * 3 + 2];
+                    }
+                }
+                packed = (int) ((packed & 0xff) * Math.min(1.0F, r))
+                        | (int) ((packed >> 8 & 0xff) * Math.min(1.0F, g)) << 8
+                        | (int) ((packed >> 16 & 0xff) * Math.min(1.0F, b)) << 16
+                        | packed & 0xff000000;
+            }
             scratch[o + 5] = Float.intBitsToFloat(packed);
-        }
-        if (drawMode == 5 || drawMode == 6) {
-            // Strips and fans (vanilla's glyph quads are triangle strips) expand
-            // to a triangle list; strip winding alternates per triangle.
-            int triangles = vertexCount - 2;
-            if (stripScratch.length < triangles * 24) {
-                stripScratch = new float[Math.max(triangles * 24, stripScratch.length * 2)];
-            }
-            for (int t = 0; t < triangles; t++) {
-                int a = drawMode == 6 ? 0 : t;
-                int b = drawMode == 6 ? t + 1 : t + 1 + (t & 1);
-                int c = drawMode == 6 ? t + 2 : t + 2 - (t & 1);
-                System.arraycopy(scratch, a * 8, stripScratch, t * 24, 8);
-                System.arraycopy(scratch, b * 8, stripScratch, t * 24 + 8, 8);
-                System.arraycopy(scratch, c * 8, stripScratch, t * 24 + 16, 8);
-            }
-            scratch = stripScratch;
-            vertexCount = triangles * 3;
-            drawMode = 4;
         }
         // mvp = projection · modelview, GL column-major: element (row r,
         // col c) at index c·4+r — (P·M)(r,c) = Σₖ P(r,k)·M(k,c).
@@ -671,6 +782,112 @@ public final class JavaText {
                 mvp[c * 4 + r] = pj[r] * mv[c * 4] + pj[4 + r] * mv[c * 4 + 1]
                         + pj[8 + r] * mv[c * 4 + 2] + pj[12 + r] * mv[c * 4 + 3];
             }
+        }
+        if (lines) {
+            // GL lines have a width in pixels, which no triangle pipeline has:
+            // each segment becomes a screen-space quad. Endpoints are projected
+            // here (clipped to the near side first: a segment crossing the eye
+            // plane has no finite projection), widened across their screen
+            // direction, and drawn with positions that are already NDC.
+            int segments = drawMode == 1 ? vertexCount / 2 : drawMode == 2 ? vertexCount : vertexCount - 1;
+            if (stripScratch.length < segments * 36) {
+                stripScratch = new float[Math.max(segments * 36, stripScratch.length * 2)];
+            }
+            float halfWidth = Math.max(GuiCapture.lineWidthValue(), 1.0F) * 0.5F;
+            float pixelsX = Math.max(vw, 1) * 0.5F;
+            float pixelsY = Math.max(vh, 1) * 0.5F;
+            int quads = 0;
+            for (int s = 0; s < segments; s++) {
+                int a = drawMode == 1 ? s * 2 : s;
+                int b = drawMode == 1 ? s * 2 + 1 : (s + 1) % vertexCount;
+                float ax = scratch[a * 9];
+                float ay = scratch[a * 9 + 1];
+                float az = scratch[a * 9 + 2];
+                float bx = scratch[b * 9];
+                float by = scratch[b * 9 + 1];
+                float bz = scratch[b * 9 + 2];
+                float acx = mvp[0] * ax + mvp[4] * ay + mvp[8] * az + mvp[12];
+                float acy = mvp[1] * ax + mvp[5] * ay + mvp[9] * az + mvp[13];
+                float acz = mvp[2] * ax + mvp[6] * ay + mvp[10] * az + mvp[14];
+                float acw = mvp[3] * ax + mvp[7] * ay + mvp[11] * az + mvp[15];
+                float bcx = mvp[0] * bx + mvp[4] * by + mvp[8] * bz + mvp[12];
+                float bcy = mvp[1] * bx + mvp[5] * by + mvp[9] * bz + mvp[13];
+                float bcz = mvp[2] * bx + mvp[6] * by + mvp[10] * bz + mvp[14];
+                float bcw = mvp[3] * bx + mvp[7] * by + mvp[11] * bz + mvp[15];
+                float near = 1.0e-4F;
+                if (acw < near && bcw < near) {
+                    continue;
+                }
+                if (acw < near) {
+                    float t = (near - acw) / (bcw - acw);
+                    acx += (bcx - acx) * t;
+                    acy += (bcy - acy) * t;
+                    acz += (bcz - acz) * t;
+                    acw = near;
+                } else if (bcw < near) {
+                    float t = (near - bcw) / (acw - bcw);
+                    bcx += (acx - bcx) * t;
+                    bcy += (acy - bcy) * t;
+                    bcz += (acz - bcz) * t;
+                    bcw = near;
+                }
+                float anx = acx / acw;
+                float any = acy / acw;
+                float bnx = bcx / bcw;
+                float bny = bcy / bcw;
+                float dx = (bnx - anx) * pixelsX;
+                float dy = (bny - any) * pixelsY;
+                float length = (float) Math.sqrt(dx * dx + dy * dy);
+                if (!(length > 0.0F)) {
+                    continue;
+                }
+                float ox = -dy / length * halfWidth / pixelsX;
+                float oy = dx / length * halfWidth / pixelsY;
+                int q = quads * 36;
+                for (int corner = 0; corner < 4; corner++) {
+                    boolean atA = corner == 0 || corner == 3;
+                    float side = corner < 2 ? -1.0F : 1.0F;
+                    int from = (atA ? a : b) * 9;
+                    int at = q + corner * 9;
+                    stripScratch[at] = (atA ? anx : bnx) + ox * side;
+                    stripScratch[at + 1] = (atA ? any : bny) + oy * side;
+                    stripScratch[at + 2] = atA ? acz / acw : bcz / bcw;
+                    stripScratch[at + 3] = scratch[from + 3];
+                    stripScratch[at + 4] = scratch[from + 4];
+                    stripScratch[at + 5] = scratch[from + 5];
+                    stripScratch[at + 6] = scratch[from + 6];
+                    stripScratch[at + 7] = scratch[from + 7];
+                    stripScratch[at + 8] = scratch[from + 8];
+                }
+                quads++;
+            }
+            if (quads == 0) {
+                return -1;
+            }
+            scratch = stripScratch;
+            vertexCount = quads * 4;
+            drawMode = 7;
+            java.util.Arrays.fill(mvp, 0.0F);
+            mvp[0] = mvp[5] = mvp[10] = mvp[15] = 1.0F;
+        }
+        if (drawMode == 5 || drawMode == 6) {
+            // Strips and fans (vanilla's glyph quads are triangle strips) expand
+            // to a triangle list; strip winding alternates per triangle.
+            int triangles = vertexCount - 2;
+            if (stripScratch.length < triangles * 27) {
+                stripScratch = new float[Math.max(triangles * 27, stripScratch.length * 2)];
+            }
+            for (int t = 0; t < triangles; t++) {
+                int a = drawMode == 6 ? 0 : t;
+                int b = drawMode == 6 ? t + 1 : t + 1 + (t & 1);
+                int c = drawMode == 6 ? t + 2 : t + 2 - (t & 1);
+                System.arraycopy(scratch, a * 9, stripScratch, t * 27, 9);
+                System.arraycopy(scratch, b * 9, stripScratch, t * 27 + 9, 9);
+                System.arraycopy(scratch, c * 9, stripScratch, t * 27 + 18, 9);
+            }
+            scratch = stripScratch;
+            vertexCount = triangles * 3;
+            drawMode = 4;
         }
         int meshStart = target.meshCount();
         // Depth-state key for the pipeline variants: ordinal(GL func - 0x200)
@@ -693,11 +910,14 @@ public final class JavaText {
         // The op is recorded only for an accepted mesh: a full batch rejects it,
         // and an op past the batch would index beyond the pipeline's arrays.
         if (target.mesh(scratch, vertexCount, mvp, modulation, drawMode, scissored, sx, sy, sw, sh,
-                true, vx, vy, vw, vh, depthKey, blendKey, alphaFuncOut, alphaRef)) {
-            op(4, meshStart, glTexture, tex1);
-        } else {
-            meshSkipped++;
+                true, vx, vy, vw, vh, depthKey, blendKey, alphaFuncOut, alphaRef,
+                // World meshes fog like GL would; widened lines are already
+                // in NDC, where clip w no longer carries the eye depth.
+                lighting && !lines && (glFlags & EntityDrawState.FOG) != 0)) {
+            return meshStart;
         }
+        meshSkipped++;
+        return -1;
     }
 
     /** Combined pipeline-variant key for the mesh floor and the item
@@ -735,6 +955,10 @@ public final class JavaText {
     }
 
     private static final float[] mvpScratch = new float[16];
+    private static final float[] GENERATED = new float[4];
+    private static final float[] LIGHT_AMBIENT = new float[3];
+    private static final float[] LIGHT_DIRECTION = new float[24];
+    private static final float[] LIGHT_DIFFUSE = new float[24];
     private static float[] stripScratch = new float[768];
 
     /** Scratch for canonical mesh conversion; grows, never shrinks. */

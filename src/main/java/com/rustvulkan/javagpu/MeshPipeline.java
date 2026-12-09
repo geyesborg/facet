@@ -53,11 +53,12 @@ public final class MeshPipeline implements AutoCloseable {
     private static final int START_VERTICES = 16384;
     private static final long MAX_SLOT_BYTES = 128L << 20;
     private static final int MESH_INSTANCE_BYTES = 96;
-    /** 8 floats per canonical vertex: pos3 uv2 colorBits1 lightmapUv2. */
-    private static final int VERTEX_FLOATS = 8;
+    /** 9 floats per canonical vertex: pos3 uv2 colorBits1 lightmapUv2 q. */
+    private static final int VERTEX_FLOATS = 9;
 
     private static final String WGSL = """
-        struct Viewport { size: vec2<f32>, pad: vec2<f32> };
+        // fog: mode (0 off, 1 linear, 2 exp, 3 exp2), start, end, density.
+        struct Viewport { size: vec2<f32>, pad: vec2<f32>, fog: vec4<f32>, fog_color: vec4<f32> };
         @group(0) @binding(0) var<uniform> viewport: Viewport;
         struct Mesh {
             m0: vec4<f32>,
@@ -83,11 +84,13 @@ public final class MeshPipeline implements AutoCloseable {
 
         struct VOut {
             @builtin(position) clip: vec4<f32>,
-            @location(0) uv: vec2<f32>,
+            @location(0) uvq: vec3<f32>,
             @location(1) color: vec4<f32>,
             @location(2) alphaRef: f32,
             @location(3) @interpolate(flat) alphaFunc: u32,
             @location(4) uv1: vec2<f32>,
+            // rgb: fog colour; a: how much of the fragment survives (1 = no fog).
+            @location(5) fog: vec4<f32>,
         };
 
         @vertex
@@ -104,7 +107,7 @@ public final class MeshPipeline implements AutoCloseable {
             } else {
                 source = q.basev + vertex_index;
             }
-            let base = source * 8u;
+            let base = source * 9u;
             let local = vec3<f32>(verts.items[base], verts.items[base + 1u], verts.items[base + 2u]);
             // Full projectionÂ·modelview replication, composed CPU-side per
             // draw: mods reconfigure both matrices for their own content
@@ -112,6 +115,23 @@ public final class MeshPipeline implements AutoCloseable {
             // cannot assume vanilla's ortho the way the semantic paths do.
             var out: VOut;
             out.clip = q.m0 * local.x + q.m1 * local.y + q.m2 * local.z + q.m3;
+            // Fixed-function fog, per vertex like GL's: under a perspective
+            // projection clip w is the eye-space depth, GL's fog coordinate.
+            // pad0 is the draw's GL_FOG enable (world meshes only).
+            var keep_part = 1.0;
+            let fog_mode = u32(viewport.fog.x);
+            if (q.pad0 != 0u && fog_mode != 0u) {
+                let dist = abs(out.clip.w);
+                if (fog_mode == 1u) {
+                    keep_part = (viewport.fog.z - dist) / max(viewport.fog.z - viewport.fog.y, 0.0001);
+                } else if (fog_mode == 2u) {
+                    keep_part = exp(-viewport.fog.w * dist);
+                } else {
+                    let k = viewport.fog.w * dist;
+                    keep_part = exp(-k * k);
+                }
+            }
+            out.fog = vec4<f32>(viewport.fog_color.rgb, clamp(keep_part, 0.0, 1.0));
             // GL's NDC z is [-w, w], wgpu's [0, w]: remap so depth comparisons
             // and clipping match the captured fixed-function state exactly.
             // Monotonic either way, so depth ordering is preserved even where
@@ -119,7 +139,9 @@ public final class MeshPipeline implements AutoCloseable {
             out.clip.z = (out.clip.z + out.clip.w) * 0.5;
             out.alphaRef = q.alphaRef;
             out.alphaFunc = q.alphaFunc;
-            out.uv = vec2<f32>(verts.items[base + 3u], verts.items[base + 4u]);
+            // Homogeneous texture coordinate: q is 1 except for generated,
+            // projective coordinates; the fragment stage divides.
+            out.uvq = vec3<f32>(verts.items[base + 3u], verts.items[base + 4u], verts.items[base + 8u]);
             // Unit-1 texture coordinates, texture-matrix-transformed CPU-side
             // at emission. When the unit is disabled the op binds the white
             // fallback, so the modulate multiply below is the identity.
@@ -141,7 +163,7 @@ public final class MeshPipeline implements AutoCloseable {
 
         @fragment
         fn fs(input: VOut) -> @location(0) vec4<f32> {
-            var color = textureSample(tex, tex_sam, input.uv) * input.color
+            var color = textureSample(tex, tex_sam, input.uvq.xy / input.uvq.z) * input.color
                     * textureSample(tex1, tex_sam, input.uv1);
             // Fixed-function alpha test, replicated per draw: alphaFunc is the
             // raw GL enum (512 NEVER .. 519 ALWAYS, 0 disables). The common
@@ -164,7 +186,7 @@ public final class MeshPipeline implements AutoCloseable {
                     discard;
                 }
             }
-            return color;
+            return vec4<f32>(mix(input.fog.rgb, color.rgb, input.fog.a), color.a);
         }
         """;
 
@@ -183,7 +205,11 @@ public final class MeshPipeline implements AutoCloseable {
     private final MemorySegment[] samplers = new MemorySegment[64];
     private final MemorySegment pipeline;
     private final MemorySegment dynamicOffsets;
-    private final Map<Long, MemorySegment> bindGroups = new HashMap<>();
+    /** Per texture pair, one group per sampler state (index = the 6 sampler
+     * bits). The sampler is part of the group, and a texture's GL sampler
+     * parameters change after its first draw (a mod setting clamp on its
+     * tiles): a group cached by texture alone kept the first sampler forever. */
+    private final Map<Long, MemorySegment[]> bindGroups = new HashMap<>();
     private boolean closed;
     private int meshCount;
     private int vertexCount;
@@ -451,9 +477,10 @@ public final class MeshPipeline implements AutoCloseable {
      * is disabled). Keyed on both GL ids since the lightmap pairing varies
      * per draw. */
     private MemorySegment samplerFor(int flags) {
-        // Wrap is pinned to clamp: honouring GL_REPEAT draws tile seams on the
-        // minimap; filtering follows the captured GL state.
-        int key = flags & 0x3 | 0x14;
+        // Filtering and wrap both follow the captured GL state: vanilla tiles
+        // the dirt background of every options/loading screen with GL_REPEAT
+        // (UVs run to width / 32), which a clamped sampler smears into streaks.
+        int key = flags & 0x3f;
         MemorySegment existing = samplers[key];
         if (existing != null) {
             return existing;
@@ -488,27 +515,18 @@ public final class MeshPipeline implements AutoCloseable {
      * unit 1 shares it. */
     public MemorySegment bindGroupFor(int glId0, int glId1, MemorySegment view0, MemorySegment view1, int samplerFlags) {
         long key = ((long) glId0 << 32) | (glId1 & 0xffffffffL);
-        MemorySegment existing = bindGroups.get(key);
+        int samplerKey = samplerFlags & 0x3f;
+        MemorySegment[] bySampler = bindGroups.computeIfAbsent(key, unused -> new MemorySegment[64]);
+        MemorySegment existing = bySampler[samplerKey];
         if (existing != null) {
             return existing;
         }
-        long bindStride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment bindings = arena.allocate(bindStride * 3).fill((byte) 0);
-        MemorySegment textureBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(textureBinding, 0);
-        WGPUBindGroupEntry.textureView(textureBinding, view0);
-        MemorySegment samplerBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(samplerBinding, 1);
-        WGPUBindGroupEntry.sampler(samplerBinding, samplerFor(samplerFlags));
-        MemorySegment texture1Binding = bindings.asSlice(bindStride * 2, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(texture1Binding, 2);
-        WGPUBindGroupEntry.textureView(texture1Binding, view1);
-        MemorySegment descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupDescriptor.layout(descriptor, layout1);
-        WGPUBindGroupDescriptor.entryCount(descriptor, 3);
-        WGPUBindGroupDescriptor.entries(descriptor, bindings);
-        MemorySegment created = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, descriptor), "mesh tex group");
-        bindGroups.put(key, created);
+        // Scratch-built: groups are dropped and rebuilt whenever a texture is
+        // invalidated (the lightmap, every frame), and the pipeline arena only
+        // frees at shutdown.
+        MemorySegment created = GpuBuild.group(device, layout1, "mesh tex group", GpuBuild.Bind.view(view0),
+                GpuBuild.Bind.sampler(samplerFor(samplerFlags)), GpuBuild.Bind.view(view1));
+        bySampler[samplerKey] = created;
         return created;
     }
 
@@ -520,11 +538,19 @@ public final class MeshPipeline implements AutoCloseable {
         bindGroups.entrySet().removeIf(entry -> {
             long key = entry.getKey();
             if ((key & 0xffffffff00000000L) == hi || (key & 0xffffffffL) == lo) {
-                WebGPU.wgpuBindGroupRelease(entry.getValue());
+                releaseAll(entry.getValue());
                 return true;
             }
             return false;
         });
+    }
+
+    private static void releaseAll(MemorySegment[] groups) {
+        for (MemorySegment group : groups) {
+            if (group != null) {
+                WebGPU.wgpuBindGroupRelease(group);
+            }
+        }
     }
 
     public void beginFrame() {
@@ -551,7 +577,7 @@ public final class MeshPipeline implements AutoCloseable {
             WGPUBindGroupEntry.binding(viewportBinding, 0);
             WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
             WGPUBindGroupEntry.offset(viewportBinding, 0);
-            WGPUBindGroupEntry.size(viewportBinding, 16);
+            WGPUBindGroupEntry.size(viewportBinding, 48);
             MemorySegment instanceBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
             WGPUBindGroupEntry.binding(instanceBinding, 1);
             WGPUBindGroupEntry.buffer(instanceBinding, instanceRing.buffer());
@@ -600,6 +626,22 @@ public final class MeshPipeline implements AutoCloseable {
             boolean scissored, int sx, int sy, int sw, int sh,
             boolean viewported, int vx, int vy, int vw, int vh,
             int depthKey, int blendKey, int alphaFunc, float alphaRef) {
+        return mesh(canonical, verts, mvp16, rgba, mode, scissored, sx, sy, sw, sh, viewported, vx, vy, vw, vh,
+                depthKey, blendKey, alphaFunc, alphaRef, false);
+    }
+
+    private final float[] fog = new float[8];
+
+    /** The frame's world fog in {@code FogCapture.snapshot}'s layout; applied
+     * to meshes recorded with {@code fogged}. */
+    public void setFog(float[] snapshot) {
+        System.arraycopy(snapshot, 0, fog, 0, 8);
+    }
+
+    public boolean mesh(float[] canonical, int verts, float[] mvp16, int rgba, int mode,
+            boolean scissored, int sx, int sy, int sw, int sh,
+            boolean viewported, int vx, int vy, int vw, int vh,
+            int depthKey, int blendKey, int alphaFunc, float alphaRef, boolean fogged) {
         if ((meshCount >= meshCapacity || vertexCount + verts > vertexCapacity) && !grow(verts)) {
             return false;
         }
@@ -614,7 +656,7 @@ public final class MeshPipeline implements AutoCloseable {
         instances.set(ValueLayout.JAVA_INT, instanceAt + 76, mode);
         instances.set(ValueLayout.JAVA_FLOAT, instanceAt + 80, alphaRef);
         instances.set(ValueLayout.JAVA_INT, instanceAt + 84, alphaFunc);
-        instances.set(ValueLayout.JAVA_INT, instanceAt + 88, 0);
+        instances.set(ValueLayout.JAVA_INT, instanceAt + 88, fogged ? 1 : 0);
         instances.set(ValueLayout.JAVA_INT, instanceAt + 92, 0);
         drawState[meshCount] = depthKey | (blendKey << 5);
         long vertexAt = (long) vertexCount * VERTEX_FLOATS * 4;
@@ -644,7 +686,12 @@ public final class MeshPipeline implements AutoCloseable {
         MemorySegment viewportStaging = viewportRing.staging();
         viewportStaging.set(ValueLayout.JAVA_FLOAT, 0, width);
         viewportStaging.set(ValueLayout.JAVA_FLOAT, 4, height);
-        long viewportOffset = viewportRing.uploadNext(16);
+        for (int i = 0; i < 8; i++) {
+            viewportStaging.set(ValueLayout.JAVA_FLOAT, 16 + i * 4L, fog[i]);
+        }
+        // Layout: mode, start, end, density, then r, g, b (the eighth value,
+        // the radial flag, is not used: distance is planar).
+        long viewportOffset = viewportRing.uploadNext(48);
         long instanceOffset = instanceRing.uploadNext((long) meshCount * MESH_INSTANCE_BYTES);
         long vertexOffset = vertexRing.uploadNext((long) vertexCount * VERTEX_FLOATS * 4);
         return new long[] { viewportOffset, instanceOffset, vertexOffset };
@@ -718,8 +765,8 @@ public final class MeshPipeline implements AutoCloseable {
             return;
         }
         closed = true;
-        for (MemorySegment group : bindGroups.values()) {
-            WebGPU.wgpuBindGroupRelease(group);
+        for (MemorySegment[] groups : bindGroups.values()) {
+            releaseAll(groups);
         }
         bindGroups.clear();
         WebGPU.wgpuRenderPipelineRelease(pipeline);

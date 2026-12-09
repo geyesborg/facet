@@ -85,6 +85,12 @@ public final class JavaGpuProbe {
     private com.rustvulkan.javagpu.SelectionPipeline selectionPipeline;
     private com.rustvulkan.javagpu.ParticlePipeline crackPipeline;
     private com.rustvulkan.javagpu.ParticlePipeline weatherPipeline;
+    private com.rustvulkan.javagpu.ParticlePipeline particlePipeline;
+    private com.rustvulkan.javagpu.MeshPipeline worldMeshPipeline;
+    private com.rustvulkan.javagpu.PostPipeline postPipeline;
+    private com.rustvulkan.javagpu.PanoramaPipeline panoramaPipeline;
+    /** Last present of a frame no GUI scope drove (F1, no screen). */
+    private long worldOnlyPresentNanos;
     private int format;
     private boolean failed;
     private boolean closed;
@@ -242,8 +248,7 @@ public final class JavaGpuProbe {
         meshPipeline = new com.rustvulkan.javagpu.MeshPipeline(device, queue, arena, format);
         entityPipeline = new com.rustvulkan.javagpu.EntityPipeline(device, queue, arena, format);
         JavaEntities.attach(entityPipeline);
-        com.rustvulkan.javagpu.ParticlePipeline particlePipeline = new com.rustvulkan.javagpu.ParticlePipeline(
-                device, queue, arena, format);
+        particlePipeline = new com.rustvulkan.javagpu.ParticlePipeline(device, queue, arena, format);
         JavaParticles.attach(particlePipeline);
         com.rustvulkan.JavaLeashes.attach(particlePipeline);
         com.rustvulkan.JavaNameplates.attach(particlePipeline);
@@ -267,6 +272,53 @@ public final class JavaGpuProbe {
         com.rustvulkan.JavaWeather.attach(weatherPipeline);
         JavaTextures.attachParticles(weatherPipeline);
         JavaText.attach(textPipeline, rectPipeline, texRectPipeline, itemPipeline, meshPipeline);
+        worldMeshPipeline = new com.rustvulkan.javagpu.MeshPipeline(device, queue, arena, format);
+        JavaWorldMesh.attach(worldMeshPipeline);
+        JavaTextures.attachWorldMeshes(worldMeshPipeline);
+        postPipeline = new com.rustvulkan.javagpu.PostPipeline(device, queue, format);
+        panoramaPipeline = new com.rustvulkan.javagpu.PanoramaPipeline(device, queue, format);
+        JavaPanorama.attach(panoramaPipeline);
+    }
+
+    /** The last presented frame as an RGB image (F2 screenshots), or null when
+     * the probe has not rendered yet. Client thread. */
+    public static java.awt.image.BufferedImage screenshot() {
+        JavaGpuProbe probe = activeProbe;
+        if (probe == null) {
+            return null;
+        }
+        synchronized (probe) {
+            if (probe.failed || probe.postPipeline == null) {
+                return null;
+            }
+            try {
+                int[] size = new int[2];
+                int[] pixels = probe.postPipeline.readScene(probe.gpu.instance(), size);
+                if (pixels == null) {
+                    return null;
+                }
+                java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(size[0], size[1],
+                        java.awt.image.BufferedImage.TYPE_INT_RGB);
+                image.setRGB(0, 0, size[0], size[1], pixels, 0, size[0]);
+                return image;
+            } catch (Throwable t) {
+                System.err.println("[rustvulkan] Java wgpu probe screenshot failed: " + t);
+                return null;
+            }
+        }
+    }
+
+    /** Every frame-scoped batch is consumed, whether the frame was presented
+     * or skipped: nothing recorded for this game frame may reach the next. */
+    private void endFrame() {
+        JavaText.frameRendered();
+        textPipeline.beginFrame();
+        rectPipeline.beginFrame();
+        texRectPipeline.beginFrame();
+        itemPipeline.beginFrame();
+        meshPipeline.beginFrame();
+        JavaTerrain.endFrame();
+        JavaPanorama.endFrame();
     }
 
 
@@ -286,6 +338,9 @@ public final class JavaGpuProbe {
     private void configure(int newWidth, int newHeight) {
         gpu.configure(newWidth, newHeight);
         meshPipeline.setSurfaceSize(newWidth, newHeight);
+        worldMeshPipeline.setSurfaceSize(newWidth, newHeight);
+        JavaTerrain.surface(newWidth, newHeight);
+        postPipeline.resize(newWidth, newHeight);
         // The depth buffer tracks the surface size. Only item quads test and
         // write it today (3D item faces composite by depth like vanilla's);
         // every other pipeline is painter-ordered and ignores it.
@@ -299,19 +354,10 @@ public final class JavaGpuProbe {
             depthTexture = MemorySegment.NULL;
         }
         if (newWidth > 0 && newHeight > 0) {
-            MemorySegment extent = arena.allocate(WGPUExtent3D.layout()).fill((byte) 0);
-            WGPUExtent3D.width(extent, newWidth);
-            WGPUExtent3D.height(extent, newHeight);
-            WGPUExtent3D.depthOrArrayLayers(extent, 1);
-            MemorySegment depthDescriptor = arena.allocate(WGPUTextureDescriptor.layout()).fill((byte) 0);
-            WGPUTextureDescriptor.usage(depthDescriptor, Wgpu.TEXTURE_USAGE_RENDER_ATTACHMENT);
-            WGPUTextureDescriptor.dimension(depthDescriptor, WebGPU.WGPUTextureDimension_2D());
-            WGPUTextureDescriptor.size(depthDescriptor, extent);
-            WGPUTextureDescriptor.format(depthDescriptor, WebGPU.WGPUTextureFormat_Depth32Float());
-            WGPUTextureDescriptor.mipLevelCount(depthDescriptor, 1);
-            WGPUTextureDescriptor.sampleCount(depthDescriptor, 1);
-            depthTexture = WebGPU.wgpuDeviceCreateTexture(device, depthDescriptor);
-            require(depthTexture, "depth texture");
+            // Built in a scratch arena: the probe arena only frees at shutdown
+            // and a window drag reconfigures once per size step.
+            depthTexture = com.rustvulkan.javagpu.GpuBuild.texture(device, newWidth, newHeight, 1,
+                    WebGPU.WGPUTextureFormat_Depth32Float(), Wgpu.TEXTURE_USAGE_RENDER_ATTACHMENT, "depth texture");
             depthView = WebGPU.wgpuTextureCreateView(depthTexture, MemorySegment.NULL);
             require(depthView, "depth texture view");
         }
@@ -321,6 +367,14 @@ public final class JavaGpuProbe {
      * risking an unbounded per-frame exception or log stream. */
     private synchronized void render() {
         if (failed) {
+            return;
+        }
+        JavaPerf.frame();
+        long renderStart = System.nanoTime();
+        if (GpuContext.deviceLost()) {
+            failed = true;
+            System.err.println("[rustvulkan] Java wgpu probe stopped: the GPU device was lost"
+                    + " (driver reset or GPU removed); restart the game to render again");
             return;
         }
         try {
@@ -337,9 +391,16 @@ public final class JavaGpuProbe {
                 return;
             }
             if (pixelWidth == 0 || pixelHeight == 0 || window.minimized()) {
+                // The game keeps rendering while minimised (for hours): its
+                // batches must still be dropped every frame, or they grow
+                // until the window comes back.
+                GuiCapture.consumeGuiRedrew();
+                GuiCapture.consumeGuiScoped();
+                endFrame();
                 return;
             }
-            if (!gpu.configured() || pixelWidth != gpu.width() || pixelHeight != gpu.height()) {
+            boolean vsyncChanged = gpu.vsync(net.minecraft.client.Minecraft.getMinecraft().gameSettings.enableVsync);
+            if (!gpu.configured() || vsyncChanged || pixelWidth != gpu.width() || pixelHeight != gpu.height()) {
                 configure(pixelWidth, pixelHeight);
                 reconfigures++;
             }
@@ -354,16 +415,24 @@ public final class JavaGpuProbe {
             // holds the last one in between. A redraw with genuinely empty
             // content (F1-hidden HUD) still presents blank, which is correct.
             boolean redrew = GuiCapture.consumeGuiRedrew();
+            boolean guiScoped = GuiCapture.consumeGuiScoped();
+            if (!redrew && !guiScoped && JavaTerrain.frameOpen()) {
+                // A world frame no HUD or screen scope touched (F1 hides the
+                // HUD, no screen open): nothing is retained and nothing will
+                // ever flag a redraw, so the window used to freeze on the last
+                // HUD frame. These frames are complete by themselves; present
+                // them at the same cap the retained GUI redraws at.
+                long now = System.nanoTime();
+                if (now - worldOnlyPresentNanos >= GuiCapture.redrawIntervalNanos()) {
+                    worldOnlyPresentNanos = now;
+                    redrew = true;
+                }
+            }
             if (!redrew) {
                 skippedPresents++;
                 // Kept GUI segments still replay into the frame's op stream;
                 // drop it like a presented frame, or it grows every skipped frame.
-                JavaText.frameRendered();
-                textPipeline.beginFrame();
-                rectPipeline.beginFrame();
-                texRectPipeline.beginFrame();
-                itemPipeline.beginFrame();
-                meshPipeline.beginFrame();
+                endFrame();
                 return;
             }
 
@@ -380,6 +449,8 @@ public final class JavaGpuProbe {
                         configure(pixelWidth, pixelHeight);
                         reconfigures++;
                     }
+                    // Nothing was presented, but the frame is over all the same.
+                    endFrame();
                     return;
                 }
                 require(frame.texture(), "surface texture");
@@ -392,17 +463,29 @@ public final class JavaGpuProbe {
                     encoder = WebGPU.wgpuDeviceCreateCommandEncoder(device, MemorySegment.NULL);
                     require(encoder, "command encoder");
 
+                    // The menu panorama's offscreen passes come first: its
+                    // result is sampled by the first draw of the main pass.
+                    JavaPanorama.render(encoder);
+
+                    // The frame renders into the renderer's own scene texture;
+                    // the post pass below puts it on the surface. The scene
+                    // keeps the last presented frame readable (screenshots).
                     MemorySegment attachment = frameArena.allocate(WGPURenderPassColorAttachment.layout()).fill((byte) 0);
-                    WGPURenderPassColorAttachment.view(attachment, frame.view());
+                    WGPURenderPassColorAttachment.view(attachment, postPipeline.sceneView());
                     WGPURenderPassColorAttachment.depthSlice(attachment, WGPU_DEPTH_SLICE_UNDEFINED);
                     WGPURenderPassColorAttachment.loadOp(attachment, WebGPU.WGPULoadOp_Clear());
                     WGPURenderPassColorAttachment.storeOp(attachment, WebGPU.WGPUStoreOp_Store());
                     MemorySegment clear = WGPURenderPassColorAttachment.clearValue(attachment);
+                    // Without a world the frame starts black, like vanilla's
+                    // cleared framebuffer under a menu.
                     float[] sky = JavaTerrain.clearColor();
-                    WGPUColor.r(clear, sky != null ? sky[0] : 0.10);
-                    WGPUColor.g(clear, sky != null ? sky[1] : 0.35);
-                    WGPUColor.b(clear, sky != null ? sky[2] : 0.85);
+                    WGPUColor.r(clear, sky != null ? sky[0] : 0.0);
+                    WGPUColor.g(clear, sky != null ? sky[1] : 0.0);
+                    WGPUColor.b(clear, sky != null ? sky[2] : 0.0);
                     WGPUColor.a(clear, 1.0);
+                    // Post effects belong to the world view (spectator mob
+                    // vision); vanilla drops them with the world.
+                    int postEffect = JavaTerrain.frameOpen() ? EntityCapture.postEffectId() : 0;
 
                     MemorySegment passDescriptor = frameArena.allocate(WGPURenderPassDescriptor.layout()).fill((byte) 0);
                     WGPURenderPassDescriptor.colorAttachmentCount(passDescriptor, 1);
@@ -435,12 +518,13 @@ public final class JavaGpuProbe {
                     long[] meshOffsets = meshPipeline.upload(scaled.getScaledWidth(), scaled.getScaledHeight());
                     // World first: vanilla renders terrain before any GUI content.
                     JavaSelection.viewport(gpu.width(), gpu.height());
+                    JavaPanorama.draw(pass);
                     JavaTerrain.draw(pass);
                     // First-person hand: after the world, depth cleared — wgpu
                     // has no mid-pass clear, so the pass restarts with colour
                     // loading and depth clearing, the same mechanism the op
                     // stream's own depth clears use.
-                    if (JavaEntities.handActive()) {
+                    if (JavaEntities.handActive() || JavaWorldMesh.has(JavaWorldMesh.HAND)) {
                         WebGPU.wgpuRenderPassEncoderEnd(pass);
                         WebGPU.wgpuRenderPassEncoderRelease(pass);
                         WGPURenderPassColorAttachment.loadOp(attachment, WebGPU.WGPULoadOp_Load());
@@ -453,8 +537,45 @@ public final class JavaGpuProbe {
                         pass = WebGPU.wgpuCommandEncoderBeginRenderPass(encoder, passDescriptor);
                         JavaEntities.drawHand(pass,
                                 com.rustvulkan.javagpu.JavaTextures.viewFor(JavaTerrain.lightKey()));
+                        JavaWorldMesh.draw(pass, gpu.width(), gpu.height(), JavaWorldMesh.HAND);
                         // Later GUI depth clears must not resurrect the world's depth.
                         WGPURenderPassColorAttachment.loadOp(attachment, WebGPU.WGPULoadOp_Load());
+                    }
+                    // Glowing entities: their silhouettes go into the mask
+                    // target, and the blurred mask is added onto the scene
+                    // here, after the world and hand and before the GUI,
+                    // where vanilla composites its outline framebuffer.
+                    if (JavaEntities.outlineActive() && !depthAttachment.equals(MemorySegment.NULL)
+                            && !postPipeline.maskView().equals(MemorySegment.NULL)) {
+                        WebGPU.wgpuRenderPassEncoderEnd(pass);
+                        WebGPU.wgpuRenderPassEncoderRelease(pass);
+                        pass = MemorySegment.NULL;
+                        MemorySegment maskAttachment = frameArena.allocate(WGPURenderPassColorAttachment.layout())
+                                .fill((byte) 0);
+                        WGPURenderPassColorAttachment.view(maskAttachment, postPipeline.maskView());
+                        WGPURenderPassColorAttachment.depthSlice(maskAttachment, WGPU_DEPTH_SLICE_UNDEFINED);
+                        WGPURenderPassColorAttachment.loadOp(maskAttachment, WebGPU.WGPULoadOp_Clear());
+                        WGPURenderPassColorAttachment.storeOp(maskAttachment, WebGPU.WGPUStoreOp_Store());
+                        // The entity pipelines are built for a pass with the
+                        // depth attachment; the silhouettes never test it.
+                        com.rustvulkan.wgpu.WGPURenderPassDepthStencilAttachment.depthLoadOp(
+                                depthAttachment, WebGPU.WGPULoadOp_Load());
+                        MemorySegment maskDescriptor = frameArena.allocate(WGPURenderPassDescriptor.layout())
+                                .fill((byte) 0);
+                        WGPURenderPassDescriptor.colorAttachmentCount(maskDescriptor, 1);
+                        WGPURenderPassDescriptor.colorAttachments(maskDescriptor, maskAttachment);
+                        WGPURenderPassDescriptor.depthStencilAttachment(maskDescriptor, depthAttachment);
+                        pass = WebGPU.wgpuCommandEncoderBeginRenderPass(encoder, maskDescriptor);
+                        require(pass, "outline mask pass");
+                        JavaEntities.drawOutlines(pass,
+                                com.rustvulkan.javagpu.JavaTextures.viewFor(JavaTerrain.lightKey()));
+                        WebGPU.wgpuRenderPassEncoderEnd(pass);
+                        WebGPU.wgpuRenderPassEncoderRelease(pass);
+                        pass = MemorySegment.NULL;
+                        postPipeline.outline(encoder);
+                        WGPURenderPassColorAttachment.loadOp(attachment, WebGPU.WGPULoadOp_Load());
+                        pass = WebGPU.wgpuCommandEncoderBeginRenderPass(encoder, passDescriptor);
+                        require(pass, "render pass");
                     }
                     int opCount = JavaText.opCount();
                     for (int opIndex = 0; opIndex < opCount; opIndex++) {
@@ -513,6 +634,8 @@ public final class JavaGpuProbe {
                     WebGPU.wgpuRenderPassEncoderRelease(pass);
                     pass = MemorySegment.NULL;
 
+                    postPipeline.present(encoder, frame.view(), postEffect);
+
                     commandBuffer = WebGPU.wgpuCommandEncoderFinish(encoder, MemorySegment.NULL);
                     require(commandBuffer, "command buffer");
                     MemorySegment commands = frameArena.allocate(WebGPU.C_POINTER);
@@ -535,6 +658,7 @@ public final class JavaGpuProbe {
                     throw new IllegalStateException("wgpuSurfacePresent status=" + presentStatus);
                 }
                 frames++;
+                JavaPerf.presented(System.nanoTime() - renderStart);
                 if (!loggedFirstFrame) {
                     loggedFirstFrame = true;
                     System.err.println("[rustvulkan] Java wgpu probe presented first clear frame");
@@ -543,19 +667,36 @@ public final class JavaGpuProbe {
                 // The presented batch is consumed: reset for the next frame.
                 // Hook-emitted glyphs accumulate during game rendering; the test
                 // text rides the same path so both validate together.
-                JavaText.frameRendered();
-                textPipeline.beginFrame();
-                rectPipeline.beginFrame();
-                texRectPipeline.beginFrame();
-                itemPipeline.beginFrame();
-                meshPipeline.beginFrame();
+                endFrame();
             }
+            consecutiveFailures = 0;
         } catch (Throwable t) {
-            failed = true;
-            System.err.println("[rustvulkan] Java wgpu probe disabled after render failure: " + t);
-            t.printStackTrace();
+            // One bad frame (a mod's odd draw, a transient surface state) must
+            // not blank the window for the rest of the session: drop the
+            // frame's batches and try again next frame. Only a failure that
+            // repeats every frame stops the renderer. Logging is bounded: the
+            // first few stack traces, then one line when it gives up.
+            consecutiveFailures++;
+            renderFailures++;
+            if (renderFailures <= 3) {
+                System.err.println("[rustvulkan] Java wgpu probe frame failed (" + renderFailures + "): " + t);
+                t.printStackTrace();
+            }
+            try {
+                endFrame();
+            } catch (Throwable ignored) {
+                // the batches are reset again by the next frame
+            }
+            if (consecutiveFailures >= 120) {
+                failed = true;
+                System.err.println("[rustvulkan] Java wgpu probe disabled after " + consecutiveFailures
+                        + " consecutive failed frames (" + renderFailures + " in total): " + t);
+            }
         }
     }
+
+    private int consecutiveFailures;
+    private long renderFailures;
     private void logSummary() {
         long now = System.nanoTime();
         if (lastSummaryNanos == 0) {
@@ -569,6 +710,9 @@ public final class JavaGpuProbe {
                     + " glyphs=" + JavaText.glyphsThisFrame()
                     + " ops=" + opDigest()
                     + " missingTex=" + missingTexRuns
+                    + " wgpuErrors=" + GpuContext.errorCount()
+                    + (renderFailures > 0 ? " frameFailures=" + renderFailures : "")
+                    + " " + JavaWorldMesh.digest()
                     + " " + GuiCapture.imFloorDigest()
                     + " " + JavaEntities.digest() + " " + JavaParticles.digest());
             missingTexRuns = 0;
@@ -621,6 +765,20 @@ public final class JavaGpuProbe {
                 WebGPU.wgpuTextureDestroy(depthTexture);
                 WebGPU.wgpuTextureRelease(depthTexture);
                 depthTexture = MemorySegment.NULL;
+            }
+            JavaWorldMesh.detach();
+            if (worldMeshPipeline != null) {
+                worldMeshPipeline.close();
+                worldMeshPipeline = null;
+            }
+            JavaPanorama.detach();
+            if (panoramaPipeline != null) {
+                panoramaPipeline.close();
+                panoramaPipeline = null;
+            }
+            if (postPipeline != null) {
+                postPipeline.close();
+                postPipeline = null;
             }
             JavaTerrain.detach();
             if (terrainPipeline != null) {

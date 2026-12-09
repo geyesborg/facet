@@ -392,10 +392,12 @@ public final class EntityModels {
     /** One drawn node's transform into {@code body} at its slot — the same nine
      * floats and set visibility flag {@link Transform#snapshot} produced
      * (fields validated the same way; scale stays at the hidden pattern's 1). */
-    static void writeNode(int[] body, int node, ModelRenderer part) {
-        float x = part.offsetX + part.rotationPointX * MODEL_SCALE;
-        float y = part.offsetY + part.rotationPointY * MODEL_SCALE;
-        float z = part.offsetZ + part.rotationPointZ * MODEL_SCALE;
+    static void writeNode(int[] body, int node, ModelRenderer part, float scale) {
+        // scale: the pose root's uniform scale relative to 1/16. GL scales the
+        // rotation point with the model but not the offset; the root scales both.
+        float x = part.offsetX / scale + part.rotationPointX * MODEL_SCALE;
+        float y = part.offsetY / scale + part.rotationPointY * MODEL_SCALE;
+        float z = part.offsetZ / scale + part.rotationPointZ * MODEL_SCALE;
         float rx = part.rotateAngleX;
         float ry = part.rotateAngleY;
         float rz = part.rotateAngleZ;

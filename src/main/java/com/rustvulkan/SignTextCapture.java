@@ -29,6 +29,11 @@ public final class SignTextCapture {
     private SignTextCapture() {
     }
 
+    /** A sign's glyphs are being collected. */
+    static boolean collecting() {
+        return active;
+    }
+
     /** {@code TileEntitySignRenderer.render} HEAD — arms collection. */
     public static void begin(BlockPos pos) {
         if (!EntityCapture.recording() || !Minecraft.getMinecraft().isCallingFromMinecraftThread()

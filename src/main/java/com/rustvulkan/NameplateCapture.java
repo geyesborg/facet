@@ -40,6 +40,11 @@ public final class NameplateCapture {
     private NameplateCapture() {
     }
 
+    /** A nameplate's glyphs are being collected. */
+    static boolean collecting() {
+        return active;
+    }
+
     /** {@code renderLivingLabel} HEAD — arms collection and suppression; the
      * method still runs (its distance guard and matrix ops must execute). */
     public static void begin(Entity owner, String text) {

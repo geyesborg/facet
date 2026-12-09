@@ -64,6 +64,18 @@ public final class JavaFirstPerson {
         hand.present = true;
     }
 
+    /** Poses of this hand carry the complete modelview themselves. */
+    private static final int KIND_RAW = 3;
+
+    /** A hand whose vanilla body runs: only the hand projection is recorded. */
+    public static void captureRaw(int slot, boolean right, float[] proj) {
+        Hand hand = HANDS[slot];
+        hand.kind = KIND_RAW;
+        hand.right = right;
+        System.arraycopy(proj, 0, hand.proj, 0, 16);
+        hand.present = true;
+    }
+
     /** Frame end: hands not re-captured next frame stay gone. */
     public static void frameRendered() {
         HANDS[0].present = false;
@@ -73,6 +85,11 @@ public final class JavaFirstPerson {
     /** The hand's model-space root in GL eye space — post-multiplied chain,
      * GlStateManager semantics, mirroring {@code Hand::matrix}. */
     public static void matrix(Hand hand, float[] out) {
+        if (hand.kind == KIND_RAW) {
+            java.util.Arrays.fill(out, 0.0F);
+            out[0] = out[5] = out[10] = out[15] = 1.0F;
+            return;
+        }
         float[] m = hand.base.clone();
         float s = hand.right ? 1.0F : -1.0F;
         if (hand.kind == KIND_ARM) {

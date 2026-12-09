@@ -86,6 +86,9 @@ public final class JavaModelCapture {
         float[] root;
         double[] rootWork;
         boolean outermost;
+        /** The outermost scope of the stack (this scope when it is outermost):
+         * the frame poses are positioned in. */
+        Scope anchor;
         /** Poses opened this scope, written at {@link #end} in draw order. */
         final List<Pose> pending = new ArrayList<>();
         /** Compare mode suppresses the native list-capture while the model's GL
@@ -112,6 +115,10 @@ public final class JavaModelCapture {
             y = newY;
             z = newZ;
             outermost = newOutermost;
+            // A nested scope (a tile-entity renderer run for an item an entity
+            // holds) gets coordinates relative to its caller, not the world:
+            // its poses are placed through the outermost scope instead.
+            anchor = newOutermost || SCOPES.isEmpty() ? this : SCOPES.peekLast();
             System.arraycopy(GlState.modelview(), 0, entry, 0, 16);
             baseValid = false;
             baseFailed = false;
@@ -136,6 +143,9 @@ public final class JavaModelCapture {
         }
 
         double[] base() {
+            if (anchor != this && anchor != null) {
+                return anchor.base();
+            }
             if (!baseValid && !baseFailed) {
                 if (base == null) {
                     base = new double[16];
@@ -156,6 +166,7 @@ public final class JavaModelCapture {
         }
     }
 
+    private static final float[] SCALED_ROOT = new float[16];
     private static final ArrayDeque<Scope> SCOPE_POOL = new ArrayDeque<>();
 
     private static Scope scope(Object owner, double x, double y, double z, Mode mode, boolean outermost) {
@@ -185,6 +196,8 @@ public final class JavaModelCapture {
         EntityModels.Material material;
         double x, y, z;
         int[] body;
+        /** Model scale relative to 1/16, already folded into {@link #root}. */
+        float scale = 1.0F;
         /** Nodes drawn so far, sized to the model (no BitSet growth per pose). */
         final boolean[] drawn;
 
@@ -335,6 +348,18 @@ public final class JavaModelCapture {
         // Invisible/glowing need the translucent material and outline
         // composite paths. Swelling creepers flash white through a texture-env
         // combine the material record doesn't carry.
+        if (JavaGpuProbe.active()) {
+            // The Java renderer takes every one of those through the pose path:
+            // a pose is keyed on its root matrix, so parts drawn under different
+            // GL transforms (child models scale head and body separately) open
+            // separate poses of the same model, each showing only its own parts;
+            // the material is the captured GL state, which already carries the
+            // translucent blend of an invisible-to-others entity and the
+            // texture-env overlay a swelling creeper flashes through; nested
+            // scopes anchor to the outermost one. The glow outline replay poses
+            // too: JavaEntities routes those poses into the silhouette mask.
+            return model != null;
+        }
         if (!scope.outermost || model == null || (entity != null && model.isChild)
                 || manager.isDebugBoundingBox() || ((RenderManagerAccessor) manager).rvRenderOutlines()
                 || (entity != null && (entity.isInvisible() || entity.isGlowing() || entity.ticksExisted <= 0))) {
@@ -453,9 +478,69 @@ public final class JavaModelCapture {
         }
     }
 
+    /** A model part drawn inside a first-person hand body with no entity or
+     * tile-entity scope around it: built-in item renderers that draw a model
+     * directly (the shield, a banner, a skull). Placed by the GL modelview
+     * alone, like {@link #handFlat}. Only root parts at vanilla's 1/16 scale;
+     * anything else keeps the vanilla body. */
+    private static boolean handPart(ModelRenderer part, float scale) {
+        int slot = FirstPersonCapture.openSlot();
+        if (slot < 0 || !JavaEntities.active() || scale != 0.0625F || !part.showModel || part.isHidden) {
+            return false;
+        }
+        ModelBase model = EntityModels.partOwner(part);
+        if (model == null || EntityModels.unsupported(model)) {
+            return false;
+        }
+        EntityModels.Binding binding = EntityModels.binding(model);
+        if (binding == null) {
+            try {
+                binding = EntityModels.register(model, roots(model));
+            } catch (IllegalArgumentException unsupported) {
+                return false;
+            }
+        }
+        Integer node = binding == null ? null : nodeOf(binding, part);
+        if (node == null || !binding.roots()[node]) {
+            return false;
+        }
+        List<EntityModels.Transform> parts = new ArrayList<>(binding.index().size());
+        for (int i = 0; i < binding.index().size(); i++) {
+            parts.add(EntityModels.Transform.hidden());
+        }
+        showSubtree(binding, parts, part);
+        EntityModels.Material material = material(null, EntityTextures.capture(), lightFor(null), tex());
+        JavaEntities.captureFor(material.texture());
+        JavaEntities.framePose(binding.model(), -1 - slot, GlState.modelview().clone(), material, parts);
+        return true;
+    }
+
+    /** {@code part} and its visible descendants with their current transforms. */
+    private static void showSubtree(EntityModels.Binding binding, List<EntityModels.Transform> parts,
+            ModelRenderer part) {
+        Integer i = nodeOf(binding, part);
+        if (i == null || !part.showModel || part.isHidden) {
+            return;
+        }
+        parts.set(i, EntityModels.Transform.snapshot(part));
+        if (part.childModels != null) {
+            for (ModelRenderer child : part.childModels) {
+                showSubtree(binding, parts, child);
+            }
+        }
+    }
+
     private static boolean partDrawnImpl(ModelRenderer part, float scale) {
         Scope scope = thread == Thread.currentThread() ? SCOPES.peek() : null;
-        if (scope == null || scope.failed || scale != 0.0625F || !part.showModel || part.isHidden) {
+        if (scope == null && SCOPES.isEmpty()) {
+            return handPart(part, scale);
+        }
+        // Models are exported at vanilla's 1/16 scale. Any other scale is the
+        // same pose under a uniform scale k of the root (offsets, which GL does
+        // not scale, are divided by k when the node is written).
+        float k = scale / 0.0625F;
+        if (scope == null || scope.failed || !part.showModel || part.isHidden || !(k > 0.0F) || !Float.isFinite(k)
+                || k != 1.0F && !JavaGpuProbe.active()) {
             return false;
         }
         ModelBase model = EntityModels.partOwner(part);
@@ -484,6 +569,13 @@ public final class JavaModelCapture {
         if (node == null || root == null) {
             return false;
         }
+        if (k != 1.0F) {
+            System.arraycopy(root, 0, SCALED_ROOT, 0, 16);
+            for (int i = 0; i < 12; i++) {
+                SCALED_ROOT[i] *= k;
+            }
+            root = SCALED_ROOT;
+        }
         // Between a model's parts only matrix ops run: reuse the binding while no
         // transform-free GL state and no texture table changed.
         // Key on what the binding depends on: the default unit's bound name and enable,
@@ -506,7 +598,8 @@ public final class JavaModelCapture {
             Pose open = scope.pending.get(i);
             if (open.model == model && open.material.texture() == bound.texture()
                     && open.material.sampler() == bound.sampler()
-                    && (open.rootMvVersion == scope.rootMvVersion || Arrays.equals(open.root, root))) {
+                    && open.scale == k
+                    && (k == 1.0F && open.rootMvVersion == scope.rootMvVersion || Arrays.equals(open.root, root))) {
                 pose = open;
                 break;
             }
@@ -526,15 +619,18 @@ public final class JavaModelCapture {
         }
         if (pose == null) {
             RenderManagerAccessor origin = (RenderManagerAccessor) Minecraft.getMinecraft().getRenderManager();
-            double x = origin.rvRenderPosX() + scope.x;
-            double y = origin.rvRenderPosY() + scope.y;
-            double z = origin.rvRenderPosZ() + scope.z;
+            Scope frame = scope.anchor == null ? scope : scope.anchor;
+            double x = origin.rvRenderPosX() + frame.x;
+            double y = origin.rvRenderPosY() + frame.y;
+            double z = origin.rvRenderPosZ() + frame.z;
             if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
                 return false;
             }
             // The live texture matrix: material() copies it whenever it keeps it.
-            pose = pose(model, binding, root, scope.rootMvVersion, material(scope.owner, bound, lightFor(scope.owner),
-                    GlState.textureMatrix(GlState.activeUnit())), x, y, z);
+            pose = pose(model, binding, root, k == 1.0F ? scope.rootMvVersion : -2L,
+                    material(scope.owner, bound, lightFor(scope.owner),
+                            GlState.textureMatrix(GlState.activeUnit())), x, y, z);
+            pose.scale = k;
             scope.pending.add(pose);
         }
         mark(pose, part);
@@ -561,6 +657,19 @@ public final class JavaModelCapture {
         return scope.mode == Mode.REPLACE;
     }
 
+    /** {@code Render.getTeamColor}: white, or the colour code of the entity's
+     * scoreboard team prefix. */
+    private static int teamColor(Entity entity) {
+        int color = 0xFFFFFF;
+        if (entity.getTeam() instanceof net.minecraft.scoreboard.ScorePlayerTeam team) {
+            String format = net.minecraft.client.gui.FontRenderer.getFormatFromString(team.getPrefix());
+            if (format.length() >= 2) {
+                color = Minecraft.getMinecraft().fontRenderer.getColorCode(format.charAt(1));
+            }
+        }
+        return color;
+    }
+
     /** Shows {@code part} and its visible descendants in {@code pose}, with
      * their current transforms — vanilla's own recursion, which the cancel skips. */
     private static void mark(Pose pose, ModelRenderer part) {
@@ -568,7 +677,7 @@ public final class JavaModelCapture {
         if (i == null || !part.showModel || part.isHidden) {
             return;
         }
-        EntityModels.writeNode(pose.body, i, part);
+        EntityModels.writeNode(pose.body, i, part, pose.scale);
         pose.drawn[i] = true;
         if (part.childModels != null) {
             for (ModelRenderer child : part.childModels) {
@@ -580,6 +689,9 @@ public final class JavaModelCapture {
     /** Writes the scope's poses — the one emission point for model parts. */
     private static void flush(Scope scope) {
         int owner = idFor(scope.owner);
+        if (EntityCapture.outlining() && scope.owner instanceof Entity glowing) {
+            JavaEntities.outlineColor(teamColor(glowing));
+        }
         for (Pose pose : scope.pending) {
             try {
                 if (EntityModels.matrixPose(pose.model, pose.binding, owner, pose.x, pose.y, pose.z,
@@ -794,6 +906,15 @@ public final class JavaModelCapture {
     static int lightFor(Object owner) {
         // One owner asks once per pose and material; the light sample (a world
         // lookup) can't change within a recorded frame.
+        if (JavaGpuProbe.active()) {
+            // The lightmap coordinates the draw would really use: whatever the
+            // renderer last set. Identical to the owner's world light for a
+            // plain entity or tile entity, and also right where that differs:
+            // full-bright eye layers (spider, enderman), a tile-entity model
+            // drawn for a held item (no world: it inherits the holder's light),
+            // and anything a mod sets before drawing.
+            return (int) OpenGlHelper.lastBrightnessX & 0xFFFF | ((int) OpenGlHelper.lastBrightnessY & 0xFFFF) << 16;
+        }
         int frame = EntityCapture.frameIndex();
         if (owner != null && owner == lightOwner && frame == lightFrame) {
             return lightValue;
@@ -831,9 +952,55 @@ public final class JavaModelCapture {
      * caller cancels the GL body in replace mode and suppresses its capture
      * record in compare; the glint pass (a different overload) stays captured
      * so its animated texture matrix still applies. */
+    /** The first-person hand whose vanilla body is running: its item draws
+     * have no entity scope, and are placed by the GL modelview alone. */
+    private static boolean handFlat(ItemStack stack, IBakedModel model, boolean glint, int glintColor) {
+        int slot = FirstPersonCapture.openSlot();
+        if (slot < 0 || !JavaEntities.active()) {
+            return false;
+        }
+        ItemModels.Registered registered = ItemModels.register(model, null);
+        if (registered == null) {
+            return false;
+        }
+        // Everything is read from the state vanilla set up for this draw: the
+        // modelview is the whole first-person chain (bob, swing, equip, use
+        // animation, the model's display transform, the -0.5 recentring), the
+        // material the bound atlas or glint texture with its blend, depth and
+        // texture matrix. Nothing about the hand is re-derived.
+        float[] root = GlState.modelview().clone();
+        EntityModels.Material base = material(null, EntityTextures.capture(), lightFor(null), tex());
+        int[] tints = registered.tints();
+        for (int i = 0; i < (glint ? 1 : tints.length); i++) {
+            float[] color;
+            if (glint) {
+                color = new float[] {(glintColor >> 16 & 255) / 255.0F, (glintColor >> 8 & 255) / 255.0F,
+                        (glintColor & 255) / 255.0F, (glintColor >>> 24) / 255.0F};
+            } else {
+                int tint = tints[i] < 0 ? -1 : Minecraft.getMinecraft().getItemColors().colorMultiplier(stack, tints[i]);
+                color = tint < 0 ? base.rawColor() : new float[] {(tint >> 16 & 255) / 255.0F,
+                        (tint >> 8 & 255) / 255.0F, (tint & 255) / 255.0F, 1.0F};
+            }
+            EntityModels.Material material = new EntityModels.Material(base.texture(), base.sampler(), color,
+                    base.rawLightmap(), base.flags(), base.depth(), base.rawBlend(), base.alphaFunc(),
+                    base.alphaRef(), base.rawBlendColor(), base.rawOverlay(), base.rawTex());
+            List<EntityModels.Transform> parts = new ArrayList<>(tints.length);
+            for (int n = 0; n < tints.length; n++) {
+                // The glint redraw shows every tint group under its one colour.
+                parts.add(glint || n == i ? EntityModels.Transform.identity() : EntityModels.Transform.hidden());
+            }
+            JavaEntities.captureFor(material.texture());
+            JavaEntities.framePose(registered.id(), -1 - slot, root, material, parts);
+        }
+        return true;
+    }
+
     public static boolean itemModel(ItemStack stack, IBakedModel model) {
         Scope scope = thread == Thread.currentThread() ? SCOPES.peek() : null;
-        if (scope == null || scope.failed) {
+        if (scope == null) {
+            return handFlat(stack, model, false, 0);
+        }
+        if (scope.failed) {
             return false;
         }
         ItemModels.Registered registered = ItemModels.register(model, null);
@@ -864,7 +1031,10 @@ public final class JavaModelCapture {
      * pass's single colour override comes from the material. */
     public static boolean glintModel(IBakedModel model, int color) {
         Scope scope = thread == Thread.currentThread() ? SCOPES.peek() : null;
-        if (scope == null || scope.failed) {
+        if (scope == null) {
+            return handFlat(null, model, true, color);
+        }
+        if (scope.failed) {
             return false;
         }
         ItemModels.Registered registered = ItemModels.register(model, null);
@@ -919,26 +1089,49 @@ public final class JavaModelCapture {
         if (scope == null || scope.failed) {
             return false;
         }
+        // Only baked-model blocks take this path in vanilla; the others
+        // (chests: a tile-entity renderer, no rotation) run their own code,
+        // whose model parts pose by themselves.
+        if (state.getRenderType() != net.minecraft.util.EnumBlockRenderType.MODEL) {
+            return false;
+        }
         Minecraft mc = Minecraft.getMinecraft();
         IBakedModel model = mc.getBlockRendererDispatcher().getModelForState(state);
         ItemModels.Registered registered = ItemModels.register(model, state);
-        float[] root = rootScratch(scope);
-        EntityTextures.Binding bound = EntityTextures.capture();
-        if (registered == null || root == null) {
-            return false;
+        // BlockModelRenderer.renderModelBrightness rotates 90 degrees about Y
+        // before it draws, and never undoes it: the quads are drawn under that
+        // rotation, and callers build on it (primed TNT places its white flash
+        // with a translate that only lands on the block after the first
+        // call's rotation). The pose root is taken under the rotation, and a
+        // cancelled call leaves it applied exactly like the vanilla body would.
+        net.minecraft.client.renderer.GlStateManager.pushMatrix();
+        net.minecraft.client.renderer.GlStateManager.rotate(90.0F, 0.0F, 1.0F, 0.0F);
+        boolean emitted = false;
+        try {
+            float[] root = rootScratch(scope);
+            EntityTextures.Binding bound = EntityTextures.capture();
+            if (registered != null && root != null) {
+                EntityModels.Material base = material(scope.owner, bound, lightFor(scope.owner),
+                        tex());
+                int[] tints = registered.tints();
+                float[][] colors = new float[tints.length][];
+                for (int i = 0; i < tints.length; i++) {
+                    int tint = tints[i] < 0 ? -1
+                            : mc.getBlockColors().colorMultiplier(state, null, null, tints[i]);
+                    int rgb = tint < 0 ? 0xFFFFFF : tint;
+                    colors[i] = new float[] {(rgb >> 16 & 255) / 255.0F * brightness,
+                            (rgb >> 8 & 255) / 255.0F * brightness, (rgb & 255) / 255.0F * brightness, 1.0F};
+                }
+                emitted = emitFlat(scope, registered, base, colors, root);
+            }
+        } finally {
+            net.minecraft.client.renderer.GlStateManager.popMatrix();
         }
-        EntityModels.Material base = material(scope.owner, bound, lightFor(scope.owner),
-                tex());
-        int[] tints = registered.tints();
-        float[][] colors = new float[tints.length][];
-        for (int i = 0; i < tints.length; i++) {
-            int tint = tints[i] < 0 ? -1
-                    : mc.getBlockColors().colorMultiplier(state, null, null, tints[i]);
-            int rgb = tint < 0 ? 0xFFFFFF : tint;
-            colors[i] = new float[] {(rgb >> 16 & 255) / 255.0F * brightness,
-                    (rgb >> 8 & 255) / 255.0F * brightness, (rgb & 255) / 255.0F * brightness, 1.0F};
+        if (emitted && replaceMode()) {
+            // The caller cancels the vanilla body: apply its lasting rotation.
+            net.minecraft.client.renderer.GlStateManager.rotate(90.0F, 0.0F, 1.0F, 0.0F);
         }
-        return emitFlat(scope, registered, base, colors, root);
+        return emitted;
     }
 
     /** One pose per tint group — the group's node shows under its colour.
@@ -1000,6 +1193,9 @@ public final class JavaModelCapture {
     }
 
     public static boolean replaceMode() {
+        if (SCOPES.isEmpty() && FirstPersonCapture.openSlot() >= 0) {
+            return true;
+        }
         Scope scope = thread == Thread.currentThread() ? SCOPES.peek() : null;
         return scope != null && scope.mode == Mode.REPLACE;
     }

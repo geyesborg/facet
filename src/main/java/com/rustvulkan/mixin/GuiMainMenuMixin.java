@@ -25,8 +25,13 @@ public abstract class GuiMainMenuMixin {
     @Inject(method = "renderSkybox", at = @At("HEAD"), cancellable = true)
     private void rustvulkan$skybox(int mouseX, int mouseY, float partialTicks, CallbackInfo ci) {
         GuiScreen screen = (GuiScreen) (Object) this;
-        if (GuiCapture.panorama(screen, ((GuiMainMenuAccessor) (Object) this).rvPanoramaTimer(),
-                screen.width, screen.height, GuiMainMenuAccessor.rvPanoramaPaths())) {
+        float timer = ((GuiMainMenuAccessor) (Object) this).rvPanoramaTimer();
+        // Both renderers are asked: each records its own panorama for this frame.
+        boolean rust = GuiCapture.panorama(screen, timer, screen.width, screen.height,
+                GuiMainMenuAccessor.rvPanoramaPaths());
+        boolean java = com.rustvulkan.JavaPanorama.replace(timer, screen.width, screen.height,
+                GuiMainMenuAccessor.rvPanoramaPaths());
+        if (rust || java) {
             ci.cancel();
         }
     }

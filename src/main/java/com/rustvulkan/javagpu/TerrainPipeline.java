@@ -596,8 +596,19 @@ public final class TerrainPipeline implements AutoCloseable {
 
     /** Records the frame's terrain into {@code pass}. */
     public void draw(MemorySegment pass, MemorySegment atlasView, MemorySegment lightView) {
+        draw(pass, atlasView, lightView, null);
+    }
+
+    /** As {@link #draw(MemorySegment, MemorySegment, MemorySegment)}, with
+     * {@code betweenLayers} recorded after the opaque layers and before the
+     * translucent one: where vanilla draws entities and everything else that
+     * must show through water. It may bind anything; the terrain state is
+     * re-established after it. Returns false when it was not run (nothing to
+     * draw): the caller records that content itself then. */
+    public boolean draw(MemorySegment pass, MemorySegment atlasView, MemorySegment lightView,
+            Runnable betweenLayers) {
         if (drawCount == 0 || atlasView.equals(MemorySegment.NULL) || lightView.equals(MemorySegment.NULL)) {
-            return;
+            return false;
         }
         if (!atlasView.equals(group1Atlas) || !lightView.equals(group1Light)) {
             if (!group1.equals(MemorySegment.NULL)) {
@@ -653,6 +664,11 @@ public final class TerrainPipeline implements AutoCloseable {
         WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 1, group1, 0, MemorySegment.NULL);
         MemorySegment boundPipeline = MemorySegment.NULL;
         for (int k = 0; k < keys; k++) {
+            if (k == MAX_PAGES && betweenLayers != null) {
+                betweenLayers.run();
+                WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 1, group1, 0, MemorySegment.NULL);
+                boundPipeline = MemorySegment.NULL;
+            }
             int first = starts[k];
             int count = starts[k + 1] - first;
             if (count == 0) {
@@ -672,6 +688,7 @@ public final class TerrainPipeline implements AutoCloseable {
                 }
             }
         }
+        return betweenLayers != null;
     }
 
     public long arenaBytes() {

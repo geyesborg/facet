@@ -20,6 +20,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
@@ -55,14 +56,52 @@ public abstract class MinecraftMixin {
         // Menus (no world, a screen open) never draw faster than the monitor shows,
         // VSync or not: there, frames above the refresh rate are pure waste. In-game
         // they still lower input latency, so VSync off keeps Max Framerate there.
-        boolean menu = mc.world == null && mc.currentScreen != null;
+        // With the Java renderer the same holds for any open screen, in a
+        // world too (inventory, pause, chat): a screen is redrawn once per
+        // refresh at most, so looping faster behind it shows nothing new.
+        // Only free play with no screen keeps Max Framerate with VSync off.
+        boolean menu = mc.currentScreen != null
+                && (mc.world == null || com.rustvulkan.JavaGpuProbe.active());
         if (settings.enableVsync || menu) {
             // The Rust window's monitor: the GL display mode is the hidden window's,
-            // which doesn't reflect the monitor actually presenting.
-            int refresh = RustWindowBridge.monitorRefresh();
+            // which doesn't reflect the monitor actually presenting. With the
+            // Java renderer the Rust window is never shown and reports nothing:
+            // menus were then capped at the 60 fps fallback on any monitor.
+            int refresh = com.rustvulkan.JavaGpuProbe.active() ? com.rustvulkan.GuiCapture.displayRefresh()
+                    : RustWindowBridge.monitorRefresh();
             limit = Math.min(limit, refresh > 0 ? refresh : 60);
         }
         cir.setReturnValue(limit);
+    }
+
+    private static final boolean FRAME_INPUT =
+            !"false".equalsIgnoreCase(System.getProperty("rustvulkan.frameInput"));
+
+    /** Screen input every frame instead of every tick. Vanilla only reads the
+     * mouse and keyboard queues for an open screen inside {@code runTick}, 20
+     * times a second: a click waits up to 50 ms before the screen even sees
+     * it, on top of the frame that then shows the result. The same call, on
+     * the same thread, with the same events in the same order, runs here
+     * before each frame is drawn; the tick's own call then finds the queues
+     * already empty. Ticking ({@code updateScreen}) is untouched.
+     * {@code -Drustvulkan.frameInput=false} restores vanilla's timing. */
+    @Inject(method = "runGameLoop", require = 0, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/EntityRenderer;updateCameraAndRender(FJ)V"))
+    private void rvFrameInput(CallbackInfo ci) {
+        Minecraft mc = (Minecraft) (Object) this;
+        net.minecraft.client.gui.GuiScreen screen = mc.currentScreen;
+        if (!FRAME_INPUT || screen == null || !com.rustvulkan.JavaGpuProbe.active()) {
+            return;
+        }
+        try {
+            screen.handleInput();
+        } catch (Throwable t) {
+            // Same report vanilla's tick-time call produces.
+            net.minecraft.crash.CrashReport report = net.minecraft.crash.CrashReport.makeCrashReport(t,
+                    "Updating screen events");
+            report.makeCategory("Affected screen").addCrashSection("Screen name", screen.getClass().getName());
+            throw new net.minecraft.util.ReportedException(report);
+        }
     }
 
     /** Cap on {@code runGameLoop}'s scheduled-task drain per frame: vanilla polls

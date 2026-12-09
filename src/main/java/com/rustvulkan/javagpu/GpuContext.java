@@ -174,6 +174,71 @@ public final class GpuContext implements AutoCloseable {
         WebGPU.wgpuSetLogLevel(WebGPU.WGPULogLevel_Info());
     }
 
+    // wgpu-native's default handlers for uncaptured errors and device loss
+    // panic, and a Rust panic across FFI aborts the JVM: every validation
+    // mistake (a bad descriptor, a shader that fails to parse) used to kill the
+    // game. With handlers installed the failing object is merely invalid, the
+    // reason is logged (bounded) and the game keeps running. The stubs live in
+    // the global arena: wgpu may call them while the device is being released.
+    private static final java.util.concurrent.atomic.AtomicInteger ERROR_BUDGET =
+            new java.util.concurrent.atomic.AtomicInteger(40);
+    private static final java.util.concurrent.atomic.AtomicLong ERRORS = new java.util.concurrent.atomic.AtomicLong();
+    private static volatile boolean deviceLost;
+    private static volatile boolean closing;
+    private static MemorySegment errorCallback;
+    private static MemorySegment lostCallback;
+
+    /** Uncaptured wgpu errors since startup (validation, out-of-memory, internal). */
+    public static long errorCount() {
+        return ERRORS.get();
+    }
+
+    /** The device was lost (driver reset, GPU removed); nothing can render until restart. */
+    public static boolean deviceLost() {
+        return deviceLost;
+    }
+
+    private static synchronized void installErrorCallbacks(MemorySegment descriptor) {
+        if (errorCallback == null) {
+            errorCallback = com.rustvulkan.wgpu.WGPUUncapturedErrorCallback.allocate(
+                    (device, type, message, userdata1, userdata2) -> {
+                        // Never let a Java exception escape an upcall: that also aborts the JVM.
+                        try {
+                            long count = ERRORS.incrementAndGet();
+                            int left = ERROR_BUDGET.getAndDecrement();
+                            if (left > 0) {
+                                System.err.println("[rustvulkan] wgpu error #" + count + " type=" + type + ": "
+                                        + Wgpu.stringView(message));
+                                if (left == 1) {
+                                    System.err.println("[rustvulkan] further wgpu errors are only counted"
+                                            + " (wgpuErrors= in the probe summary)");
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                            // logging is best-effort
+                        }
+                    }, Arena.global());
+            lostCallback = com.rustvulkan.wgpu.WGPUDeviceLostCallback.allocate(
+                    (device, reason, message, userdata1, userdata2) -> {
+                        try {
+                            if (closing || reason == WebGPU.WGPUDeviceLostReason_Destroyed()) {
+                                return;
+                            }
+                            deviceLost = true;
+                            System.err.println("[rustvulkan] wgpu device lost reason=" + reason + ": "
+                                    + Wgpu.stringView(message));
+                        } catch (Throwable ignored) {
+                            // logging is best-effort
+                        }
+                    }, Arena.global());
+        }
+        com.rustvulkan.wgpu.WGPUUncapturedErrorCallbackInfo.callback(
+                WGPUDeviceDescriptor.uncapturedErrorCallbackInfo(descriptor), errorCallback);
+        MemorySegment lost = WGPUDeviceDescriptor.deviceLostCallbackInfo(descriptor);
+        com.rustvulkan.wgpu.WGPUDeviceLostCallbackInfo.mode(lost, WebGPU.WGPUCallbackMode_AllowSpontaneous());
+        com.rustvulkan.wgpu.WGPUDeviceLostCallbackInfo.callback(lost, lostCallback);
+    }
+
     private void createInstanceAndSurface(long hwnd, long backends) {
         MemorySegment extras = arena.allocate(WGPUInstanceExtras.layout()).fill((byte) 0);
         WGPUChainedStruct.sType(WGPUInstanceExtras.chain(extras), WebGPU.WGPUSType_InstanceExtras());
@@ -228,6 +293,7 @@ public final class GpuContext implements AutoCloseable {
         WGPUDeviceDescriptor.requiredFeatureCount(descriptor, features.length);
         WGPUDeviceDescriptor.requiredFeatures(descriptor, featureList);
         WGPUDeviceDescriptor.requiredLimits(descriptor, limits);
+        installErrorCallbacks(descriptor);
         WebGPU.wgpuAdapterRequestDevice(arena, adapter, descriptor, callbackInfo);
         pumpUntil(completed);
         device = result.get();
@@ -276,18 +342,39 @@ public final class GpuContext implements AutoCloseable {
         System.err.println("[rustvulkan] surface format " + format + " (first offered "
                 + formats.get(ValueLayout.JAVA_INT, 0) + ")");
         alphaMode = alphaModes.get(ValueLayout.JAVA_INT, 0);
-        presentMode = WebGPU.WGPUPresentMode_Fifo();
+        int first = presentModes.get(ValueLayout.JAVA_INT, 0);
         boolean hasFifo = false;
+        boolean hasMailbox = false;
+        boolean hasImmediate = false;
         for (long i = 0; i < presentCount; i++) {
-            if (presentModes.get(ValueLayout.JAVA_INT, i * 4L) == WebGPU.WGPUPresentMode_Fifo()) {
-                hasFifo = true;
-                break;
-            }
+            int mode = presentModes.get(ValueLayout.JAVA_INT, i * 4L);
+            hasFifo |= mode == WebGPU.WGPUPresentMode_Fifo();
+            hasMailbox |= mode == WebGPU.WGPUPresentMode_Mailbox();
+            hasImmediate |= mode == WebGPU.WGPUPresentMode_Immediate();
         }
-        if (!hasFifo) {
-            presentMode = presentModes.get(ValueLayout.JAVA_INT, 0);
-        }
+        vsyncMode = hasFifo ? WebGPU.WGPUPresentMode_Fifo() : first;
+        // VSync off: a mode that never blocks the client thread in present.
+        // Mailbox first (no tearing: the compositor takes the newest finished
+        // frame), then Immediate, else the vsync mode.
+        freeMode = hasMailbox ? WebGPU.WGPUPresentMode_Mailbox()
+                : hasImmediate ? WebGPU.WGPUPresentMode_Immediate() : vsyncMode;
+        presentMode = vsyncMode;
+        System.err.println("[rustvulkan] present modes: vsync=" + vsyncMode + " free=" + freeMode);
         WebGPU.wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+    }
+
+    private int vsyncMode;
+    private int freeMode;
+
+    /** Follows the game's VSync option. Returns true when the present mode
+     * changed: the caller must reconfigure the surface for it to apply. */
+    public boolean vsync(boolean enabled) {
+        int wanted = enabled ? vsyncMode : freeMode;
+        if (wanted == presentMode) {
+            return false;
+        }
+        presentMode = wanted;
+        return true;
     }
 
     /** Reconfigures the surface. There must be no acquired surface texture alive:
@@ -296,15 +383,27 @@ public final class GpuContext implements AutoCloseable {
         if (newWidth <= 0 || newHeight <= 0) {
             throw new IllegalArgumentException("surface size must be positive: " + newWidth + "x" + newHeight);
         }
-        MemorySegment config = arena.allocate(WGPUSurfaceConfiguration.layout()).fill((byte) 0);
-        WGPUSurfaceConfiguration.device(config, device);
-        WGPUSurfaceConfiguration.format(config, format);
-        WGPUSurfaceConfiguration.usage(config, Wgpu.TEXTURE_USAGE_RENDER_ATTACHMENT);
-        WGPUSurfaceConfiguration.width(config, newWidth);
-        WGPUSurfaceConfiguration.height(config, newHeight);
-        WGPUSurfaceConfiguration.alphaMode(config, alphaMode);
-        WGPUSurfaceConfiguration.presentMode(config, presentMode);
-        WebGPU.wgpuSurfaceConfigure(surface, config);
+        // Scratch, not the context arena: a window drag reconfigures per size
+        // step, and the context arena only frees at shutdown.
+        try (Arena scratch = Arena.ofConfined()) {
+            MemorySegment config = scratch.allocate(WGPUSurfaceConfiguration.layout()).fill((byte) 0);
+            WGPUSurfaceConfiguration.device(config, device);
+            WGPUSurfaceConfiguration.format(config, format);
+            WGPUSurfaceConfiguration.usage(config, Wgpu.TEXTURE_USAGE_RENDER_ATTACHMENT);
+            WGPUSurfaceConfiguration.width(config, newWidth);
+            WGPUSurfaceConfiguration.height(config, newHeight);
+            WGPUSurfaceConfiguration.alphaMode(config, alphaMode);
+            WGPUSurfaceConfiguration.presentMode(config, presentMode);
+            // One queued frame instead of wgpu's default two: under FIFO each
+            // extra queued frame is a whole refresh interval of input latency.
+            MemorySegment extras = scratch.allocate(com.rustvulkan.wgpu.WGPUSurfaceConfigurationExtras.layout())
+                    .fill((byte) 0);
+            WGPUChainedStruct.sType(com.rustvulkan.wgpu.WGPUSurfaceConfigurationExtras.chain(extras),
+                    WebGPU.WGPUSType_SurfaceConfigurationExtras());
+            com.rustvulkan.wgpu.WGPUSurfaceConfigurationExtras.desiredMaximumFrameLatency(extras, 1);
+            WGPUSurfaceConfiguration.nextInChain(config, extras);
+            WebGPU.wgpuSurfaceConfigure(surface, config);
+        }
         width = newWidth;
         height = newHeight;
         configured = true;
@@ -369,6 +468,7 @@ public final class GpuContext implements AutoCloseable {
             return;
         }
         closed = true;
+        closing = true;
         try {
             if (!queue.equals(MemorySegment.NULL)) {
                 WebGPU.wgpuQueueRelease(queue);

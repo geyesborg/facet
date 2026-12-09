@@ -72,12 +72,56 @@ public final class JavaTerrain {
         return EntityCapture.vanillaOff("javaterrain");
     }
 
+    /** The Java renderer draws this frame's terrain itself: vanilla's own
+     * chunk draw calls have no visible effect. */
+    public static boolean drawsTerrain() {
+        return pipeline != null && frameOpen && enabled();
+    }
+
     public static void attach(TerrainPipeline target) {
         pipeline = target;
     }
 
     public static void detach() {
         pipeline = null;
+    }
+
+    /** A world frame was recorded since the probe last consumed one. */
+    public static boolean frameOpen() {
+        return frameOpen;
+    }
+
+    /** The probe consumed this game frame, presented or skipped. The world
+     * state recorded for it must not reach the next one: without this the
+     * last world frame kept drawing behind every menu after leaving a world,
+     * clouds recorded after a skipped frame were always classified as "after
+     * terrain", and first-person hand draws piled up across skipped frames. */
+    public static void endFrame() {
+        frameOpen = false;
+        terrainBegun = false;
+        JavaClouds.beginFrame();
+        JavaEntities.endFrame();
+        JavaWorldMesh.endFrame();
+    }
+
+    private static int lightmapGlId;
+    private static int surfaceWidth = 1;
+    private static int surfaceHeight = 1;
+    private static MemorySegment drawPass = MemorySegment.NULL;
+    /** Recorded between the opaque and translucent terrain layers. */
+    private static final Runnable BETWEEN_LAYERS =
+            () -> JavaWorldMesh.draw(drawPass, surfaceWidth, surfaceHeight, JavaWorldMesh.ENTITY);
+
+    /** The GL name of vanilla's lightmap texture this frame: draws that bind
+     * it sample the Java-uploaded copy ({@link #lightKey}) instead. */
+    public static int lightmapGlId() {
+        return lightmapGlId;
+    }
+
+    /** The probe's surface size in pixels. */
+    public static void surface(int width, int height) {
+        surfaceWidth = Math.max(width, 1);
+        surfaceHeight = Math.max(height, 1);
     }
 
     /** The synthetic key of the per-frame lightmap texture (entities sample it too). */
@@ -139,6 +183,9 @@ public final class JavaTerrain {
         JavaWeather.beginFrame(pj, mv, FOG, viewX, viewY, viewZ);
         JavaLeashes.beginFrame(viewX, viewY, viewZ);
         JavaNameplates.beginFrame(viewX, viewY, viewZ);
+        JavaWorldMesh.beginFrame();
+        lightmapGlId = ((com.rustvulkan.mixin.EntityRendererAccessor) net.minecraft.client.Minecraft.getMinecraft()
+                .entityRenderer).rvLightmapTexture().getGlTextureId();
         frameOpen = true;
         terrainBegun = true;
         atlasId = 0;
@@ -251,7 +298,11 @@ public final class JavaTerrain {
             clouds.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
         }
         JavaEntities.draw(pass);
-        target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY));
+        drawPass = pass;
+        if (!target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY), BETWEEN_LAYERS)) {
+            BETWEEN_LAYERS.run();
+        }
+        drawPass = MemorySegment.NULL;
         JavaSelection.draw(pass);
         JavaDamage.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
         JavaParticles.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
@@ -260,6 +311,8 @@ public final class JavaTerrain {
         if (cloudTarget != null && !JavaClouds.beforeTerrain) {
             cloudTarget.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
         }
+        // World-scope draws after the entity pass (RenderWorldLast handlers).
+        JavaWorldMesh.draw(pass, surfaceWidth, surfaceHeight, JavaWorldMesh.LATE);
         terrainBegun = false;
         JavaClouds.beginFrame();
         long now = System.nanoTime();
