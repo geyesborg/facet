@@ -107,16 +107,30 @@ class DrainFrameBudgetContractTest {
                 longSet(driver, "present").add(k);
                 queueCompleted(driver, k, new MeshBuffers());
             }
-            drain(driver);
-            assertEquals(24, intField(driver, "frameUploads"),
-                    "one frame's drain lands at most the per-frame cap");
-            assertEquals(24, longSet(driver, "resident").size());
-            assertEquals(6, pending(driver).size(),
-                    "the builds over the budget stay pending, neither dropped nor half-removed");
-
-            drain(driver);
-            assertEquals(6, intField(driver, "frameUploads"),
-                    "the deferred builds are the next frame's drain work");
+            // Wall-budget decoupling (q-facet-v040-0989): how many builds one
+            // drain actually processes is bounded by the count cap AND the
+            // 400us wall budget, so the exact per-frame count is a function of
+            // machine speed (on a slow CI runner the wall budget can cut a
+            // drain to a single build, and the CI rerun of PR #901 measured
+            // a whole drain processing zero refusals). The wall budget
+            // itself is pinned
+            // deterministically by frameBudgetCountsProcessedBuildsAgainst-
+            // CountAndWallCaps above; this test pins the count side only:
+            // every drain lands at most the cap, accounts for exactly the
+            // builds it landed, and leaves the rest pending whole until a
+            // later drain lands them.
+            int landed = 0;
+            for (int frame = 0; frame < 200 && !pending(driver).isEmpty(); frame++) {
+                drain(driver);
+                int thisFrame = intField(driver, "frameUploads");
+                assertTrue(thisFrame >= 0 && thisFrame <= 24,
+                        "one frame's drain lands between 0 and the per-frame cap, was " + thisFrame);
+                landed += thisFrame;
+                assertEquals(landed, longSet(driver, "resident").size());
+                assertEquals(30 - landed, pending(driver).size(),
+                        "the builds over the budget stay pending, neither dropped nor half-removed");
+            }
+            assertEquals(30, landed, "the deferred builds landed, not starved");
             assertEquals(30, longSet(driver, "resident").size());
             assertTrue(pending(driver).isEmpty(), "the deferred builds landed, not starved");
         } finally {
@@ -144,18 +158,23 @@ class DrainFrameBudgetContractTest {
                 longSet(driver, "present").add(k);
                 queueCompleted(driver, k, new MeshBuffers());
             }
-            drain(driver);
-            assertEquals(24, intField(driver, "frameRefusals"),
-                    "one frame pays at most the processed cap of refusals");
-            assertEquals(16, pending(driver).size(),
-                    "the unprocessed refusals stay pending for later frames");
-
-            drain(driver);
-            // frameRefusals is cumulative between setupTerrain resets (only
-            // frameUploads is reassigned per drain), so the second drain's 16
-            // refusals bring the total to the full 40 queued.
+            // Same wall-budget decoupling as the uploads test: per-frame
+            // refusal counts vary with machine speed, so pin the invariants
+            // instead - each drain pays at most the processed cap, every
+            // refusal is accounted against pending, and later drains process
+            // the rest. frameRefusals is cumulative between setupTerrain
+            // resets (only frameUploads is reassigned per drain).
+            for (int frame = 0; frame < 200 && !pending(driver).isEmpty(); frame++) {
+                int refusalsBefore = intField(driver, "frameRefusals");
+                drain(driver);
+                int thisFrame = intField(driver, "frameRefusals") - refusalsBefore;
+                assertTrue(thisFrame >= 0 && thisFrame <= 24,
+                        "one frame pays between 0 and the processed cap of refusals, was " + thisFrame);
+                assertEquals(40 - intField(driver, "frameRefusals"), pending(driver).size(),
+                        "the unprocessed refusals stay pending for later frames");
+            }
             assertEquals(40, intField(driver, "frameRefusals"),
-                    "the remaining refusals are processed by the next frame");
+                    "the remaining refusals are processed by later frames");
             assertTrue(pending(driver).isEmpty());
         } finally {
             org.soutalab.facet.vulkan.FacetBackends.install(previous);
@@ -190,15 +209,25 @@ class DrainFrameBudgetContractTest {
                 stamps.put(k, System.currentTimeMillis());
                 generations.put(k, 2);
             }
-            drain(driver);
-            assertEquals(16, pending.size(),
-                    "cancelled drops are processed builds: the cap leaves the rest pending");
-            assertTrue(driver.censusLine().contains("buildFailuresCancelled=24"),
-                    driver.censusLine());
-
-            drain(driver);
+            // Same wall-budget decoupling as the uploads test: per-frame
+            // drop counts vary with machine speed, so pin the invariants -
+            // each drain drops at most the cap, the census counts exactly
+            // the builds dropped so far, and later drains drop the rest.
+            for (int frame = 0; frame < 200 && !pending.isEmpty(); frame++) {
+                int pendingBefore = pending.size();
+                drain(driver);
+                int dropped = pendingBefore - pending.size();
+                assertTrue(dropped >= 0 && dropped <= 24,
+                        "cancelled drops are processed builds: one frame drops between 0 and the cap, was "
+                                + dropped);
+                int cancelledTotal = 40 - pending.size();
+                assertTrue(driver.censusLine().contains("buildFailuresCancelled=" + cancelledTotal),
+                        driver.censusLine());
+            }
             assertTrue(pending.isEmpty(),
-                    "the remaining cancelled builds are dropped by the next frame");
+                    "the remaining cancelled builds are dropped by later frames");
+            assertTrue(driver.censusLine().contains("buildFailuresCancelled=40"),
+                    driver.censusLine());
         } finally {
             org.soutalab.facet.vulkan.FacetBackends.install(previous);
             scheduler.close();
