@@ -382,6 +382,9 @@ public final class GLSMRasterizer {
                 throw new UnsupportedOperationException("glSampleCoverage in display lists not yet implemented - if you see this, please report!");
             }
             beforeUncapturedStateChange();
+            final GLContextState glCtx = ctx();
+            glCtx.sampleCoverageValue = value;
+            glCtx.sampleCoverageInvert = invert;
             EXECUTOR.sampleCoverage(value, invert);
         }
 
