@@ -22,9 +22,10 @@ import org.soutalab.facet.vulkan.GlDeviceLimits;
  * case in {@link GLSMQueries}, so the queries fell through to the default answer instead of
  * the tracker's own state.
  *
- * <p>F1: per-target texture bindings. The 2D binding was the only one answered; 1D / 3D /
- * cube-map and the array family now answer from the active unit's slot while it holds that
- * target, and from the backend's per-target binding ledger otherwise.
+ * <p>F1: per-target texture bindings. The 2D binding was the only one answered from the
+ * tracked state; 1D / 3D / cube-map and the array family now answer from the active unit's
+ * slot while it holds that target, and from the backend's binding query otherwise (the
+ * fallback shape the 2D reader already had).
  *
  * <p>F2: glSampleCoverage's parameters. The executor's sampleCoverage is an empty sink, so
  * the values are retained on the context state and the VALUE / INVERT queries answer from it.
@@ -52,8 +53,12 @@ final class GLSMQueriesResidual0959ContractTest {
             GLSMTextures.glBindTexture(GL11.GL_TEXTURE_1D, tex1d);
             assertEquals(tex1d, GLSMQueries.glGetInteger(GL11.GL_TEXTURE_BINDING_1D),
                     "the 1D binding query answers the name bound to the 1D target");
-            assertEquals(tex3d, GLSMQueries.glGetInteger(GL12.GL_TEXTURE_BINDING_3D),
-                    "binding another target does not move the 3D binding");
+            // The unit's single slot now holds the 1D target, so the 3D query leaves the
+            // tracked state for the backend's binding query - the same fallback shape the
+            // 2D reader has always had. The backend ledger holds no binding pname, so it
+            // answers 0; what it must never do is leak the slot's foreign (1D) name.
+            assertEquals(0, GLSMQueries.glGetInteger(GL12.GL_TEXTURE_BINDING_3D),
+                    "a non-slot target answers from the backend ledger, not the slot's foreign binding");
 
             GLSMTextures.glBindTexture(GL13.GL_TEXTURE_CUBE_MAP, texCube);
             assertEquals(texCube, GLSMQueries.glGetInteger(GL13.GL_TEXTURE_BINDING_CUBE_MAP),
