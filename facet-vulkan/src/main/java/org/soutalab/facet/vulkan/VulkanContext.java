@@ -819,15 +819,20 @@ public final class VulkanContext {
     }
 
     /**
-     * The texture service's batch submitter: write every request's bytes into its resolved
-     * staging slice, record the transitions and copies (and the mip chain where asked) into one
-     * command buffer from the context's own one-shot pool, and submit it through the NORMAL
-     * deferred entry ({@link #facet$submitDeferred}) - the buffer is the context's own, so
-     * the D1 external entry, which exists for buffers another owner must never see recycled or
-     * quarantined, does not apply. The submission is flushed before the stamp is read, because
-     * the timeline value is only allocated at flush time.
+     * The texture service's batch submitter, in two forms. The prelude form (H6): while the
+     * unified frame buffer is recording and no wait-driving drain is active, the batch is
+     * recorded into that buffer ({@link #facet$recordTextureBatchIntoFrame}) and the frame's
+     * own submission carries it. The standalone form below: write every request's bytes into
+     * its resolved staging slice, record the transitions and copies (and the mip chain where
+     * asked) into one command buffer from the context's own one-shot pool, and submit it
+     * through the NORMAL deferred entry ({@link #facet$submitDeferred}) - the buffer is the
+     * context's own, so the D1 external entry, which exists for buffers another owner must
+     * never see recycled or quarantined, does not apply. The submission is flushed before the
+     * stamp is read, because the timeline value is only allocated at flush time.
      *
-     * @return the completion stamp: the batch's timeline value, or its serial on the fence path
+     * @return the completion stamp: the batch's timeline value, or its serial on the fence
+     *         path; {@link TextureUploadService.BatchSubmitter#FRAME_RIDING} for a batch that
+     *         rode the frame buffer, whose stamp its reclaim resolves
      */
     private long facet$submitTextureBatch(java.util.List<TextureUploadService.ResolvedUpload> batch) {
         if (UNIFIED_TRANSFER_PRELUDE && !this.textureDrainActive) {
