@@ -2369,28 +2369,7 @@ public final class VulkanContext {
             // advances to its serial: the texture staging pool's stamps are batch serials there.
             this.deferredConfirmedSerial = entry.batch.serial;
         }
-        if (entry.textureStagingSlices != null) {
-            // Final-form Step 3 / H6: this frame entry carried texture batches that rode its
-            // buffer; their staging slices have waited unstamped for exactly this point -
-            // the batch is confirmed here, so its completion identity (the timeline value on
-            // the timeline path, the batch serial on the fence path, the same currency
-            // facet$submitTextureBatch returns for a standalone batch) is both allocated and
-            // reached, and stamping the slices with it can only retire them late, never
-            // early. A missing identity leaves the slices riding rather than freeing them
-            // against a guess.
-            long[] textureSlices = entry.textureStagingSlices;
-            TextureUploadService textureService = entry.textureStagingService;
-            entry.textureStagingSlices = null;
-            entry.textureStagingService = null;
-            if (textureService != null && entry.batch != null) {
-                long stamp = this.frameTimeline != null ? entry.batch.timelineValue : entry.batch.serial;
-                if (stamp > 0L) {
-                    for (int i = 0; i < textureSlices.length; i++) {
-                        textureService.stagingPool().resolveFrameRiding(textureSlices[i], stamp);
-                    }
-                }
-            }
-        }
+        facet$resolveFrameRidingTextureSlices(entry);
         if (entry.batch != null) {
             // The fence is the batch's: armed once for every entry it carried, it returns to the pool only when the
             // last entry reclaims - pooling it early would let a new submission arm a fence older entries still
@@ -2453,6 +2432,34 @@ public final class VulkanContext {
         entry.externalBuffer = false;
         if (this.deferredEntryPool.size() < DEFERRED_ENTRY_POOL_CAP) {
             this.deferredEntryPool.addLast(entry);
+        }
+    }
+
+    /**
+     * Final-form Step 3 / H6: a frame entry that carried texture batches riding its buffer
+     * resolves their staging slices at its reclaim - the one point the batch's completion
+     * identity (the timeline value on the timeline path, the batch serial on the fence path,
+     * the same currency {@link #facet$submitTextureBatch} returns for a standalone batch) is
+     * both allocated and confirmed reached, so stamping the slices with it can only retire
+     * them late, never early. A missing identity leaves the slices riding rather than freeing
+     * them against a guess. The entry's fields are cleared either way: a pooled entry must
+     * not pin a service or a slice array.
+     */
+    private void facet$resolveFrameRidingTextureSlices(DeferredSubmit entry) {
+        long[] textureSlices = entry.textureStagingSlices;
+        if (textureSlices == null) {
+            return;
+        }
+        TextureUploadService textureService = entry.textureStagingService;
+        entry.textureStagingSlices = null;
+        entry.textureStagingService = null;
+        if (textureService != null && entry.batch != null) {
+            long stamp = this.frameTimeline != null ? entry.batch.timelineValue : entry.batch.serial;
+            if (stamp > 0L) {
+                for (int i = 0; i < textureSlices.length; i++) {
+                    textureService.stagingPool().resolveFrameRiding(textureSlices[i], stamp);
+                }
+            }
         }
     }
 
