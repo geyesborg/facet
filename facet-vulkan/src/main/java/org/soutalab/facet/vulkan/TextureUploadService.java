@@ -21,8 +21,12 @@ package org.soutalab.facet.vulkan;
  * returning the frame timeline value the batch completes at - and the {@link DeferralGate},
  * the context's upload budget ledger. The context drives {@link #flush(long, BatchSubmitter,
  * DeferralGate)} at the texture call sites and from the deferred poll's tail, and wait-drives
- * the queue dry at the synchronous seats (the enqueue entry itself when a request stays
- * queued, image destroy/recreate, the patch paths).
+ * the queue dry at the synchronous seats (image destroy/recreate, the patch paths). The
+ * enqueue entry is NOT one of those seats (audit U1, 2026-12-09): a request the budget gate
+ * or staging space leaves queued stays queued for the budget path - the frame-head prelude
+ * flush and the deferred poll - with its bytes held in a service-owned snapshot
+ * ({@link #snapshotQueuedSource}) so the caller's buffer lifetime no longer forces an
+ * ungated drain at the enqueue seat.
  * <ul>
  *   <li>{@code VulkanGlTexture} enqueues its whole-image (level 0, with mip regeneration) and
  *   single-level uploads through {@link #enqueue}, as {@link Urgency#DEFERRABLE}, when no
@@ -115,7 +119,14 @@ public final class TextureUploadService {
         public final boolean generateMips;
         public final Urgency urgency;
         public final Region region;
-        public final long sourceAddress;
+        /**
+         * The address the batch submitter copies from. Initially the caller's address;
+         * {@link #snapshotSource()} repoints it at a service-owned copy so a deferred
+         * request no longer depends on the caller's buffer staying alive and unchanged.
+         */
+        public long sourceAddress;
+        /** The service-owned source copy from {@link #snapshotSource()}, or 0 for none. */
+        private long ownedSourceCopy;
         public final long byteCount;
         /**
          * The image's total mip level count, needed by the submitter only when
@@ -156,6 +167,46 @@ public final class TextureUploadService {
             this.sourceAddress = sourceAddress;
             this.byteCount = byteCount;
             this.imageLevels = Math.max(1, imageLevels);
+        }
+
+        /**
+         * Detaches this request's bytes from the caller's buffer: copies them into a
+         * service-owned native allocation and repoints {@link #sourceAddress} at it. This
+         * is what makes budget deferral safe for a queued request - the caller is free to
+         * reuse or release its buffer the moment its enqueue returns, while the queued
+         * bytes stay exactly the ones it supplied. The copy is released by the service
+         * once the batch carrying this request has been submitted (the submitter copies
+         * the bytes into staging during submission), or by
+         * {@link TextureUploadService#releaseQueuedSnapshots()} when a still-queued
+         * request is abandoned at teardown.
+         *
+         * @return false when the allocation failed, leaving the caller's address in place
+         */
+        boolean snapshotSource() {
+            if (this.ownedSourceCopy != 0L) {
+                return true;
+            }
+            long copy = org.lwjgl.system.MemoryUtil.nmemAlloc(this.byteCount);
+            if (copy == 0L) {
+                return false;
+            }
+            org.lwjgl.system.MemoryUtil.memCopy(this.sourceAddress, copy, this.byteCount);
+            this.ownedSourceCopy = copy;
+            this.sourceAddress = copy;
+            return true;
+        }
+
+        /** Frees the owned source copy, if any. The request must not be read afterwards. */
+        void releaseOwnedSource() {
+            if (this.ownedSourceCopy != 0L) {
+                org.lwjgl.system.MemoryUtil.nmemFree(this.ownedSourceCopy);
+                this.ownedSourceCopy = 0L;
+            }
+        }
+
+        /** {@return whether this request's bytes live in a service-owned copy}. */
+        boolean hasOwnedSource() {
+            return this.ownedSourceCopy != 0L;
         }
     }
 
@@ -298,6 +349,29 @@ public final class TextureUploadService {
         return this.pendingBytes;
     }
 
+    /**
+     * Snapshots the source bytes of a request that is staying queued (the U1 deferral
+     * seat): after this call the request no longer reads the caller's buffer, so the
+     * caller may return and reuse or release that buffer while the budget path issues
+     * the upload on a later drive.
+     *
+     * @return false when {@code request} is not queued here or the snapshot allocation
+     *         failed (the request then still points at the caller's buffer)
+     */
+    public boolean snapshotQueuedSource(UploadRequest request) {
+        if (!isQueued(request)) {
+            return false;
+        }
+        return request.snapshotSource();
+    }
+
+    /** Frees the source snapshots of every still-queued request (teardown abandon). */
+    public void releaseQueuedSnapshots() {
+        for (UploadRequest queued : this.queue) {
+            queued.releaseOwnedSource();
+        }
+    }
+
     /** {@return whether this exact request instance is still queued} (identity, not equality). */
     public boolean isQueued(UploadRequest request) {
         for (UploadRequest queued : this.queue) {
@@ -391,6 +465,9 @@ public final class TextureUploadService {
                 }
                 this.queue.pollFirst();
                 this.pendingBytes -= resolved.request.byteCount;
+                // The submitter has copied this request's bytes into its staging slice,
+                // so a deferred request's owned source copy has no reader left.
+                resolved.request.releaseOwnedSource();
             }
             batches++;
             requests += batch.size();

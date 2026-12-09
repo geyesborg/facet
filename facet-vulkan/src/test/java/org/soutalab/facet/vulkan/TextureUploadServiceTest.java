@@ -180,6 +180,62 @@ class TextureUploadServiceTest {
     }
 
     @Test
+    void aDeferredRequestReadsItsSnapshotNotTheCallersBuffer() {
+        // U1 (2026-12-09): a request the gate leaves queued must keep the bytes it was
+        // enqueued with even after the caller reuses and releases its source buffer -
+        // that detachment is what lets the enqueue seat leave it queued for the budget
+        // path instead of ungated-draining it in the enqueueing frame.
+        long source = org.lwjgl.system.MemoryUtil.nmemAlloc(64L);
+        assertTrue(source != 0L);
+        try {
+            for (int i = 0; i < 64; i++) {
+                org.lwjgl.system.MemoryUtil.memPutByte(source + i, (byte) (i + 1));
+            }
+            TextureUploadService service = new TextureUploadService(4096L, 1L);
+            TextureUploadService.UploadRequest request = new TextureUploadService.UploadRequest(
+                    11L, 0, 7, false, TextureUploadService.Urgency.DEFERRABLE,
+                    new TextureUploadService.Region(0, 0, 1, 0, 0, 0, 1, 1, 1), source, 64L);
+            service.enqueue(request);
+
+            TextureUploadService.FlushResult gated = service.flush(0L, new FakeSubmitter(), r -> false);
+            assertEquals(0, gated.batchesSubmitted(), "the gate leaves the request queued");
+            assertEquals(1, service.pendingRequests());
+            assertTrue(service.snapshotQueuedSource(request),
+                    "the queued request's bytes are snapshotted");
+            assertTrue(request.sourceAddress != source, "the request now reads its own copy");
+
+            // The caller overwrites and releases its buffer, as it may once enqueue returned.
+            for (int i = 0; i < 64; i++) {
+                org.lwjgl.system.MemoryUtil.memPutByte(source + i, (byte) 0xEE);
+            }
+            org.lwjgl.system.MemoryUtil.nmemFree(source);
+            source = 0L;
+
+            final byte[] seen = new byte[64];
+            TextureUploadService.BatchSubmitter capturing = batch -> {
+                TextureUploadService.ResolvedUpload resolved = batch.get(0);
+                for (int i = 0; i < 64; i++) {
+                    seen[i] = org.lwjgl.system.MemoryUtil.memGetByte(resolved.request.sourceAddress + i);
+                }
+                return 100L;
+            };
+            TextureUploadService.FlushResult landed = service.flush(0L, capturing);
+            assertEquals(1, landed.requestsSubmitted());
+            assertEquals(0, service.pendingRequests());
+            for (int i = 0; i < 64; i++) {
+                assertEquals((byte) (i + 1), seen[i],
+                        "the deferred batch carries the enqueued bytes, not the reused buffer's");
+            }
+            assertTrue(!request.hasOwnedSource(),
+                    "submission releases the owned source copy");
+        } finally {
+            if (source != 0L) {
+                org.lwjgl.system.MemoryUtil.nmemFree(source);
+            }
+        }
+    }
+
+    @Test
     void anOversizeUploadIsRefusedAtEnqueue() {
         TextureUploadService service = new TextureUploadService(1024L, 1L);
         assertThrows(IllegalArgumentException.class,

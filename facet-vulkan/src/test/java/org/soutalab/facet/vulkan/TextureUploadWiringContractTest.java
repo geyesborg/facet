@@ -98,6 +98,23 @@ class TextureUploadWiringContractTest {
     }
 
     @Test
+    void aBudgetDeferredEnqueueStaysQueuedInsteadOfUngatedDraining() throws IOException {
+        // U1 (2026-12-09): the synchronous enqueue seat must not convert a budget
+        // deferral into an ungated wait-drive. It runs the gated flush, snapshots a
+        // still-queued request's source bytes (detaching them from the caller's
+        // buffer), and returns with the request queued for the budget path.
+        String body = window(read(CONTEXT), "public void facet$enqueueTextureUpload(", 900);
+        assertTrue(body.contains("facet$flushTextureUploads()"),
+                "the enqueue seat runs the gated flush first");
+        assertTrue(body.contains("snapshotQueuedSource(request)"),
+                "a still-queued request's bytes are detached from the caller's buffer");
+        assertFalse(body.contains("facet$drainTextureUploads("),
+                "the enqueue seat never wait-drives the queue ungated");
+        assertFalse(body.contains("facet$awaitTextureStamp("),
+                "the enqueue seat never awaits a texture stamp");
+    }
+
+    @Test
     void theSummaryLineCarriesTheThreeCounters() throws IOException {
         String diagnostics = read(DIAGNOSTICS);
         assertTrue(diagnostics.contains("textureUploadSubmits="), "submits counter is spliced in");

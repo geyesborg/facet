@@ -1277,24 +1277,46 @@ public final class VulkanContext {
     }
 
     /**
-     * Enqueues one texture upload and drives it out under the synchronous seat's contract
-     * (window record section 3-5): the gated flush runs first; when the gate or staging space
-     * leaves this request queued, the caller cannot return with its bytes unlanded - the source
-     * buffer's lifetime and the texture's layout bookkeeping both assume submission - so the
-     * queue is wait-driven ungated until this request has issued. FIFO order means everything
-     * ahead of it issues first, which is the order the queue exists to keep.
+     * Enqueues one texture upload (window record section 3-5, as amended by audit U1,
+     * 2026-12-09): the gated flush runs first; when the budget gate or staging space leaves
+     * this request queued, it STAYS queued and the budget path issues it later - the
+     * frame-head prelude flush records it ahead of that frame's draws, and the deferred
+     * poll's tail drives the gated flush between frames. The previous form wait-drove the
+     * queue ungated until this request issued, which converted every budget deferral into
+     * a same-frame burst (plus a stamp await when staging was stuck), so the budget never
+     * actually smoothed anything on this path.
+     * <p>
+     * Two things made the old drain look necessary, and both are covered without it. The
+     * source buffer's lifetime: a still-queued request's bytes are snapshotted into a
+     * service-owned copy ({@link TextureUploadService#snapshotQueuedSource}), so the
+     * caller may reuse or release its buffer as soon as this returns. The layout
+     * bookkeeping: the texture side commits the post-upload layout at enqueue, which is
+     * sound while the batch's barrier is recorded before the image's next sampling - the
+     * prelude/poll drives above run before any later frame submits, and every seat that
+     * retires or recreates the image (destroy/recreate, the patch paths) still drains the
+     * queue first through {@link #facet$drainTextureUploads()}. A snapshot allocation
+     * failure is named rather than silently reviving the ungated drain: without the copy
+     * the deferral would read a buffer the caller no longer owns.
      */
     public void facet$enqueueTextureUpload(TextureUploadService.UploadRequest request) {
         TextureUploadService service = facet$textureUploadService();
         service.enqueue(request);
         facet$flushTextureUploads();
-        if (service.isQueued(request)) {
-            facet$drainTextureUploads(() -> !service.isQueued(request));
+        if (service.isQueued(request) && !service.snapshotQueuedSource(request)) {
+            throw new IllegalStateException("texture upload of " + request.byteCount
+                    + " bytes stayed queued behind the upload budget but its source bytes"
+                    + " could not be snapshotted; refusing to defer against a caller-owned"
+                    + " source buffer");
         }
     }
 
     /** Destroys the shared texture staging backing; the slab allocation dies with its pool. */
     private void destroyTextureStagingBacking() {
+        if (this.textureUploadService != null) {
+            // Uploads still queued at teardown are abandoned with the service; their
+            // deferred source snapshots have no submitter left to release them.
+            this.textureUploadService.releaseQueuedSnapshots();
+        }
         if (this.textureStagingBuffer != VK_NULL_HANDLE) {
             vkDestroyBuffer(this.device, this.textureStagingBuffer, null);
             this.textureStagingBuffer = VK_NULL_HANDLE;
