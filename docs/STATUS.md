@@ -4331,3 +4331,27 @@ backticked words; rewritten through the file tool.)
 - Agent shell: `$NAME` variables are eaten in the exec shell. A command that
   wrote to "$G/..." wrote to the WSL root instead (cleaned up). Use literal
   paths.
+
+### Vanilla reference run repaired; End matches vanilla (2026-12-08, ~22:16)
+
+- **Reference run**: a file named `rustvulkan-disable` in the game directory
+  (or `-Drustvulkan.disable=true`) now gives the unmodified game:
+  - `MixinGate` (the mixin config's plugin) applies none of our mixins;
+  - `GlTransform` rewrites no class;
+  - `RustWindowBridge.install` does not put the Java wgpu probe on the window
+    (that was the start-up crash: a wgpu surface on a window whose GL context
+    the game then tried to adopt).
+  Before this the hooks stayed in and still cancelled parts of vanilla's
+  drawing (black sky, no HUD), so the "vanilla" run was not a reference.
+  Remove the file afterwards; it is not left in the instance.
+- **Screenshots without key presses**: `timedCommands=200:screenshot` in the
+  dev properties calls the game's own F2 path (files in `screenshots/`). It
+  works in both modes and reads the right image in each.
+- **End compared** (same position, same two camera angles, 854x480):
+  - Sky: statistically identical. Region mean/sd per channel, vanilla
+    R 12.0/4.1 G 9.2/3.5 B 16.0/5.7, Java R 11.9/4.1 G 9.2/3.5 B 16.0/5.7,
+    same min/max. The "grain" is vanilla's End sky texture.
+  - Ground view: end stone colour, fog distance and falloff, pillars,
+    endermen, HUD and boss bar look the same by eye. Entities had moved
+    between the runs, so this is not a pixel diff.
+- `build/pixstats.ps1`: mean/sd/min/max per channel of an image region.

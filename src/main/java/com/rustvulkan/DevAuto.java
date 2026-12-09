@@ -273,6 +273,15 @@ public final class DevAuto {
                 if (colon > 0 && Integer.parseInt(entry.substring(0, colon).trim()) == now) {
                     String c = entry.substring(colon + 1).trim();
                     RustVulkanMod.LOGGER.info("Dev automation (tick {}): {}", now, c);
+                    if (c.equals("screenshot")) {
+                        // The game's own F2 path (screenshots/ in the game
+                        // directory): the same image source in the vanilla
+                        // reference run and with the renderer on, without
+                        // sending keys to whatever window has focus.
+                        mc.ingameGUI.getChatGUI().printChatMessage(net.minecraft.util.ScreenShotHelper
+                                .saveScreenshot(mc.gameDir, mc.displayWidth, mc.displayHeight, mc.getFramebuffer()));
+                        continue;
+                    }
                     server.addScheduledTask(() -> server.getCommandManager().executeCommand(server, c));
                 }
             }

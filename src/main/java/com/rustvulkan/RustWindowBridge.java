@@ -121,7 +121,10 @@ public final class RustWindowBridge implements WindowBridge {
      * running; otherwise the SDL bridge stays and everything behaves as before. */
     public static void install(WindowBridge fallback, com.cleanroommc.client.sdl.Window sdlWindow) {
         LoadingScreen.windowCreated();
-        if (JavaGpuProbe.enabled()) {
+        // Not when the renderer is disabled (the vanilla reference run): the
+        // game window then has a real GL context, and a wgpu surface on it
+        // made Display.create fail ("Could not adopt the host OpenGL context").
+        if (JavaGpuProbe.enabled() && NativeRender.ready()) {
             suppressRustWindow();
             WindowBridge javaGpu = JavaGpuProbe.wrap(fallback, sdlWindow);
             if (javaGpu != null) {

@@ -25,12 +25,20 @@ public final class GlTransform implements IClassTransformer {
     // through this very transformer while it runs (ClassCircularityError).
     private static volatile java.util.Set<String> loads;
 
+    /** The renderer is switched off (the vanilla reference run): no class is
+     * rewritten. Same test as {@link MixinGate}; JDK types only. */
+    private static final boolean DISABLED = Boolean.getBoolean("rustvulkan.disable")
+            || new java.io.File("rustvulkan-disable").exists();
+
     static void recordLoads(java.util.Set<String> sink) {
         loads = sink;
     }
 
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
+        if (DISABLED) {
+            return basicClass;
+        }
         java.util.Set<String> sink = loads;
         if (sink != null && basicClass != null && transformedName != null && sink.size() < 4096) {
             sink.add(transformedName);

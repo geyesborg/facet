@@ -12,7 +12,14 @@ import net.minecraftforge.fml.relauncher.IFMLLoadingPlugin;
  */
 public final class RustVulkanPlugin implements IFMLLoadingPlugin {
 
-    public RustVulkanPlugin() { }
+    public RustVulkanPlugin() {
+        // A file named rustvulkan-disable in the game directory switches the
+        // renderer off exactly like -Drustvulkan.disable=true: a vanilla
+        // reference run of the same instance without editing its JVM arguments.
+        if (new java.io.File("rustvulkan-disable").exists()) {
+            System.setProperty("rustvulkan.disable", "true");
+        }
+    }
 
     @Override
     public String[] getASMTransformerClass() {
