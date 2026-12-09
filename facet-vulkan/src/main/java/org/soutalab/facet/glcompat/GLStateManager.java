@@ -563,6 +563,13 @@ public class GLStateManager {
      */
             public static int getBoundTextureForServerState(int unit) { return GLSMTextures.getBoundTextureForServerState(unit); }
 
+    /**
+     * Get the texture bound to {@code target} on the active texture unit for server-side state operations.
+     * The cached name answers while the unit's slot holds this target; otherwise the backend's binding
+     * query for the target answers.
+     */
+            public static int getBoundTextureForTargetForServerState(int target) { return GLSMTextures.getBoundTextureForTargetForServerState(target); }
+
     static final String TEXTURE = "texture";
     static final String TEXTURE_RENAMED = "gtexture";
 

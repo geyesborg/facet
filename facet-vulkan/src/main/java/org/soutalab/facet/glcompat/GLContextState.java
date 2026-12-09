@@ -197,6 +197,11 @@ public class GLContextState {
     public final BooleanStateStack sampleAlphaToCoverageState = track(new BooleanStateStack(GL13.GL_SAMPLE_ALPHA_TO_COVERAGE));
     public final BooleanStateStack sampleAlphaToOneState = track(new BooleanStateStack(GL13.GL_SAMPLE_ALPHA_TO_ONE));
     public final BooleanStateStack sampleCoverageState = track(new BooleanStateStack(GL13.GL_SAMPLE_COVERAGE));
+    // glSampleCoverage's parameters live here and nowhere else: the executor's sampleCoverage is an
+    // empty sink, so without this seat GL_SAMPLE_COVERAGE_VALUE / GL_SAMPLE_COVERAGE_INVERT queries
+    // have no state to answer from. GL initial values are 1.0 and false.
+    public float sampleCoverageValue = 1.0f;
+    public boolean sampleCoverageInvert;
     public final BooleanStateStack colorLogicOpState = track(new BooleanStateStack(GL11.GL_COLOR_LOGIC_OP));
     public final BooleanStateStack indexLogicOpState = track(new BooleanStateStack(GL11.GL_INDEX_LOGIC_OP));
     public final BooleanStateStack polygonOffsetPointState = track(new BooleanStateStack(GL11.GL_POLYGON_OFFSET_POINT));
