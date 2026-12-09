@@ -26,6 +26,9 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
+import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
+import org.soutalab.facet.glcompat.states.TextureUnitArray;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
 import org.soutalab.facet.vulkan.GlsmImmediateState;
@@ -166,6 +169,47 @@ final class DirectGlStateTracker {
             // publishes this slot back at the end of the excursion, and the leftover would
             // resurrect a binding Lane 2 already dropped (seam census C-3).
             this.shell.resourceStore.boundTextures.remove(boundKey);
+        }
+        // The variant-gate half of the texture seed (q-0980): the filing above
+        // feeds the sampler-resolution store, but the FFP variant gate reads a
+        // different store - the GLSM texture-unit state, whose per-unit
+        // (enabled, binding) pairs FragmentKey.packFromState turns into the
+        // generated program's sampler set. That store's only writers are the
+        // GLSM-face raw calls and recorded-command replay; nothing seeded it
+        // at the excursion entrance. A game whose binds and GL_TEXTURE_2D
+        // enables travel the manager route alone (the Flan's gun: texture 116
+        // bound and 2D enabled on unit 0) therefore reached the excursion
+        // with the GLSM units holding whatever an unrelated raw history left
+        // there - unit 0 not (enabled, bound), the generated program built
+        // without a sampler, and the replayed list drawn textureless white
+        // even though the filing above held the right name (q-0970: the
+        // q-0957 seed repaired the resolution store and the presentation did
+        // not move, because sampler resolution only runs for a sampler the
+        // variant has). Seed the gate's store in the GLSM's own write idiom
+        // (the binding stack's COW beforeModify, the boolean stack's
+        // setEnabled - ffpStateOnly, so the seed moves no executor traffic),
+        // for the units the fragment key can publish (FragmentKey.MAX_UNITS).
+        // The two halves read different ledgers, because different writers
+        // keep them: the bound names sit in the dual-route ledger, whose
+        // per-unit slots the entry adoption has just republished from the
+        // table (both routes' binds land in both stores), while the enables
+        // are the household's own per-unit flags - the read Lane 2's draws
+        // themselves use. The dual-route ledger cannot answer for the
+        // enable: the entry adoption republishes its active unit's slot
+        // from unit 0's flag, so on any other active unit it would seed the
+        // base sampler's enable onto the lightmap's gate.
+        org.soutalab.facet.vulkan.NativeTextureBindings ledger =
+                org.soutalab.facet.vulkan.NativeTextureBindings.current();
+        Lane2ImmediateState household = Lane2StateMirror.current().immediate();
+        TextureUnitArray glsmTextures = GLStateManager.getTextures();
+        for (int unit = 0; unit < 4; unit++) {
+            TextureBindingStack unitBinding = glsmTextures.getTextureUnitBindings(unit);
+            int name = ledger.texture2d(unit);
+            if (unitBinding.getBinding() != name || unitBinding.getTarget() != GL_TEXTURE_2D) {
+                unitBinding.beforeModify();
+                unitBinding.setBinding(name, GL_TEXTURE_2D);
+            }
+            glsmTextures.getTextureUnitStates(unit).setEnabled(household.texture2dEnabled(unit));
         }
         Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {
