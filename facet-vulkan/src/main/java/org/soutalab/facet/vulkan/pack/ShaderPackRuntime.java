@@ -1008,6 +1008,7 @@ public final class ShaderPackRuntime {
                         .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                         .pCommandBuffers(cmdPointer);
                 context.facet$awaitAsyncPresentIdle();
+                VulkanContext.rawPackOneShotSubmits++;
                 if (vkQueueSubmit(context.queue(), submitInfo, fence) != VK_SUCCESS) {
                     throw new IllegalStateException("vkQueueSubmit failed for " + label);
                 }
