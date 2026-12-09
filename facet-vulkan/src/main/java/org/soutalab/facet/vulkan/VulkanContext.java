@@ -772,6 +772,18 @@ public final class VulkanContext {
      * {@link #facet$textureUploadService()} because the backing needs the device.
      */
     private TextureUploadService textureUploadService;
+    /**
+     * Synchronous waits for a texture staging stamp ({@link #facet$awaitTextureStamp}): how many, how long in
+     * total, and the worst single one, in milliseconds. Kept apart from the bootstrap submit counters
+     * ({@code bootstrapSubmitWaitMillis} counts only the {@code endCommands} one-copy path's fence waits) and
+     * from the generic deferred-wait totals (which mix every await reason), so a leg can say whether the
+     * texture staging pool's exhaustion waits - the UP-1 seat - actually happened, on either completion path:
+     * the timeline path's {@code awaitValue} records nothing anywhere else, and the fence path's wait otherwise
+     * lands in the all-reasons deferred totals only. Counting and timing only: no ordering or ownership change.
+     */
+    private long textureStampWaits;
+    private long textureStampWaitMillis;
+    private long textureStampWaitWorstMillis;
     private long textureStagingBuffer = VK_NULL_HANDLE;
     private long textureStagingAddress;
     /**
@@ -1152,14 +1164,35 @@ public final class VulkanContext {
      * queue may still be reading.
      */
     private void facet$awaitTextureStamp(long stamp) {
-        if (this.frameTimeline != null) {
-            if (!this.frameTimeline.awaitValue(stamp, 5_000_000_000L)) {
-                throw new IllegalStateException("texture upload flush blocked on timeline value " + stamp
-                        + " for 5s; the device did not confirm it");
+        long waitStarted = System.nanoTime();
+        try {
+            if (this.frameTimeline != null) {
+                if (!this.frameTimeline.awaitValue(stamp, 5_000_000_000L)) {
+                    throw new IllegalStateException("texture upload flush blocked on timeline value " + stamp
+                            + " for 5s; the device did not confirm it");
+                }
+                return;
             }
-            return;
+            facet$awaitDeferredSubmit(stamp, "texture upload flush");
+        } finally {
+            facet$recordTextureStampWait(waitStarted);
         }
-        facet$awaitDeferredSubmit(stamp, "texture upload flush");
+    }
+
+    /**
+     * Adds one texture staging stamp wait's duration to the UP-1 counters. Recorded on every exit, timeouts
+     * included: a wait that never confirmed is still time the render thread spent waiting, which is the cost
+     * these counters exist to name. Deliberately separate from
+     * {@link #facet$recordBootstrapFenceWait(long)}: that one measures the bootstrap one-copy path, and folding
+     * the two together is what made the older upload-wait windows unable to speak about this seat.
+     */
+    private void facet$recordTextureStampWait(long startedNanos) {
+        long millis = (System.nanoTime() - startedNanos) / 1_000_000L;
+        this.textureStampWaits++;
+        this.textureStampWaitMillis += millis;
+        if (millis > this.textureStampWaitWorstMillis) {
+            this.textureStampWaitWorstMillis = millis;
+        }
     }
 
     /**
@@ -8310,6 +8343,9 @@ public final class VulkanContext {
                 + " uploadSkippedDeletedDestinations=" + this.uploadSkippedDeletedDestinations
                 + " uploadEarlyFlushesForRingPressure=" + this.uploadEarlyFlushesForRingPressure
                 + " uploadRingPressureWaits=" + this.uploadRingPressureWaits
+                + " textureStampWaits=" + this.textureStampWaits
+                + " textureStampWaitMillis=" + this.textureStampWaitMillis
+                + " textureStampWaitWorstMillis=" + this.textureStampWaitWorstMillis
                 + " uploadBudgetBytes=" + budget.budgetBytes()
                 + " uploadBudgetDeferredBytes=" + budget.deferredTotalBytes()
                 + " uploadBudgetDeferredCount=" + budget.deferredCount()
