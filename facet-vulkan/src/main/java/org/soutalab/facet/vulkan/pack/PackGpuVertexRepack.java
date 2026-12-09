@@ -969,8 +969,9 @@ final class PackGpuVertexRepack implements AutoCloseable {
         int entityId = session.inputEntityId(inputId);
         byte[] bytes = null;
         if (!ringBacked) {
-            Lane2CaptureSession.Payload payload = session.payload(inputId);
-            bytes = payload != null ? payload.vertices() : null;
+            // The heap payload's own array through the view - no
+            // materialization exists on this store (H5, q-facet-v040-0892).
+            bytes = session.inputVertexBytes(inputId);
             if (bytes == null) {
                 return;
             }
