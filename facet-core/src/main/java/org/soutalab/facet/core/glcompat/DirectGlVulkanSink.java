@@ -219,17 +219,29 @@ public interface DirectGlVulkanSink {
      * {@code stencilWriteMask} is the guest's front {@code glStencilMask} folded to
      * the stencil bits (0x00-0xFF) for the same reason: a partial mask must not let
      * a native clear erase the masked-off stencil bits (q-facet-v040-1153).
+     * {@code colorAttachment} names the one draw-buffer slot a
+     * {@code glClearBufferfv(GL_COLOR, drawBuffer, ...)} clear lands on, or
+     * is negative for {@code glClear}, which clears every enabled draw
+     * buffer (q-facet-v040-1155).
      */
     record ClearSpec(int clearMask, float r, float g, float b, float a, float depth, int stencil,
                      boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth, int scissorHeight,
-                     int colorWriteMask, int stencilWriteMask) {
+                     int colorWriteMask, int stencilWriteMask, int colorAttachment) {
+
+        /** A clear of every draw buffer under explicit colour and stencil write masks. */
+        public ClearSpec(int clearMask, float r, float g, float b, float a, float depth, int stencil,
+                         boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth,
+                         int scissorHeight, int colorWriteMask, int stencilWriteMask) {
+            this(clearMask, r, g, b, a, depth, stencil, scissorEnabled, scissorX, scissorY,
+                    scissorWidth, scissorHeight, colorWriteMask, stencilWriteMask, -1);
+        }
 
         /** A clear under the full colour and stencil write masks, the historical default. */
         public ClearSpec(int clearMask, float r, float g, float b, float a, float depth, int stencil,
                          boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth,
                          int scissorHeight) {
             this(clearMask, r, g, b, a, depth, stencil, scissorEnabled, scissorX, scissorY,
-                    scissorWidth, scissorHeight, 0xF, 0xFF);
+                    scissorWidth, scissorHeight, 0xF, 0xFF, -1);
         }
 
         /** A clear under a colour write mask and the full stencil write mask. */
@@ -237,7 +249,7 @@ public interface DirectGlVulkanSink {
                          boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth,
                          int scissorHeight, int colorWriteMask) {
             this(clearMask, r, g, b, a, depth, stencil, scissorEnabled, scissorX, scissorY,
-                    scissorWidth, scissorHeight, colorWriteMask, 0xFF);
+                    scissorWidth, scissorHeight, colorWriteMask, 0xFF, -1);
         }
     }
 

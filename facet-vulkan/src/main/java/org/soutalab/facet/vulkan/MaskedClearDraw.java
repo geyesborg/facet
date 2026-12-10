@@ -215,21 +215,24 @@ final class MaskedClearDraw {
      * attachment (an MRT framebuffer), so the pipeline carries each one.
      * {@code stencilFormat} is explicit because a depth format with stencil bits
      * does not always mean the rendering instance carries a stencil attachment.
+     * A non-negative {@code activeSlot} narrows the clear to that one draw-buffer
+     * slot (the {@code glClearBufferfv} form, q-facet-v040-1155); the other
+     * slots' write masks are zero, so their texels survive.
      */
     void recordInPassDynamicFormats(VkCommandBuffer cmd, MemoryStack stack, int[] colorFormats,
                                     int depthFormat, int stencilFormat, int channelMask, float[] rgba,
                                     int stencilWriteMask, int stencilClearValue,
-                                    int x, int y, int width, int height) {
+                                    int x, int y, int width, int height, int activeSlot) {
         int stencilMask = requiresMaskedStencilForm(stencilWriteMask) ? stencilWriteMask & 0xFF : 0;
         String key = java.util.Arrays.toString(colorFormats) + '/' + depthFormat + '/'
-                + stencilFormat + '/' + channelMask + '/' + stencilMask;
+                + stencilFormat + '/' + channelMask + '/' + stencilMask + '/' + activeSlot;
         Long cached = this.multiFormatPipelines.get(key);
         long pipeline;
         if (cached != null) {
             pipeline = cached;
         } else {
             pipeline = buildPipeline(colorFormats, depthFormat, stencilFormat,
-                    writeMasks(colorFormats.length, channelMask, -1), stencilMask);
+                    writeMasks(colorFormats.length, channelMask, activeSlot), stencilMask);
             this.multiFormatPipelines.put(key, pipeline);
         }
         recordDraw(cmd, stack, pipeline, rgba, stencilMask == 0 ? -1 : stencilClearValue & 0xFF,
