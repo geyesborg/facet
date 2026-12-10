@@ -88,6 +88,15 @@ public final class ImmediateGroup {
      */
     public boolean preTransformed;
     public int offerMvNonIdentityBatches = -1;
+    /**
+     * How many of the group's batches were accepted under a texture substitution: the white
+     * 1x1 stand-in because texturing was off for a texture-sampling layout, or the black 1x1
+     * stand-in because the bound texture has no recorded extent (GL samples both as their
+     * solid colour, so a group full of either is a flat rectangle - the shape issue #955's
+     * menu corruption takes). 0 when no batch substituted.
+     */
+    public int whiteStandInBatches;
+    public int blackStandInBatches;
     /** The pipeline-state key the group was accepted under. */
     public long stateKey;
     /** The decoded GL state (blend, depth, cull and friends) used to build the push block. */

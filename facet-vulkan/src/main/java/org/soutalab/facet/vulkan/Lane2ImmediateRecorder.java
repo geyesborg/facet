@@ -2963,6 +2963,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * group opens, counted per append, stamped onto the group at close for the menu census.
      */
     int currentGroupOfferMvNonIdentityBatches;
+    int currentGroupWhiteStandInBatches;
+    int currentGroupBlackStandInBatches;
+
+    /** Cold-path counting for the white stand-in substitution (kept out of the accept method's bytecode budget). */
+    private void facet$noteWhiteStandIn() {
+        this.currentGroupWhiteStandInBatches++;
+    }
+
+    /** Cold-path counting and first-sighting print for the black stand-in substitution (same budget rule). */
+    private void facet$noteBlackStandIn(int formatId) {
+        this.blackTextureSubstitutions++;
+        this.currentGroupBlackStandInBatches++;
+        if (this.blackTextureSubstitutions == 1) {
+            System.out.println("[Facet] FACET_INCOMPLETE_TEXTURE_BLACK format=" + formatId
+                    + " (a bound texture with no recorded extent now samples black, as GL does)");
+        }
+    }
 
     boolean currentGroupUsed;
 
@@ -11903,6 +11920,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.blackTextureGlId);
             }
             if (usesWhiteTexture) {
+                if (!this.immediateState.texture2dEnabled() && !facet$layoutHasNoTexture(formatId)) {
+                    facet$noteWhiteStandIn();
+                }
                 // Vanilla draws the sky with texturing switched off and the gradient in the vertex colours. Sampling
                 // the texture that happens to be bound then washes that out - measured as the sky going flat, 74.7% of
                 // the top third of the frame differing. A white 1x1 mirror leaves the vertex colours as they are.
@@ -11937,12 +11957,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // cannot describe a surface. The test used to require both to be zero, which would let a half-record
                     // through to the sampler.
                     if (!hasExtent || this.textureExtentScratch[0] <= 0 || this.textureExtentScratch[1] <= 0) {
-                        this.blackTextureSubstitutions++;
+                        facet$noteBlackStandIn(formatId);
                         boundTexture = blackTextureId();
-                        if (this.blackTextureSubstitutions == 1) {
-                            System.out.println("[Facet] FACET_INCOMPLETE_TEXTURE_BLACK format=" + formatId
-                                    + " (a bound texture with no recorded extent now samples black, as GL does)");
-                        }
                     }
                 }
                 this.currentImmediateTexture = boundTexture;
@@ -12479,6 +12495,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.currentGroupPreTransformed = facet$allowPreTransform(retained != null, false,
                         facet$preTransformable(formatId, state));
                 this.currentGroupOfferMvNonIdentityBatches = 0;
+                this.currentGroupWhiteStandInBatches = 0;
+                this.currentGroupBlackStandInBatches = 0;
                 if (this.currentGroupPreTransformed) {
                     this.immediateStatistics.notePreTransformedGroups();
                     java.util.Arrays.fill(this.currentGroupModelView, 0.0f);
@@ -19465,6 +19483,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             group.viewportValues = this.currentGroupViewportValues;
             group.preTransformed = this.currentGroupPreTransformed;
             group.offerMvNonIdentityBatches = this.currentGroupOfferMvNonIdentityBatches;
+            group.whiteStandInBatches = this.currentGroupWhiteStandInBatches;
+            group.blackStandInBatches = this.currentGroupBlackStandInBatches;
             // A texgen group carries its twelve generated-coordinate rows in the same slot; the push writer tells the two
             // apart by length.
             group.texMatrix = this.currentGroupTexGen != null ? this.currentGroupTexGen : this.currentGroupTexMatrix;
@@ -24555,6 +24575,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             // mirror never saw from a presentation-side fault.
                             + " preTx=" + (group.preTransformed ? 1 : 0)
                             + " offerMvNonIdentity=" + group.offerMvNonIdentityBatches + "/" + group.batches
+                            + " whiteSub=" + group.whiteStandInBatches
+                            + " blackSub=" + group.blackStandInBatches
                             + " " + PixelSignatures.facet$meshPositionBounds(mesh)
                             + " viewport=" + java.util.Arrays.toString(group.viewportValues)
                             + " targetSize=" + this.targetWidth + "x" + this.targetHeight
