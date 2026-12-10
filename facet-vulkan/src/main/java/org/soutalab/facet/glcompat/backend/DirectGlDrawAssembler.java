@@ -1595,6 +1595,7 @@ final class DirectGlDrawAssembler {
             }
             int guest = guestNames[i];
             fields.append("unit=").append(i)
+                    .append(" su=").append(program.samplerUnits[i])
                     .append(" guest=").append(guest)
                     .append(" sink=").append(program.samplerSinkScratch[i])
                     .append(" resolved=").append(program.samplerTexturesScratch[i]);
@@ -1608,6 +1609,12 @@ final class DirectGlDrawAssembler {
             }
             fields.append(" mirrorSource=")
                     .append(guest == 0 ? "no-entry" : this.shell.sink().facet$mirrorSourceFor(guest));
+        }
+        if (program.uniformBlock != null && program.uniformBlock.capacity() >= 288) {
+            fields.append(" ub208=").append(program.uniformBlock.getFloat(208))
+                    .append(',').append(program.uniformBlock.getFloat(212))
+                    .append(" ub224=").append(program.uniformBlock.getFloat(224))
+                    .append(',').append(program.uniformBlock.getFloat(244));
         }
         return fields.toString();
     }

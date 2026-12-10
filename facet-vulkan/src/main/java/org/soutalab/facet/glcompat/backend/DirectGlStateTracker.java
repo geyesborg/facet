@@ -86,13 +86,12 @@ final class DirectGlStateTracker {
     int stencilBackFunc = 0x0207, stencilBackRef, stencilBackFuncMask = 0xFFFFFFFF; // GL_ALWAYS
     int stencilBackWriteMask = 0xFFFFFFFF;
     int stencilBackFail = 0x1E00, stencilBackDepthFail = 0x1E00, stencilBackPass = 0x1E00; // GL_KEEP
-    // Per-draw-buffer blend factors for buffers beyond 0: the sink builds a single color
-    // attachment, so these cannot reach a pipeline yet, but the guest's calls are recorded
-    // (and answerable) instead of being silently dropped the way blendFuncSeparatei used
-    // to drop every buf != 0.
+    // Per-draw-buffer blend factors for buffers beyond 0. pushExtendedState folds these
+    // (with the indexed GL_BLEND exceptions) into the sink's per-attachment blend form,
+    // so a mod blending its MRT attachments differently reaches the pipeline instead of
+    // being silently dropped the way blendFuncSeparatei used to drop every buf != 0.
     final Map<Integer, int[]> blendFuncPerBuffer = new HashMap<>();
-    // Same record for the per-buffer blend equations (glBlendEquationi family): without it
-    // the indexed equation calls had nowhere to land and vanished even as records.
+    // Same record for the per-buffer blend equations (glBlendEquationi family).
     final Map<Integer, int[]> blendEquationPerBuffer = new HashMap<>();
     final int[] viewport = {0, 0, 0, 0};
     final int[] scissor = {0, 0, 0, 0};
@@ -544,11 +543,43 @@ final class DirectGlStateTracker {
                 this.scissor[0], this.scissor[1],
                 this.scissorSet ? this.scissor[2] : -1, this.scissorSet ? this.scissor[3] : -1,
                 this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1],
-                this.pointSize);
+                this.pointSize, perAttachmentBlend());
         if (!state.equals(this.lastPushedExtendedState)) {
             this.shell.sink().setExtendedFixedState(state);
             this.lastPushedExtendedState = state;
         }
+    }
+
+    /**
+     * The per-attachment blend form for the sink: empty while no indexed blend state
+     * deviates (the uniform fields then govern every buffer, and the push allocates
+     * nothing), otherwise one resolved entry per attachment slot. A deviation is any
+     * recorded per-buffer factor/equation set or any indexed GL_BLEND exception; slots
+     * the guest never wrote resolve through the same fallbacks the per-buffer queries
+     * answer with, so the pipeline and the readback cannot disagree.
+     */
+    java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> perAttachmentBlend() {
+        boolean deviates = !this.blendFuncPerBuffer.isEmpty()
+                || !this.blendEquationPerBuffer.isEmpty()
+                || this.enabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
+                        .anyMatch(index -> index > 0)
+                || this.disabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
+                        .anyMatch(index -> index > 0);
+        if (!deviates) {
+            return java.util.List.of();
+        }
+        java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> attachments =
+                new java.util.ArrayList<>(8);
+        for (int buf = 0; buf < 8; buf++) {
+            int[] factors = blendFuncForBuffer(buf);
+            int[] equations = blendEquationForBuffer(buf);
+            attachments.add(new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
+                    isEnabledIndexed(GL_BLEND, buf),
+                    blendFactor(factors[0]), blendFactor(factors[1]),
+                    blendFactor(factors[2]), blendFactor(factors[3]),
+                    blendOp(equations[0]), blendOp(equations[1])));
+        }
+        return attachments;
     }
 
     // GL -> Vulkan enum translations.
@@ -678,6 +709,8 @@ final class DirectGlStateTracker {
     }
 
     public void blendFunc(int sfactor, int dfactor) {
+        // The unindexed form sets every draw buffer, so any per-buffer deviation ends here.
+        this.blendFuncPerBuffer.clear();
         this.blendSrcRgb = sfactor;
         this.blendDstRgb = dfactor;
         this.blendSrcAlpha = sfactor;
@@ -685,6 +718,11 @@ final class DirectGlStateTracker {
     }
 
     public void blendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        this.blendFuncPerBuffer.clear();
+        setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+    }
+
+    private void setBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         this.blendSrcRgb = srcRGB;
         this.blendDstRgb = dstRGB;
         this.blendSrcAlpha = srcAlpha;
@@ -693,11 +731,9 @@ final class DirectGlStateTracker {
 
     public void blendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         if (buf == 0) {
-            blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+            // Buffer 0 alone: the other buffers' recorded sets must survive this call.
+            setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
         } else if (buf > 0) {
-            // Recorded, not dropped: the sink's single attachment cannot consume a
-            // per-buffer factor set yet, but the guest's state survives in the tracker
-            // (and answers through blendFuncForBuffer) instead of vanishing.
             this.blendFuncPerBuffer.put(buf, new int[]{srcRGB, dstRGB, srcAlpha, dstAlpha});
         }
     }
@@ -715,20 +751,25 @@ final class DirectGlStateTracker {
     }
 
     public void blendEquation(int mode) {
+        this.blendEquationPerBuffer.clear();
         this.blendEquationRgb = mode;
         this.blendEquationAlpha = mode;
     }
 
     public void blendEquationSeparate(int modeRGB, int modeAlpha) {
+        this.blendEquationPerBuffer.clear();
+        setBlendEquationSeparate(modeRGB, modeAlpha);
+    }
+
+    private void setBlendEquationSeparate(int modeRGB, int modeAlpha) {
         this.blendEquationRgb = modeRGB;
         this.blendEquationAlpha = modeAlpha;
     }
 
     public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
         if (buf == 0) {
-            blendEquationSeparate(modeRGB, modeAlpha);
+            setBlendEquationSeparate(modeRGB, modeAlpha);
         } else if (buf > 0) {
-            // Recorded, not dropped, for the same reason as blendFuncSeparatei above.
             this.blendEquationPerBuffer.put(buf, new int[]{modeRGB, modeAlpha});
         }
     }

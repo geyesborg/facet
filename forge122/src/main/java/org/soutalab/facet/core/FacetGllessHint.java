@@ -3159,6 +3159,30 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMTextures.glSamplerParameterf(sampler, pname, param);
     }
 
+    // Vector spellings (e163): the GLSM seats and capture routes already existed (e97), but the
+    // transformer had no raw route for the pointer forms, so a mod setting wrap/filter/border
+    // through glSamplerParameter{iv,Iiv,Iuiv,fv} straight through GL33 fell into the counted
+    // fallback and the seat kept the last mirrored value. GL_TEXTURE_BORDER_COLOR (0x1004) is
+    // the only four-component pname; every other sampler pname takes one value, matching the
+    // capture route's read width.
+    /** A raw {@code glSamplerParameteriv/Iiv/Iuiv} pointer form: integer sampler parameters. */
+    public static void glSamplerParameterivPtr(int sampler, int pname, long params) {
+        if (params == 0L) return;
+        int n = pname == 0x1004 ? 4 : 1;
+        int[] values = new int[n];
+        for (int i = 0; i < n; i++) values[i] = org.lwjgl.system.MemoryUtil.memGetInt(params + 4L * i);
+        org.soutalab.facet.glcompat.GLSMTextures.glSamplerParameteriv(sampler, pname, values);
+    }
+
+    /** A raw {@code glSamplerParameterfv} pointer form: float sampler parameters. */
+    public static void glSamplerParameterfvPtr(int sampler, int pname, long params) {
+        if (params == 0L) return;
+        int n = pname == 0x1004 ? 4 : 1;
+        float[] values = new float[n];
+        for (int i = 0; i < n; i++) values[i] = org.lwjgl.system.MemoryUtil.memGetFloat(params + 4L * i);
+        org.soutalab.facet.glcompat.GLSMTextures.glSamplerParameterfv(sampler, pname, values);
+    }
+
     /** A raw {@code GL30.glGenerateMipmap}: regenerates the bound texture's mip chain. */
     public static void glGenerateMipmap(int target) {
         org.soutalab.facet.glcompat.GLSMTextures.glGenerateMipmap(target);
