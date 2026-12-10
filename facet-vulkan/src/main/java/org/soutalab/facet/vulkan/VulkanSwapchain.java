@@ -119,6 +119,8 @@ public final class VulkanSwapchain {
      * deleted on that path, so the flag cannot travel on it.
      */
     private boolean creationAwaitingSurfaceSize;
+    /** Whether the latest creation attempt met VK_ERROR_SURFACE_LOST_KHR from vkCreateSwapchainKHR (issue #950). */
+    private boolean creationSurfaceLost;
     /** What the surface reported at the last creation attempt, and how the request differs from it (BH-18). */
     private String surfaceOffer = "surface-offer: not queried";
     /** The present modes the surface offered at that attempt, by name. */
@@ -1032,6 +1034,41 @@ public final class VulkanSwapchain {
         public boolean awaitingSurfaceSize;
         /** Set when the attempt stopped because the window is still in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR). */
         public boolean windowInUse;
+        /**
+         * Set when vkCreateSwapchainKHR answered VK_ERROR_SURFACE_LOST_KHR (issue #950: Wayland/NVIDIA,
+         * the compositor replaced the wl_surface under fractional scaling). A wait, not a refusal: the
+         * surface the attempt built on is dead, but the window is not - re-reading the native handles
+         * after an event pump and recreating is the recovery, so this must not feed the escalation.
+         */
+        public boolean surfaceLost;
+        /**
+         * Set when the chosen queue family reported supported=0 for the freshly built surface. On its
+         * own that is the BH-19 refusal; directly after a surface loss it is the same dead-surface state
+         * read through the support query (issue #950's 19 retries), so {@link #create} retries it once
+         * against re-read handles before letting it stand as a refusal.
+         */
+        public boolean presentUnsupported;
+    }
+
+    /**
+     * {@return whether a failed creation attempt is retried once against re-read native handles}:
+     * only the two dead-surface readings (SURFACE_LOST at creation, supported=0 on the rebuilt
+     * surface), and only for the first attempt - a second identical answer is a refusal the
+     * escalation exists to catch, not a state to spin on inside one present.
+     */
+    static boolean creationRetriesAfterSurfaceLoss(boolean surfaceLost, boolean presentUnsupported, int attempt) {
+        return attempt == 0 && (surfaceLost || presentUnsupported);
+    }
+
+    /**
+     * {@return the wl_surface to build on}: the loader wrapper's current native handle when it
+     * disagrees with SDL's window property. The property is read after an event pump, but SDL can
+     * still report the pre-replacement wl_surface while the wrapper already names the live one
+     * (issue #950); building on the stale pointer is what answered supported=0 forever. When the
+     * wrapper has nothing (0) or agrees, the property stands.
+     */
+    static long chooseWaylandSurface(long propertySurface, long nativeHandle) {
+        return nativeHandle != 0L && nativeHandle != propertySurface ? nativeHandle : propertySurface;
     }
 
     /**
@@ -1087,11 +1124,32 @@ public final class VulkanSwapchain {
             // be re-initialised against.
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
-        if (attempt == null) {
-            return null;
+        for (int attemptIndex = 0; ; attemptIndex++) {
+            SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
+            if (attempt == null) {
+                return null;
+            }
+            VulkanSwapchain built = buildForSurface(context, window, attempt.surface, attempt.platform,
+                    width, height, reasons, outcome);
+            if (built != null) {
+                return built;
+            }
+            // Issue #950: the first creation met SURFACE_LOST (the compositor had replaced the
+            // wl_surface) and every rebuild from the same pointers then read supported=0, so the
+            // window froze at presented=0. The recovery is one retry inside this same present:
+            // pump SDL's event queue so its stored window state catches up with the compositor,
+            // then re-read the native handles and recreate surface and swapchain from the live
+            // ones. A second identical answer stands as the refusal it is.
+            if (!creationRetriesAfterSurfaceLoss(outcome.surfaceLost, outcome.presentUnsupported, attemptIndex)) {
+                return null;
+            }
+            System.out.println("[Facet] FACET_SWAPCHAIN_SURFACE_LOST_RETRY surfaceLost=" + outcome.surfaceLost
+                    + " presentUnsupported=" + outcome.presentUnsupported
+                    + " - pumping events and recreating from re-read native handles (issue #950)");
+            FacetWindow.sdlPumpEvents();
+            outcome.surfaceLost = false;
+            outcome.presentUnsupported = false;
         }
-        return buildForSurface(context, window, attempt.surface, attempt.platform, width, height, reasons, outcome);
     }
 
     /** A created surface and the platform name diagnostics call it by; the swapchain is built from it separately. */
@@ -1215,6 +1273,10 @@ public final class VulkanSwapchain {
                 long waylandDisplay = 0L;
                 long waylandSurface = 0L;
                 if (compositor != null && compositor.toLowerCase(java.util.Locale.ROOT).contains("wayland")) {
+                    // Issue #950: SDL's stored wl_surface only follows a compositor-side replacement
+                    // (fractional-scale mapping) once its event queue is pumped; reading the property
+                    // before that hands back the dead pointer. Pump first, then read.
+                    FacetWindow.sdlPumpEvents();
                     int properties = org.lwjgl.sdl.SDLVideo.SDL_GetWindowProperties(sdlWindow);
                     if (properties != 0) {
                         waylandDisplay = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
@@ -1225,11 +1287,18 @@ public final class VulkanSwapchain {
                 }
                 if (waylandDisplay != 0L || waylandSurface != 0L) {
                     // Which surface is the window's: SDL's own report and the property must agree, otherwise the
-                    // swapchain is presenting to a surface the compositor never mapped.
+                    // swapchain is presenting to a surface the compositor never mapped. Issue #950 is
+                    // exactly that disagreement left unacted-on: the property named the replaced
+                    // wl_surface and every rebuild answered supported=0. When they disagree, the
+                    // wrapper's current native handle is the live one - build on it.
+                    long nativeHandle = FacetWindow.sdlNativeHandle();
+                    long chosen = chooseWaylandSurface(waylandSurface, nativeHandle);
                     System.out.println("[Facet] FACET_SURFACE_WAYLAND display=0x"
                             + Long.toHexString(waylandDisplay) + " surface=0x" + Long.toHexString(waylandSurface)
-                            + " sdlNative=0x" + Long.toHexString(FacetWindow.sdlNativeHandle())
+                            + " sdlNative=0x" + Long.toHexString(nativeHandle)
+                            + " chosen=0x" + Long.toHexString(chosen)
                             + " window=0x" + Long.toHexString(sdlWindow));
+                    waylandSurface = chosen;
                 }
                 if (waylandDisplay != 0L && waylandSurface != 0L
                         && context.hasInstanceExtension("VK_KHR_wayland_surface")) {
@@ -1570,6 +1639,9 @@ public final class VulkanSwapchain {
                 // (present unsupported on the chosen queue family), which is also the path BH-19 will make reachable
                 // when another candidate is considered. Released here so the next candidate starts clean.
                 vkDestroySurfaceKHR(context.instance(), surface, null);
+                if (!forcedUnsupported) {
+                    outcome.presentUnsupported = true;
+                }
                 return null;
             }
         }
@@ -1579,6 +1651,9 @@ public final class VulkanSwapchain {
             if (!swapchain.createSwapchain(width, height, reasons)) {
                 if (swapchain.creationAwaitingSurfaceSize) {
                     outcome.awaitingSurfaceSize = true;
+                }
+                if (swapchain.creationSurfaceLost) {
+                    outcome.surfaceLost = true;
                 }
                 swapchain.delete();
                 return null;
@@ -4130,6 +4205,11 @@ public final class VulkanSwapchain {
             System.out.println("[Facet] FACET_SWAPCHAIN " + offeredVersusRequested()
                     + " | " + this.argumentSummary + " semaphorePoolRollbacks=" + semaphorePoolRollbacks);
             result = vkCreateSwapchainKHR(this.context.device(), create, null, handle);
+            if (result == VK_ERROR_SURFACE_LOST_KHR) {
+                // Issue #950: classified on the outcome so create() retries once from re-read
+                // native handles and the backend treats a repeat as a wait, not a refusal.
+                this.creationSurfaceLost = true;
+            }
             if (result != VK_SUCCESS) {
                 reasons.add("vkCreateSwapchainKHR returned " + result + " (formats " + availableFormats + ") ["
                         + this.argumentSummary + "]");
