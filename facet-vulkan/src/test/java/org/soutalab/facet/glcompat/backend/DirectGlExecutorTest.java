@@ -439,7 +439,7 @@ final class DirectGlExecutorTest {
                         0, 0, 0, 0, 0.5f, 0, false, 0, 0, 0, 0)),
                 new FakeSink.Clear(300, modClear),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
-                        1, 0.75f, 0.5f, 0.25f, 0, 0, true, -3, 5, 10, 12)),
+                        1, 0.75f, 0.5f, 0.25f, 0, 0, true, -3, 5, 10, 12, 0xF, 0xFF, 0)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.DEPTH_ASPECT | DirectGlVulkanSink.STENCIL_ASPECT,
                         0, 0, 0, 0, 0.75f, 9, true, -3, 5, 10, 12)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.STENCIL_ASPECT,
@@ -488,7 +488,30 @@ final class DirectGlExecutorTest {
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
                         0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0b1000)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
-                        0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0b1000)),
+                        0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0b1000, 0xFF, 0)),
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0xF))), sink.clears);
+    }
+
+    @Test
+    void clearBufferfvColourNamesItsDrawBufferSlot() {
+        // q-facet-v040-1155: glClearBufferfv(GL_COLOR, drawBuffer, ...) clears
+        // the one named draw buffer. Dropping every index past 0 left MRT
+        // guests (a pack clearing colortex1..n) with stale attachments; the
+        // slot must ride the ClearSpec so the sink clears that slot only,
+        // while glClear keeps naming every draw buffer (-1).
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        int fbo = framebufferWithColor(executor);
+        executor.bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        executor.clearBufferfv(0x1800, 2, FloatBuffer.wrap(new float[] {0.1f, 0.2f, 0.3f, 1}));
+        executor.clearBufferfv(0x1801, 1, FloatBuffer.wrap(new float[] {0.5f}));
+        executor.clearColor(0, 0, 0, 0);
+        executor.clear(GL_COLOR_BUFFER_BIT);
+
+        assertEquals(List.of(
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0.1f, 0.2f, 0.3f, 1, 0, 0, false, 0, 0, 0, 0, 0xF, 0xFF, 2)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
                         0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0xF))), sink.clears);
     }

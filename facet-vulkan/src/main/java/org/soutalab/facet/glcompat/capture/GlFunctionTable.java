@@ -180,6 +180,11 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glCompressedTexImage2D", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COMPRESSED_TEXIMAGE, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glTexSubImage2D", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXSUBIMAGE, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glPixelStorei", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_PIXEL_STORE, A_INT, A_INT);
+        // e86: the float spellings of seated state were no-op rows, so raw callers lost
+        // the value (floats never reach the no-op slots). Real rows marshal A_FLOAT.
+        DirectGlCaptureEntry.fn("glPixelStoref", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_PIXEL_STORE, A_INT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glPointSize", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_POINT_SIZE, A_FLOAT);
+        DirectGlCaptureEntry.fn("glSampleCoverage", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_SAMPLE_COVERAGE, A_FLOAT, A_INT);
         DirectGlCaptureEntry.fn("glViewport", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_VIEWPORT, A_INT, A_INT, A_INT, A_INT);
         // Texture-environment state. The stub used to no-op all of it, so the two queries the renderer asks - the
         // combine mode and the environment colour, both on the lightmap unit - returned zero and the hurt flash was
@@ -407,8 +412,8 @@ public final class GlFunctionTable {
                 "glClearBufferfv", "glClearBufferiv",
                 "glClearBufferuiv", "glStencilFunc", "glStencilFuncSeparate", "glStencilOp", "glStencilOpSeparate",
                 "glStencilMask", "glStencilMaskSeparate", "glPolygonMode",
-                "glPointSize", "glPrimitiveRestartIndex", "glProvokingVertex",                "glSampleCoverage", "glSampleMaski", "glLogicOp", "glHint",
-                "glPixelStoref", "glReadBuffer", "glDrawBuffer", "glDrawBuffers", "glClampColor",
+                "glPrimitiveRestartIndex", "glProvokingVertex",                "glSampleMaski", "glLogicOp", "glHint",
+                "glReadBuffer", "glDrawBuffer", "glDrawBuffers", "glClampColor",
                 "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glLightf", "glLightfv",
                 "glLighti", "glLightiv", "glLightModelf", "glLightModelfv", "glLightModeli", "glLightModeliv",
                 "glShadeModel", "glTexGeni", "glTexGenf", "glTexGeniv", "glTexGenfv", "glAlphaFunc", "glNormal3f",
@@ -520,6 +525,16 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        // Appended last (e97 sampler vector family): glSamplerParameterfv was
+        // unregistered entirely and the getSamplerParameter* queries had no
+        // table row, so both fell into the unknown-symbol record. The vector
+        // setter carries a direct route in DirectGlCaptureEntry; the queries
+        // answer from the sampler record via SEM_STATUS.
+        DirectGlCaptureEntry.fn("glSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterIiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterIuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         // Appended last (e104): the DSA spellings of the framebuffer default-parameter
         // setter/query. The bound setter is a no-op row above carrying a direct route;
         // these two were unregistered entirely, so a DSA caller fell into the

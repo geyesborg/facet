@@ -1000,6 +1000,104 @@ public final class GLSMTextures {
 
     public static void glSamplerParameterf(int sampler, int pname, float param) { rejectExitCapture(); EXECUTOR.samplerParameterf(sampler, pname, param); }
 
+    // Vector spellings (e97): these used to fall into the capture table's no-op
+    // rows (fv was not registered at all), so a mod setting wrap/filter/border
+    // through the vector form silently lost the state the scalar form kept.
+    private static final int GL_TEXTURE_BORDER_COLOR = 0x1004;
+
+    public static void glSamplerParameteriv(int sampler, int pname, IntBuffer params) {
+        rejectExitCapture();
+        EXECUTOR.samplerParameteriv(sampler, pname, readInts(params, pname == GL_TEXTURE_BORDER_COLOR ? 4 : 1));
+    }
+
+    public static void glSamplerParameteriv(int sampler, int pname, int[] params) {
+        rejectExitCapture();
+        EXECUTOR.samplerParameteriv(sampler, pname, params);
+    }
+
+    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) {
+        glSamplerParameteriv(sampler, pname, params);
+    }
+
+    public static void glSamplerParameterIiv(int sampler, int pname, int[] params) {
+        glSamplerParameteriv(sampler, pname, params);
+    }
+
+    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) {
+        glSamplerParameteriv(sampler, pname, params);
+    }
+
+    public static void glSamplerParameterIuiv(int sampler, int pname, int[] params) {
+        glSamplerParameteriv(sampler, pname, params);
+    }
+
+    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) {
+        rejectExitCapture();
+        int n = pname == GL_TEXTURE_BORDER_COLOR ? 4 : 1;
+        float[] values = new float[n];
+        for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
+        EXECUTOR.samplerParameterfv(sampler, pname, values);
+    }
+
+    public static void glSamplerParameterfv(int sampler, int pname, float[] params) {
+        rejectExitCapture();
+        EXECUTOR.samplerParameterfv(sampler, pname, params);
+    }
+
+    private static int[] readInts(IntBuffer params, int n) {
+        int[] values = new int[n];
+        for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
+        return values;
+    }
+
+    public static int glGetSamplerParameteri(int sampler, int pname) {
+        rejectExitCapture();
+        return EXECUTOR.getSamplerParameteri(sampler, pname);
+    }
+
+    public static float glGetSamplerParameterf(int sampler, int pname) {
+        rejectExitCapture();
+        return EXECUTOR.getSamplerParameterf(sampler, pname);
+    }
+
+    public static void glGetSamplerParameteriv(int sampler, int pname, IntBuffer params) {
+        rejectExitCapture();
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            int[] v = EXECUTOR.getSamplerBorderColorI(sampler);
+            for (int i = 0; i < 4 && i < params.remaining(); i++) params.put(params.position() + i, v[i]);
+        } else if (params.hasRemaining()) {
+            params.put(params.position(), EXECUTOR.getSamplerParameteri(sampler, pname));
+        }
+    }
+
+    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) {
+        glGetSamplerParameteriv(sampler, pname, params);
+    }
+
+    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) {
+        glGetSamplerParameteriv(sampler, pname, params);
+    }
+
+    public static int[] glGetSamplerBorderColorI(int sampler) {
+        rejectExitCapture();
+        return EXECUTOR.getSamplerBorderColorI(sampler);
+    }
+
+    public static float[] glGetSamplerBorderColor(int sampler) {
+        rejectExitCapture();
+        return EXECUTOR.getSamplerBorderColor(sampler);
+    }
+
+    public static void glGetSamplerParameterfv(int sampler, int pname, FloatBuffer params) {
+        rejectExitCapture();
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            float[] v = EXECUTOR.getSamplerBorderColor(sampler);
+            for (int i = 0; i < 4 && i < params.remaining(); i++) params.put(params.position() + i, v[i]);
+        } else if (params.hasRemaining()) {
+            params.put(params.position(), EXECUTOR.getSamplerParameterf(sampler, pname));
+        }
+    }
+
     public static boolean glIsSampler(int sampler) { rejectExitCapture(); return EXECUTOR.isSampler(sampler); }
 
     public static boolean glIsTexture(int texture) { rejectExitCapture(); return !GLSMTextureLifetime.isDeferredDelete(texture) && EXECUTOR.isTexture(texture); }

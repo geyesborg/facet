@@ -302,6 +302,15 @@ public final class GLSMQueries {
             case GL11.GL_STENCIL_PASS_DEPTH_PASS -> ctx().stencilState.getZPassOpFront();
             case GL11.GL_STENCIL_WRITEMASK -> ctx().stencilState.getWriteMaskFront();
             case GL11.GL_STENCIL_CLEAR_VALUE -> ctx().stencilState.getClearValue();
+            // Back-face stencil pnames (GL20): answer from the same ledger as the front,
+            // not the executor fallback, so both faces read one record.
+            case 0x8800 -> ctx().stencilState.getFuncBack(); // GL_STENCIL_BACK_FUNC
+            case 0x8801 -> ctx().stencilState.getFailOpBack(); // GL_STENCIL_BACK_FAIL
+            case 0x8802 -> ctx().stencilState.getZFailOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_FAIL
+            case 0x8803 -> ctx().stencilState.getZPassOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_PASS
+            case 0x8CA3 -> ctx().stencilState.getRefBack(); // GL_STENCIL_BACK_REF
+            case 0x8CA4 -> ctx().stencilState.getValueMaskBack(); // GL_STENCIL_BACK_VALUE_MASK
+            case 0x8CA5 -> ctx().stencilState.getWriteMaskBack(); // GL_STENCIL_BACK_WRITEMASK
 
             case GL15.GL_ARRAY_BUFFER_BINDING -> ctx().boundVBO;
             case GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING -> ctx().vaos.boundEBO;

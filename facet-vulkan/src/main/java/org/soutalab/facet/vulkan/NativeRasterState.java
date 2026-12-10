@@ -119,6 +119,12 @@ public final class NativeRasterState {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(rgb, alpha);
         current().blendEquation(rgb, alpha);
     }
+    public static void glSampleCoverage(float value, boolean invert) {
+        // No raster-seat field: the coverage pair lives in the GLSM rasterizer state
+        // (GLContextState.sampleCoverageValue/Invert). This door exists so the
+        // transformer's raw route reaches it instead of the counted fallback (e86).
+        org.soutalab.facet.glcompat.GLSMRasterizer.glSampleCoverage(value, invert);
+    }
     public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glColorMask(red, green, blue, alpha);
         current().colorMask((red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));

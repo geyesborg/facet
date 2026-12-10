@@ -83,9 +83,12 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             "glDepthRange",             // glColorMaski and the indexed blend setters are routed to the single target's state below.
             // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
                         "glHint", "glLogicOp", "glClampColor",
-            "glReadBuffer", "glDrawBuffer", "glDrawBuffers",
-            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex",
-                        "glAlphaFunc", "glSecondaryColor3f"));
+            "glReadBuffer", "glDrawBuffer",
+            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex"));
+            // glDrawBuffers and the glSecondaryColor3* spellings are routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES and therefore absent here; glAlphaFunc is likewise absent - its
+            // explicit route in emitDefaultReturn answers it, and listing it here only risked
+            // shadowing that route if the two were ever evaluated in the other order.
 
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
@@ -1067,6 +1070,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
+            // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
+            // straight through GL20/GL14 silently kept the last mirrored value (e92 census).
+            {"nglDrawBuffers", "(IJ)V", "glDrawBuffersPtr"},
+            {"glDrawBuffers", "(IJ)V", "glDrawBuffersPtr"},
+            {"glSecondaryColor3f", "(FFF)V", "glSecondaryColor3f"},
+            {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d"},
+            {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b"},
+            {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub"},
             // Framebuffer default parameters: the GLSM ledger seat exists (e104), but the
             // raw names had no route, so a mod setting a no-attachments FBO's default shape
             // straight through GL43/GL45 silently kept zeros and an incomplete status.
@@ -1981,6 +1993,17 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 return;
             }
             if ("(III)V".equals(descriptor)
+                    && ((name.endsWith("glBlendFunci") && !name.endsWith("glBlendFuncSeparatei"))
+                            || name.endsWith("glBlendFuncIndexedEXT"))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBlendFuncIndexed", "(III)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(III)V".equals(descriptor)
                     && (name.endsWith("glBlendEquationSeparatei") || name.endsWith("glBlendEquationSeparateIndexedEXT"))) {
                 for (int slot = 0; slot < 3; slot++) {
                     method.visitVarInsn(Opcodes.ILOAD, slot);
@@ -2407,6 +2430,14 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            if ("(FZ)V".equals(descriptor) && name.endsWith("glSampleCoverage")) {
+                method.visitVarInsn(Opcodes.FLOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glSampleCoverage", "(FZ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(F)V".equals(descriptor) && name.endsWith("glLineWidth")) {
                 method.visitVarInsn(Opcodes.FLOAD, 0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
@@ -2484,11 +2515,12 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             if ("(IIJ)V".equals(descriptor)
                     && (name.endsWith("glGetSamplerParameteriv") || name.endsWith("glGetSamplerParameterIiv")
                             || name.endsWith("glGetSamplerParameterIuiv") || name.endsWith("glGetSamplerParameterfv"))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitVarInsn(Opcodes.LLOAD, 2);
-                method.visitInsn(Opcodes.ICONST_1);
-                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(name.endsWith("glGetSamplerParameterfv") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glZeroOut", "(JIZ)V", false);
+                        "glGetSamplerParameter", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
