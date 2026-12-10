@@ -97,16 +97,24 @@ public final class VulkanDynamicRendering {
 
     public static VkPipelineRenderingCreateInfo pipelineRenderingInfo(MemoryStack stack, int colorFormat,
                                                                        int colorCount, int depthFormat) {
-        IntBuffer formats = stack.mallocInt(colorCount);
-        for (int i = 0; i < colorCount; i++) {
-            formats.put(i, colorFormat);
+        int[] colorFormats = new int[colorCount];
+        java.util.Arrays.fill(colorFormats, colorFormat);
+        return pipelineRenderingInfo(stack, colorFormats, depthFormat,
+                VulkanDepthFormat.hasStencil(depthFormat) ? depthFormat : VK_FORMAT_UNDEFINED);
+    }
+
+    /** The per-attachment-format form, for targets whose colour attachments differ (MRT). */
+    public static VkPipelineRenderingCreateInfo pipelineRenderingInfo(MemoryStack stack, int[] colorFormats,
+                                                                       int depthFormat, int stencilFormat) {
+        IntBuffer formats = stack.mallocInt(colorFormats.length);
+        for (int i = 0; i < colorFormats.length; i++) {
+            formats.put(i, colorFormats[i]);
         }
         return VkPipelineRenderingCreateInfo.calloc(stack).sType$Default()
-                .colorAttachmentCount(colorCount)
+                .colorAttachmentCount(colorFormats.length)
                 .pColorAttachmentFormats(formats)
                 .depthAttachmentFormat(depthFormat)
-                .stencilAttachmentFormat(VulkanDepthFormat.hasStencil(depthFormat)
-                        ? depthFormat : VK_FORMAT_UNDEFINED);
+                .stencilAttachmentFormat(stencilFormat);
     }
 
     public static void endRendering(VkCommandBuffer cmd) {

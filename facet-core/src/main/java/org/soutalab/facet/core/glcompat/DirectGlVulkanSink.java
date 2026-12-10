@@ -209,9 +209,36 @@ public interface DirectGlVulkanSink {
     int DEPTH_ASPECT = 2;
     int STENCIL_ASPECT = 4;
 
-    /** Clear values and an optional rectangle in framebuffer coordinates. */
+    /**
+     * Clear values and an optional rectangle in framebuffer coordinates.
+     * {@code colorWriteMask} is the guest's {@code glColorMask} as channel bits
+     * (R=1, G=2, B=4, A=8): the buffer writemasks affect {@code glClear} and
+     * {@code glClearBuffer*} alike, so a partial mask must reach the sink - a
+     * native attachment clear erases every channel and would destroy the
+     * masked-off ones (the Lane 3 masked-clear seat, q-facet-v040-1150).
+     * {@code stencilWriteMask} is the guest's front {@code glStencilMask} folded to
+     * the stencil bits (0x00-0xFF) for the same reason: a partial mask must not let
+     * a native clear erase the masked-off stencil bits (q-facet-v040-1153).
+     */
     record ClearSpec(int clearMask, float r, float g, float b, float a, float depth, int stencil,
-                     boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth, int scissorHeight) {
+                     boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth, int scissorHeight,
+                     int colorWriteMask, int stencilWriteMask) {
+
+        /** A clear under the full colour and stencil write masks, the historical default. */
+        public ClearSpec(int clearMask, float r, float g, float b, float a, float depth, int stencil,
+                         boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth,
+                         int scissorHeight) {
+            this(clearMask, r, g, b, a, depth, stencil, scissorEnabled, scissorX, scissorY,
+                    scissorWidth, scissorHeight, 0xF, 0xFF);
+        }
+
+        /** A clear under a colour write mask and the full stencil write mask. */
+        public ClearSpec(int clearMask, float r, float g, float b, float a, float depth, int stencil,
+                         boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth,
+                         int scissorHeight, int colorWriteMask) {
+            this(clearMask, r, g, b, a, depth, stencil, scissorEnabled, scissorX, scissorY,
+                    scissorWidth, scissorHeight, colorWriteMask, 0xFF);
+        }
     }
 
     /** Ordered rectangle endpoints in framebuffer coordinates; reversing an axis mirrors the image. */

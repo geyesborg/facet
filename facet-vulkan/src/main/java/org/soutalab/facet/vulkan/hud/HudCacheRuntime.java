@@ -99,6 +99,8 @@ public final class HudCacheRuntime {
     private static long compositesRecorded;
     private static long compositesDisplayOrder;
     private static long compositesGlOrder;
+    private static long captureWindows;
+    private static long captureFlipSuppressed;
     private static long redirectTransitions;
     private static final Map<Invalidation, Long> INVALIDATIONS = new EnumMap<>(Invalidation.class);
 
@@ -422,6 +424,15 @@ public final class HudCacheRuntime {
         }
     }
 
+    /** Capture-window census (item 18, q-1134): back-face windows, and those where a live
+     *  present borrow would have flipped the capture viewport without the guard. */
+    public static synchronized void noteCaptureWindow(boolean flipSuppressed) {
+        captureWindows++;
+        if (flipSuppressed) {
+            captureFlipSuppressed++;
+        }
+    }
+
     public static synchronized long redirectTransitions() {
         return redirectTransitions;
     }
@@ -520,6 +531,8 @@ public final class HudCacheRuntime {
                 + " composites=" + compositesRecorded
                 + " compositesDisplay=" + compositesDisplayOrder
                 + " compositesGl=" + compositesGlOrder
+                + " captureWindows=" + captureWindows
+                + " captureFlipSuppressed=" + captureFlipSuppressed
                 + " presentable=" + presentable()
                 + " compositeWired=" + compositeWired();
     }
@@ -541,6 +554,8 @@ public final class HudCacheRuntime {
         compositesRecorded = 0L;
         compositesDisplayOrder = 0L;
         compositesGlOrder = 0L;
+        captureWindows = 0L;
+        captureFlipSuppressed = 0L;
         redirectTransitions = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;

@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.nio.FloatBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * C-10 seats 2 and 3 (F7-F12-CONNECT-2026-12-02): the executor entrance's state
@@ -130,5 +132,26 @@ class DirectGlStateTrackerAnswerContractTest {
         DirectGlExecutor.EXECUTOR.recordError(GL_INVALID_VALUE);
         assertEquals(GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError());
         assertEquals(0, DirectGlExecutor.EXECUTOR.getError());
+    }
+
+    @Test
+    void indexedEnableKeepsItsIndexAndScalarBroadcasts() {
+        // q-1164: glEnablei(GL_BLEND, 1) used to enable every buffer on the capture
+        // route and answer false on the executor route.
+        DirectGlStateTracker tracker = freshTracker();
+        int blend = 0x0BE2;
+        tracker.enablei(blend, 1);
+        assertTrue(tracker.isEnabledIndexed(blend, 1));
+        assertFalse(tracker.isEnabledIndexed(blend, 0), "index 1 must not move buffer 0");
+        assertFalse(tracker.getBoolean(blend), "scalar query is the index-0 seat");
+        assertEquals(1, tracker.getIntegerIndexed(blend, 1));
+        assertEquals(0, tracker.getIntegerIndexed(blend, 0));
+        tracker.enable(blend); // scalar broadcast: every index on
+        assertTrue(tracker.isEnabledIndexed(blend, 2));
+        tracker.disablei(blend, 0); // only buffer 0 off, broadcast survives elsewhere
+        assertFalse(tracker.isEnabledIndexed(blend, 0));
+        assertTrue(tracker.isEnabledIndexed(blend, 1));
+        tracker.disable(blend);
+        assertFalse(tracker.isEnabledIndexed(blend, 1));
     }
 }
