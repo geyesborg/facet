@@ -6123,6 +6123,59 @@ public final class ValidationClient {
     private static final double WARM_SPIKE_MS =
             Double.parseDouble(HarnessConfig.string("warmSpikeMs", "16.7"));
 
+    // W2-12 (q-facet-v040-1026): per-frame GC delta for spike self-attribution. dGc was previously read only
+    // inside the winHead window (WinHeadSlowTimings), so a warm/slow spike outside that window could not be
+    // attributed to GC from the validation log alone (TAIL-GC-BRANCH-2026-12-10: the 411/562 ms spikes had no
+    // dGc row at all). The sampler runs once per frame at the same call site that records slow/warm frames,
+    // keeps only the previous frame's totals, and the record methods embed the delta in their entry, so every
+    // retained spike now carries gc[countDelta/timeMsDelta/heapBeforeMb/heapAfterMb] on its own line.
+    private long facet$gcPrevCount = -1L;
+    private long facet$gcPrevTimeMs = -1L;
+    private long facet$gcPrevHeapBytes = -1L;
+    private long facet$gcFrameCountDelta;
+    private long facet$gcFrameTimeMsDelta;
+    private long facet$gcHeapBeforeMb = -1L;
+    private long facet$gcHeapAfterMb = -1L;
+    private boolean facet$gcSampled;
+
+    private void facet$sampleGcForFrame() {
+        try {
+            long count = 0L;
+            long timeMs = 0L;
+            for (java.lang.management.GarbageCollectorMXBean bean
+                    : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+                if (bean.getCollectionCount() > 0L) {
+                    count += bean.getCollectionCount();
+                }
+                if (bean.getCollectionTime() > 0L) {
+                    timeMs += bean.getCollectionTime();
+                }
+            }
+            long heapBytes = java.lang.management.ManagementFactory.getMemoryMXBean()
+                    .getHeapMemoryUsage().getUsed();
+            facet$gcFrameCountDelta = facet$gcPrevCount < 0L ? 0L : count - facet$gcPrevCount;
+            facet$gcFrameTimeMsDelta = facet$gcPrevTimeMs < 0L ? 0L : timeMs - facet$gcPrevTimeMs;
+            facet$gcHeapBeforeMb = facet$gcPrevHeapBytes < 0L ? -1L : facet$gcPrevHeapBytes / (1024L * 1024L);
+            facet$gcHeapAfterMb = heapBytes / (1024L * 1024L);
+            facet$gcPrevCount = count;
+            facet$gcPrevTimeMs = timeMs;
+            facet$gcPrevHeapBytes = heapBytes;
+            facet$gcSampled = true;
+        } catch (Throwable absent) {
+            facet$gcSampled = false;
+        }
+    }
+
+    private String facet$gcSnapshot() {
+        if (!facet$gcSampled) {
+            return " gc[absent]";
+        }
+        return " gc[countDelta=" + facet$gcFrameCountDelta
+                + " timeMsDelta=" + facet$gcFrameTimeMsDelta
+                + " heapBeforeMb=" + facet$gcHeapBeforeMb
+                + " heapAfterMb=" + facet$gcHeapAfterMb + "]";
+    }
+
     private void facet$recordWarmSpike(double intervalMs, long uploadThisFrameMillis) {
         if (intervalMs < WARM_SPIKE_MS || worldTicks < WARM_FROM_TICK || worldTicks >= WARM_TO_TICK) {
             return;
@@ -6144,6 +6197,7 @@ public final class ValidationClient {
         }
         String entry = "worldTick=" + worldTicks + " " + Math.round(intervalMs) + "ms passes["
                 + facet$rendererPassSummary() + "] uploadThisFrameMs=" + uploadThisFrameMillis
+                + facet$gcSnapshot()
                 + facet$loopTimingSnapshot();
         if (displace >= 0) {
             facet$warmSpikes.set(displace, entry);
@@ -6191,6 +6245,7 @@ public final class ValidationClient {
                 + " submitWaitMillis=" + facet$uploadWaitSampledMillis
                 + " submitWaits=" + facet$uploadWaitSampledWaits
                 + " queueWaitMillis=" + facet$uploadWaitSampledQueueMillis + "]"
+                + facet$gcSnapshot()
                 + facet$loopTimingSnapshot();
         if (facet$slowFrames.size() < SLOW_FRAME_MAX) {
             facet$slowFrames.add(entry);
@@ -7389,6 +7444,7 @@ public final class ValidationClient {
         // upload path cost that frame, instead of a bare number. Bounded, and it costs nothing until a frame crosses
         // the threshold.
         long uploadThisFrameMillis = facet$sampleUploadWait();
+        facet$sampleGcForFrame();
         if (previousFrame != 0) {
             double intervalMs = (now - previousFrame) / 1_000_000.0;
             if (intervalMs >= HarnessConfig.integer("slowFrameMs", 50)) {
