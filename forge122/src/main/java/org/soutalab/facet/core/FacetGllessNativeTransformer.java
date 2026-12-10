@@ -1118,7 +1118,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glLogicOp", "(I)V", "glLogicOp"},
             {"glHint", "(II)V", "glHint"},
             {"glPrimitiveRestartIndex", "(I)V", "glPrimitiveRestartIndex"},
-            {"glDepthRange", "(DD)V", "glDepthRange"},
             // Raw lighting scalar setters + shade model (e99): GLSM seats and capture routes
             // exist; only this raw route was missing, so a mod setting them straight through
             // GL11 kept whichever value the last mirrored call left.

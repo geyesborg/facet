@@ -3388,11 +3388,6 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glPrimitiveRestartIndex(index);
     }
 
-    /** A raw {@code GL11.glDepthRange}: the viewport depth range the depth seat carries. */
-    public static void glDepthRange(double near, double far) {
-        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
-    }
-
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
