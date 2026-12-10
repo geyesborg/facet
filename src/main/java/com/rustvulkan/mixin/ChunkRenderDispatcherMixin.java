@@ -33,8 +33,20 @@ public abstract class ChunkRenderDispatcherMixin {
     @Inject(method = "uploadChunk", at = @At("HEAD"))
     private void rv$gpuMeshInject(BlockRenderLayer layer, BufferBuilder builder, RenderChunk renderChunk,
             CompiledChunk compiledChunk, double distanceSq, CallbackInfoReturnable<?> ci) {
-        if (Minecraft.getMinecraft().isCallingFromMinecraftThread() && GpuMeshAsync.pending(builder)) {
-            GpuMeshAsync.inject(layer, builder, compiledChunk, renderChunk);
+        if (Minecraft.getMinecraft().isCallingFromMinecraftThread()) {
+            // The layer of the vertex-buffer upload this call is about to make.
+            com.rustvulkan.JavaTerrain.uploadLayer(layer.ordinal());
+            if (GpuMeshAsync.pending(builder)) {
+                GpuMeshAsync.inject(layer, builder, compiledChunk, renderChunk);
+            }
+        }
+    }
+
+    @Inject(method = "uploadChunk", at = @At("RETURN"))
+    private void rvUploadLayerEnd(BlockRenderLayer layer, BufferBuilder builder, RenderChunk renderChunk,
+            CompiledChunk compiledChunk, double distanceSq, CallbackInfoReturnable<?> ci) {
+        if (Minecraft.getMinecraft().isCallingFromMinecraftThread()) {
+            com.rustvulkan.JavaTerrain.uploadLayer(-1);
         }
     }
 }

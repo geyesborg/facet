@@ -53,7 +53,8 @@ public final class TerrainPipeline implements AutoCloseable {
      * index, base vertex, first instance. */
     private static final int INDIRECT_BYTES = 20;
     private static final int CAMERA_BYTES = 160;
-    private static final int MAX_DRAWS = 16384;
+    /** Section layers can split into a few draws each (facing groups). */
+    private static final int MAX_DRAWS = 65536;
     private static final int DRAW_BYTES = 32;
     private static final int VERTEX_BYTES = 28;
 
@@ -409,10 +410,109 @@ public final class TerrainPipeline implements AutoCloseable {
     /** One chunk layer's compiled vertices (a vanilla VBO upload). Replaces the
      * buffer's previous contents; empty uploads just free. */
     public void upload(int glBuffer, MemorySegment vertices, int vertexCount) {
+        upload(glBuffer, vertices, vertexCount, false);
+    }
+
+    private static final boolean FACING =
+            !"false".equalsIgnoreCase(System.getProperty("rustvulkan.gpu.facing"));
+    /** Below this many quads a layer is one draw: splitting it saves less
+     * than the extra draws cost. */
+    private static final int FACING_MIN_QUADS = 96;
+    private static final int GROUPS = 7;
+    private static final int QUAD_BYTES = VERTEX_BYTES * 4;
+    /** glBufferId -> quads per facing group, for layers stored sorted:
+     * normals -X, +X, -Y, +Y, -Z, +Z, then everything else. */
+    private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<int[]> facing =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+    private MemorySegment sortScratch = MemorySegment.NULL;
+    private byte[] sortGroup = new byte[1024];
+
+    /** Facing groups of a sorted layer, or null. */
+    public int[] groups(int glBuffer) {
+        return facing.get(glBuffer);
+    }
+
+    /** Copies the quads into scratch memory grouped by facing (stable inside
+     * a group) and returns the group sizes; null when not worth it. A quad is
+     * in an axis group only when all four corners share that coordinate, it
+     * lies within the section's 0..16 box on that axis, and its winding gives
+     * the normal a definite sign: then "the camera is on its front side" can
+     * be decided per section from the camera position alone. Anything else
+     * (slanted, degenerate, outside the box) goes to the last group, which is
+     * always drawn. */
+    private int[] sortByFacing(MemorySegment vertices, int vertexCount) {
+        if (!FACING || (vertexCount & 3) != 0 || vertexCount / 4 < FACING_MIN_QUADS) {
+            return null;
+        }
+        int quads = vertexCount / 4;
+        if (sortGroup.length < quads) {
+            sortGroup = new byte[Integer.highestOneBit(quads - 1) << 1];
+        }
+        long bytes = (long) quads * QUAD_BYTES;
+        if (sortScratch.byteSize() < bytes) {
+            sortScratch = Arena.ofAuto().allocate(Long.highestOneBit(bytes - 1) << 1, 16);
+        }
+        int[] counts = new int[GROUPS];
+        byte[] group = sortGroup;
+        ValueLayout.OfFloat f = ValueLayout.JAVA_FLOAT_UNALIGNED;
+        for (int q = 0; q < quads; q++) {
+            long at = (long) q * QUAD_BYTES;
+            float x0 = vertices.get(f, at);
+            float y0 = vertices.get(f, at + 4);
+            float z0 = vertices.get(f, at + 8);
+            float x1 = vertices.get(f, at + VERTEX_BYTES);
+            float y1 = vertices.get(f, at + VERTEX_BYTES + 4);
+            float z1 = vertices.get(f, at + VERTEX_BYTES + 8);
+            float x2 = vertices.get(f, at + 2 * VERTEX_BYTES);
+            float y2 = vertices.get(f, at + 2 * VERTEX_BYTES + 4);
+            float z2 = vertices.get(f, at + 2 * VERTEX_BYTES + 8);
+            float x3 = vertices.get(f, at + 3 * VERTEX_BYTES);
+            float y3 = vertices.get(f, at + 3 * VERTEX_BYTES + 4);
+            float z3 = vertices.get(f, at + 3 * VERTEX_BYTES + 8);
+            // Diagonal cross product: the normal of a planar quad, by winding.
+            float ax = x2 - x0;
+            float ay = y2 - y0;
+            float az = z2 - z0;
+            float bx = x3 - x1;
+            float by = y3 - y1;
+            float bz = z3 - z1;
+            int g = 6;
+            if (x0 == x1 && x0 == x2 && x0 == x3 && x0 >= 0f && x0 <= 16f) {
+                float n = ay * bz - az * by;
+                g = n < 0f ? 0 : n > 0f ? 1 : 6;
+            } else if (y0 == y1 && y0 == y2 && y0 == y3 && y0 >= 0f && y0 <= 16f) {
+                float n = az * bx - ax * bz;
+                g = n < 0f ? 2 : n > 0f ? 3 : 6;
+            } else if (z0 == z1 && z0 == z2 && z0 == z3 && z0 >= 0f && z0 <= 16f) {
+                float n = ax * by - ay * bx;
+                g = n < 0f ? 4 : n > 0f ? 5 : 6;
+            }
+            group[q] = (byte) g;
+            counts[g]++;
+        }
+        long[] cursor = new long[GROUPS];
+        long run = 0;
+        for (int g = 0; g < GROUPS; g++) {
+            cursor[g] = run;
+            run += (long) counts[g] * QUAD_BYTES;
+        }
+        for (int q = 0; q < quads; q++) {
+            int g = group[q];
+            MemorySegment.copy(vertices, (long) q * QUAD_BYTES, sortScratch, cursor[g], QUAD_BYTES);
+            cursor[g] += QUAD_BYTES;
+        }
+        return counts;
+    }
+
+    public void upload(int glBuffer, MemorySegment vertices, int vertexCount, boolean opaqueChunkLayer) {
         release(glBuffer);
         long bytes = (long) vertexCount * VERTEX_BYTES;
         if (vertexCount <= 0 || bytes > vertices.byteSize()) {
             return;
+        }
+        int[] groups = opaqueChunkLayer ? sortByFacing(vertices, vertexCount) : null;
+        if (groups != null) {
+            vertices = sortScratch;
         }
         if (bytes > pageCap || vertexCount > 0x7ffffff) {
             overflowed++;
@@ -442,12 +542,16 @@ public final class TerrainPipeline implements AutoCloseable {
         }
         WebGPU.wgpuQueueWriteBuffer(queue, pages.get(page), offset, vertices, bytes);
         chunks.put(glBuffer, pack(page, offset, vertexCount));
+        if (groups != null) {
+            facing.put(glBuffer, groups);
+        }
         stamp++;
     }
 
     public void release(int glBuffer) {
         long entry = chunks.remove(glBuffer);
         if (entry >= 0) {
+            facing.remove(glBuffer);
             stamp++;
             freeRange(pageFree.get(page(entry)), offset(entry), (long) vertices(entry) * VERTEX_BYTES);
         }
@@ -544,6 +648,8 @@ public final class TerrainPipeline implements AutoCloseable {
     public void beginFrame(float[] mvp, float[] mv, float[] fog) {
         drawCount = 0;
         frameQuads = 0;
+        frameTotalQuads = 0;
+        cullFacing = false;
         MemorySegment.copy(mvp, 0, cameraStaging, ValueLayout.JAVA_FLOAT, 0, 16);
         MemorySegment.copy(mv, 0, cameraStaging, ValueLayout.JAVA_FLOAT, 64, 16);
         // fog: mode,start,end,density,r,g,b,radial (FogCapture layout)
@@ -593,20 +699,111 @@ public final class TerrainPipeline implements AutoCloseable {
     private final int[] sortedInts = new int[MAX_DRAWS * 8];
     private final int[] indirectInts = new int[MAX_DRAWS * 5];
 
+    private boolean cullFacing;
+    private float eyeX;
+    private float eyeY;
+    private float eyeZ;
+    private long frameTotalQuads;
+    private long lastTotalQuads;
+
+    /** Quads in the visible section layers before facing culling. */
+    public long lastTotalQuads() {
+        return lastTotalQuads;
+    }
+
+    /** The frame's camera: where the eye is relative to the view origin the
+     * draw offsets are measured from (third person moves it; the modelview
+     * says where). Facing culling is on only for a perspective projection
+     * and a modelview that is a pure rotation and translation; anything else
+     * draws every quad, as before. */
+    public void camera(float[] pj, float[] mv) {
+        cullFacing = false;
+        if (!FACING || pj[15] != 0f || pj[11] == 0f) {
+            return;
+        }
+        for (int c = 0; c < 3; c++) {
+            float len = mv[c * 4] * mv[c * 4] + mv[c * 4 + 1] * mv[c * 4 + 1] + mv[c * 4 + 2] * mv[c * 4 + 2];
+            if (Math.abs(len - 1f) > 1e-3f) {
+                return;
+            }
+        }
+        if (mv[3] != 0f || mv[7] != 0f || mv[11] != 0f || mv[15] != 1f) {
+            return;
+        }
+        // eye = -R^T t
+        eyeX = -(mv[0] * mv[12] + mv[1] * mv[13] + mv[2] * mv[14]);
+        eyeY = -(mv[4] * mv[12] + mv[5] * mv[13] + mv[6] * mv[14]);
+        eyeZ = -(mv[8] * mv[12] + mv[9] * mv[13] + mv[10] * mv[14]);
+        cullFacing = true;
+    }
+
     public void add(long entry, float dx, float dy, float dz, int layer) {
-        boolean translucent = layer == 3;
-        if (entry < 0 || drawCount >= MAX_DRAWS) {
+        add(entry, null, dx, dy, dz, layer);
+    }
+
+    /** {@code groups}: the layer's facing groups (opaque layers stored
+     * sorted) or null. With groups, only the runs of quads that can face the
+     * camera are drawn; neighbouring runs merge into one draw. */
+    public void add(long entry, int[] groups, float dx, float dy, float dz, int layer) {
+        if (entry < 0) {
+            return;
+        }
+        int quads = vertices(entry) / 4;
+        frameTotalQuads += quads;
+        if (groups == null || !cullFacing || layer == 3) {
+            emit(entry, 0, quads, dx, dy, dz, layer);
+            return;
+        }
+        // The eye in this section's own coordinates (its box is 0..16).
+        float cx = eyeX - dx;
+        float cy = eyeY - dy;
+        float cz = eyeZ - dz;
+        final float slack = 0.01f;
+        int first = 0;
+        int run = 0;
+        int cursor = 0;
+        for (int g = 0; g < GROUPS; g++) {
+            int n = groups[g];
+            boolean visible = switch (g) {
+                case 0 -> cx < 16f + slack;
+                case 1 -> cx > -slack;
+                case 2 -> cy < 16f + slack;
+                case 3 -> cy > -slack;
+                case 4 -> cz < 16f + slack;
+                case 5 -> cz > -slack;
+                default -> true;
+            };
+            if (n > 0) {
+                if (visible) {
+                    if (run == 0) {
+                        first = cursor;
+                    }
+                    run += n;
+                } else if (run > 0) {
+                    emit(entry, first, run, dx, dy, dz, layer);
+                    run = 0;
+                }
+            }
+            cursor += n;
+        }
+        if (run > 0) {
+            emit(entry, first, run, dx, dy, dz, layer);
+        }
+    }
+
+    private void emit(long entry, int firstQuad, int quads, float dx, float dy, float dz, int layer) {
+        if (drawCount >= MAX_DRAWS || quads <= 0) {
             return;
         }
         int at = drawCount * 8;
         drawInts[at] = Float.floatToRawIntBits(dx);
         drawInts[at + 1] = Float.floatToRawIntBits(dy);
         drawInts[at + 2] = Float.floatToRawIntBits(dz);
-        drawInts[at + 3] = (int) (offset(entry) / 4);
+        // Word index of the run's first vertex: 7 words per vertex.
+        drawInts[at + 3] = (int) (offset(entry) / 4) + firstQuad * 28;
         drawInts[at + 4] = layer;
         // Sort key: opaque before translucent, then page.
-        drawPage[drawCount] = (translucent ? MAX_PAGES : 0) + page(entry);
-        int quads = vertices(entry) / 4;
+        drawPage[drawCount] = (layer == 3 ? MAX_PAGES : 0) + page(entry);
         maxQuads = Math.max(maxQuads, quads);
         frameQuads += quads;
         drawVerts[drawCount++] = quads * 6;
@@ -753,6 +950,7 @@ public final class TerrainPipeline implements AutoCloseable {
         ensureIndices(maxQuads);
         lastSections = drawCount;
         lastQuads = frameQuads;
+        lastTotalQuads = frameTotalQuads;
         WebGPU.wgpuQueueWriteBuffer(queue, cameraBuffer, 0, cameraStaging, CAMERA_BYTES);
         WebGPU.wgpuQueueWriteBuffer(queue, drawBuffer, 0, sortedStaging, (long) drawCount * DRAW_BYTES);
         if (indirect) {

@@ -64,8 +64,23 @@ public abstract class RenderChunkMixin implements com.rustvulkan.TerrainChunk {
     }
 
     @Override
+    public int[] rvGroups(int layer) {
+        return layer == 0 ? rvGroups0 : layer == 1 ? rvGroups1 : layer == 2 ? rvGroups2 : null;
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private int[] rvGroups0;
+    @org.spongepowered.asm.mixin.Unique
+    private int[] rvGroups1;
+    @org.spongepowered.asm.mixin.Unique
+    private int[] rvGroups2;
+
+    @Override
     public void rvSet(long stamp, int x, int y, int z, long solid, long cutoutMipped, long cutout,
-            long translucent) {
+            long translucent, int[] solidGroups, int[] cutoutMippedGroups, int[] cutoutGroups) {
+        rvGroups0 = solidGroups;
+        rvGroups1 = cutoutMippedGroups;
+        rvGroups2 = cutoutGroups;
         rvStamp = stamp;
         rvX = x;
         rvY = y;

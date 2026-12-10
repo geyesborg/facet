@@ -4767,3 +4767,45 @@ on the RTX 4080.
   unchanged scene.
 - Not done: facing-based culling, GPU occlusion culling, the solid-layer
   shader. Those are the GPU-side items; this round was CPU-side only.
+
+### Terrain facing culling (2026-12-09 late)
+
+- Opaque chunk layers (solid, cutout-mipped, cutout) are stored sorted by
+  facing at upload: `TerrainPipeline.sortByFacing` groups quads as normals
+  -X, +X, -Y, +Y, -Z, +Z, then everything else, stable inside a group. A quad
+  is in an axis group only when all four corners share that coordinate
+  exactly, the plane lies inside the section's 0..16 box, and the winding
+  gives the normal a sign. Slanted, degenerate or out-of-box quads (mod
+  models) go to the last group, which is always drawn.
+- Per frame, `TerrainPipeline.add` draws only the groups that can face the
+  eye (eye position in the section's coordinates, 0.01 slack); neighbouring
+  visible groups merge into one draw. The eye comes from the modelview
+  (`camera(pj, mv)`), so third person is covered by construction; culling is
+  off for a non-perspective projection or a modelview that is not a pure
+  rotation + translation. Layers under 96 quads stay one draw.
+- Not sorted: the translucent layer (vanilla's distance order must stay),
+  GPU-mesher direct uploads, and BLOCK-format buffers uploaded outside
+  `ChunkRenderDispatcher.uploadChunk` (`JavaTerrain.uploadLayer`, set by
+  `ChunkRenderDispatcherMixin`).
+- `MAX_DRAWS` 16,384 -> 65,536. `TerrainChunk` also caches each opaque
+  layer's group sizes. Log: `quads=drawn/total`.
+- Off switch: `-Drustvulkan.gpu.facing=false` (dev properties:
+  `gpu.facing=false`); with `gpu.timeSubmit=true`, the word `facing` in
+  `rustvulkan-gpu-skip.txt` turns it off live.
+- Measured in ONE session each, toggling live, same view (from -110,120,301
+  looking over the forest, render distance 32, 854x480):
+  - integrated AMD Radeon: GPU 25.2-26.2 ms -> 17.7-18.0 ms per frame
+    (32 -> 43-44 fps with the timing wait on); 2.0 M of 3.4 M quads drawn,
+    13,577 draws instead of 7,992.
+  - RTX 4080: GPU 0.75 -> 0.56 ms; `terrain list` (client thread) 0.43 ->
+    0.555 ms. Net about 0.07 ms better: a wash there.
+- Correctness: screenshots with culling on and off in the same session differ
+  in 0.00-0.02 % of pixels in the four terrain bands (the top bands differ by
+  moving clouds and the title text). One view only; third person, caves and
+  a camera inside a section were not compared.
+- An earlier comparison across two launches was invalid (the player's yaw
+  differed between them); compare by toggling inside one session.
+- `build/img-diff.ps1 -A x.png -B y.png`: share of differing pixels per band
+  plus a mask image. Agent shell: shell variables are unreliable here (a
+  variable for the instance path expanded to nothing and a file went to the
+  WSL root); cd to the directory or spell the path out.

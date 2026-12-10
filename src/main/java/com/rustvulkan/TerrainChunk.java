@@ -24,5 +24,10 @@ public interface TerrainChunk {
 
     int rvZ();
 
-    void rvSet(long stamp, int x, int y, int z, long solid, long cutoutMipped, long cutout, long translucent);
+    /** Quad counts per facing group of an opaque layer (see
+     * {@code TerrainPipeline}), or null when the layer is not sorted. */
+    int[] rvGroups(int layer);
+
+    void rvSet(long stamp, int x, int y, int z, long solid, long cutoutMipped, long cutout, long translucent,
+            int[] solidGroups, int[] cutoutMippedGroups, int[] cutoutGroups);
 }

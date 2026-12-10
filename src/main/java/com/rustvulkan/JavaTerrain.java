@@ -151,7 +151,18 @@ public final class JavaTerrain {
             com.rustvulkan.wgpu.WebGPU.wgpuBufferRelease(direct.staging);
             return;
         }
-        target.upload(glBuffer, MemorySegment.ofBuffer(data), vertexCount);
+        // Opaque chunk layers are stored sorted by facing; the translucent
+        // layer keeps vanilla's distance order, and a BLOCK-format buffer that
+        // is not a chunk layer upload (a mod's own) is left as it is.
+        target.upload(glBuffer, MemorySegment.ofBuffer(data), vertexCount, uploadLayer >= 0 && uploadLayer < 3);
+    }
+
+    private static int uploadLayer = -1;
+
+    /** {@code ChunkRenderDispatcher.uploadChunk} on the client thread: the
+     * layer being uploaded, -1 outside it. */
+    public static void uploadLayer(int layer) {
+        uploadLayer = layer;
     }
 
     public static void deleted(int glBuffer) {
@@ -177,6 +188,10 @@ public final class JavaTerrain {
         }
         FogCapture.snapshot(FOG);
         target.beginFrame(MVP, mv, FOG);
+        // "facing" in the skip file (measurement aid): draw every quad.
+        if (!GpuSkip.is("facing")) {
+            target.camera(pj, mv);
+        }
         JavaEntities.beginFrame(pj, mv, viewX, viewY, viewZ);
         JavaParticles.beginFrame(pj, mv, FOG, viewX, viewY, viewZ);
         JavaSelection.beginFrame(pj, mv, viewX, viewY, viewZ);
@@ -232,23 +247,27 @@ public final class JavaTerrain {
         if (entry < 0) {
             return;
         }
-        target.add(entry, (float) (cached.rvX() - viewX), (float) (cached.rvY() - viewY),
-                (float) (cached.rvZ() - viewZ), ordinal);
+        target.add(entry, cached.rvGroups(ordinal), (float) (cached.rvX() - viewX),
+                (float) (cached.rvY() - viewY), (float) (cached.rvZ() - viewZ), ordinal);
     }
 
     /** Re-reads a render chunk's position and its layers' arena entries. */
     private static void refresh(TerrainPipeline target, TerrainChunk cached, RenderChunk chunk) {
         long[] entries = REFRESH;
+        int[][] groups = REFRESH_GROUPS;
         for (int i = 0; i < 4; i++) {
             VertexBuffer buffer = chunk.getVertexBufferByLayer(i);
-            entries[i] = buffer == null ? -1L : target.entry(((VertexBufferAccessor) buffer).rvGlBufferId());
+            int id = buffer == null ? 0 : ((VertexBufferAccessor) buffer).rvGlBufferId();
+            entries[i] = buffer == null ? -1L : target.entry(id);
+            groups[i] = buffer == null || i == 3 ? null : target.groups(id);
         }
         BlockPos pos = chunk.getPosition();
         cached.rvSet(TerrainPipeline.stamp(), pos.getX(), pos.getY(), pos.getZ(), entries[0], entries[1],
-                entries[2], entries[3]);
+                entries[2], entries[3], groups[0], groups[1], groups[2]);
     }
 
     private static final long[] REFRESH = new long[4];
+    private static final int[][] REFRESH_GROUPS = new int[4][];
 
     private static final float[] CLEAR = new float[3];
 
@@ -356,7 +375,7 @@ public final class JavaTerrain {
         if (now >= nextLog) {
             nextLog = now + 10_000_000_000L;
             System.err.println("[javaterrain] draws=" + target.drawCount() + " sections=" + target.lastSections()
-                    + " quads=" + target.lastQuads() + " lookups=" + target.takeLookups() + " stamp="
+                    + " quads=" + target.lastQuads() + "/" + target.lastTotalQuads() + " lookups=" + target.takeLookups() + " stamp="
                     + TerrainPipeline.stamp() + " resident=" + target.residentChunks()
                     + " pages=" + target.pages() + " arenaMiB=" + (target.arenaBytes() >> 20) + " freeMiB=" + (target.freeBytes() >> 20)
                     + " grows=" + target.grows() + " indirect=" + target.indirect()
