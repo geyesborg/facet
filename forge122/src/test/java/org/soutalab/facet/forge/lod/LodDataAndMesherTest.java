@@ -215,8 +215,10 @@ class LodDataAndMesherTest {
         for (int i = 0; i < meshed.opaqueQuadCount(); i++) {
             LodQuad q = new LodQuad(meshed.opaqueWords()[i * 3],
                     meshed.opaqueWords()[i * 3 + 1], meshed.opaqueWords()[i * 3 + 2]);
-            if (q.axis() == LodQuad.AXIS_X && q.x() == 7 && !q.negFace() && q.y() == 41 && q.z() == 4) {
-                // Step face under 3-layer canopy: leaf cover attenuates 15 -> 12.
+            if (q.axis() == LodQuad.AXIS_X && q.x() == 7 && !q.negFace() && q.y() == 41 && q.z() == 5) {
+                // Step face under 3-layer canopy (canopy-interior row; the z=4 edge row
+                // takes 14 from the sky-open column beside the canopy): leaf cover
+                // attenuates 15 -> 12.
                 assertEquals(12, q.skyLight(), "under-canopy pocket face takes leaf-attenuated sky");
                 canopyStepLit = true;
             }
