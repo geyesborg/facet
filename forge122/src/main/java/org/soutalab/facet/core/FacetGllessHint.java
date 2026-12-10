@@ -412,26 +412,6 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniform4i(location, x, y, z, w);
     }
 
-    /** A raw {@code APPLEVertexArrayObject.glBindVertexArrayAPPLE}: the APPLE VAO bind spelling. */
-    public static void glBindVertexArrayAPPLE(int array) {
-        org.soutalab.facet.glcompat.GLStateManager.glBindVertexArrayAPPLE(array);
-    }
-
-    /** A raw {@code EXTMultiTexture.glBindMultiTextureEXT}: bind on an explicit texture unit. */
-    public static void glBindMultiTextureEXT(int texunit, int target, int texture) {
-        org.soutalab.facet.glcompat.GLStateManager.glBindMultiTextureEXT(texunit, target, texture);
-    }
-
-    /** A raw {@code GL20.glValidateProgram} (and its ARB spelling). */
-    public static void glValidateProgram(int program) {
-        org.soutalab.facet.glcompat.GLStateManager.glValidateProgram(program);
-    }
-
-    /** A raw {@code GL41.glProgramParameteri} (and its ARB spelling). */
-    public static void glProgramParameteri(int program, int pname, int value) {
-        org.soutalab.facet.glcompat.GLSMPrograms.glProgramParameteri(program, pname, value);
-    }
-
     /** DSA program-addressed scalar uniforms (e231): values belong to the named program, bound or not. */
     public static void glProgramUniform1f(int program, int location, float x) {
         org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform1f(program, location, x);
@@ -635,49 +615,6 @@ public final class FacetGllessHint {
     /** Raw {@code glNamedFramebufferTexture}: the DSA spelling of the colour-attachment record. */
     public static void glNamedFramebufferTexture(int framebuffer, int attachment, int texture, int level) {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.namedFramebufferTexture(framebuffer, attachment, texture, level);
-    }
-
-    /** Raw DSA named-framebuffer remainder: layer/EXT attachments and named renderbuffer seats. */
-    public static void glNamedFramebufferTextureLayer(int framebuffer, int attachment, int texture, int level, int layer) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureLayer(framebuffer, attachment, texture, level, layer);
-    }
-
-    public static void glNamedFramebufferTextureEXT(int framebuffer, int attachment, int texture, int level) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureEXT(framebuffer, attachment, texture, level);
-    }
-
-    public static void glNamedFramebufferTexture1DEXT(int framebuffer, int attachment, int textarget, int texture, int level) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture1DEXT(framebuffer, attachment, textarget, texture, level);
-    }
-
-    public static void glNamedFramebufferTexture2DEXT(int framebuffer, int attachment, int textarget, int texture, int level) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture2DEXT(framebuffer, attachment, textarget, texture, level);
-    }
-
-    public static void glNamedFramebufferTexture3DEXT(int framebuffer, int attachment, int textarget, int texture, int level, int zoffset) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture3DEXT(framebuffer, attachment, textarget, texture, level, zoffset);
-    }
-
-    public static void glNamedFramebufferTextureFaceEXT(int framebuffer, int attachment, int texture, int level, int face) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureFaceEXT(framebuffer, attachment, texture, level, face);
-    }
-
-    public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferRenderbuffer(framebuffer, attachment, renderbuffertarget, renderbuffer);
-    }
-
-    public static void glNamedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedRenderbufferStorage(renderbuffer, internalformat, width, height);
-    }
-
-    /** Raw {@code glGenerateTextureMipmap}: DSA mipmap generation for a named texture. */
-    public static void glGenerateTextureMipmap(int texture) {
-        org.soutalab.facet.glcompat.GLStateManager.glGenerateTextureMipmap(texture);
-    }
-
-    /** Raw {@code glCopyTextureSubImage3D}: copies a framebuffer rectangle into a named 3D texture slice. */
-    public static void glCopyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
-        org.soutalab.facet.glcompat.GLStateManager.glCopyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height);
     }
 
     /** The int-returning texture-parameter query (bound or named). */
@@ -2465,42 +2402,6 @@ public final class FacetGllessHint {
         }
     }
 
-    /** Sets the split edge-flag pointer, as {@code glEdgeFlagPointer(stride, pointer)} does. */
-    public static void glEdgeFlagPointer(int stride, long pointer) {
-        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8079, 1, 0x1401, stride,
-                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glEdgeFlagPointer(stride, pointer);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
-    /** Sets the split secondary-colour pointer, as {@code glSecondaryColorPointer(size, type, stride, pointer)} does. */
-    public static void glSecondaryColorPointer(int size, int type, int stride, long pointer) {
-        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x845E, size, type, stride,
-                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glSecondaryColorPointer(size, type, stride, pointer);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
-    /** Sets the split fog-coordinate pointer, as {@code glFogCoordPointer(type, stride, pointer)} does. */
-    public static void glFogCoordPointer(int type, int stride, long pointer) {
-        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8457, 1, type, stride,
-                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glFogCoordPointer(type, stride, pointer);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
     /**
      * The texture upload family: every texture's pixels arrive through these two, and under GL-less they were dropped.
      * The measured case is the 268-mod E2E pack's block atlas (GL 353): the stub captured no upload, the mirror never
@@ -3013,79 +2914,6 @@ public final class FacetGllessHint {
 
     public static void glLegacyTexCoord2d(double u, double v) {
         glLegacyTexCoord2f((float) u, (float) v);
-    }
-
-    /**
-     * The raw current-normal spellings, forwarded to the GLSMCurrentAttribs seats the GlStateManager
-     * hooks use. The seat also feeds the immediate recorder while a legacy draw is open, so a normal
-     * set between glBegin/glEnd lands on the vertices that follow it.
-     */
-    public static void glNormal3f(float nx, float ny, float nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3f(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
-    public static void glNormal3b(byte nx, byte ny, byte nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3b(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
-    /** GL normalises the short spelling by 32767, the same rule the byte and int seats apply. */
-    public static void glNormal3s(short nx, short ny, short nz) {
-        glNormal3f(nx / 32767.0f, ny / 32767.0f, nz / 32767.0f);
-    }
-
-    public static void glNormal3d(double nx, double ny, double nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3d(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
-    public static void glNormal3i(int nx, int ny, int nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3i(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
-    /** LWJGL's FloatBuffer overload lands here as the ngl pointer native. */
-    public static void glNormal3fv(long address) {
-        if (address == 0L) {
-            return;
-        }
-        glNormal3f(org.lwjgl.system.MemoryUtil.memGetFloat(address),
-                org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
-                org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L));
-    }
-
-    public static void glEdgeFlag(boolean flag) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glEdgeFlag(flag);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
-    }
-
-    /** LWJGL's ByteBuffer overload lands here as the ngl pointer native; GLboolean is one byte. */
-    public static void glEdgeFlagv(long address) {
-        if (address == 0L) {
-            return;
-        }
-        glEdgeFlag(org.lwjgl.system.MemoryUtil.memGetByte(address) != 0);
     }
 
     /** {@code glTexCoord2i}/{@code glTexCoord2s}: narrowed to the float coordinate the capture stores. */
@@ -5178,4 +5006,163 @@ public final class FacetGllessHint {
                     "FACET_GLSTUB window hint failed in the transformer path: {}", error.toString());
         }
     }
+    public static void glBindVertexArrayAPPLE(int array) {
+        org.soutalab.facet.glcompat.GLStateManager.glBindVertexArrayAPPLE(array);
+    }
+
+    public static void glBindMultiTextureEXT(int texunit, int target, int texture) {
+        org.soutalab.facet.glcompat.GLStateManager.glBindMultiTextureEXT(texunit, target, texture);
+    }
+
+    public static void glValidateProgram(int program) {
+        org.soutalab.facet.glcompat.GLStateManager.glValidateProgram(program);
+    }
+
+    public static void glProgramParameteri(int program, int pname, int value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramParameteri(program, pname, value);
+    }
+
+    public static void glNamedFramebufferTextureLayer(int framebuffer, int attachment, int texture, int level, int layer) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureLayer(framebuffer, attachment, texture, level, layer);
+    }
+
+    public static void glNamedFramebufferTextureEXT(int framebuffer, int attachment, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureEXT(framebuffer, attachment, texture, level);
+    }
+
+    public static void glNamedFramebufferTexture1DEXT(int framebuffer, int attachment, int textarget, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture1DEXT(framebuffer, attachment, textarget, texture, level);
+    }
+
+    public static void glNamedFramebufferTexture2DEXT(int framebuffer, int attachment, int textarget, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture2DEXT(framebuffer, attachment, textarget, texture, level);
+    }
+
+    public static void glNamedFramebufferTexture3DEXT(int framebuffer, int attachment, int textarget, int texture, int level, int zoffset) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture3DEXT(framebuffer, attachment, textarget, texture, level, zoffset);
+    }
+
+    public static void glNamedFramebufferTextureFaceEXT(int framebuffer, int attachment, int texture, int level, int face) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureFaceEXT(framebuffer, attachment, texture, level, face);
+    }
+
+    public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferRenderbuffer(framebuffer, attachment, renderbuffertarget, renderbuffer);
+    }
+
+    public static void glNamedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedRenderbufferStorage(renderbuffer, internalformat, width, height);
+    }
+
+    public static void glGenerateTextureMipmap(int texture) {
+        org.soutalab.facet.glcompat.GLStateManager.glGenerateTextureMipmap(texture);
+    }
+
+    public static void glCopyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLStateManager.glCopyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height);
+    }
+
+    public static void glEdgeFlagPointer(int stride, long pointer) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8079, 1, 0x1401, stride,
+                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glEdgeFlagPointer(stride, pointer);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glSecondaryColorPointer(int size, int type, int stride, long pointer) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x845E, size, type, stride,
+                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glSecondaryColorPointer(size, type, stride, pointer);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glFogCoordPointer(int type, int stride, long pointer) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8457, 1, type, stride,
+                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glFogCoordPointer(type, stride, pointer);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The raw current-normal spellings, forwarded to the GLSMCurrentAttribs seats the GlStateManager
+     * hooks use. The seat also feeds the immediate recorder while a legacy draw is open, so a normal
+     * set between glBegin/glEnd lands on the vertices that follow it.
+     */
+    public static void glNormal3f(float nx, float ny, float nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3f(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3b(byte nx, byte ny, byte nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3b(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3s(short nx, short ny, short nz) {
+        glNormal3f(nx / 32767.0f, ny / 32767.0f, nz / 32767.0f);
+    }
+
+    public static void glNormal3d(double nx, double ny, double nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3d(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3i(int nx, int ny, int nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3i(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3fv(long address) {
+        if (address == 0L) {
+            return;
+        }
+        glNormal3f(org.lwjgl.system.MemoryUtil.memGetFloat(address),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L));
+    }
+
+    public static void glEdgeFlag(boolean flag) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glEdgeFlag(flag);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glEdgeFlagv(long address) {
+        if (address == 0L) {
+            return;
+        }
+        glEdgeFlag(org.lwjgl.system.MemoryUtil.memGetByte(address) != 0);
+    }
+
 }

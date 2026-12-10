@@ -56,9 +56,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // DEFAULT_RETURN_ROUTES (e99) and therefore absent; the vector forms stay listed
             // until their buffer routes land.
             "glLightiv", "glLightModeliv", "glMaterialfv",
+                        "glNormal3f", "glNormal3fv",
             // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
             // so an entry here never answers them (the listing is kept for the names that have no route).
-            "glTexCoord2f", "glTexCoord2d", "glVertex3f",
             // The uniform setters, the shader source, compilation, attachment and link are routed to the converter's
             // program machine (GLSMPrograms over DirectGlRuntime) and are therefore absent. Compilation joined them
             // last: it stayed listed here on the old premise that a mod's GL program is a stub whose uniforms
@@ -74,9 +74,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // colour spelling is absent because the raw colour routes answer all 32 natives (glColor3/4 x
             // b/s/i/f/d/ub/us/ui and their 16 buffer forms) unconditionally, so the colour mirror and the font's
             // current colour no longer depend on which spelling a mod happened to call.
-            // glNormal3*/glEdgeFlag are routed to GLSMCurrentAttribs (e102); glIndex*/glFogCoord*/glRasterPos* likewise (e106).
+            // glIndex*/glFogCoord* are routed to GLSMCurrentAttribs in DEFAULT_RETURN_ROUTES (e106).
             "glTexCoord3f", "glTexCoord4f", "glMultiTexCoord2d", "glMultiTexCoord3f",
-            "glMultiTexCoord4f" // glRasterPos* is routed to the GLSMDraws guard (e106).
+            "glMultiTexCoord4f", "glNormal3i" // glRasterPos* is routed to the GLSMDraws guard (e106).
             // glDepthRange/glDepthRangef (e113), glHint/glLogicOp/glReadBuffer/glDrawBuffer/
             // glPrimitiveRestartIndex (q-1187), glSampleMaski (q-1182) and glClampColor/
             // glProvokingVertex (q-1185) are all routed to their GLSM seats in
@@ -1360,18 +1360,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glVertex4f", "(FFFF)V", "glLegacyVertex4f"},
             {"glTexCoord2f", "(FF)V", "glLegacyTexCoord2f"},
             {"glTexCoord2d", "(DD)V", "glLegacyTexCoord2d"},
-            // The current normal and edge flag: GLSMCurrentAttribs seats exist (and feed the immediate
-            // recorder between glBegin/glEnd), but the raw spellings sat in VOID_NOOPS, so a mod setting
-            // its normal through the raw natives kept the previous normal - wrong lighting, not missing
-            // geometry. Every width routes; the buffer forms arrive as the ngl pointer natives.
-            {"glNormal3f", "(FFF)V", "glNormal3f"},
-            {"glNormal3b", "(BBB)V", "glNormal3b"},
-            {"glNormal3s", "(SSS)V", "glNormal3s"},
-            {"glNormal3d", "(DDD)V", "glNormal3d"},
-            {"glNormal3i", "(III)V", "glNormal3i"},
-            {"nglNormal3fv", "(J)V", "glNormal3fv"},
-            {"glEdgeFlag", "(Z)V", "glEdgeFlag"},
-            {"nglEdgeFlagv", "(J)V", "glEdgeFlagv"},
             // glRect* is the one legacy primitive that is not a vertex spelling: GL defines it as a whole quad, so each
             // call is a draw. It was in VOID_NOOPS, which means a mod drawing its boxes this way lost the rectangle itself.
             // The capture expands it with GL's own four (texcoord, vertex) pairs, in the layout the run is opened for.
@@ -1402,30 +1390,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
-            // DSA named-framebuffer remainder + named-texture mipmap/copy: seats existed
-            // (GLSMFramebuffer/GLStateManager) but only glNamedFramebufferTexture had a raw
-            // route, so layer/EXT attachments, named renderbuffers and DSA mipmap/copy fell
-            // into the counted fallback and silently kept previous contents (e182 census).
-            {"glNamedFramebufferTextureLayer", "(IIIII)V", "glNamedFramebufferTextureLayer"},
-            {"nglNamedFramebufferTextureLayer", "(IIIII)V", "glNamedFramebufferTextureLayer"},
-            {"glNamedFramebufferTextureEXT", "(IIII)V", "glNamedFramebufferTextureEXT"},
-            {"nglNamedFramebufferTextureEXT", "(IIII)V", "glNamedFramebufferTextureEXT"},
-            {"glNamedFramebufferTexture1DEXT", "(IIIII)V", "glNamedFramebufferTexture1DEXT"},
-            {"nglNamedFramebufferTexture1DEXT", "(IIIII)V", "glNamedFramebufferTexture1DEXT"},
-            {"glNamedFramebufferTexture2DEXT", "(IIIII)V", "glNamedFramebufferTexture2DEXT"},
-            {"nglNamedFramebufferTexture2DEXT", "(IIIII)V", "glNamedFramebufferTexture2DEXT"},
-            {"glNamedFramebufferTexture3DEXT", "(IIIIII)V", "glNamedFramebufferTexture3DEXT"},
-            {"nglNamedFramebufferTexture3DEXT", "(IIIIII)V", "glNamedFramebufferTexture3DEXT"},
-            {"glNamedFramebufferTextureFaceEXT", "(IIIII)V", "glNamedFramebufferTextureFaceEXT"},
-            {"nglNamedFramebufferTextureFaceEXT", "(IIIII)V", "glNamedFramebufferTextureFaceEXT"},
-            {"glNamedFramebufferRenderbuffer", "(IIII)V", "glNamedFramebufferRenderbuffer"},
-            {"nglNamedFramebufferRenderbuffer", "(IIII)V", "glNamedFramebufferRenderbuffer"},
-            {"glNamedRenderbufferStorage", "(IIII)V", "glNamedRenderbufferStorage"},
-            {"nglNamedRenderbufferStorage", "(IIII)V", "glNamedRenderbufferStorage"},
-            {"glGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap"},
-            {"nglGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap"},
-            {"glCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D"},
-            {"nglCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D"},
             // The tex-gen / clip-plane query remainder (e190 census): the GLSMTexEnvGen and
             // GLSMRasterizer seats existed but no raw route reached them, so a mod reading its
             // own tex-gen mode/planes or clip plane straight through GL11 fell into the counted
@@ -1516,18 +1480,41 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glValidateProgramPipeline", "(I)V", "glValidateProgramPipeline"},
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
-            {"glArrayElement", "(I)V", "glArrayElement"},
-            // Bind/validate remainder (e191 census): raw APPLE VAO bind, EXT multi-texture bind,
-            // program validation and program parameter writes fell into the counted fallback
-            // while their GLStateManager/GLSMPrograms seats already existed, so a mod binding a
-            // VAO or texture through these spellings kept the previous binding, and a validated
-            // program never recorded its outcome.
+            {"glArrayElement", "(I)V", "glArrayElement"},            {"glNormal3f", "(FFF)V", "glNormal3f"},
+            {"glNormal3b", "(BBB)V", "glNormal3b"},
+            {"glNormal3s", "(SSS)V", "glNormal3s"},
+            {"glNormal3d", "(DDD)V", "glNormal3d"},
+            {"glNormal3i", "(III)V", "glNormal3i"},
+            {"nglNormal3fv", "(J)V", "glNormal3fv"},
+            {"glEdgeFlag", "(Z)V", "glEdgeFlag"},
+            {"nglEdgeFlagv", "(J)V", "glEdgeFlagv"},
+            {"glNamedFramebufferTextureLayer", "(IIIII)V", "glNamedFramebufferTextureLayer"},
+            {"nglNamedFramebufferTextureLayer", "(IIIII)V", "glNamedFramebufferTextureLayer"},
+            {"glNamedFramebufferTextureEXT", "(IIII)V", "glNamedFramebufferTextureEXT"},
+            {"nglNamedFramebufferTextureEXT", "(IIII)V", "glNamedFramebufferTextureEXT"},
+            {"glNamedFramebufferTexture1DEXT", "(IIIII)V", "glNamedFramebufferTexture1DEXT"},
+            {"nglNamedFramebufferTexture1DEXT", "(IIIII)V", "glNamedFramebufferTexture1DEXT"},
+            {"glNamedFramebufferTexture2DEXT", "(IIIII)V", "glNamedFramebufferTexture2DEXT"},
+            {"nglNamedFramebufferTexture2DEXT", "(IIIII)V", "glNamedFramebufferTexture2DEXT"},
+            {"glNamedFramebufferTexture3DEXT", "(IIIIII)V", "glNamedFramebufferTexture3DEXT"},
+            {"nglNamedFramebufferTexture3DEXT", "(IIIIII)V", "glNamedFramebufferTexture3DEXT"},
+            {"glNamedFramebufferTextureFaceEXT", "(IIIII)V", "glNamedFramebufferTextureFaceEXT"},
+            {"nglNamedFramebufferTextureFaceEXT", "(IIIII)V", "glNamedFramebufferTextureFaceEXT"},
+            {"glNamedFramebufferRenderbuffer", "(IIII)V", "glNamedFramebufferRenderbuffer"},
+            {"nglNamedFramebufferRenderbuffer", "(IIII)V", "glNamedFramebufferRenderbuffer"},
+            {"glNamedRenderbufferStorage", "(IIII)V", "glNamedRenderbufferStorage"},
+            {"nglNamedRenderbufferStorage", "(IIII)V", "glNamedRenderbufferStorage"},
+            {"glGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap"},
+            {"nglGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap"},
+            {"glCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D"},
+            {"nglCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D"},
             {"glBindVertexArrayAPPLE", "(I)V", "glBindVertexArrayAPPLE"},
             {"glBindMultiTextureEXT", "(III)V", "glBindMultiTextureEXT"},
             {"glValidateProgram", "(I)V", "glValidateProgram"},
             {"glValidateProgramARB", "(I)V", "glValidateProgram"},
             {"glProgramParameteri", "(III)V", "glProgramParameteri"},
             {"glProgramParameteriARB", "(III)V", "glProgramParameteri"},
+
     };
 
 
@@ -3752,38 +3739,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 2);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glNormalPointer", "(IIJ)V", false);
-                method.visitInsn(Opcodes.RETURN);
-                return;
-            }
-            if ("nglEdgeFlagPointer".equals(name) || "glEdgeFlagPointer".equals(name)) {
-                // (IJ)V - stride, pointer. The edge-flag/secondary-colour/fog-coordinate split arrays had
-                // GLSM seats and capture cases but no raw route, so a mod binding them straight through
-                // GL11/GL14 left the split-array records at their defaults and the draw read stale arrays.
-                method.visitVarInsn(Opcodes.ILOAD, 0);
-                method.visitVarInsn(Opcodes.LLOAD, 1);
-                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glEdgeFlagPointer", "(IJ)V", false);
-                method.visitInsn(Opcodes.RETURN);
-                return;
-            }
-            if ("nglSecondaryColorPointer".equals(name) || "glSecondaryColorPointer".equals(name)) {
-                // (IIIJ)V - size, type, stride, pointer.
-                for (int slot = 0; slot < 3; slot++) {
-                    method.visitVarInsn(Opcodes.ILOAD, slot);
-                }
-                method.visitVarInsn(Opcodes.LLOAD, 3);
-                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glSecondaryColorPointer", "(IIIJ)V", false);
-                method.visitInsn(Opcodes.RETURN);
-                return;
-            }
-            if ("nglFogCoordPointer".equals(name) || "glFogCoordPointer".equals(name)) {
-                // (IIJ)V - type, stride, pointer.
-                method.visitVarInsn(Opcodes.ILOAD, 0);
-                method.visitVarInsn(Opcodes.ILOAD, 1);
-                method.visitVarInsn(Opcodes.LLOAD, 2);
-                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glFogCoordPointer", "(IIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
