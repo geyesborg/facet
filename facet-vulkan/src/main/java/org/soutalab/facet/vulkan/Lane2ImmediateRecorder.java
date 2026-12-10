@@ -11989,6 +11989,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (LightmapMirrorCensus.enabled() && this.lightmapUnitEnabled) {
                 facet$noteItemOffer(formatId, state, stateKey, boundTexture, vertexCount);
             }
+            if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()) {
+                return true; // instr1256: suppress ALL hand immediate offers
+            }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
             // full-screen passes with real programs, each of which mirrored its source texture - measured at 898
