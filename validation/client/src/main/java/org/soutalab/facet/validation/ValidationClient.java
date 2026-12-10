@@ -2240,6 +2240,22 @@ public final class ValidationClient {
     /** Whether the fixture had to place the subject block, because the crosshair reached no block. */
     private boolean facet$breakSubjectPlaced;
     private int facet$breakProgressCalls;
+    /**
+     * The use-item subject: whether the fixture fired the held item's own right-click path, what it answered, and
+     * how the placed target blocks and the held stack's damage read around the firing. Reported so "the item never
+     * fired" can be told from "it fired and the world did not change" (q-facet-v040-1069).
+     */
+    private boolean facet$useItemFired;
+    private String facet$useItemResult = "not fired";
+    private int facet$useItemTargetBefore = -1;
+    private int facet$useItemDamageBefore = -1;
+    /** Whether the configured pre-placement ran; the positions it placed are the survival read's target set. */
+    private boolean facet$placeStageBuilt;
+    private net.minecraft.block.Block facet$placedBlock;
+    private String facet$placeBlockId = "none";
+    private String facet$placeBlockResult = "not built";
+    private final java.util.List<net.minecraft.util.math.BlockPos> facet$placedBlockPositions =
+            new java.util.ArrayList<net.minecraft.util.math.BlockPos>();
     private boolean facet$interopChecked;
     /** Set once the named-screen knob has been acted on, so the screen is opened once per leg. */
     private boolean facet$namedScreenOpened;
@@ -3838,6 +3854,18 @@ public final class ValidationClient {
                 report.addProperty("doorStage", facet$doorStageResult);
                 report.addProperty("doorStagePlaced", Integer.valueOf(facet$doorPlaced));
                 report.addProperty("doorStone", Integer.valueOf(facet$doorStone()));
+            }
+            if (worldTicks >= 60 && !facet$placeStageBuilt
+                    && HarnessConfig.string("placeBlock", null) != null) {
+                facet$placeStageBuilt = true;
+                facet$placeConfiguredBlocks(mc);
+            }
+            if (facet$placeStageBuilt && worldTicks == 70) {
+                // Read on the same tick as the other stage reports, so the report is written by one thread.
+                report.addProperty("placeBlockResolved", facet$placeBlockId);
+                report.addProperty("placeBlockResult", facet$placeBlockResult);
+                report.addProperty("placeBlockPlaced", Integer.valueOf(facet$placedBlockPositions.size()));
+                report.addProperty("placeBlockPositions", String.valueOf(facet$placedBlockPositions));
             }
             if (facet$gregtechStageBuilt && worldTicks == 70) {
                 // The stage is placed on the server thread; its counters are read here, on the client tick, so the
@@ -7683,6 +7711,30 @@ public final class ValidationClient {
                 facet$breakSubjectPos = target;
             }
         }
+        // Use-item coverage: the held item is fired through the game's own right-click entry
+        // (PlayerControllerMP.processRightClick, the call Minecraft.processRightClickMouse makes), so an item
+        // whose behaviour lives in onItemRightClick - the Frozen Pearl's invisible-light sweep is one - runs its
+        // real path. Nothing is invoked on the item directly. The reads around the firing (placed targets alive,
+        // held stack damage) are what the report at tick 199 compares.
+        if (HarnessConfig.bool("useItem", false) && !facet$useItemFired
+                && worldTicks >= HarnessConfig.integer("useItemAtTick", 180)) {
+            if (mc.playerController == null || mc.player == null) {
+                facet$useItemResult = "no playerController";
+            } else {
+                facet$useItemFired = true;
+                facet$useItemTargetBefore = facet$countPlacedBlocks(mc);
+                net.minecraft.item.ItemStack heldBefore = mc.player.getHeldItemMainhand();
+                facet$useItemDamageBefore = heldBefore.isEmpty() ? -1 : heldBefore.getItemDamage();
+                try {
+                    net.minecraft.util.EnumActionResult result =
+                            mc.playerController.processRightClick(mc.player, mc.world,
+                                    net.minecraft.util.EnumHand.MAIN_HAND);
+                    facet$useItemResult = String.valueOf(result);
+                } catch (Throwable error) {
+                    facet$useItemResult = "failed: " + error;
+                }
+            }
+        }
         if (worldTicks >= 199 && HarnessConfig.bool("breakBlock", false)) {
             report.addProperty("breakTarget", String.valueOf(
                     mc.objectMouseOver == null ? "no target" : mc.objectMouseOver.getBlockPos()));
@@ -7691,6 +7743,17 @@ public final class ValidationClient {
             report.addProperty("breakSubjectSource", facet$breakSubjectSource);
             report.addProperty("breakSubjectDrawable", Boolean.valueOf(facet$breakSubjectDrawable));
             report.addProperty("breakProgressCalls", Integer.valueOf(facet$breakProgressCalls));
+        }
+        if (worldTicks >= 199 && HarnessConfig.bool("useItem", false)) {
+            report.addProperty("useItemFired", Boolean.valueOf(facet$useItemFired));
+            report.addProperty("useItemResult", facet$useItemResult);
+            report.addProperty("useItemTargetBlock", facet$placeBlockId);
+            report.addProperty("useItemTargetBefore", Integer.valueOf(facet$useItemTargetBefore));
+            report.addProperty("useItemTargetAfter", Integer.valueOf(facet$countPlacedBlocks(mc)));
+            report.addProperty("useItemDamageBefore", Integer.valueOf(facet$useItemDamageBefore));
+            net.minecraft.item.ItemStack heldAfter = mc.player == null ? null : mc.player.getHeldItemMainhand();
+            report.addProperty("useItemDamageAfter",
+                    Integer.valueOf(heldAfter == null || heldAfter.isEmpty() ? -1 : heldAfter.getItemDamage()));
         }
         if (worldTicks >= 199 && HarnessConfig.bool("weather", false)) {
             // Read at capture time, not when the rain was requested: the client's rain strength ramps in over ticks, so
@@ -15466,6 +15529,68 @@ public final class ValidationClient {
         facet$doorStageResult = "placed=" + placed + " doorAt=" + px + "," + groundY + "," + doorZ
                 + " facing=SOUTH stone=" + stone + " stoneCell=" + px + "," + groundY + "," + (doorZ + 1);
         System.out.println("[Facet] FACET_DOOR_STAGE " + facet$doorStageResult);
+    }
+
+    /**
+     * Places the block the {@code placeBlock} knob names, so a leg can put a mod block the flat scene never
+     * contains in front of the player and then act on it - the invisible light the Frozen Pearl sweeps is the
+     * first subject. The id is resolved through the block registry itself; an id that does not resolve is
+     * reported as unresolved and nothing is substituted for it, the same rule the held-item seat follows.
+     * <p>
+     * The row sits at eye height, centred {@code placeBlockAhead} blocks along the player's horizontal look
+     * direction and spread sideways, so the whole row is inside the item's own effect range. The placed
+     * positions are kept: they are the target set the survival read counts after the item fires.
+     */
+    private void facet$placeConfiguredBlocks(net.minecraft.client.Minecraft mc) {
+        String id = HarnessConfig.string("placeBlock", null);
+        facet$placeBlockId = id == null ? "none" : id;
+        if (mc.world == null || mc.player == null || id == null) {
+            facet$placeBlockResult = "no world or player";
+            return;
+        }
+        net.minecraft.block.Block block =
+                net.minecraft.block.Block.REGISTRY.getObject(new net.minecraft.util.ResourceLocation(id));
+        if (block == null) {
+            facet$placeBlockResult = "unresolved: " + id;
+            return;
+        }
+        facet$placedBlock = block;
+        int ahead = HarnessConfig.integer("placeBlockAhead", 3);
+        int count = Math.max(1, HarnessConfig.integer("placeBlockCount", 3));
+        double yawRad = Math.toRadians(mc.player.rotationYaw);
+        double fx = -Math.sin(yawRad);
+        double fz = Math.cos(yawRad);
+        int cx = (int) Math.floor(mc.player.posX + fx * ahead);
+        int cz = (int) Math.floor(mc.player.posZ + fz * ahead);
+        int cy = (int) Math.floor(mc.player.posY) + 1;
+        int placed = 0;
+        for (int i = 0; i < count; i++) {
+            int offset = i - (count - 1) / 2;
+            int bx = cx + (int) Math.round(-fz * offset);
+            int bz = cz + (int) Math.round(fx * offset);
+            net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(bx, cy, bz);
+            if (mc.world.setBlockState(pos, block.getDefaultState(), 3)) {
+                facet$placedBlockPositions.add(pos);
+                placed++;
+            }
+        }
+        facet$placeBlockResult = "placed=" + placed + " of " + count + " id=" + id;
+        System.out.println("[Facet] FACET_PLACE_BLOCK " + facet$placeBlockResult
+                + " at=" + facet$placedBlockPositions);
+    }
+
+    /** How many of the pre-placed positions still hold the placed block. */
+    private int facet$countPlacedBlocks(net.minecraft.client.Minecraft mc) {
+        if (mc.world == null || facet$placedBlock == null) {
+            return 0;
+        }
+        int alive = 0;
+        for (net.minecraft.util.math.BlockPos pos : facet$placedBlockPositions) {
+            if (mc.world.getBlockState(pos).getBlock() == facet$placedBlock) {
+                alive++;
+            }
+        }
+        return alive;
     }
 
     /**
