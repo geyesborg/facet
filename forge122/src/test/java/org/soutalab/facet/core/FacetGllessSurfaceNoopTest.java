@@ -539,4 +539,80 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(hint.contains("public static void glGetUniformIndicesNative(int program, int uniformCount,"),
                 "uniform indices have a written GL_INVALID_INDEX answer");
     }
+
+    /**
+     * Program-setup remainder is routed, not counted away (e230): location
+     * binding reaches the existing GLSMPrograms seats, indexed-output/SSBO/
+     * subroutine/non-square-matrix verbs reach guard seats, and the
+     * introspection queries write empty answers.
+     */
+    @Test
+    void programSetupRemainderIsRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{
+                "{\"glBindAttribLocation\", \"(IILjava/lang/CharSequence;)V\", \"glBindAttribLocation\"}",
+                "{\"nglBindAttribLocation\", \"(IIJ)V\", \"glBindAttribLocationNative\"}",
+                "{\"glBindFragDataLocation\", \"(IILjava/lang/CharSequence;)V\", \"glBindFragDataLocation\"}",
+                "{\"nglBindFragDataLocationIndexed\", \"(IIIJ)V\", \"glBindFragDataLocationIndexedNative\"}",
+                "{\"glShaderStorageBlockBinding\", \"(III)V\", \"glShaderStorageBlockBinding\"}",
+                "{\"nglUniformSubroutinesiv\", \"(IIJ)V\", \"glUniformSubroutinesivNative\"}",
+                "{\"glUniformMatrix2x3fv\", \"(IZLjava/nio/FloatBuffer;)V\", \"glUniformMatrix2x3fv\"}",
+                "{\"nglUniformMatrix4x3fv\", \"(IIZJ)V\", \"glUniformMatrix4x3fvNative\"}",
+                "{\"nglGetUniformIndices\", \"(IIJJ)V\", \"glGetUniformIndicesNative\"}",
+                "{\"nglGetActiveAtomicCounterBufferiv\", \"(IIIJ)V\", \"glGetActiveAtomicCounterBufferivNative\"}",
+                "{\"nglGetActiveSubroutineUniformiv\", \"(IIIIJ)V\", \"glGetActiveSubroutineUniformivNative\"}",
+                "{\"nglGetProgramStageiv\", \"(IIIJ)V\", \"glGetProgramStageivNative\"}",
+                "{\"nglGetActiveSubroutineUniformName\", \"(IIIIJJ)V\", \"glGetActiveSubroutineUniformNameNative\"}",
+                "{\"nglGetActiveSubroutineName\", \"(IIIIJJ)V\", \"glGetActiveSubroutineNameNative\"}"}) {
+            assertTrue(transformer.contains(route), "route exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains(
+                "org.soutalab.facet.glcompat.GLSMPrograms.glBindAttribLocation(program, index, name);"),
+                "the hint delegates attribute location binding to the GLSM seat");
+        assertTrue(hint.contains(
+                "org.soutalab.facet.glcompat.GLSMPrograms.glBindFragDataLocation(program, colorNumber, name);"),
+                "the hint delegates fragment-output binding to the GLSM seat");
+        assertTrue(hint.contains("public static void glGetUniformIndicesNative(int program, int uniformCount,"),
+                "uniform indices have a written GL_INVALID_INDEX answer");
+    }
+
+    /**
+     * DSA program-addressed uniforms are routed to the named program's seat,
+     * not counted away (e231): scalar, vector, matrix (incl. non-square) and
+     * the glGetProgramUniform readback all reach GLSMPrograms, which writes
+     * the named program's block whether or not it is bound.
+     */
+    @Test
+    void programUniformFamilyIsRoutedToItsSeatNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{
+                "MOD_PROGRAM_UNIFORM_SCALAR",
+                "MOD_PROGRAM_UNIFORM_VECTOR",
+                "MOD_PROGRAM_UNIFORM_MATRIX",
+                "\"glProgramUniform\" + n",
+                "name.endsWith(\"glGetProgramUniformfv\")",
+                "name.endsWith(\"glGetProgramUniformiv\")"}) {
+            assertTrue(transformer.contains(route), "route exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        for (String forward : new String[]{
+                "GLSMPrograms.glProgramUniform1f(program, location, x);",
+                "GLSMPrograms.glProgramUniform4i(program, location, x, y, z, w);",
+                "GLSMPrograms.glProgramUniformMatrix(",
+                "GLSMPrograms.glGetProgramUniformfv(",
+                "GLSMPrograms.glGetProgramUniformiv("}) {
+            assertTrue(hint.contains(forward), "the hint forwards: " + forward);
+        }
+        String store = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlProgramStore.java"));
+        assertTrue(store.contains("public void programUniform1f(int program, int location, float v0)"),
+                "the store seats program-addressed writes on the named program");
+        assertTrue(store.contains("putSamplerOrInts(this.programs.get(program), location, new int[] {v0});"),
+                "a program-addressed 1i seats sampler units on the named program");
+    }
 }

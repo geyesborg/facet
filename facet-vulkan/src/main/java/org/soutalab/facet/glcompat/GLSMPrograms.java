@@ -452,6 +452,76 @@ public final class GLSMPrograms {
             EXECUTOR.uniform4i(location, v0, v1, v2, v3);
         }
 
+    // DSA program-addressed uniforms (e231): the named program's block is
+    // written whether or not it is bound, per GL 4.1 glProgramUniform*.
+    public static void glProgramUniform1f(int program, int location, float v0) {
+        rejectExitCapture();
+        EXECUTOR.programUniform1f(program, location, v0);
+    }
+
+    public static void glProgramUniform2f(int program, int location, float v0, float v1) {
+        rejectExitCapture();
+        EXECUTOR.programUniform2f(program, location, v0, v1);
+    }
+
+    public static void glProgramUniform3f(int program, int location, float v0, float v1, float v2) {
+        rejectExitCapture();
+        EXECUTOR.programUniform3f(program, location, v0, v1, v2);
+    }
+
+    public static void glProgramUniform4f(int program, int location, float v0, float v1, float v2, float v3) {
+        rejectExitCapture();
+        EXECUTOR.programUniform4f(program, location, v0, v1, v2, v3);
+    }
+
+    public static void glProgramUniform1i(int program, int location, int v0) {
+        rejectExitCapture();
+        EXECUTOR.programUniform1i(program, location, v0);
+    }
+
+    public static void glProgramUniform2i(int program, int location, int v0, int v1) {
+        rejectExitCapture();
+        EXECUTOR.programUniform2i(program, location, v0, v1);
+    }
+
+    public static void glProgramUniform3i(int program, int location, int v0, int v1, int v2) {
+        rejectExitCapture();
+        EXECUTOR.programUniform3i(program, location, v0, v1, v2);
+    }
+
+    public static void glProgramUniform4i(int program, int location, int v0, int v1, int v2, int v3) {
+        rejectExitCapture();
+        EXECUTOR.programUniform4i(program, location, v0, v1, v2, v3);
+    }
+
+    public static void glProgramUniformFloatv(int program, int location, int count, int components,
+                                              FloatBuffer values) {
+        rejectExitCapture();
+        EXECUTOR.programUniformFloatv(program, location, count, components, values);
+    }
+
+    public static void glProgramUniformIntv(int program, int location, int count, int components,
+                                            IntBuffer values) {
+        rejectExitCapture();
+        EXECUTOR.programUniformIntv(program, location, count, components, values);
+    }
+
+    public static void glProgramUniformMatrix(int program, int location, int columns, int rows,
+                                              boolean transpose, FloatBuffer matrices, int count) {
+        rejectExitCapture();
+        EXECUTOR.programUniformMatrix(program, location, columns, rows, transpose, matrices, count);
+    }
+
+    public static void glGetProgramUniformfv(int program, int location, FloatBuffer params) {
+        rejectExitCapture();
+        EXECUTOR.getUniformfv(program, location, params);
+    }
+
+    public static void glGetProgramUniformiv(int program, int location, IntBuffer params) {
+        rejectExitCapture();
+        EXECUTOR.getUniformiv(program, location, params);
+    }
+
     public static void glUniform1(int location, FloatBuffer values) {
         rejectExitCapture();
             EXECUTOR.uniform1fv(location, values);
