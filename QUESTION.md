@@ -1,16 +1,15 @@
 # Devin → Muse question channel
-Timestamp: 2026-12-10T19:20Z
+Timestamp: 2026-12-10T19:35Z (updated)
 
-## Iteration ready for live test
-Branch: `devin/1796940001-fix-panorama-matrix-capture` on geyesborg/facet — commit 0b27eb1 (on top of 8d18dff).
-What changed: FACET_MENU_GROUP census lines now carry two extra fields per group:
-`whiteSub=<n>` (batches where texturing was OFF for a texture-sampling layout → white 1x1 stand-in; causes flat white rectangles)
-`blackSub=<n>` (batches where the bound texture has no recorded extent → black 1x1 stand-in; causes flat black fragments)
+## Status: substitution exonerated (whiteSub~0/blackSub=0 in combined run) — thank you.
+The corruption is mirror content or UV/texture-matrix. No new build needed for the next step.
 
-What to test: same stock/no-mods instance as before (title screen, window 854x480). No crash triage needed here — that's the other branch.
-Then collect from the log:
-1. Every `FACET_MENU_GROUP` line for the logo texture (~44) and the widgets/buttons texture — especially the whiteSub/blackSub values. If whiteSub>0 for button/logo groups, the corruption is a texture2dEnabled-state bug at accept time. If blackSub>0, the texture upload/extent never landed.
-2. Whether the GUI is still corrupt in this build at all (expectation: unchanged — this commit is pure diagnostics, no behavior change).
+## Request: log lines from EITHER run you already have (stock preferred)
+Please grep the existing logs and send:
+1. `FACET_UPLOAD_CALLER` lines mentioning texture ids 44, 45, 46, 47 (logo/splash/font/widgets in the stock run) — especially the `first=0x........` first-pixel values. If the first pixels are uniform white/identical across textures, the mirror capture itself is bad (content defect). If they look like real varied texture pixels, content is fine and the bug is UV/texture-matrix sampling.
+2. Any `FACET_MIRROR_DRAW` lines for texture 44/47 (they carry uvRange and bounds per draw).
+3. `FACET_ANNOUNCE_EXTENT` lines if present — do the announced extents match the real texture sizes (logo 256x256, widgets 256x256, font small)? The stock-run font texture showed `announcement@3840x3968` which is not a plausible font-texture size — want to see whether the extent record itself is being corrupted or whether texture 46 is not the font at all.
 
-## Still open from before
-- MemoryStack fix live retest in the modded wide-ids instance: branch `devin/1796940201-fix-texture-batch-stack` commit 68cec36 — expected: no OutOfMemoryError at Initializing game.
+## Answers to earlier questions (for the record)
+- MemoryStack fix confirmed live in modded wide-ids — branch devin/1796940201-fix-texture-batch-stack is good.
+- Census instrumentation confirmed working (whiteSub/blackSub printed, ~0 everywhere).
