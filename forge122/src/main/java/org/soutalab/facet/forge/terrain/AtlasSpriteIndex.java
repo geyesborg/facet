@@ -18,6 +18,7 @@ public final class AtlasSpriteIndex {
     private final Map<TextureAtlasSprite, Integer> indices = new IdentityHashMap<>();
     private final Map<TextureAtlasSprite, Integer> cells = new IdentityHashMap<>();
     private final java.util.List<TextureAtlasSprite> byIndex = new java.util.ArrayList<>();
+    private volatile boolean[] opaqueByIndex = new boolean[0];
     private int atlasWidthPx;
     private int atlasHeightPx;
     private int nextIndex;
@@ -43,7 +44,36 @@ public final class AtlasSpriteIndex {
             byIndex.add(null);
         }
         byIndex.set(index, sprite);
+        boolean opaque = computeSpriteOpaque(sprite);
+        boolean[] table = opaqueByIndex;
+        if (index >= table.length) {
+            boolean[] grown = java.util.Arrays.copyOf(table, Math.max(index + 1, Math.max(64, table.length * 2)));
+            grown[index] = opaque;
+            opaqueByIndex = grown;
+        } else {
+            table[index] = opaque;
+        }
         return index;
+    }
+
+    public boolean isOpaque(int textureIndex) {
+        boolean[] table = opaqueByIndex;
+        return textureIndex > 0 && textureIndex < table.length && table[textureIndex];
+    }
+
+    static boolean computeSpriteOpaque(TextureAtlasSprite sprite) {
+        if (sprite == null) return false;
+        try {
+            if (sprite.getFrameCount() != 1) return false;
+            int[][] frame0 = sprite.getFrameTextureData(0);
+            if (frame0 == null || frame0.length == 0 || frame0[0] == null || frame0[0].length == 0) return false;
+            for (int argb : frame0[0]) {
+                if ((argb >>> 24) < 255) return false;
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**

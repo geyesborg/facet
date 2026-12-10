@@ -15679,8 +15679,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (!this.targetRegistry.currentIsMain()) return false;
         if (this.frame.gpuStalled) return false;
         if (this.frame.commandState != null && this.frame.commandState.recording()) return false;
+        if (this.vanillaFastPathReplaying) return false;
         if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
-                && (this.vanillaFastPath.size() > 0 || this.vanillaFastPathReplaying)) return false;
+                && this.vanillaFastPath != null && this.vanillaFastPath.size() > 0) {
+            facet$executeVanillaFastPath(true);
+            if (this.vanillaFastPath.size() > 0) return false;
+        }
         if (this.currentImmediateMesh != null || this.currentGeometryLease != null
                 || (this.fontBatch != null && this.fontBatch.facet$hasPendingWork())) {
             org.soutalab.facet.vulkan.FramePassTimings.begin("flushCloseGroup");

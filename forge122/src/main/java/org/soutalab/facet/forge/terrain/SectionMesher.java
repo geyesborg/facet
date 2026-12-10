@@ -53,6 +53,7 @@ public final class SectionMesher {
 
     private final long[][] occl = new long[TerrainDirs.COUNT][WORDS];
     private final long[][] layerFull = new long[TerrainLayer.COUNT][WORDS];
+    private boolean currentPackInUse;
     private final long[] leaves = new long[WORDS];
     private final long[] mergeable = new long[WORDS];
     private final long[] noGreedy = new long[WORDS];
@@ -112,6 +113,7 @@ public final class SectionMesher {
 
     /** Meshes one snapshot into {@code out} (reset first). */
     public void mesh(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options, MeshBuffers out) {
+        this.currentPackInUse = options.packInUse();
         out.reset(options.requirements().needsAuxiliaryColumn(),
                 options.requirements().needsMidTexCoordColumn(),
                 options.requirements().needsMidBlockColumn());
@@ -709,7 +711,10 @@ public final class SectionMesher {
         if (out.midBlockEnabled()) {
             axisMidBlockFields(dir, data.lightValue(state));
         }
-        out.addAxisQuad(layer, quad, aux,
+        int emitLayer = (layer == TerrainLayer.CUTOUT.ordinal() && !options.packInUse()
+                && data.isSpriteOpaque(texture))
+                ? TerrainLayer.SOLID.ordinal() : layer;
+        out.addAxisQuad(emitLayer, quad, aux,
                 (int) light, (int) (light >>> 32), midU, midV, midBlockFields);
         // Built-in terrain draws CUTOUT after SOLID with an equal-depth test.
         if (overlay != null) {
@@ -1238,7 +1243,10 @@ public final class SectionMesher {
                 }
             }
             // The texture changes independently of the four sprite-local words (carryLocal).
-            out.addGeneralQuad(layer, generalPositions, texture,
+            int emitLayer = (layer == TerrainLayer.CUTOUT.ordinal() && !this.currentPackInUse
+                    && data.isSpriteOpaque(texture))
+                    ? TerrainLayer.SOLID.ordinal() : layer;
+            out.addGeneralQuad(emitLayer, generalPositions, texture,
                     lightWord, quadView.normalPacked, flags, quadView.uvPacked,
                     quadView.shade, quadView.alpha,
                     cornerFields[0] | (cornerFields[1] << 16),
