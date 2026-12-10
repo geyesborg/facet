@@ -103,6 +103,16 @@ public interface FacetBackend {
     }
 
     /**
+     * {@return how many sections the visibility graph selected for the last main-view
+     * query, or -1 when no Lane 1 frontend is running}. The census/F3 visible count:
+     * resident-but-not-visible is the S4 (BFS exhaustion) signature, so this must never
+     * be faked from the resident count (q-facet-v040-0768).
+     */
+    default int facet$lane1MainVisibleCount() {
+        return -1;
+    }
+
+    /**
      * {@return whether the given section is visible according to the shared Hi-Z occlusion
      * pyramid (Everything Culling Step 2, ledger R-19 / R-173)}. Conservative default: true.
      */
