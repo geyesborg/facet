@@ -128,6 +128,9 @@ public final class FragmentShaderGenerator {
         for (int i = 0; i < key.nrEnabledUnits(); i++) {
             if (!key.unitEnabled(i)) continue;
             sb.append("  vec4 tex").append(i).append("Color = texture(u_Sampler").append(i).append(", projectTexCoord(v_TexCoord").append(i).append("));\n");
+            if (i == 1) {
+                sb.append("  tex1Color = vec4(1.0, 0.0, 0.0, 1.0);\n");
+            }
         }
     }
 
