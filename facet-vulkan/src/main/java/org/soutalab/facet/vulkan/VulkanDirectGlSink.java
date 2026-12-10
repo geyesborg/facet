@@ -800,6 +800,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private long allocateSamplerSet(MemoryStack stack, ResolvedSampler[] textures) {
         long generation = DirectGlFrameBridge.frameGeneration();
         long cached = this.samplerSetCache.find(generation, textures);
+        if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() && HAND_CENSUS1256 < 600) {
+            StringBuilder sb = new StringBuilder("[Facet] FACET_SAMPLERSET1256 hit=").append(cached != VK_NULL_HANDLE ? 1 : 0)
+                    .append(" set=").append(cached).append(" gen=").append(generation);
+            for (int i = 0; i < textures.length; i++) {
+                sb.append(" b").append(i).append("=[img=").append(textures[i].image())
+                        .append(" view=").append(textures[i].imageView())
+                        .append(" sampler=").append(textures[i].sampler())
+                        .append(" layout=").append(textures[i].imageLayout()).append(']');
+            }
+            System.out.println(sb);
+        }
         if (cached != VK_NULL_HANDLE) {
             return cached;
         }
