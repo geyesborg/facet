@@ -342,6 +342,24 @@ final class DirectGlExecutorTest {
     }
 
     @Test
+    void indexedColourMaskReachesBufferZeroAndOnlyBufferZero() {
+        // q-1169: glColorMaski was a capture no-op and the transformer route wrote only
+        // the native raster seat, so the tracker Lane3 clears/draws read never saw it.
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        executor.colorMaski(0, true, false, false, true);
+        try (LightStateRegister register = new LightStateRegister()) {
+            executor.syncToRegister(register);
+            assertEquals(0b1001, register.key().colorWriteMask(),
+                    "index 0 is the single target and must land in the tracker");
+            executor.colorMaski(1, false, false, false, false);
+            executor.syncToRegister(register);
+            assertEquals(0b1001, register.key().colorWriteMask(),
+                    "index 1 names a buffer this renderer does not have and must not clobber buffer 0");
+        }
+    }
+
+    @Test
     void syncToRegisterWritesTheExcursionCullOutcomeBackToTheLedger() {
         // C-4 single-ledger ruling, contract point 4: an excursion against the mirror's
         // own register leaves its cull outcome in NativeRasterState - the one ledger

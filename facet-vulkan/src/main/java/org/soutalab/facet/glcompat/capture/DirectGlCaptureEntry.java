@@ -163,6 +163,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_TEXSUBIMAGE = 40;     // (target,level,x,y,w,h,fmt,type,pixels) -> patch into a captured level
     public static final int SEM_TEXSUBIMAGE_NAMED = 83; // (texture,level,x,y,w,h,fmt,type,pixels) -> the same patch, texture named (DSA)
     public static final int SEM_TEXIMAGE_NAMED_PIXELS = 84; // (texture,target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8 under the name (EXT DSA)
+    public static final int SEM_COLOR_MASK_I = 85;    // (index,r,g,b,a) -> indexed colour mask; index 0 is the single target (q-1169)
     public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> BC image upload
     public static final int SEM_PIXEL_STORE = 42;     // (pname,value) -> the unpack state upload conversion needs
     public static final int SEM_VERTEX_POINTER = 43;  // (size,type,stride,offset) -> how to read the bound array buffer
@@ -1127,6 +1128,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 NativeRasterState.current().colorMask(((int) c[0] != 0 ? 0x1 : 0) | ((int) c[1] != 0 ? 0x2 : 0)
                         | ((int) c[2] != 0 ? 0x4 : 0) | ((int) c[3] != 0 ? 0x8 : 0));
                 return 0L;
+            case SEM_COLOR_MASK_I:
+                // q-1169: glColorMaski used to sit in the no-op table, so a mask set through the
+                // indexed setter reached neither seat and masked clears (PR #978) never saw it.
+                colorMaskIndexed((int) c[0], c[1] != 0L, c[2] != 0L, c[3] != 0L, c[4] != 0L);
+                return 0L;
             case SEM_BLEND_FUNC:
                 GLSMBlend.glBlendFunc((int) c[0], (int) c[1]);
                 NativeRasterState.current().blendFunc((int) c[0], (int) c[1], (int) c[0], (int) c[1]);
@@ -1371,6 +1377,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * backend's depth/alpha/lighting switches, the raster seat, the texture-unit record); every
      * capability also lands in the flat enable record the queries answer from.
      */
+    /**
+     * Records an indexed colour mask, from the dispatch or the transformer's route.
+     * <p>
+     * This renderer has one target, so index 0 is the same state the unindexed
+     * {@code glColorMask} writes: both seats (the GLSM/executor tracker the Lane3 clear
+     * and draw paths read, and the native raster seat the entry's queries read) are
+     * written, exactly as {@code SEM_COLOR_MASK} does. An index above 0 names a draw
+     * buffer this renderer does not have; it must not clobber buffer 0's mask.
+     */
+    public static void colorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index != 0) {
+            return;
+        }
+        GLStateManager.glColorMask(red, green, blue, alpha);
+        NativeRasterState.current().colorMask((red ? 0x1 : 0) | (green ? 0x2 : 0)
+                | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
+    }
+
     public static void setCapability(int capability, boolean enabled) {
         if (capability < 0 || capability >= 0x10000) {
             return;

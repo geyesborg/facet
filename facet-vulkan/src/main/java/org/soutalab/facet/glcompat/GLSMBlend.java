@@ -149,6 +149,15 @@ public final class GLSMBlend {
         }
     }
 
+    /** Indexed colour mask: index 0 is the single target, so it is the unindexed call. */
+    public static void glColorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index == 0) {
+            glColorMask(red, green, blue, alpha);
+        } else {
+            EXECUTOR.colorMaski(index, red, green, blue, alpha);
+        }
+    }
+
     public static void glClearColor(float red, float green, float blue, float alpha) {
         rejectExitCapture();
         final RecordMode mode = DisplayListManager.getRecordMode();
