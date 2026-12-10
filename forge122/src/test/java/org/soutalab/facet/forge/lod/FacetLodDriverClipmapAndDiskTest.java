@@ -45,7 +45,7 @@ class FacetLodDriverClipmapAndDiskTest {
     }
 
     /** Backend whose Lane 1 residency is a fixed set of section-Y values for chunk (0,0). */
-    private static final class SectionStubBackend extends StubBackend {
+    private static class SectionStubBackend extends StubBackend {
         private final java.util.Set<Integer> residentSy = new java.util.HashSet<>();
 
         SectionStubBackend(int... syValues) {

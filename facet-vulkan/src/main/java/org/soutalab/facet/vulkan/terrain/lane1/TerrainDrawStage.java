@@ -894,8 +894,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         FrustumPlanes mainFrustum = kind.isShadow() ? world.mainFrustum() : null;
         CameraPose mainPose = kind.isShadow() ? world.mainPose() : null;
         float shadowDistance = kind.isShadow() ? world.shadowDistance() : 0.0f;
-        boolean translucentHysteresisHit = translucentOnly && !kind.isShadow()
-                && cachedTranslucentOnly && !cachedShadow
+        boolean mainPoseHysteresisHit = !kind.isShadow()
+                && cachedTranslucentOnly == translucentOnly && !cachedShadow
                 && cachedGeneration == generation
                 && cachedShadowGate == gate
                 && cachedPose != null && pose != null
@@ -903,8 +903,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 && (pose.x() - cachedPose.x()) * (pose.x() - cachedPose.x())
                     + (pose.y() - cachedPose.y()) * (pose.y() - cachedPose.y())
                     + (pose.z() - cachedPose.z()) * (pose.z() - cachedPose.z()) < 0.5625
+                && (translucentOnly
+                    || (Math.floorDiv((int) Math.floor(pose.x()), 16) == Math.floorDiv((int) Math.floor(cachedPose.x()), 16)
+                        && Math.floorDiv((int) Math.floor(pose.y()), 16) == Math.floorDiv((int) Math.floor(cachedPose.y()), 16)
+                        && Math.floorDiv((int) Math.floor(pose.z()), 16) == Math.floorDiv((int) Math.floor(cachedPose.z()), 16)))
                 && frustum.planesWithinTolerance(cachedFrustum, 0.002f, 0.75f);
-        if (!translucentHysteresisHit
+        if (!mainPoseHysteresisHit
                 && (!java.util.Objects.equals(cachedFrustum, frustum) || cachedShadow != kind.isShadow()
                 || (cachedTranslucentOnly && !translucentOnly)
                 || cachedGeneration != generation || cachedShadowGate != gate
@@ -1005,10 +1009,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     int sy = coords[cBase + 1];
                     int sz = coords[cBase + 2];
                     if (Math.abs(sx - camSX) <= 1 && Math.abs(sy - camSY) <= 1 && Math.abs(sz - camSZ) <= 1) {
-                        if (!frustum.intersectsSectionAabb(
+                        if (!frustum.intersectsSectionAabbPadded(
                                 sx * 16.0 - poseX,
                                 sy * 16.0 - poseY,
-                                sz * 16.0 - poseZ)) {
+                                sz * 16.0 - poseZ, 1.0)) {
                             continue;
                         }
                     }
