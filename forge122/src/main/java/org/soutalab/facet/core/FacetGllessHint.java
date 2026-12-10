@@ -3395,6 +3395,166 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
+    /** Raw glWindowPos and conditional-render/release-compiler verbs (e228): forwarded to the GLSMDraws seats. */
+    public static void glWindowPos2d(double x, double y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2d(x, y);
+    }
+
+    public static void glWindowPos2f(float x, float y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2f(x, y);
+    }
+
+    public static void glWindowPos2i(int x, int y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2i(x, y);
+    }
+
+    public static void glWindowPos2s(short x, short y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2s(x, y);
+    }
+
+    public static void glWindowPos3d(double x, double y, double z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3d(x, y, z);
+    }
+
+    public static void glWindowPos3f(float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3f(x, y, z);
+    }
+
+    public static void glWindowPos3i(int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3i(x, y, z);
+    }
+
+    public static void glWindowPos3s(short x, short y, short z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3s(x, y, z);
+    }
+
+    public static void glWindowPos2dv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2dv(address);
+    }
+
+    public static void glWindowPos2fv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2fv(address);
+    }
+
+    public static void glWindowPos2iv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2iv(address);
+    }
+
+    public static void glWindowPos2sv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2sv(address);
+    }
+
+    public static void glWindowPos3dv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3dv(address);
+    }
+
+    public static void glWindowPos3fv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3fv(address);
+    }
+
+    public static void glWindowPos3iv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3iv(address);
+    }
+
+    public static void glWindowPos3sv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3sv(address);
+    }
+
+    public static void glBeginConditionalRender(int id, int mode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBeginConditionalRender(id, mode);
+    }
+
+    public static void glEndConditionalRender() {
+        org.soutalab.facet.glcompat.GLSMDraws.glEndConditionalRender();
+    }
+
+    public static void glReleaseShaderCompiler() {
+        org.soutalab.facet.glcompat.GLSMDraws.glReleaseShaderCompiler();
+    }
+
+    /** Raw texture-view/multisample/APPLE-range/LPointer verbs (e232): forwarded to the GLSMDraws guard seats. */
+    public static void glTextureView(int texture, int target, int origtexture, int internalformat,
+            int minlevel, int numlevels, int minlayer, int numlayers) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTextureView(texture, target, origtexture, internalformat,
+                minlevel, numlevels, minlayer, numlayers);
+    }
+
+    public static void glTexImage2DMultisample(int target, int samples, int internalformat,
+            int width, int height, boolean fixedsamplelocations) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTexImage2DMultisample(target, samples, internalformat,
+                width, height, fixedsamplelocations);
+    }
+
+    public static void glVertexArrayRangeAPPLE(int size, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexArrayRangeAPPLE(size, pointer);
+    }
+
+    public static void glVertexArrayRangeEXT(int size, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexArrayRangeEXT(size, pointer);
+    }
+
+    public static void glFlushVertexArrayRangeAPPLE(int length, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlushVertexArrayRangeAPPLE(length, pointer);
+    }
+
+    public static void glFlushVertexArrayRangeEXT(int length, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlushVertexArrayRangeEXT(length, pointer);
+    }
+
+    public static void glClientStorageAPPLE(int pname) {
+        org.soutalab.facet.glcompat.GLSMDraws.glClientStorageAPPLE(pname);
+    }
+
+    public static void glDrawElementArrayAPPLE(int mode, int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawElementArrayAPPLE(mode, first, count);
+    }
+
+    public static void glDrawRangeElementArrayAPPLE(int mode, int start, int end, int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawRangeElementArrayAPPLE(mode, start, end, first, count);
+    }
+
+    public static void glMultiDrawElementArrayAPPLE(int mode, long first, long count, int primcount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMultiDrawElementArrayAPPLE(mode, first, count, primcount);
+    }
+
+    public static void glMultiDrawRangeElementArrayAPPLE(int mode, int start, int end,
+            long first, long count, int primcount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMultiDrawRangeElementArrayAPPLE(mode, start, end,
+                first, count, primcount);
+    }
+
+    public static void glVertexAttribLPointer(int index, int size, int type, boolean normalized,
+            int stride, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexAttribLPointer(index, size, type, normalized,
+                stride, pointer);
+    }
+
+    /** Float twin of glGetTexLevelParameteriv (e232): same measured answer, written as float. */
+    public static void glGetTexLevelParameterfv(int target, int level, int pname, long params) {
+        int measured = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.texLevelSize(target, level, pname);
+        int value = org.soutalab.facet.vulkan.TextureLevelAnswer.withFallback(measured, pname);
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutFloat(params, (float) value);
+    }
+
+    /** Named float level-parameter query (e232): written zero answer, like the other named getters. */
+    public static void glGetTextureLevelParameterfv(int texture, int level, int pname, long params) {
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** Double generic-attrib query (e232): written zero answer (no LPointer seat exists). */
+    public static void glGetVertexAttribLdv(int index, int pname, long params) {
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutDouble(params, 0.0d);
+    }
+
     /**
      * Raw transform-feedback / program-pipeline getter remainder (q-1267):
      * the varying declaration forwards to the GLSMDraws guard seat, and the

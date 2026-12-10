@@ -517,6 +517,42 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates the depth range to its GLSM seat");
     }
 
+    /** Raw glWindowPos and conditional-render/release-compiler verbs route to their seats (e228). */
+    @Test
+    void windowPosConditionalAndReleaseCompilerAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{"{\"glWindowPos2d\", \"(DD)V\", \"glWindowPos2d\"}",
+                "{\"glWindowPos2f\", \"(FF)V\", \"glWindowPos2f\"}",
+                "{\"glWindowPos2i\", \"(II)V\", \"glWindowPos2i\"}",
+                "{\"glWindowPos2s\", \"(SS)V\", \"glWindowPos2s\"}",
+                "{\"glWindowPos3d\", \"(DDD)V\", \"glWindowPos3d\"}",
+                "{\"glWindowPos3f\", \"(FFF)V\", \"glWindowPos3f\"}",
+                "{\"glWindowPos3i\", \"(III)V\", \"glWindowPos3i\"}",
+                "{\"glWindowPos3s\", \"(SSS)V\", \"glWindowPos3s\"}",
+                "{\"nglWindowPos2dv\", \"(J)V\", \"glWindowPos2dv\"}",
+                "{\"nglWindowPos2fv\", \"(J)V\", \"glWindowPos2fv\"}",
+                "{\"nglWindowPos2iv\", \"(J)V\", \"glWindowPos2iv\"}",
+                "{\"nglWindowPos2sv\", \"(J)V\", \"glWindowPos2sv\"}",
+                "{\"nglWindowPos3dv\", \"(J)V\", \"glWindowPos3dv\"}",
+                "{\"nglWindowPos3fv\", \"(J)V\", \"glWindowPos3fv\"}",
+                "{\"nglWindowPos3iv\", \"(J)V\", \"glWindowPos3iv\"}",
+                "{\"nglWindowPos3sv\", \"(J)V\", \"glWindowPos3sv\"}",
+                "{\"glBeginConditionalRender\", \"(II)V\", \"glBeginConditionalRender\"}",
+                "{\"glEndConditionalRender\", \"()V\", \"glEndConditionalRender\"}",
+                "{\"glReleaseShaderCompiler\", \"()V\", \"glReleaseShaderCompiler\"}"}) {
+            assertTrue(transformer.contains(route), "route row exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2d(x, y);"),
+                "the hint delegates window positions to the guard seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glBeginConditionalRender(id, mode);"),
+                "the hint delegates conditional rendering to the guard seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glReleaseShaderCompiler();"),
+                "the hint delegates the compiler-release hint to its seat");
+    }
+
 
     /**
      * Raw ARB_imaging family (e229 census): color-table, convolution, histogram and
@@ -672,6 +708,38 @@ class FacetGllessSurfaceNoopTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
         assertTrue(seat.contains("ImmediateModeRecorder.arrayElement(index);"),
                 "the seat emits through the recorder's client-array reader");
+    }
+
+    /** Raw texture-view/multisample/APPLE-range/LPointer verbs route to their seats (e232). */
+    @Test
+    void textureAppleAndLPointerRemainderAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{"{\"glTextureView\", \"(IIIIIIII)V\", \"glTextureView\"}",
+                "{\"glTexImage2DMultisample\", \"(IIIIIZ)V\", \"glTexImage2DMultisample\"}",
+                "{\"nglGetTexLevelParameterfv\", \"(IIIJ)V\", \"glGetTexLevelParameterfv\"}",
+                "{\"nglGetTextureLevelParameterfv\", \"(IIIJ)V\", \"glGetTextureLevelParameterfv\"}",
+                "{\"nglVertexArrayRangeAPPLE\", \"(IJ)V\", \"glVertexArrayRangeAPPLE\"}",
+                "{\"nglVertexArrayRangeEXT\", \"(IJ)V\", \"glVertexArrayRangeEXT\"}",
+                "{\"nglFlushVertexArrayRangeAPPLE\", \"(IJ)V\", \"glFlushVertexArrayRangeAPPLE\"}",
+                "{\"nglFlushVertexArrayRangeEXT\", \"(IJ)V\", \"glFlushVertexArrayRangeEXT\"}",
+                "{\"glClientStorageAPPLE\", \"(I)V\", \"glClientStorageAPPLE\"}",
+                "{\"glDrawElementArrayAPPLE\", \"(III)V\", \"glDrawElementArrayAPPLE\"}",
+                "{\"glDrawRangeElementArrayAPPLE\", \"(IIIII)V\", \"glDrawRangeElementArrayAPPLE\"}",
+                "{\"nglMultiDrawElementArrayAPPLE\", \"(IJJI)V\", \"glMultiDrawElementArrayAPPLE\"}",
+                "{\"nglMultiDrawRangeElementArrayAPPLE\", \"(IIJJJI)V\", \"glMultiDrawRangeElementArrayAPPLE\"}",
+                "{\"nglVertexAttribLPointer\", \"(IIIZIJ)V\", \"glVertexAttribLPointer\"}",
+                "{\"nglGetVertexAttribLdv\", \"(IIJ)V\", \"glGetVertexAttribLdv\"}"}) {
+            assertTrue(transformer.contains(route), "route row exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glTextureView(texture, target,"),
+                "the hint delegates texture views to the guard seat");
+        assertTrue(hint.contains("org.lwjgl.system.MemoryUtil.memPutFloat(params, (float) value);"),
+                "the fv level getter writes the measured answer as float");
+        assertTrue(hint.contains("org.lwjgl.system.MemoryUtil.memPutDouble(params, 0.0d);"),
+                "the Ldv getter writes its zero answer");
     }
 
     @Test

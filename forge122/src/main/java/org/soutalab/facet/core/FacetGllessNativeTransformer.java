@@ -1517,6 +1517,46 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
             {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
             {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // glWindowPos* scalar+buffer forms, conditional rendering and the shader-compiler
+            // release hint (e228 census): no seat and no route, so raw calls vanished into the
+            // counted fallback. Routed to the GLSMDraws guard/no-op seats.
+            {"glWindowPos2d", "(DD)V", "glWindowPos2d"},
+            {"glWindowPos2f", "(FF)V", "glWindowPos2f"},
+            {"glWindowPos2i", "(II)V", "glWindowPos2i"},
+            {"glWindowPos2s", "(SS)V", "glWindowPos2s"},
+            {"glWindowPos3d", "(DDD)V", "glWindowPos3d"},
+            {"glWindowPos3f", "(FFF)V", "glWindowPos3f"},
+            {"glWindowPos3i", "(III)V", "glWindowPos3i"},
+            {"glWindowPos3s", "(SSS)V", "glWindowPos3s"},
+            {"nglWindowPos2dv", "(J)V", "glWindowPos2dv"},
+            {"nglWindowPos2fv", "(J)V", "glWindowPos2fv"},
+            {"nglWindowPos2iv", "(J)V", "glWindowPos2iv"},
+            {"nglWindowPos2sv", "(J)V", "glWindowPos2sv"},
+            {"nglWindowPos3dv", "(J)V", "glWindowPos3dv"},
+            {"nglWindowPos3fv", "(J)V", "glWindowPos3fv"},
+            {"nglWindowPos3iv", "(J)V", "glWindowPos3iv"},
+            {"nglWindowPos3sv", "(J)V", "glWindowPos3sv"},
+            {"glBeginConditionalRender", "(II)V", "glBeginConditionalRender"},
+            {"glEndConditionalRender", "()V", "glEndConditionalRender"},
+            {"glReleaseShaderCompiler", "()V", "glReleaseShaderCompiler"},
+            // Texture-view/multisample/APPLE-range/LPointer remainder (e232 census): no seat
+            // and no route, so raw calls vanished into the counted fallback. Routed to the
+            // GLSMDraws guard seats and the written-answer getter seats in the hint.
+            {"glTextureView", "(IIIIIIII)V", "glTextureView"},
+            {"glTexImage2DMultisample", "(IIIIIZ)V", "glTexImage2DMultisample"},
+            {"nglGetTexLevelParameterfv", "(IIIJ)V", "glGetTexLevelParameterfv"},
+            {"nglGetTextureLevelParameterfv", "(IIIJ)V", "glGetTextureLevelParameterfv"},
+            {"nglVertexArrayRangeAPPLE", "(IJ)V", "glVertexArrayRangeAPPLE"},
+            {"nglVertexArrayRangeEXT", "(IJ)V", "glVertexArrayRangeEXT"},
+            {"nglFlushVertexArrayRangeAPPLE", "(IJ)V", "glFlushVertexArrayRangeAPPLE"},
+            {"nglFlushVertexArrayRangeEXT", "(IJ)V", "glFlushVertexArrayRangeEXT"},
+            {"glClientStorageAPPLE", "(I)V", "glClientStorageAPPLE"},
+            {"glDrawElementArrayAPPLE", "(III)V", "glDrawElementArrayAPPLE"},
+            {"glDrawRangeElementArrayAPPLE", "(IIIII)V", "glDrawRangeElementArrayAPPLE"},
+            {"nglMultiDrawElementArrayAPPLE", "(IJJI)V", "glMultiDrawElementArrayAPPLE"},
+            {"nglMultiDrawRangeElementArrayAPPLE", "(IIJJJI)V", "glMultiDrawRangeElementArrayAPPLE"},
+            {"nglVertexAttribLPointer", "(IIIZIJ)V", "glVertexAttribLPointer"},
+            {"nglGetVertexAttribLdv", "(IIJ)V", "glGetVertexAttribLdv"},
             // Transform-feedback / program-pipeline verbs (e205 census): gen/create/delete/is
             // had generic routes, but the verbs themselves had no seat and no route, so a raw
             // call vanished into the counted fallback. Routed to the GLSMDraws guard seats
