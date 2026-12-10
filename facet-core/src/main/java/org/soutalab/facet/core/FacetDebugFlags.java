@@ -21,7 +21,11 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 81 registered keys -> ceil(81 / 16) * 16 + 16 = 112.
+     * Current basis: 91 registered keys -> ceil(91 / 16) * 16 + 16 = 112.
+     * (The 81 figure previously recorded here had gone stale; the actual count was 88
+     * when the flicker sampling keys {@code facet.debug.flickerEvery} /
+     * {@code facet.debug.flickerFrom} / {@code facet.debug.flickerPairs} were registered,
+     * q-facet-v040-1082, taking it to 91 without moving the ceiling.)
      * (History: pinned at 70 at the measured tree state of 2026-12-05 (G5 Phase 7),
      * then hand-raised to 72 the same day for the quickbench corpus capture switches,
      * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
@@ -74,6 +78,9 @@ public final class FacetDebugFlags {
             "facet.debug.faceTableWatch",
             "facet.debug.flickerArm",
             "facet.debug.flickerDump",
+            "facet.debug.flickerEvery",
+            "facet.debug.flickerFrom",
+            "facet.debug.flickerPairs",
             "facet.debug.flickerSample",
             "facet.debug.glprobeDrawUv",
             "facet.debug.groupCensus",

@@ -81,6 +81,22 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void flickerSamplingKeysAreRegisteredDirectProperties() {
+        // q-facet-v040-1082: the flicker sampler's sizing keys are direct properties read
+        // with Integer.getInteger in VulkanSwapchain. They were previously read through
+        // probeInt, which only searches the -Dfacet.debug.probes token list, so a leg's
+        // -Dfacet.debug.flickerPairs=<n> never took effect and sampling stayed at 1 pair
+        // (instrument ceiling found by leg q-facet-v040-1039). Registration is what keeps
+        // the direct reads inside the minimal set this contract enforces.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.debug.flickerFrom"),
+                "facet.debug.flickerFrom must be registered");
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.debug.flickerPairs"),
+                "facet.debug.flickerPairs must be registered");
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.debug.flickerEvery"),
+                "facet.debug.flickerEvery must be registered");
+    }
+
+    @Test
     void directPropertyCeilingFollowsTheRegistrationFormula() {
         // Ruling of 2026-12-05 (ELON-RULINGS-2026-12-05): the ceiling is derived, never
         // hand-raised. ceiling = ceil(registered / 16) * 16 + 16. When registrations

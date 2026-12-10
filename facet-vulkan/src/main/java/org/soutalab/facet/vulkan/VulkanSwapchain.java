@@ -554,11 +554,18 @@ public final class VulkanSwapchain {
     /** {@code -Dfacet.debug.flickerDump=true}: write the two frames the flicker count compares. */
     private static final boolean FLICKER_DUMP = DebugProps.bool("facet.debug.flickerDump");
     /** The present after which flicker pairs are sampled ({@code -Dfacet.debug.flickerFrom}, default 150). */
-    private static final int FLICKER_FROM = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.flickerFrom", 150).intValue();
-    /** How many consecutive-frame pairs are compared ({@code -Dfacet.debug.flickerPairs}, default 1). */
-    private static final int FLICKER_PAIRS = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.flickerPairs", 1).intValue();
+    private static final int FLICKER_FROM = Integer.getInteger("facet.debug.flickerFrom", 150);
+    /**
+     * How many consecutive-frame pairs are compared ({@code -Dfacet.debug.flickerPairs}, default 1).
+     * Read as a direct property like the other sizing keys: these three were previously routed
+     * through {@code FacetDebugFlags.probeInt}, which only looks inside
+     * {@code -Dfacet.debug.probes}, so the direct {@code -Dfacet.debug.flicker*} spellings a leg
+     * passes never reached here and the sampler silently kept the defaults (1 pair) - the
+     * instrument ceiling recorded by leg q-facet-v040-1039 and removed by q-facet-v040-1082.
+     */
+    private static final int FLICKER_PAIRS = Integer.getInteger("facet.debug.flickerPairs", 1);
     /** Presents between sampled pairs ({@code -Dfacet.debug.flickerEvery}, default 30). */
-    private static final int FLICKER_EVERY = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.flickerEvery", 30).intValue();
+    private static final int FLICKER_EVERY = Integer.getInteger("facet.debug.flickerEvery", 30);
     private long flickerWorstChanged = -1L;
 
     /**
