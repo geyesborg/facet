@@ -1371,6 +1371,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         // spends the latch it belongs to.
         int channelMask = latched ? stateLatched.channelMask
                 : FramebufferClearState.current().pendingChannelMask();
+        int stencilValue = latched ? stateLatched.stencil
+                : FramebufferClearState.current().pendingStencil();
         boolean initializeOnly = false;
         int clears;
         float latchedRed = 0.0F;
@@ -1472,6 +1474,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             final float[] rgbaSnapshot = heldRgba;
             final double depthSnapshot = heldDepth;
             final int heldChannelMask = channelMask;
+            final int heldStencilValue = stencilValue;
             final GllessFrameTarget self = this;
             boolean held = FrameCoordinator.holdEntryAny(new FrameCoordinator.HeldEntry() {
                 @Override
@@ -1489,7 +1492,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     VkCommandBuffer cmd = FrameCoordinator.currentCommandBufferAny();
                     if (cmd != null) {
                         self.replayHeldClear(cmd, heldColor, heldDepthFlag, heldStencilFlag,
-                                rgbaSnapshot, depthSnapshot, heldChannelMask);
+                                rgbaSnapshot, depthSnapshot, heldChannelMask, heldStencilValue);
                     }
                 }
             });
@@ -1563,7 +1566,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 }
                 org.lwjgl.vulkan.VkClearDepthStencilValue value =
                         org.lwjgl.vulkan.VkClearDepthStencilValue.calloc(stack);
-                value.depth((float) depthValue).stencil(0);
+                value.depth((float) depthValue).stencil(stencilValue);
                 range.aspectMask(facet$gameClearAspect(depth, stencil,
                         VulkanDepthFormat.chosen(this.context.physicalDevice())));
                 org.lwjgl.vulkan.VK10.vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT,
@@ -1659,7 +1662,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * records, against the settle's command buffer.
      */
     void replayHeldClear(VkCommandBuffer command, boolean color, boolean depth, boolean stencil,
-                         float[] rgba, double depthValue, int channelMask) {
+                         float[] rgba, double depthValue, int channelMask, int stencilValue) {
         boolean depthTouched = depth || stencil;
         // The held clear was resolved at hold time, channel mask included; a partial mask
         // takes the masked form here exactly as the live path would have.
@@ -1690,7 +1693,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             if (depthTouched) {
                 org.lwjgl.vulkan.VkClearDepthStencilValue value =
                         org.lwjgl.vulkan.VkClearDepthStencilValue.calloc(stack);
-                value.depth((float) depthValue).stencil(0);
+                value.depth((float) depthValue).stencil(stencilValue);
                 range.aspectMask(facet$gameClearAspect(depth, stencil,
                         VulkanDepthFormat.chosen(this.context.physicalDevice())));
                 org.lwjgl.vulkan.VK10.vkCmdClearDepthStencilImage(command, this.depthImage,
@@ -3411,12 +3414,18 @@ public final class GllessFrameTarget implements FrameImageTarget {
      */
     public boolean applyGameClearToChainPair(long identity, VkCommandBuffer command, int mask,
             float[] rgba, double depth, int channelMask) {
+        return applyGameClearToChainPair(identity, command, mask, rgba, depth, channelMask,
+                FramebufferClearState.current().stencil());
+    }
+
+    public boolean applyGameClearToChainPair(long identity, VkCommandBuffer command, int mask,
+            float[] rgba, double depth, int channelMask, int stencilValue) {
         checkAlive();
         Pair pair = existingChainPair(identity);
         if (pair == null || !pair.exists() || command == null || command.address() == 0L) {
             return false;
         }
-        pair.clearWith(command, mask, rgba, depth, channelMask, facet$maskedClearDraw());
+        pair.clearWith(command, mask, rgba, depth, channelMask, facet$maskedClearDraw(), stencilValue);
         return true;
     }
 
@@ -4148,7 +4157,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 vkCmdClearColorImage(command, this.colorImage, colorClearLayout(), color, range);
 
                 VkClearDepthStencilValue depth = this.clearDepthValue;
-                depth.depth((float) FramebufferClearState.current().depth()).stencil(0);
+                depth.depth((float) FramebufferClearState.current().depth())
+                        .stencil(FramebufferClearState.current().stencil());
                 range.aspectMask(depthAspectMask());
                 vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT, depth, range);
 
@@ -4186,6 +4196,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private boolean deferredClearPending;
         private final float[] deferredClearColour = new float[4];
         private float deferredClearDepth;
+        private int deferredClearStencil;
         /** The channel mask in force when the clear was deferred, snapshotted with the colour under deferClear's live-read rule. */
         private int deferredChannelMask = 0xF;
 
@@ -4220,6 +4231,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             }
             FramebufferClearState.current().clearColor(this.deferredClearColour);
             this.deferredClearDepth = (float) FramebufferClearState.current().depth();
+            this.deferredClearStencil = FramebufferClearState.current().stencil();
             // The channel mask rides with the colour: this snapshot follows the same live-read
             // rule as the colour above (deferClear runs while the game's clear state is the
             // state the pair is being initialised under), and the in-pass recording honors a
@@ -4353,7 +4365,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                             org.lwjgl.vulkan.VkClearAttachment.calloc(1, stack);
                     depthOnly.get(0).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
                     depthOnly.get(0).colorAttachment(0);
-                    depthOnly.get(0).clearValue().depthStencil().depth(effectiveDeferredDepth).stencil(0);
+                    depthOnly.get(0).clearValue().depthStencil().depth(effectiveDeferredDepth).stencil(this.deferredClearStencil);
                     vkCmdClearAttachments(command, depthOnly, rect);
                     return true;
                 }
@@ -4372,7 +4384,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 org.lwjgl.vulkan.VkClearAttachment depth = attachments.get(colours);
                 depth.aspectMask(depthAspectMask());
                 depth.colorAttachment(0);
-                depth.clearValue().depthStencil().depth(effectiveDeferredDepth).stencil(0);
+                depth.clearValue().depthStencil().depth(effectiveDeferredDepth).stencil(this.deferredClearStencil);
                 vkCmdClearAttachments(command, attachments, rect);
             }
             return true;
@@ -4397,6 +4409,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
         private void clearWith(VkCommandBuffer command, int mask, float[] rgba, double depthValue,
                                int channelMask, MaskedClearDraw maskedDraw) {
+            clearWith(command, mask, rgba, depthValue, channelMask, maskedDraw,
+                    FramebufferClearState.current().stencil());
+        }
+
+        private void clearWith(VkCommandBuffer command, int mask, float[] rgba, double depthValue,
+                               int channelMask, MaskedClearDraw maskedDraw, int stencilValue) {
             this.deferredClearPending = false;
             checkAlive();
             if (command == null || command.address() == 0L) {
@@ -4434,7 +4452,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 }
                 if (depthTouched) {
                     VkClearDepthStencilValue depth = VkClearDepthStencilValue.calloc(stack);
-                    depth.depth((float) depthValue).stencil(0);
+                    depth.depth((float) depthValue).stencil(stencilValue);
                     range.aspectMask(facet$gameClearAspect((mask & 0x0100) != 0, (mask & 0x0400) != 0,
                             VulkanDepthFormat.chosen(context.physicalDevice())));
                     vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT, depth, range);
@@ -4506,7 +4524,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
                         .levelCount(1).layerCount(1);
                 VkClearDepthStencilValue depth = VkClearDepthStencilValue.calloc(stack);
-                depth.depth((float) depthValue).stencil(0);
+                depth.depth((float) depthValue)
+                        .stencil(FramebufferClearState.current().stencil());
                 range.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
                 vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT, depth, range);
             }
@@ -4620,7 +4639,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 // The game's glClearDepth, because this clear is the game's own "clear just the depth" - the real
                 // default framebuffer answers it with the recorded value, not with 1.0.
                 VkClearDepthStencilValue depth = VkClearDepthStencilValue.calloc(stack);
-                depth.depth((float) FramebufferClearState.current().depth()).stencil(0);
+                depth.depth((float) FramebufferClearState.current().depth())
+                        .stencil(FramebufferClearState.current().stencil());
                 range.aspectMask(depthAspectMask());
                 vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT, depth, range);
 
