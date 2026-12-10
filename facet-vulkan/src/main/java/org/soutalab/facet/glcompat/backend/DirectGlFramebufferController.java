@@ -60,14 +60,14 @@ final class DirectGlFramebufferController {
     }
 
     void clearBufferfv(int buffer, int drawBuffer, FloatBuffer values) {
-        if (drawBuffer != 0) {
-            return;
-        }
         int offset = values.position();
-        if (buffer == 0x1800 && values.remaining() >= 4) { // GL_COLOR
+        if (buffer == 0x1800 && drawBuffer >= 0 && values.remaining() >= 4) { // GL_COLOR
+            // The drawBuffer names the one draw buffer this clear lands on;
+            // dropping every index past 0 left MRT guests (a pack clearing
+            // colortex1..n) with stale attachments (q-facet-v040-1155).
             clearFramebuffer(DirectGlVulkanSink.COLOR_ASPECT, values.get(offset), values.get(offset + 1),
-                    values.get(offset + 2), values.get(offset + 3), 0, 0);
-        } else if (buffer == 0x1801 && values.hasRemaining()) { // GL_DEPTH
+                    values.get(offset + 2), values.get(offset + 3), 0, 0, drawBuffer);
+        } else if (buffer == 0x1801 && drawBuffer == 0 && values.hasRemaining()) { // GL_DEPTH
             clearFramebuffer(DirectGlVulkanSink.DEPTH_ASPECT, 0, 0, 0, 0, values.get(offset), 0);
         }
     }
@@ -86,6 +86,11 @@ final class DirectGlFramebufferController {
     }
 
     private void clearFramebuffer(int aspects, float r, float g, float b, float a, float depth, int stencil) {
+        clearFramebuffer(aspects, r, g, b, a, depth, stencil, -1);
+    }
+
+    private void clearFramebuffer(int aspects, float r, float g, float b, float a, float depth, int stencil,
+                                  int colorAttachment) {
         if (!this.shell.stateTracker.depthMask) {
             aspects &= ~DirectGlVulkanSink.DEPTH_ASPECT;
         }
@@ -122,7 +127,7 @@ final class DirectGlFramebufferController {
             this.shell.sink().framebufferOps().clearFramebuffer(target, new ClearSpec(aspects, r, g, b, a,
                     Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.stateTracker.enabledCaps.contains(GL_SCISSOR_TEST),
                     this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3],
-                    colorWriteMask, stencilWriteMask));
+                    colorWriteMask, stencilWriteMask, colorAttachment));
         }
     }
 
