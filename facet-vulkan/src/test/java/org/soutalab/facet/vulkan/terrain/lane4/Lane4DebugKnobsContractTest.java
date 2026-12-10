@@ -75,6 +75,10 @@ class Lane4DebugKnobsContractTest {
                 "Overlap discard branch must be omitted when disabled");
         assertTrue(noOverlap.contains("bayer4x4("),
                 "Disabling overlap discard must leave Bayer fade intact");
+        assertTrue(Lane4Shaders.LOD_FRAGMENT_VANILLA.contains(
+                        "&& ((overlapMask >> subChunkBit) & 1u) != 0u) {"),
+                "Default near fade must be gated on the presented-overlap mask so it "
+                        + "cannot open a sky hole where Lane 1 does not present (q-1126)");
 
         byte[] spirv = ModShaderCompiler.compile(noOverlap, false);
         assertTrue(spirv.length >= 20);
