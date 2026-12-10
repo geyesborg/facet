@@ -2413,7 +2413,7 @@ public final class FacetGllessHint {
      */
     public static int vanillaMatrixCall;
     public static final int MATRIX_PUSH = 1, MATRIX_POP = 2, MATRIX_MODE = 3, MATRIX_IDENTITY = 4, MATRIX_ORTHO = 5,
-            MATRIX_TRANSLATE = 6, MATRIX_SCALE = 7, MATRIX_ROTATE = 8;
+            MATRIX_TRANSLATE = 6, MATRIX_SCALE = 7, MATRIX_ROTATE = 8, MATRIX_FRUSTUM = 10;
 
     /**
      * {@return the backend to mirror a raw GL11 matrix call into}, or null when the call is the one a vanilla
@@ -2494,6 +2494,64 @@ public final class FacetGllessHint {
     public static void glOrtho(double left, double right, double bottom, double top, double near, double far) {
         var backend = rawMatrix(MATRIX_ORTHO);
         if (backend != null) backend.ortho(left, right, bottom, top, near, far);
+    }
+
+    /** Raw {@code GL11.glFrustum}: a mod building its own projection reached no mirror at all (e189). */
+    public static void glFrustum(double left, double right, double bottom, double top, double near, double far) {
+        var backend = rawMatrix(MATRIX_FRUSTUM);
+        if (backend != null) backend.frustum(left, right, bottom, top, near, far);
+    }
+
+    /** Raw {@code GL11.glTexGeni}: the GLSMTexEnvGen seat existed, only this route was missing (e189). */
+    public static void glTexGeni(int coord, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGeni(coord, pname, param);
+    }
+
+    /** Raw {@code GL11.glTexGenf}: see {@link #glTexGeni}. */
+    public static void glTexGenf(int coord, int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGenf(coord, pname, param);
+    }
+
+    /** Raw {@code GL11.glTexGend}: see {@link #glTexGeni}. */
+    public static void glTexGend(int coord, int pname, double param) {
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGend(coord, pname, param);
+    }
+
+    // Pointer forms: GL_TEXTURE_GEN_MODE carries one value, the plane pnames carry four;
+    // reading four unconditionally would overread a one-value allocation.
+    private static final int GL_TEXTURE_GEN_MODE = 0x2500;
+
+    /** Raw {@code nglTexGeniv} (pointer form). */
+    public static void glTexGenivPtr(int coord, int pname, long params) {
+        if (params == 0L) return;
+        int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
+        int[] values = new int[count];
+        for (int i = 0; i < count; i++) {
+            values[i] = org.lwjgl.system.MemoryUtil.memGetInt(params + (long) i * 4L);
+        }
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, java.nio.IntBuffer.wrap(values));
+    }
+
+    /** Raw {@code nglTexGenfv} (pointer form). */
+    public static void glTexGenfvPtr(int coord, int pname, long params) {
+        if (params == 0L) return;
+        int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
+        float[] values = new float[count];
+        for (int i = 0; i < count; i++) {
+            values[i] = org.lwjgl.system.MemoryUtil.memGetFloat(params + (long) i * 4L);
+        }
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, java.nio.FloatBuffer.wrap(values));
+    }
+
+    /** Raw {@code nglTexGendv} (pointer form). */
+    public static void glTexGendvPtr(int coord, int pname, long params) {
+        if (params == 0L) return;
+        int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
+        double[] values = new double[count];
+        for (int i = 0; i < count; i++) {
+            values[i] = org.lwjgl.system.MemoryUtil.memGetDouble(params + (long) i * 8L);
+        }
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, java.nio.DoubleBuffer.wrap(values));
     }
 
     public static void glTranslated(double x, double y, double z) {

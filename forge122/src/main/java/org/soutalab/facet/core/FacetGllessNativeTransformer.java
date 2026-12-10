@@ -1102,6 +1102,19 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glPrimitiveBoundingBox", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
             {"glPrimitiveBoundingBoxARB", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
             {"glPrimitiveBoundingBoxEXT", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
+            // Raw glFrustum + glTexGen setters (e189 census): backend/GLSM seats existed,
+            // only these routes were missing, so a mod calling them straight through GL11
+            // fell into the counted fallback and the mirror kept the last value.
+            {"glFrustum", "(DDDDDD)V", "glFrustum"},
+            {"glTexGeni", "(III)V", "glTexGeni"},
+            {"glTexGenf", "(IIF)V", "glTexGenf"},
+            {"glTexGend", "(IID)V", "glTexGend"},
+            {"glTexGeniv", "(IIJ)V", "glTexGenivPtr"},
+            {"nglTexGeniv", "(IIJ)V", "glTexGenivPtr"},
+            {"glTexGenfv", "(IIJ)V", "glTexGenfvPtr"},
+            {"nglTexGenfv", "(IIJ)V", "glTexGenfvPtr"},
+            {"glTexGendv", "(IIJ)V", "glTexGendvPtr"},
+            {"nglTexGendv", "(IIJ)V", "glTexGendvPtr"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).
