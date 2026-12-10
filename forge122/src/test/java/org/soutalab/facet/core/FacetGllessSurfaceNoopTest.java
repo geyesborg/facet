@@ -209,6 +209,15 @@ class FacetGllessSurfaceNoopTest {
                 {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d", "GLSMCurrentAttribs.glSecondaryColor3d(red, green, blue)"},
                 {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b", "GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue)"},
                 {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub", "GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue)"},
+                // Raw 1D/3D texture uploads (e183): seats+capture existed, raw route was missing.
+                {"glTexImage1D", "(IIIIIIIJ)V", "glTexImage1DPtr", "GLSMTextures.glTexImage1D("},
+                {"nglTexImage1D", "(IIIIIIIJ)V", "glTexImage1DPtr", "GLSMTextures.glTexImage1D("},
+                {"glTexImage3D", "(IIIIIIIIIJ)V", "glTexImage3DPtr", "GLSMTextures.glTexImage3D("},
+                {"nglTexImage3D", "(IIIIIIIIIJ)V", "glTexImage3DPtr", "GLSMTextures.glTexImage3D("},
+                {"glTexSubImage1D", "(IIIIIIJ)V", "glTexSubImage1DPtr", "GLSMTextures.glTexSubImage1D("},
+                {"nglTexSubImage1D", "(IIIIIIJ)V", "glTexSubImage1DPtr", "GLSMTextures.glTexSubImage1D("},
+                {"glTexSubImage3D", "(IIIIIIIIIIJ)V", "glTexSubImage3DPtr", "GLSMTextures.glTexSubImage3D("},
+                {"nglTexSubImage3D", "(IIIIIIIIIIJ)V", "glTexSubImage3DPtr", "GLSMTextures.glTexSubImage3D("},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
