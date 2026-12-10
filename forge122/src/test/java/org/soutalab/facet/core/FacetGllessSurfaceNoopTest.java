@@ -553,4 +553,36 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);"),
                 "the hint delegates raster positions to the guard seat");
     }
+
+    /**
+     * Transform-feedback / program-pipeline verbs are routed to their guard seats, not
+     * counted away (e205): gen/create/delete/is had generic routes, but the verbs that
+     * use the objects had no seat, so a raw capture or pipeline draw vanished silently.
+     */
+    @Test
+    void transformFeedbackAndPipelineVerbsAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{"{\"glBindTransformFeedback\", \"(II)V\", \"glBindTransformFeedback\"}",
+                "{\"glBeginTransformFeedback\", \"(I)V\", \"glBeginTransformFeedback\"}",
+                "{\"glEndTransformFeedback\", \"()V\", \"glEndTransformFeedback\"}",
+                "{\"glPauseTransformFeedback\", \"()V\", \"glPauseTransformFeedback\"}",
+                "{\"glResumeTransformFeedback\", \"()V\", \"glResumeTransformFeedback\"}",
+                "{\"glDrawTransformFeedback\", \"(II)V\", \"glDrawTransformFeedback\"}",
+                "{\"glDrawTransformFeedbackStream\", \"(III)V\", \"glDrawTransformFeedbackStream\"}",
+                "{\"glDrawTransformFeedbackInstanced\", \"(III)V\", \"glDrawTransformFeedbackInstanced\"}",
+                "{\"glDrawTransformFeedbackStreamInstanced\", \"(IIII)V\", \"glDrawTransformFeedbackStreamInstanced\"}",
+                "{\"glBindProgramPipeline\", \"(I)V\", \"glBindProgramPipeline\"}",
+                "{\"glUseProgramStages\", \"(III)V\", \"glUseProgramStages\"}",
+                "{\"glActiveShaderProgram\", \"(II)V\", \"glActiveShaderProgram\"}",
+                "{\"glValidateProgramPipeline\", \"(I)V\", \"glValidateProgramPipeline\"}"}) {
+            assertTrue(transformer.contains(route), "route row exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glBeginTransformFeedback(primitiveMode);"),
+                "the hint delegates transform-feedback capture to the guard seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glUseProgramStages(pipeline, stages, program);"),
+                "the hint delegates program-pipeline stages to the guard seat");
+    }
 }

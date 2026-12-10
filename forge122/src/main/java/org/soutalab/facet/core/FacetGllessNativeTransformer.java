@@ -1289,6 +1289,23 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
             {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
             {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // Transform-feedback / program-pipeline verbs (e205 census): gen/create/delete/is
+            // had generic routes, but the verbs themselves had no seat and no route, so a raw
+            // call vanished into the counted fallback. Routed to the GLSMDraws guard seats
+            // (bind calls record the bound name); capture/pipeline execution is refused by name.
+            {"glBindTransformFeedback", "(II)V", "glBindTransformFeedback"},
+            {"glBeginTransformFeedback", "(I)V", "glBeginTransformFeedback"},
+            {"glEndTransformFeedback", "()V", "glEndTransformFeedback"},
+            {"glPauseTransformFeedback", "()V", "glPauseTransformFeedback"},
+            {"glResumeTransformFeedback", "()V", "glResumeTransformFeedback"},
+            {"glDrawTransformFeedback", "(II)V", "glDrawTransformFeedback"},
+            {"glDrawTransformFeedbackStream", "(III)V", "glDrawTransformFeedbackStream"},
+            {"glDrawTransformFeedbackInstanced", "(III)V", "glDrawTransformFeedbackInstanced"},
+            {"glDrawTransformFeedbackStreamInstanced", "(IIII)V", "glDrawTransformFeedbackStreamInstanced"},
+            {"glBindProgramPipeline", "(I)V", "glBindProgramPipeline"},
+            {"glUseProgramStages", "(III)V", "glUseProgramStages"},
+            {"glActiveShaderProgram", "(II)V", "glActiveShaderProgram"},
+            {"glValidateProgramPipeline", "(I)V", "glValidateProgramPipeline"},
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
             {"glArrayElement", "(I)V", "glArrayElement"},

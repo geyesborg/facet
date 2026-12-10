@@ -839,6 +839,91 @@ public final class GLSMDraws {
             guardUnsupportedFFP("glAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
         }
 
+    // Transform feedback and separable-program pipelines (e205 census): the
+    // gen/create/delete/is names already had generic routes, but every verb
+    // that uses the objects fell into the transformer's counted fallback and
+    // vanished silently. This engine has no transform-feedback capture and no
+    // separable-program execution, so the honest seat is the guard refusal
+    // glRasterPos/glAccum already give (warn once, throw in strict mode):
+    // a mod capturing vertices or drawing through a pipeline is told by name
+    // instead of rendering a silently wrong picture. The bind calls only
+    // record the bound name in a ledger, so a later verb (and a census) can
+    // see which object was in play; they do not claim capture happened.
+    private static int boundTransformFeedback;
+    private static int boundProgramPipeline;
+
+    public static void glBindTransformFeedback(int target, int id) {
+        boundTransformFeedback = id;
+    }
+
+    public static int boundTransformFeedback() {
+        return boundTransformFeedback;
+    }
+
+    public static void glBeginTransformFeedback(int primitiveMode) {
+        guardUnsupportedFFP("glBeginTransformFeedback",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glEndTransformFeedback() {
+        guardUnsupportedFFP("glEndTransformFeedback",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glPauseTransformFeedback() {
+        guardUnsupportedFFP("glPauseTransformFeedback",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glResumeTransformFeedback() {
+        guardUnsupportedFFP("glResumeTransformFeedback",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glDrawTransformFeedback(int mode, int id) {
+        guardUnsupportedFFP("glDrawTransformFeedback",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glDrawTransformFeedbackStream(int mode, int id, int stream) {
+        guardUnsupportedFFP("glDrawTransformFeedbackStream",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glDrawTransformFeedbackInstanced(int mode, int id, int instanceCount) {
+        guardUnsupportedFFP("glDrawTransformFeedbackInstanced",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glDrawTransformFeedbackStreamInstanced(int mode, int id, int stream,
+            int instanceCount) {
+        guardUnsupportedFFP("glDrawTransformFeedbackStreamInstanced",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    public static void glBindProgramPipeline(int pipeline) {
+        boundProgramPipeline = pipeline;
+    }
+
+    public static int boundProgramPipeline() {
+        return boundProgramPipeline;
+    }
+
+    public static void glUseProgramStages(int pipeline, int stages, int program) {
+        guardUnsupportedFFP("glUseProgramStages",
+                "Separable program pipelines are not available in this engine.");
+    }
+
+    public static void glActiveShaderProgram(int pipeline, int program) {
+        guardUnsupportedFFP("glActiveShaderProgram",
+                "Separable program pipelines are not available in this engine.");
+    }
+
+    public static void glValidateProgramPipeline(int pipeline) {
+        guardUnsupportedFFP("glValidateProgramPipeline",
+                "Separable program pipelines are not available in this engine.");
+    }
+
     // Evaluator family (e194 census): no seat and no raw route existed, so a raw
     // GL11 glMap*/glEval* call fell into the counted fallback and the geometry it
     // would have generated vanished silently. Evaluators are fixed-function
