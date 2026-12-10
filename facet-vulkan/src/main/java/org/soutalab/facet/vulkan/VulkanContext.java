@@ -960,18 +960,27 @@ public final class VulkanContext {
         }
         VkCommandBuffer commandBuffer = beginCommands();
         long batchBytes = 0L;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            for (TextureUploadService.ResolvedUpload resolved : batch) {
-                TextureUploadService.UploadRequest request = resolved.request;
-                MemoryUtil.memCopy(request.sourceAddress,
-                        this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            TextureUploadService.UploadRequest request = resolved.request;
+            MemoryUtil.memCopy(request.sourceAddress,
+                    this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
+            // One stack frame per upload, not per batch: a mipmapped upload allocates its entry
+            // barrier, the copy, two barriers and a blit per mip level and the tail barrier -
+            // over a kilobyte of struct memory - and the whole-batch frame this loop used to
+            // share overflowed the 64kB stack once a large modpack's stitch flush put some fifty
+            // of them in one batch (measured: OutOfMemoryError "Out of stack space" in
+            // facet$recordTextureUploadWhole during the loading screen's destroyImageResources
+            // drain, wide-ids instance with BuildCraft/HEI/JourneyMap). The recordings an upload
+            // makes are consumed by the vkCmd calls inside its own iteration, so nothing here
+            // outlives the frame.
+            try (MemoryStack stack = MemoryStack.stackPush()) {
                 if (request.generateMips) {
                     facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
                 } else {
                     facet$recordTextureUploadLevel(commandBuffer, stack, request, resolved.stagingOffset);
                 }
-                batchBytes += request.byteCount;
             }
+            batchBytes += request.byteCount;
         }
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
@@ -1021,19 +1030,22 @@ public final class VulkanContext {
     private long facet$recordTextureBatchIntoFrame(VkCommandBuffer frameBuffer,
             java.util.List<TextureUploadService.ResolvedUpload> batch) {
         long batchBytes = 0L;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            for (TextureUploadService.ResolvedUpload resolved : batch) {
-                TextureUploadService.UploadRequest request = resolved.request;
-                MemoryUtil.memCopy(request.sourceAddress,
-                        this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            TextureUploadService.UploadRequest request = resolved.request;
+            MemoryUtil.memCopy(request.sourceAddress,
+                    this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
+            // One stack frame per upload, as in the standalone submit: the recordings are
+            // consumed inside the iteration, and a whole-batch frame overflows the 64kB stack
+            // on a large modpack's stitch flush.
+            try (MemoryStack stack = MemoryStack.stackPush()) {
                 if (request.generateMips) {
                     facet$recordTextureUploadWhole(frameBuffer, stack, request, resolved.stagingOffset);
                 } else {
                     facet$recordTextureUploadLevel(frameBuffer, stack, request, resolved.stagingOffset);
                 }
-                this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
-                batchBytes += request.byteCount;
             }
+            this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
+            batchBytes += request.byteCount;
         }
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
