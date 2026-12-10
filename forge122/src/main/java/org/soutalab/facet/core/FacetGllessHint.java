@@ -3217,6 +3217,37 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
+    /**
+     * Raw transform-feedback / program-pipeline getter remainder (q-1267):
+     * the varying declaration forwards to the GLSMDraws guard seat, and the
+     * queries write the truthful empty answers for an engine with no TF
+     * capture and no separable-program execution (not active, not paused,
+     * no active program, empty log) instead of leaving caller buffers
+     * untouched for LWJGL to read as uninitialised memory.
+     */
+    public static void glTransformFeedbackVaryings(int program, CharSequence[] varyings, int bufferMode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTransformFeedbackVaryings(program, varyings, bufferMode);
+    }
+
+    public static void glTransformFeedbackVaryingsNative(int program, int count, long varyings, int bufferMode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTransformFeedbackVaryings(program, null, bufferMode);
+    }
+
+    public static void glGetTransformFeedbackPipelineiv(int object, int pname, long params) {
+        if (params != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+        }
+    }
+
+    public static void glGetProgramPipelineInfoLog(int pipeline, int bufSize, long length, long infoLog) {
+        if (length != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(length, 0);
+        }
+        if (infoLog != 0L && bufSize > 0) {
+            org.lwjgl.system.MemoryUtil.memPutByte(infoLog, (byte) 0);
+        }
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
