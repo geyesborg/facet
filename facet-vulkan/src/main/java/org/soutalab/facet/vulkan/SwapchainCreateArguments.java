@@ -474,6 +474,55 @@ public final class SwapchainCreateArguments {
                 clampExtent(requestedHeight, surface.minExtentHeight, surface.maxExtentHeight), 0};
     }
 
+    /**
+     * {@return the drawable (window framebuffer) size clamped into the surface's extent limits}, as
+     * {@code {width, height}}.
+     * <p>
+     * This is the loading present's independent second opinion (play report item 5, ITEM5-SEAT-RESPLIT):
+     * {@link #extentOf} returns the capabilities' concrete {@code currentExtent} whenever one is dictated,
+     * discarding the drawable entirely, so on a stack whose WSI keeps reporting the creation-time
+     * full-screen extent the loading drift check compares the swapchain against itself and can never
+     * fire - while the compositor actually shows the drawable, which is the size the swapchain must
+     * match. The drawable is therefore asked on its own here, bounded only by the surface's stated
+     * min/max (a drawable outside the creatable range cannot be built anyway). An unusable drawable
+     * (non-positive, e.g. an unknown or minimised window) is the caller's concern: this clamp would
+     * raise it to the minimum, so callers must gate on positivity before treating the answer as a size.
+     */
+    public static int[] drawableExtentOf(Surface surface, int drawableWidth, int drawableHeight) {
+        return new int[] {clampExtent(drawableWidth, surface.minExtentWidth, surface.maxExtentWidth),
+                clampExtent(drawableHeight, surface.minExtentHeight, surface.maxExtentHeight)};
+    }
+
+    /**
+     * {@return whether the loading present's drift check must raise a rebuild verdict}: the verdict
+     * fires when <em>either</em> independent fresh-extent candidate disagrees with the swapchain's
+     * extent - (a) the capabilities candidate {@link #extentOf} decides, or (b) the window's actual
+     * drawable (framebuffer) size clamped into the surface's limits.
+     * <p>
+     * Candidate (b) is not redundant. {@code extentOf} returns a concrete {@code currentExtent}
+     * verbatim and discards the drawable entirely, so on a stack whose WSI keeps reporting the
+     * creation-time (fullscreen) extent, candidate (a) compares the swapchain against itself and
+     * can never fire - while the compositor is in fact showing the smaller tiled drawable and the
+     * splash stays clipped (play report item 5, the user's sway tile, re-reported 2026-12-08 after
+     * PR #737 landed). The drawable is what the compositor actually presents, so it gets its own
+     * vote. An unusable drawable (zero/negative: query failure or a minimised window) casts no vote.
+     * This decision is used only by the loading present's check; swapchain creation and the game
+     * present's throttled check keep {@link #extentOf}'s semantics unchanged.
+     */
+    public static boolean loadingExtentDrift(Surface surface, int drawableWidth, int drawableHeight,
+            int swapchainWidth, int swapchainHeight) {
+        int[] caps = extentOf(surface, drawableWidth, drawableHeight);
+        if (caps[0] > 0 && caps[1] > 0 && (caps[0] != swapchainWidth || caps[1] != swapchainHeight)) {
+            return true;
+        }
+        if (drawableWidth <= 0 || drawableHeight <= 0) {
+            return false;
+        }
+        int clampedWidth = clampExtent(drawableWidth, surface.minExtentWidth, surface.maxExtentWidth);
+        int clampedHeight = clampExtent(drawableHeight, surface.minExtentHeight, surface.maxExtentHeight);
+        return clampedWidth != swapchainWidth || clampedHeight != swapchainHeight;
+    }
+
     /** {@return the request clamped into the surface's limits, never below the minimum and never zero}. */
     private static int clampExtent(int requested, int minimum, int maximum) {
         int floor = Math.max(1, minimum);
