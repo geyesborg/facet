@@ -181,6 +181,8 @@ public final class ShaderManager {
                         + " upCoord=" + buf.get(0) + "," + buf.get(1);
             }
             final String signature = "enabled=" + (enabled ? 1 : 0)
+                    + " bracket=" + (org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().lightmapUnitEnabled() ? 1 : 0)
+                    + " hand=" + (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() ? 1 : 0)
                     + " binding=" + binding
                     + " " + variant
                     + " envMode=" + env.mode

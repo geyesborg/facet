@@ -1907,6 +1907,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * entity full-bright. The two counters below are what say the hook ran.
      */
     boolean lightmapUnitEnabled = true;
+    private static int HAND_LM1256;
 
     /**
      * The entity/block id bracket the forge side holds around the entity and
@@ -4935,6 +4936,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * for the whole GUI stage.
      */
     public void setLightmapUnitEnabled(boolean enabled) {
+        if (!enabled && org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() && HAND_LM1256++ < 20) {
+            System.out.println("[Facet] FACET_HAND_LM1256 disableLightmap in hand");
+            new Throwable("disableLightmap in hand").printStackTrace(System.out);
+        }
         this.lightmapUnitEnabled = enabled;
         org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().setLightmapUnitEnabled(enabled);
         if (enabled) {
