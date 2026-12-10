@@ -287,6 +287,12 @@ class FacetGllessSurfaceNoopTest {
      */
     @Test
     void multiBindCopyTexRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+    /**
+     * Raw base-vertex draw remainder is routed to its GLSMDraws seats, not dropped into the
+     * counted fallback: seats and capture cases already existed, only the raw route was missing.
+     */
+    @Test
+    void baseVertexDrawRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -345,6 +351,15 @@ class FacetGllessSurfaceNoopTest {
                         "GLSMTextures.glCopyTexSubImage3D(target,"},
                 {"nglCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D",
                         "GLSMTextures.glCopyTexSubImage3D(target,"},
+                {"glDrawRangeElementsBaseVertex", "(IIIILjava/nio/ByteBuffer;I)V",
+                        "glDrawRangeElementsBaseVertex", "drawRangeElementsBaseVertexRoute(mode, start,"},
+                {"nglDrawRangeElementsBaseVertex", "(IIIIIJI)V",
+                        "glDrawRangeElementsBaseVertex", "drawRangeElementsBaseVertexRoute(mode, start,"},
+                {"glMultiDrawElementsBaseVertex",
+                        "(ILjava/nio/IntBuffer;ILorg/lwjgl/PointerBuffer;Ljava/nio/IntBuffer;)V",
+                        "glMultiDrawElementsBaseVertex", "multiDrawElementsBaseVertexRoute(mode, counts,"},
+                {"nglMultiDrawElementsBaseVertex", "(IJIJIJ)V",
+                        "glMultiDrawElementsBaseVertex", "multiDrawElementsBaseVertexRoute(mode, counts,"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
@@ -363,6 +378,7 @@ class FacetGllessSurfaceNoopTest {
                     route[0] + " is in the table-driven route set");
             assertTrue(hint.contains(route[3]),
                     "the hint forwards " + route[0] + " to its GLSM seat");
+                    "the hint forwards " + route[0] + " to its capture route");
         }
     }
 
