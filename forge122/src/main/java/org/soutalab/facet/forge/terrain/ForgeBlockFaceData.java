@@ -930,6 +930,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             rescueCensusCandidates++;
             float centroidU = 0.0f;
             float centroidV = 0.0f;
+            float minU = Float.POSITIVE_INFINITY;
+            float minV = Float.POSITIVE_INFINITY;
+            float maxU = Float.NEGATIVE_INFINITY;
+            float maxV = Float.NEGATIVE_INFINITY;
             int finite = 0;
             for (int c = 0; c < 4; c++) {
                 float u = atlasUvs.getFloat(poolIndex * 8 + c * 2);
@@ -937,6 +941,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 if (Float.isFinite(u) && Float.isFinite(v)) {
                     centroidU += u;
                     centroidV += v;
+                    minU = Math.min(minU, u);
+                    minV = Math.min(minV, v);
+                    maxU = Math.max(maxU, u);
+                    maxV = Math.max(maxV, v);
                     finite++;
                 }
             }
@@ -946,7 +954,27 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             centroidU /= finite;
             centroidV /= finite;
-            TextureAtlasSprite found = sprites.spriteContaining(centroidU, centroidV);
+            // Neeyo N2 (q-facet-v040-1075): prefer a sprite containing every corner -
+            // re-basing on a centroid-only sprite clamps the outlying corners to its
+            // edge in the Q1.15 packing. When no sprite contains the whole quad but
+            // the declared sprite contains the centroid, keep the declared sprite:
+            // the quad was only flagged for a corner straying outside it, and a
+            // centroid search could steal it onto a smaller unrelated sprite.
+            TextureAtlasSprite found = sprites.spriteContainingRect(minU, minV, maxU, maxV);
+            if (found == null) {
+                TextureAtlasSprite declared = sprites.spriteAt(meta.getInt(poolIndex * 4));
+                if (declared != null
+                        && declared.getMaxU() > declared.getMinU()
+                        && declared.getMaxV() > declared.getMinV()
+                        && centroidU >= declared.getMinU() - CENTROID_EPSILON
+                        && centroidU <= declared.getMaxU() + CENTROID_EPSILON
+                        && centroidV >= declared.getMinV() - CENTROID_EPSILON
+                        && centroidV <= declared.getMaxV() + CENTROID_EPSILON) {
+                    rescueCensusKeptDeclared++;
+                    continue;
+                }
+                found = sprites.spriteContaining(centroidU, centroidV);
+            }
             if (found == null) {
                 TextureAtlasSprite candidate = atlasCandidateSource.apply(centroidU, centroidV);
                 if (candidate == null) {
@@ -1030,6 +1058,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static int rescueCensusFallbackUnavailable;
     private static int rescueCensusFallbackRejected;
     private static int rescueCensusRescued;
+    private static int rescueCensusKeptDeclared;
     private static final List<String> rescueCensusSamples = new ArrayList<>();
     /** The most recent fallback consultations, ring of four: late-registry states
      * (the conveyor among them) never reach the head samples in a full build. */
@@ -1044,6 +1073,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         rescueCensusFallbackUnavailable = 0;
         rescueCensusFallbackRejected = 0;
         rescueCensusRescued = 0;
+        rescueCensusKeptDeclared = 0;
         rescueCensusSamples.clear();
         rescueCensusTailSamples.clear();
         lastAtlasCandidateFailure = "none";
@@ -1052,7 +1082,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     /** The census counters in print order, for the contract test. */
     static int[] rescueCensusSnapshot() {
         return new int[]{rescueCensusCandidates, rescueCensusNoFiniteUv, rescueCensusRegistered,
-                rescueCensusFallbackUnavailable, rescueCensusFallbackRejected, rescueCensusRescued};
+                rescueCensusFallbackUnavailable, rescueCensusFallbackRejected, rescueCensusRescued,
+                rescueCensusKeptDeclared};
     }
 
     private static void rescueCensusSample(String sample) {
@@ -1072,6 +1103,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 + " fallbackUnavailable=" + rescueCensusFallbackUnavailable
                 + " fallbackRejected=" + rescueCensusFallbackRejected
                 + " rescued=" + rescueCensusRescued
+                + " keptDeclared=" + rescueCensusKeptDeclared
                 + " samples=" + rescueCensusSamples
                 + " tailSamples=" + rescueCensusTailSamples);
     }
@@ -2233,7 +2265,24 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     && centroidU <= sprite.getMaxU() + CENTROID_EPSILON
                     && centroidV >= sprite.getMinV() - CENTROID_EPSILON
                     && centroidV <= sprite.getMaxV() + CENTROID_EPSILON;
-            if (!spriteUsable || !centroidInside) {
+            // Neeyo N2 (q-facet-v040-1075): a corner outside the declared rectangle
+            // clamps to its edge in the Q1.15 packing even when the centroid is
+            // inside, so such quads enter the correction too - it re-bases them
+            // losslessly when a sprite contains every corner, and keeps the
+            // declared sprite otherwise.
+            boolean cornersInside = spriteUsable;
+            if (spriteUsable) {
+                for (int c = 0; c < 4 && cornersInside; c++) {
+                    float u = cornerUv[c * 2];
+                    float v = cornerUv[c * 2 + 1];
+                    cornersInside = Float.isFinite(u) && Float.isFinite(v)
+                            && u >= sprite.getMinU() - CENTROID_EPSILON
+                            && u <= sprite.getMaxU() + CENTROID_EPSILON
+                            && v >= sprite.getMinV() - CENTROID_EPSILON
+                            && v <= sprite.getMaxV() + CENTROID_EPSILON;
+                }
+            }
+            if (!spriteUsable || !centroidInside || !cornersInside) {
                 needsCorrection.add(poolIndex);
             }
             for (int c = 0; c < 4; c++) {

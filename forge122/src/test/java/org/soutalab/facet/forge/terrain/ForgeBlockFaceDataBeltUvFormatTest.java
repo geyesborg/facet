@@ -184,8 +184,8 @@ class ForgeBlockFaceDataBeltUvFormatTest {
         ForgeBlockFaceData.correctMisdeclaredSprites(pool.sprites, pool.meta, pool.uvs,
                 pool.atlasUvs, pool.needsCorrection, (u, v) -> belt);
         assertEquals(pool.sprites.indexFor(belt), pool.meta.getInt(0));
-        // candidates, noFiniteUv, registered, fallbackUnavailable, fallbackRejected, rescued
-        assertArrayEquals(new int[]{1, 0, 0, 0, 0, 1},
+        // candidates, noFiniteUv, registered, fallbackUnavailable, fallbackRejected, rescued, keptDeclared
+        assertArrayEquals(new int[]{1, 0, 0, 0, 0, 1, 0},
                 ForgeBlockFaceData.rescueCensusSnapshot());
     }
 
@@ -202,7 +202,7 @@ class ForgeBlockFaceDataBeltUvFormatTest {
                     throw new AssertionError("a centroid-less candidate consults no source");
                 });
         assertEquals(0, pool.meta.getInt(0));
-        assertArrayEquals(new int[]{1, 1, 0, 0, 0, 0},
+        assertArrayEquals(new int[]{1, 1, 0, 0, 0, 0, 0},
                 ForgeBlockFaceData.rescueCensusSnapshot());
     }
 
@@ -241,6 +241,32 @@ class ForgeBlockFaceDataBeltUvFormatTest {
         assertEquals(-1, pool.meta.getInt(2));
         assertEquals(4, pool.uvs.size());
         assertArrayEquals(new byte[]{-1}, pool.cullFaces.toByteArray());
+    }
+
+    @Test
+    void quadWhoseCornersStrayOutsideTheDeclaredSpriteEntersTheCorrection() {
+        // Neeyo N2 (q-facet-v040-1075): centroid (12,12)px inside the declared
+        // 16x16 stone sprite, but the far corners reach (24,24)px - outside it.
+        // The old centroid-only flag left this quad out of the correction and
+        // the Q1.15 packing clamped the stray corners to the sprite's edge.
+        TextureAtlasSprite stone = stoneSprite();
+        float[][] uv = {{0.0f, 0.0f}, {0.0f, 24.0f / 1024.0f},
+                {24.0f / 1024.0f, 24.0f / 1024.0f}, {24.0f / 1024.0f, 0.0f}};
+        int[] data = new int[28];
+        for (int c = 0; c < 4; c++) {
+            int base = c * 7;
+            data[base] = Float.floatToRawIntBits(POSITIONS[c][0]);
+            data[base + 1] = Float.floatToRawIntBits(POSITIONS[c][1]);
+            data[base + 2] = Float.floatToRawIntBits(POSITIONS[c][2]);
+            data[base + 3] = -1;
+            data[base + 4] = Float.floatToRawIntBits(uv[c][0]);
+            data[base + 5] = Float.floatToRawIntBits(uv[c][1]);
+            data[base + 6] = 127 << 8;
+        }
+        Pool pool = new Pool();
+        assertTrue(pool.append(new BakedQuad(data, -1, EnumFacing.UP, stone, true,
+                DefaultVertexFormats.ITEM)));
+        assertEquals(List.of(0), pool.needsCorrection);
     }
 
     @Test
