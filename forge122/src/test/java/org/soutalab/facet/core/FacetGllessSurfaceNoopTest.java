@@ -223,6 +223,39 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * Raw immutable-storage remainder (e188): 1D and multisample storage,
+     * bound and DSA, route to the extent-record seats instead of the counted
+     * fallback. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void texStorageRemainderIsRoutedToExtentSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glTextureStorage1D", "glTexStorageNamed1D"},
+                {"glTexStorage1D", "glTexStorage1D"},
+                {"glTextureStorage2DMultisample", "glTexStorageNamedMultisample"},
+                {"glTextureStorage3DMultisample", "glTexStorageNamedMultisample"},
+                {"glTexStorage2DMultisample", "glTexStorageMultisample"},
+                {"glTexStorage3DMultisample", "glTexStorageMultisample"},
+        };
+        for (String[] route : routes) {
+            assertTrue(transformer.contains("\"" + route[0] + "\""),
+                    route[0] + " is answered by the transformer");
+            assertTrue(transformer.contains("\"" + route[1] + "\""),
+                    route[0] + " forwards to the " + route[1] + " seat");
+            assertTrue(hint.contains("public static void " + route[1] + "("),
+                    "the hint seat " + route[1] + " exists");
+        }
+        assertTrue(hint.contains("recordExtent(target, 0, internalFormat, width, 1)"),
+                "1D storage records a height-1 extent");
+        assertTrue(hint.contains("recordExtentForName(texture, 0, internalFormat, width, 1)"),
+                "DSA 1D storage records a height-1 extent under the name");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

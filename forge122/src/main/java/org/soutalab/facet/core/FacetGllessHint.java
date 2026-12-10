@@ -617,6 +617,36 @@ public final class FacetGllessHint {
         }
     }
 
+    // Immutable-storage remainder (e188 census): the 2D/3D forms above were
+    // routed, but the 1D and multisample forms (bound and DSA) had no route,
+    // so a raw call fell into the counted fallback and the level-0 extent the
+    // texture queries answer was never recorded. A 1D texture's height is 1;
+    // multisample storage has a single level, so samples/fixed-location are
+    // not part of the extent record.
+    public static void glTexStorage1D(int target, int levels, int internalFormat, int width) {
+        if (levels > 0 && width > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtent(target, 0, internalFormat, width, 1);
+        }
+    }
+
+    public static void glTexStorageNamed1D(int texture, int levels, int internalFormat, int width) {
+        if (texture > 0 && levels > 0 && width > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtentForName(texture, 0, internalFormat, width, 1);
+        }
+    }
+
+    public static void glTexStorageMultisample(int target, int samples, int internalFormat, int width, int height) {
+        if (samples > 0 && width > 0 && height > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtent(target, 0, internalFormat, width, height);
+        }
+    }
+
+    public static void glTexStorageNamedMultisample(int texture, int samples, int internalFormat, int width, int height) {
+        if (texture > 0 && samples > 0 && width > 0 && height > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtentForName(texture, 0, internalFormat, width, height);
+        }
+    }
+
     /** Raw buffer storage/sub-data and VAO binding: the stub's buffer mirrors are fed from here. */
     public static void glBufferStorage(int target, long size, long data, int flags) {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bufferDataRoute(target, size, data);
