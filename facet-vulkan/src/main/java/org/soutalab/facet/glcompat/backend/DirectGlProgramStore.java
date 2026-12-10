@@ -571,6 +571,18 @@ final class DirectGlProgramStore {
                 rec.uniformLocations.put(sampler.name(), compiled.uniforms().size() + i);
             }
             fillSamplerTables(rec, compiled);
+            if (GlProbeSamplerResolveLog.enabled() && compiled.samplers().size() == 2) {
+                StringBuilder sb = new StringBuilder("[Facet] FACET_PROGRAM_UNIFORMS");
+                for (var u : compiled.uniforms()) {
+                    sb.append(' ').append(u.name()).append('@').append(u.offset())
+                            .append('/').append(u.size());
+                }
+                for (var s : compiled.samplers()) {
+                    sb.append(" sampler:").append(s.name()).append('@').append(s.binding())
+                            .append("/su").append(s.initialUnit());
+                }
+                System.out.println(sb);
+            }
             rec.gllessHashLocations.clear();
             for (Map.Entry<String, Integer> entry : rec.uniformLocations.entrySet()) {
                 // Two names can share a hash; the first name in the canonical table keeps it.

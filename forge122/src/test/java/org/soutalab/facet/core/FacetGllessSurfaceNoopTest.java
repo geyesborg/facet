@@ -196,10 +196,40 @@ class FacetGllessSurfaceNoopTest {
         String[][] routes = {
                 {"nglDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
                 {"glDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
+                // Sampler vector pointer forms (e163): seats+capture existed, raw route was missing.
+                {"glSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
+                {"nglSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
+                {"glSamplerParameterIiv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
+                {"nglSamplerParameterIiv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
+                {"glSamplerParameterIuiv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
+                {"nglSamplerParameterIuiv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
+                {"glSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr", "GLSMTextures.glSamplerParameterfv(sampler, pname, values)"},
+                {"nglSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr", "GLSMTextures.glSamplerParameterfv(sampler, pname, values)"},
                 {"glSecondaryColor3f", "(FFF)V", "glSecondaryColor3f", "GLSMCurrentAttribs.glSecondaryColor3f(red, green, blue)"},
                 {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d", "GLSMCurrentAttribs.glSecondaryColor3d(red, green, blue)"},
                 {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b", "GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue)"},
                 {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub", "GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue)"},
+                // e139 (q-1215 remainder): the short/int widths and every buffer spelling.
+                {"glSecondaryColor3s", "(SSS)V", "glSecondaryColor3s", "GLSMCurrentAttribs.glSecondaryColor3s(red, green, blue)"},
+                {"glSecondaryColor3us", "(SSS)V", "glSecondaryColor3us", "GLSMCurrentAttribs.glSecondaryColor3us(red, green, blue)"},
+                {"glSecondaryColor3i", "(III)V", "glSecondaryColor3i", "GLSMCurrentAttribs.glSecondaryColor3i(red, green, blue)"},
+                {"glSecondaryColor3ui", "(III)V", "glSecondaryColor3ui", "GLSMCurrentAttribs.glSecondaryColor3ui(red, green, blue)"},
+                {"nglSecondaryColor3bv", "(J)V", "glSecondaryColor3bv", "glSecondaryColor3b(org.lwjgl.system.MemoryUtil.memGetByte(address),"},
+                {"glSecondaryColor3bv", "(J)V", "glSecondaryColor3bv", "glSecondaryColor3b(org.lwjgl.system.MemoryUtil.memGetByte(address),"},
+                {"nglSecondaryColor3sv", "(J)V", "glSecondaryColor3sv", "glSecondaryColor3s(org.lwjgl.system.MemoryUtil.memGetShort(address),"},
+                {"glSecondaryColor3sv", "(J)V", "glSecondaryColor3sv", "glSecondaryColor3s(org.lwjgl.system.MemoryUtil.memGetShort(address),"},
+                {"nglSecondaryColor3iv", "(J)V", "glSecondaryColor3iv", "glSecondaryColor3i(org.lwjgl.system.MemoryUtil.memGetInt(address),"},
+                {"glSecondaryColor3iv", "(J)V", "glSecondaryColor3iv", "glSecondaryColor3i(org.lwjgl.system.MemoryUtil.memGetInt(address),"},
+                {"nglSecondaryColor3fv", "(J)V", "glSecondaryColor3fv", "glSecondaryColor3f(org.lwjgl.system.MemoryUtil.memGetFloat(address),"},
+                {"glSecondaryColor3fv", "(J)V", "glSecondaryColor3fv", "glSecondaryColor3f(org.lwjgl.system.MemoryUtil.memGetFloat(address),"},
+                {"nglSecondaryColor3dv", "(J)V", "glSecondaryColor3dv", "glSecondaryColor3d(org.lwjgl.system.MemoryUtil.memGetDouble(address),"},
+                {"glSecondaryColor3dv", "(J)V", "glSecondaryColor3dv", "glSecondaryColor3d(org.lwjgl.system.MemoryUtil.memGetDouble(address),"},
+                {"nglSecondaryColor3ubv", "(J)V", "glSecondaryColor3ubv", "glSecondaryColor3ub(org.lwjgl.system.MemoryUtil.memGetByte(address),"},
+                {"glSecondaryColor3ubv", "(J)V", "glSecondaryColor3ubv", "glSecondaryColor3ub(org.lwjgl.system.MemoryUtil.memGetByte(address),"},
+                {"nglSecondaryColor3usv", "(J)V", "glSecondaryColor3usv", "glSecondaryColor3us(org.lwjgl.system.MemoryUtil.memGetShort(address),"},
+                {"glSecondaryColor3usv", "(J)V", "glSecondaryColor3usv", "glSecondaryColor3us(org.lwjgl.system.MemoryUtil.memGetShort(address),"},
+                {"nglSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv", "glSecondaryColor3ui(org.lwjgl.system.MemoryUtil.memGetInt(address),"},
+                {"glSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv", "glSecondaryColor3ui(org.lwjgl.system.MemoryUtil.memGetInt(address),"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
@@ -256,6 +286,26 @@ class FacetGllessSurfaceNoopTest {
         }
     }
 
+    /** Raw glDepthRange/glDepthRangef route to their GLSM seat, not the no-op set (e113). */
+    @Test
+    void rawDepthRangeIsRoutedToItsSeatNotCountedAsNoop() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        String noopSet = transformer.substring(setStart, setEnd);
+        assertTrue(!noopSet.contains("\"glDepthRange\""),
+                "glDepthRange has a route and must not be listed in the no-op set");
+        assertTrue(transformer.contains("{\"glDepthRange\", \"(DD)V\", \"glDepthRange\"}"),
+                "the route table carries glDepthRange");
+        assertTrue(transformer.contains("{\"glDepthRangef\", \"(FF)V\", \"glDepthRangef\"}"),
+                "the route table carries glDepthRangef");
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("GLSMDepthStencilAlpha.glDepthRange(near, far);"),
+                "the hint delegates the depth range to its GLSM seat");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
@@ -271,5 +321,70 @@ class FacetGllessSurfaceNoopTest {
             return fromForgeModule;
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
+    }
+
+    /**
+     * glIndex-family/glFogCoord-family are routed to their GLSM seats and glRasterPos-family to the guard refusal, not
+     * answered by the no-op set (e106): a mod setting the current index or fog coordinate raw had the
+     * value dropped, so the matching query kept answering the initial value, and a raw raster position
+     * vanished instead of receiving the refusal the mirrored path gives.
+     */
+    /**
+     * glArrayElement is routed to the GLSMDraws seat, which emits the vertex from the enabled
+     * client arrays through ImmediateModeRecorder.arrayElement (e200): unrouted, the raw call
+     * was a counted fallback and every vertex a mod emitted this way vanished. Source contract
+     * for the same classpath reason as the routes above.
+     */
+    @Test
+    void arrayElementIsRoutedToItsSeatNotCountedAsNoop() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        assertTrue(transformer.contains("{\"glArrayElement\", \"(I)V\", \"glArrayElement\"}"),
+                "route row exists");
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glArrayElement(index);"),
+                "the hint forwards glArrayElement to its GLSM seat");
+        String seat = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        assertTrue(seat.contains("ImmediateModeRecorder.arrayElement(index);"),
+                "the seat emits through the recorder's client-array reader");
+    }
+
+    @Test
+    void indexFogCoordAndRasterPosAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        for (String name : new String[]{"glIndexd", "glIndexf", "glIndexi", "glIndexs", "glFogCoordf",
+                "glRasterPos2i", "glRasterPos4f"}) {
+            assertTrue(!noopSet.contains("\"" + name + "\""),
+                    name + " has a route and must not be listed in the no-op set");
+        }
+        for (String route : new String[]{"{\"glIndexd\", \"(D)V\", \"glIndexd\"}",
+                "{\"glIndexf\", \"(F)V\", \"glIndexf\"}",
+                "{\"glIndexi\", \"(I)V\", \"glIndexi\"}",
+                "{\"glIndexs\", \"(S)V\", \"glIndexs\"}",
+                "{\"glIndexub\", \"(B)V\", \"glIndexub\"}",
+                "{\"glFogCoordf\", \"(F)V\", \"glFogCoordf\"}",
+                "{\"glFogCoordd\", \"(D)V\", \"glFogCoordd\"}",
+                "{\"nglFogCoordfv\", \"(J)V\", \"glFogCoordfv\"}",
+                "{\"nglIndexiv\", \"(J)V\", \"glIndexiv\"}",
+                "{\"nglIndexubv\", \"(J)V\", \"glIndexubv\"}",
+                "{\"glRasterPos2i\", \"(II)V\", \"glRasterPos2i\"}",
+                "{\"glRasterPos4f\", \"(FFFF)V\", \"glRasterPos4f\"}"}) {
+            assertTrue(transformer.contains(route), "route row exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexf(index);"),
+                "the hint delegates the index setters to the GLSM seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glFogCoordf(coord);"),
+                "the hint delegates the fog-coordinate setters to the GLSM seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);"),
+                "the hint delegates raster positions to the guard seat");
     }
 }
