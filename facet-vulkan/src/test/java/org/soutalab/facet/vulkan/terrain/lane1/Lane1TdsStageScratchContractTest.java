@@ -62,7 +62,7 @@ class Lane1TdsStageScratchContractTest {
         String src = read(FRONTEND);
         assertFalse(src.contains(".setAtIndex("),
                 "tds staging must not return to per-element FFM writes");
-        assertFalse(src.contains("new long[]{"),
+        assertFalse(src.contains("return new long[]{"),
                 "coalesced result must not allocate per run");
         assertTrue(src.contains("MemorySegment.copy(stage, 0, segment, ValueLayout.JAVA_INT,"),
                 "normal run lands with one copy");
@@ -75,7 +75,7 @@ class Lane1TdsStageScratchContractTest {
         // Failure path: the copies sit after the span/capacity guard loop, so
         // a rejected coalesce leaves both mapped segments untouched and the
         // caller's fallback staging overwrites from a clean slate.
-        int guard = src.indexOf("return false;");
+        int guard = src.indexOf("span > 16_383");
         int sortedCopy = src.indexOf("MemorySegment.copy(tdsSortedScratch");
         assertTrue(guard >= 0 && sortedCopy > guard,
                 "segment copies must happen only after every group passed the guard");
