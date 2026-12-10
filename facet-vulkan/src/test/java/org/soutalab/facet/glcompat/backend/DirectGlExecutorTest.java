@@ -418,7 +418,7 @@ final class DirectGlExecutorTest {
                         0, 0, 0, 0, 0.5f, 0, false, 0, 0, 0, 0)),
                 new FakeSink.Clear(300, modClear),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
-                        1, 0.75f, 0.5f, 0.25f, 0, 0, true, -3, 5, 10, 12, 0xF, 0)),
+                        1, 0.75f, 0.5f, 0.25f, 0, 0, true, -3, 5, 10, 12, 0xF, 0xFF, 0)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.DEPTH_ASPECT | DirectGlVulkanSink.STENCIL_ASPECT,
                         0, 0, 0, 0, 0.75f, 9, true, -3, 5, 10, 12)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.STENCIL_ASPECT,
@@ -467,7 +467,7 @@ final class DirectGlExecutorTest {
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
                         0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0b1000)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
-                        0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0b1000, 0)),
+                        0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0b1000, 0xFF, 0)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
                         0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0xF))), sink.clears);
     }
@@ -490,7 +490,7 @@ final class DirectGlExecutorTest {
 
         assertEquals(List.of(
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
-                        0.1f, 0.2f, 0.3f, 1, 0, 0, false, 0, 0, 0, 0, 0xF, 2)),
+                        0.1f, 0.2f, 0.3f, 1, 0, 0, false, 0, 0, 0, 0, 0xF, 0xFF, 2)),
                 new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
                         0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0xF))), sink.clears);
     }
