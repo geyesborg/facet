@@ -1091,6 +1091,59 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * How long a surface-loss episode keeps terminal supported=0 in the wait branch, in
+     * milliseconds from the creation that met the loss. Bounded so a family that genuinely cannot
+     * present still reaches the BH-19 escalation eventually; generous because the episode it covers
+     * is a compositor replacing the window's wl_surface, and the reporter's session was torn down
+     * by the escalation about 21 s in (issue #950 retest, 2026-12-10).
+     */
+    static final long SURFACE_LOSS_EPISODE_WAIT_MILLIS = 120_000L;
+
+    /**
+     * {@return whether a terminal supported=0 waits because a surface-loss episode is still open}:
+     * the sticky form of {@link #creationWaitsAfterSurfaceLoss}. That classification keys on the
+     * loss and the supported=0 landing in the same creation, but the reporter's #957 retest showed
+     * the loss lands in exactly one creation - the next nineteen creations start with no loss of
+     * their own and read supported=0 on every attempt (raw, re-read, SDL), so the refusal and the
+     * escalation came straight back. The episode therefore lives on the presenter, not in one
+     * creation: once a creation has waited on a loss, supported=0 keeps waiting until a creation
+     * lands or the episode ages out. A negative age means no episode is open.
+     */
+    static boolean creationWaitsInSurfaceLossEpisode(boolean presentUnsupported, long episodeAgeMillis) {
+        return presentUnsupported && episodeAgeMillis >= 0L
+                && episodeAgeMillis <= SURFACE_LOSS_EPISODE_WAIT_MILLIS;
+    }
+
+    /**
+     * {@return every queue family's present support for {@code surface}, as {@code [1,0,...]}}: the
+     * census that separates the two readings of a terminal supported=0. All families at 0 is a dead
+     * surface (issue #950: raw, re-read and SDL surfaces all answered 0 on the chosen family, and
+     * nothing in the log said whether any other family could present); some other family at 1 is a
+     * family-selection problem the BH-19 refusal exists to name. Diagnostic only - the refusal
+     * itself is unchanged.
+     */
+    private static String presentSupportCensus(VulkanContext context, long surface) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer count = stack.mallocInt(1);
+            vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice(), count, null);
+            int families = count.get(0);
+            StringBuilder census = new StringBuilder("[");
+            IntBuffer supported = stack.mallocInt(1);
+            for (int family = 0; family < families; family++) {
+                int result = vkGetPhysicalDeviceSurfaceSupportKHR(context.physicalDevice(), family,
+                        surface, supported);
+                if (family > 0) {
+                    census.append(',');
+                }
+                census.append(result == VK_SUCCESS ? supported.get(0) : -1);
+            }
+            return census.append(']').toString();
+        } catch (RuntimeException | LinkageError failed) {
+            return "[census failed: " + failed.getClass().getSimpleName() + "]";
+        }
+    }
+
+    /**
      * {@return the wl_surface to build on}: the loader wrapper's current native handle when it
      * disagrees with SDL's window property. The property is read after an event pump, but SDL can
      * still report the pre-replacement wl_surface while the wrapper already names the live one
@@ -1678,7 +1731,8 @@ public final class VulkanSwapchain {
                 reasons.add("queue family " + context.queueFamilyIndex() + " cannot present to the surface"
                         + " (VkResult " + result + ", supported=" + (result == VK_SUCCESS ? supported.get(0) : -1)
                         + (forcedUnsupported ? ", forced by -Dfacet.vulkan.assumeNoPresentSupport=true (BH-19 contract"
-                                + " test; not a device result)" : "") + ")");
+                                + " test; not a device result)"
+                                : ", familySupport=" + presentSupportCensus(context, surface)) + ")");
                 // BH-20: this is the one refusal that happens *after* the surface exists and *before* a swapchain
                 // object owns it. Returning null here left the surface - and with it the platform connection - alive
                 // for a caller that has nothing to delete it with, on exactly the configuration the audit names
