@@ -526,14 +526,6 @@ class FacetGllessSurfaceNoopTest {
      */
     @Test
     void rawGenericVertexAttribsAreRoutedToTheirSeatNotCountedAsNoops() throws IOException {
-    /**
-     * Raw pixel/accumulation remainder and compiled-vertex-array lock are routed to
-     * GLSMDraws guard seats, not dropped into the counted fallback: neither seat nor
-     * route existed, so these GL11 names vanished silently where glAccum at least
-     * warns once. Source contract for the same classpath reason as above.
-     */
-    @Test
-    void pixelAccumRemainderIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -595,6 +587,34 @@ class FacetGllessSurfaceNoopTest {
                 {"glPushName", "(I)V", "glPushName", "GLSMDraws.glPushName(name)"},
                 {"glPopName", "()V", "glPopName", "GLSMDraws.glPopName()"},
                 {"glLoadName", "(I)V", "glLoadName", "GLSMDraws.glLoadName(name)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+    /**
+     * Raw pixel/accumulation remainder and compiled-vertex-array lock are routed to
+     * GLSMDraws guard seats, not dropped into the counted fallback: neither seat nor
+     * route existed, so these GL11 names vanished silently where glAccum at least
+     * warns once. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void pixelAccumRemainderIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
         String draws = Files.readString(findRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
         String[][] routes = {
@@ -628,6 +648,8 @@ class FacetGllessSurfaceNoopTest {
                     route[0] + " is in the table-driven route set");
             assertTrue(hint.contains(route[3]),
                     "the hint forwards " + route[0] + " to its GLSM seat");
+            assertTrue(draws.contains("public static void " + route[2] + "("),
+                    "the GLSMDraws guard seat for " + route[0] + " exists");
         }
     }
 
