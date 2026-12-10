@@ -15602,13 +15602,135 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // The pre-terrain drain orders the queued work ahead of the pass: an ordering flush,
             // not a draw boundary (the window census' stamp).
             this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_ORDER;
-            flushPendingBeforeGlDraw();
+            if (!facet$preflushIntoFrameRecording()) {
+                flushPendingBeforeGlDraw();
+            }
             this.preflushFrames++;
             this.preflushFrameId = this.frame.frameId;
             this.preflushFrameDone = true;
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("terrainPreflush");
         }
+    }
+
+
+    /**
+     * The merged pre-terrain drain: the queued main-target groups recorded into the
+     * frame's own recording, instead of through a window of their own.
+     * <p>
+     * The window the funnel opens for this drain pays the renderer's most expensive
+     * unit in full - a frame-target lifecycle (beginFrame / endFrame), a recording
+     * snapshot, an acquire/release barrier pair around the pass, a submit call and
+     * the window bookkeeping - and the terrain entry then opens the frame's
+     * recording with the same beginFrame pair the A2 seat uses, so a frame pays two
+     * lifecycles before its first terrain draw. When the drain is the plain
+     * main-target case (the sky, the void plane and the sun ahead of the first
+     * layer, nothing else queued), this path opens the frame's recording itself -
+     * the exact pair {@link #facet$ensureFrameRecordingForTerrain} opens with, so
+     * the entry's own ensure finds it recording and the R-100/R-141 premise is
+     * unchanged - records the target's acquire barriers once, records the groups'
+     * pass into that buffer with the window's own pass recorder, and leaves the
+     * recording open for the terrain pass. The release barriers, the submit and
+     * the endFrame are the frame's own close at the present tail, as they are for
+     * every other segment the unified buffer holds. The groups' recorded state
+     * follows the recorded-groups contract (held until the frame's submission
+     * retires them), which is the same state a window whose submission stayed in
+     * the frame's recording leaves them in.
+     * <p>
+     * Every other shape keeps the funnel's path, untouched: an open recording or
+     * an open pass (the deferred preflush on a pass' early return reaches here in
+     * both states), off-target or window-identity groups in the queue, fast-path
+     * rows still pending (the funnel replays those first), a stalled device (the
+     * window path owns the counted drop), a window already in flight, a
+     * framebuffer replacement, an abandoned frame. The capture hold and the pack
+     * window's suppression are applied here in the funnel's own order before the
+     * main-target check, so a held or suppressed drain is complete exactly as the
+     * funnel's early return completes it. A failure inside the merged record is
+     * bounded the funnel's way (task-60): the target snapshot is rolled back, the
+     * failure is counted and named, the still-queued groups are dropped, and
+     * nothing latches.
+     *
+     * @return whether the drain is complete (drawn, held or suppressed); false
+     *         sends the caller to the funnel's path with nothing drawn yet
+     */
+    boolean facet$preflushIntoFrameRecording() {
+        if (this.immediateWindowBusy) return false;
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) return false;
+        if (this.targetRegistry.replacementInProgress()) return false;
+        if (!this.targetRegistry.currentIsMain()) return false;
+        if (this.frame.gpuStalled) return false;
+        if (this.frame.commandState != null && this.frame.commandState.recording()) return false;
+        if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                && (this.vanillaFastPath.size() > 0 || this.vanillaFastPathReplaying)) return false;
+        if (this.currentImmediateMesh != null || this.currentGeometryLease != null
+                || (this.fontBatch != null && this.fontBatch.facet$hasPendingWork())) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("flushCloseGroup");
+            try {
+                closeCurrentImmediateGroup();
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("flushCloseGroup");
+            }
+        }
+        if (this.immediateGroups.isEmpty()) return false;
+        if (facet$holdForCapture()) return true;
+        facet$dropPackWindowMainGroups();
+        if (this.immediateGroups.isEmpty()) return true;
+        if (countGroupsForTarget(this.targetRegistry.mainIdentity()) != this.immediateGroups.size()) return false;
+        if (!facet$ensureFrameRecordingForTerrain()) return false;
+        GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
+                ? (GllessFrameTarget) this.frameTarget : null;
+        // The window's own reentrancy discipline, held for the merged record's
+        // duration: a nested funnel entry while the pass records returns early,
+        // exactly as it does inside a window.
+        this.immediateWindowBusy = true;
+        this.windowOpen = true;
+        try {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("windowSetup");
+            GllessFrameTarget.RecordingSnapshot recordingSnapshot;
+            try {
+                recordingSnapshot = gllessTarget == null ? null
+                        : gllessTarget.snapshotRecording(this.windowRecordingSnapshot);
+                this.windowRecordingSnapshot = recordingSnapshot;
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("windowSetup");
+            }
+            try {
+                org.soutalab.facet.vulkan.FramePassTimings.begin("winBarrier");
+                try {
+                    if (gllessTarget != null) {
+                        // A main-target pass attaches the frame image: the window's
+                        // predicate reads true for it, so the acquire takes the full pair.
+                        gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
+                    } else {
+                        this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                    }
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("winBarrier");
+                }
+                this.frame.windowFrameImageAttached = true;
+                org.soutalab.facet.vulkan.FramePassTimings.begin("winRecord");
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    recordImmediateOnlyPass(stack);
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("winRecord");
+                }
+                // The groups are in the frame's command buffer now; copies ordered
+                // after them can be recorded, the funnel's post-window rule.
+                facet$applyPendingRawWrites();
+            } catch (RuntimeException | LinkageError error) {
+                if (gllessTarget != null) {
+                    gllessTarget.rollbackRecording(recordingSnapshot);
+                }
+                this.immediateStatistics.noteOrderingFlushFailures();
+                this.lastOrderingFlushFailure = describe(error);
+                facet$discardImmediateGroups();
+            }
+        } finally {
+            this.windowOpen = false;
+            this.immediateWindowBusy = false;
+        }
+        this.preflushMerged++;
+        return true;
     }
 
     /**
@@ -21981,6 +22103,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean preflushFrameDone;
 
     long preflushCoalesced;
+
+    /** Full pre-terrain drains the merged path drew into the frame's own
+     * recording instead of a window (see facet$preflushIntoFrameRecording). */
+    long preflushMerged;
 
     long lastTerrainIndirectCalls;
 
