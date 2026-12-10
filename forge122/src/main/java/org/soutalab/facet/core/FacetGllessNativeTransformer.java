@@ -1133,6 +1133,18 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // Query lifecycle and the flush/finish sync points: the GLSM seats already existed
+            // and glGetQueryObject* was routed, but begin/end/counter had no raw route, so a mod
+            // calling them straight through GL15/GL33 fell into the counted fallback - the query
+            // never started, leaving the routed result query answering for an object nothing
+            // ever wrote. glDeleteQueries already rides the generic array-delete route (e167 census).
+            {"glBeginQuery", "(II)V", "glBeginQuery"},
+            {"glBeginQueryARB", "(II)V", "glBeginQuery"},
+            {"glEndQuery", "(I)V", "glEndQuery"},
+            {"glEndQueryARB", "(I)V", "glEndQuery"},
+            {"glQueryCounter", "(II)V", "glQueryCounter"},
+            {"glFlush", "()V", "glFlush"},
+            {"glFinish", "()V", "glFinish"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
     };

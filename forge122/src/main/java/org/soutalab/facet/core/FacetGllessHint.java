@@ -3138,6 +3138,31 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** A raw {@code GL15.glBeginQuery}: starts the occlusion/timer query the result routes answer for. */
+    public static void glBeginQuery(int target, int id) {
+        org.soutalab.facet.glcompat.GLSMQueries.glBeginQuery(target, id);
+    }
+
+    /** A raw {@code GL15.glEndQuery}: closes the active query on {@code target}. */
+    public static void glEndQuery(int target) {
+        org.soutalab.facet.glcompat.GLSMQueries.glEndQuery(target);
+    }
+
+    /** A raw {@code GL33.glQueryCounter}: records the timer counter into the query object. */
+    public static void glQueryCounter(int id, int target) {
+        org.soutalab.facet.glcompat.GLSMQueries.glQueryCounter(id, target);
+    }
+
+    /** A raw {@code GL11.glFlush}: submits pending work without waiting for completion. */
+    public static void glFlush() {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlush();
+    }
+
+    /** A raw {@code GL11.glFinish}: the synchronisation point mods wait on before reading back. */
+    public static void glFinish() {
+        org.soutalab.facet.glcompat.GLSMDraws.glFinish();
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
