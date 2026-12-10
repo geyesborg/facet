@@ -80,6 +80,16 @@ public final class JavaPerf {
     private static final Histogram RENDER = new Histogram();
     /** The title's own one-second window. */
     private static final Histogram TITLE_FRAMES = new Histogram();
+    private static final Histogram TITLE_PRESENTS = new Histogram();
+    private static final Histogram TITLE_LATENCY = new Histogram();
+    /** Frame start (input sampled, render begins) to present, 10 s window. */
+    private static final Histogram LATENCY = new Histogram();
+    private static long frameStartNanos;
+
+    /** The pacer started rendering a frame that will be presented. */
+    public static void frameStarted(long nanos) {
+        frameStartNanos = nanos;
+    }
     private static int titlePresents;
     private static long titleStartNanos;
     /** The window title before the figures were appended, and the last title written. */
@@ -130,11 +140,18 @@ public final class JavaPerf {
         double seconds = (now - titleStartNanos) / 1e9;
         double low = TITLE_FRAMES.quantileMs(0.99);
         Runtime runtime = Runtime.getRuntime();
+        // Loop iterations per second first (how fast the game loop spins),
+        // then what reaches the screen: presents, their spacing, and how old
+        // a frame is when it is presented (render start to present).
         String figures = String.format(Locale.ROOT,
-                "%.0f fps (1%% low %.0f) | frame ms p50/p95/p99 %.2f/%.2f/%.2f | %.0f presents/s | heap %d/%d MiB",
-                TITLE_FRAMES.samples / seconds, low > 0 ? 1000.0 / low : 0.0, TITLE_FRAMES.quantileMs(0.50),
-                TITLE_FRAMES.quantileMs(0.95), low, titlePresents / seconds,
+                "%.0f fps | %.0f presents/s, interval ms p50/p90/p95 %.2f/%.2f/%.2f"
+                        + " | latency ms p50/p90/p95 %.2f/%.2f/%.2f | heap %d/%d MiB",
+                TITLE_FRAMES.samples / seconds, titlePresents / seconds, TITLE_PRESENTS.quantileMs(0.50),
+                TITLE_PRESENTS.quantileMs(0.90), TITLE_PRESENTS.quantileMs(0.95), TITLE_LATENCY.quantileMs(0.50),
+                TITLE_LATENCY.quantileMs(0.90), TITLE_LATENCY.quantileMs(0.95),
                 (runtime.totalMemory() - runtime.freeMemory()) >> 20, runtime.maxMemory() >> 20);
+        TITLE_PRESENTS.reset();
+        TITLE_LATENCY.reset();
         TITLE_FRAMES.reset();
         titlePresents = 0;
         titleStartNanos = now;
@@ -202,6 +219,12 @@ public final class JavaPerf {
         long now = System.nanoTime();
         if (lastPresentNanos != 0 && now - lastPresentNanos < 1_000_000_000L) {
             PRESENTS.add(now - lastPresentNanos);
+            TITLE_PRESENTS.add(now - lastPresentNanos);
+        }
+        if (frameStartNanos != 0) {
+            LATENCY.add(now - frameStartNanos);
+            TITLE_LATENCY.add(now - frameStartNanos);
+            frameStartNanos = 0;
         }
         lastPresentNanos = now;
         titlePresents++;
@@ -278,10 +301,14 @@ public final class JavaPerf {
                 fps, low > 0 ? 1000.0 / low : 0.0, FRAMES.quantileMs(0.50), FRAMES.quantileMs(0.95), low,
                 FRAMES.max / 1e6);
         String presents = String.format(Locale.ROOT,
-                "%.0f presents/s, interval ms p50/p95/p99/max %.2f/%.2f/%.2f/%.2f, render cpu ms p50/p95/p99 %.2f/%.2f/%.2f",
-                PRESENTS.samples / seconds, PRESENTS.quantileMs(0.50), PRESENTS.quantileMs(0.95),
-                PRESENTS.quantileMs(0.99), PRESENTS.max / 1e6, RENDER.quantileMs(0.50), RENDER.quantileMs(0.95),
+                "%.0f presents/s, interval ms p50/p90/p95/p99/max %.2f/%.2f/%.2f/%.2f/%.2f,"
+                        + " latency ms p50/p90/p95/p99 %.2f/%.2f/%.2f/%.2f, render cpu ms p50/p95/p99 %.2f/%.2f/%.2f",
+                PRESENTS.samples / seconds, PRESENTS.quantileMs(0.50), PRESENTS.quantileMs(0.90),
+                PRESENTS.quantileMs(0.95), PRESENTS.quantileMs(0.99), PRESENTS.max / 1e6,
+                LATENCY.quantileMs(0.50), LATENCY.quantileMs(0.90), LATENCY.quantileMs(0.95),
+                LATENCY.quantileMs(0.99), RENDER.quantileMs(0.50), RENDER.quantileMs(0.95),
                 RENDER.quantileMs(0.99));
+        LATENCY.reset();
         String memory = String.format(Locale.ROOT,
                 "heap used/committed/max %d/%d/%d MiB, client-thread alloc %s MiB/s, gc %d runs %d ms",
                 used, committed, max, allocation, windowGcCount - gcCountBefore, windowGcMillis - gcMillisBefore);

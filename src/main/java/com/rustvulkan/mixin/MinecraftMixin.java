@@ -104,6 +104,57 @@ public abstract class MinecraftMixin {
         }
     }
 
+    private static final boolean PACE = !"false".equalsIgnoreCase(System.getProperty("rustvulkan.pace"));
+    @org.spongepowered.asm.mixin.Unique
+    private boolean rvSkippedRender;
+    @org.spongepowered.asm.mixin.Unique
+    private long rvLastRenderNanos;
+
+    /** Frame pacing for the Java renderer. A frame is presented at most once
+     * per display refresh; the game loop runs much faster than that, and every
+     * loop iteration in between used to render the whole world and HUD and
+     * then throw the result away. Now the world is only rendered in the
+     * iteration whose frame will be presented: it starts as late as possible
+     * with the newest input and goes straight to the screen (lower latency,
+     * even present intervals), and the iterations in between only tick, pump
+     * input and poll. Vanilla's own switch for "no world render this
+     * iteration" ({@code skipRenderWorld}, used during loading) is what turns
+     * the render off, so Forge's render-tick events fire for rendered frames
+     * only. {@code -Drustvulkan.pace=false} restores a render every iteration. */
+    @Inject(method = "runGameLoop", require = 0, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/renderer/GlStateManager;enableTexture2D()V"))
+    private void rvPaceFrame(CallbackInfo ci) {
+        Minecraft mc = (Minecraft) (Object) this;
+        rvSkippedRender = false;
+        if (!PACE || mc.skipRenderWorld || !com.rustvulkan.JavaGpuProbe.active()) {
+            com.rustvulkan.GuiCapture.frameDue(false);
+            return;
+        }
+        long interval = com.rustvulkan.GuiCapture.redrawIntervalNanos();
+        long now = System.nanoTime();
+        if (interval > 0 && now - rvLastRenderNanos < interval) {
+            mc.skipRenderWorld = true;
+            rvSkippedRender = true;
+            com.rustvulkan.GuiCapture.frameDue(false);
+            return;
+        }
+        // Keep the cadence exact (no drift against the display) unless the
+        // loop fell behind by more than a frame.
+        rvLastRenderNanos = interval > 0 && now - rvLastRenderNanos < 2 * interval
+                ? rvLastRenderNanos + interval : now;
+        com.rustvulkan.GuiCapture.frameDue(true);
+        com.rustvulkan.JavaPerf.frameStarted(now);
+    }
+
+    @Inject(method = "runGameLoop", require = 0, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/shader/Framebuffer;unbindFramebuffer()V"))
+    private void rvPaceFrameEnd(CallbackInfo ci) {
+        if (rvSkippedRender) {
+            rvSkippedRender = false;
+            ((Minecraft) (Object) this).skipRenderWorld = false;
+        }
+    }
+
     /** Cap on {@code runGameLoop}'s scheduled-task drain per frame: vanilla polls
      * until the queue is empty, so a join's chunk-data flood reads hundreds of
      * chunks in one frame and starves ticks, input and rendering for seconds —

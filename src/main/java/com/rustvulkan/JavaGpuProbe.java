@@ -517,7 +517,7 @@ public final class JavaGpuProbe {
                 // HUD frame. These frames are complete by themselves; present
                 // them at the same cap the retained GUI redraws at.
                 long now = System.nanoTime();
-                if (now - worldOnlyPresentNanos >= GuiCapture.redrawIntervalNanos()) {
+                if (GuiCapture.frameDue() || now - worldOnlyPresentNanos >= GuiCapture.redrawIntervalNanos()) {
                     worldOnlyPresentNanos = now;
                     redrew = true;
                 }

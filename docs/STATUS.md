@@ -4600,3 +4600,41 @@ rendering speed, not only the lost device.
 - Test side effect: `options.txt` render distance was set to 4 for the runs
   and is back at 32 (the file has CRLF line endings; a `sed` with `$` does not
   match its lines).
+
+### Frame pacing: render only the frame that is presented (2026-12-09 night)
+
+Matthew's priorities: latency and p50/p90/p95 first, the fps number second;
+focus on integrated and dedicated GPUs, not the CPU adapter.
+
+- Before: frames were presented at most once per display refresh, but every
+  game-loop iteration in between still rendered the whole world and HUD and
+  threw the result away (550 loops/s for ~205-229 presents/s on the entity
+  platform, each loop about 1.4 ms of client thread).
+- `MinecraftMixin.rvPaceFrame` / `rvPaceFrameEnd` (Java renderer only,
+  `-Drustvulkan.pace=false` turns it off): an iteration renders only when a
+  refresh interval has passed since the last rendered one, using vanilla's own
+  `skipRenderWorld` switch for the others (so Forge render-tick events fire
+  for rendered frames only). The cadence is kept exact (last + interval)
+  unless the loop fell behind by more than a frame. `GuiCapture.frameDue`
+  makes the retained HUD/screens redraw in exactly those frames, so a rendered
+  frame is never dropped for clock jitter.
+- `JavaPerf`: new "latency" = render start (the pacer's decision, newest input
+  already pumped) to the present call returning. It does not include the
+  input device, the wait before the pacer's frame, or display scan-out. Title
+  and log line now show presents/s with interval p50/p90/p95 and latency
+  p50/p90/p95.
+- Measured, RTX 4080, entity platform, render distance 32, 854x480, VSync off:
+  presents exactly 240/s (was 196-229), interval p50/p90/p95 4.19/5.51/5.77 ms
+  (10 s window), latency p50/p90/p95 2.88/3.28/3.41 ms, max interval 11.67 ms.
+  The loop counter ("fps", also what F3 shows) reads 86,000-136,000: those are
+  loop iterations, almost all of them without a render. It is comparable to
+  the Rust-era "game fps" only in that both count loop iterations.
+- NOT changed by this: the integrated GPU. AMD Radeon(TM) Graphics, same
+  scene: 28 presents/s, interval p50/p95 35.65/39.85 ms, and the time is GPU
+  execution (acquire waits 29.6 ms; record 0.47 ms). That needs GPU-side work
+  (what the frame draws), not pacing.
+- Open: the loop spins a full core between frames (vanilla only yields). A
+  sleep until shortly before the next frame would cut CPU and power use; not
+  done, because sleep granularity on Windows can cost latency and that needs
+  measuring first. Mods that do per-frame work in RenderTickEvent now get the
+  display refresh rate, not the loop rate.

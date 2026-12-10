@@ -121,6 +121,20 @@ public final class GuiCapture {
         return scoped;
     }
 
+    /** The frame pacer decided this game frame is one that gets presented:
+     * the retained HUD and screens redraw in it whatever their own clocks say
+     * (a few microseconds of jitter between the two clocks would otherwise
+     * keep the old HUD, and the frame would be rendered and then dropped). */
+    private static boolean frameDue;
+
+    public static void frameDue(boolean due) {
+        frameDue = due;
+    }
+
+    public static boolean frameDue() {
+        return frameDue;
+    }
+
     /** The retained-GUI redraw interval (the display's frame time), also the
      * probe's pace for frames no GUI scope drives. */
     public static long redrawIntervalNanos() {
@@ -798,7 +812,8 @@ public final class GuiCapture {
         boolean kept = screenRetained && screen == retainedScreen
                 && mc.displayWidth == screenWidth && mc.displayHeight == screenHeight
                 && JavaText.canKeep(0);
-        if (kept && (now - screenDrawnAt < screenIntervalNanos || !event && screenStill && !probePending)) {
+        if (kept && (!frameDue && now - screenDrawnAt < screenIntervalNanos
+                || !event && screenStill && !probePending)) {
             feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(2).putInt(0);
             EntityTextures.keep(screenTextures);
             JavaText.replay(0);
@@ -865,7 +880,7 @@ public final class GuiCapture {
         Minecraft mc = Minecraft.getMinecraft();
         long now = System.nanoTime();
         if (hudRetained && mc.displayWidth == hudWidth && mc.displayHeight == hudHeight
-                && now - hudDrawnAt < screenIntervalNanos && JavaText.canKeep(HUD_SEGMENT)) {
+                && !frameDue && now - hudDrawnAt < screenIntervalNanos && JavaText.canKeep(HUD_SEGMENT)) {
             feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(2).putInt(HUD_SEGMENT);
             EntityTextures.keep(hudTextures);
             JavaText.replay(HUD_SEGMENT);
