@@ -1,0 +1,46 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch and merge upstream main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/souta-lab/facet.git
+          git fetch upstream main
+
+          before=$(git rev-parse HEAD)
+          if ! git merge --no-edit upstream/main; then
+            git merge --abort || true
+            echo "Merge conflict with souta-lab/facet main; aborting without pushing." >&2
+            exit 1
+          fi
+
+          after=$(git rev-parse HEAD)
+          if [ "$before" != "$after" ]; then
+            git push origin main
+          else
+            echo "Already up to date with souta-lab/facet main."
+          fi
