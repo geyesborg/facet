@@ -94,6 +94,19 @@ class HandBrightnessPinContractTest {
     }
 
     @Test
+    void pinReportsThePairItSupplied() throws IOException {
+        String body = pinBody(entityRendererMixin());
+        int supply = body.indexOf("OpenGlHelper.setLightmapTextureCoords(");
+        int report = body.indexOf("FACET_HAND_LIGHT");
+        assertTrue(supply >= 0 && report > supply,
+                "the pin reports the pair after supplying it, so a leg can prove the pin fired");
+        assertTrue(body.contains("facet$handLightLastPacked"),
+                "the report is value-change gated, not a per-frame flood");
+        assertTrue(body.contains("FACET_HAND_LIGHT_PRINT_LIMIT"),
+                "the report is capped like the other FACET_DLREC_* instruments");
+    }
+
+    @Test
     void pinDoesNotRefireAtTheEndOfTheHandBracket() throws IOException {
         String mixin = entityRendererMixin();
         int end = mixin.indexOf("private void facet$handPassTimedEnd(");

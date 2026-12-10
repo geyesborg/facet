@@ -2,7 +2,7 @@
 
 生成: `python3 scripts/instrument-index.py`。手で編集しない。
 
-システムプロパティの読み取りキー **88 個**／文字列内マーカー **680 個**。
+システムプロパティの読み取りキー **88 個**／文字列内マーカー **682 個**。
 機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。
 
 名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。
@@ -376,6 +376,7 @@
 | `FACET_FBO_TARGET_ENSURED` | [Lane2ImmediateRecorder.java:9126](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L9126>) |
 | `FACET_FBO_TEXTURE_PUBLISHED` | [Lane2ImmediateRecorder.java:9220](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L9220>), [Lane2ImmediateRecorder.java:9575](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L9575>) |
 | `FACET_FENCE_TIMEOUT` | [FrameCoordinator.java:3293](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java#L3293>), [FrameCoordinator.java:3329](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java#L3329>), [FrameCoordinator.java:3406](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java#L3406>), [FrameCoordinator.java:3438](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java#L3438>) |
+| `FACET_FFP_LIGHTMAP` | [ShaderManager.java:167](<../facet-vulkan/src/main/java/org/soutalab/facet/glcompat/ffp/ShaderManager.java#L167>) |
 | `FACET_FIXTURE_FRAME` | [ValidationClient.java:7499](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L7499>), [ValidationClient.java:7513](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L7513>) |
 | `FACET_FIXTURE_TICK` | [ValidationClient.java:4706](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L4706>) |
 | `FACET_FLICKER` | [VulkanSwapchain.java:2925](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java#L2925>) |
@@ -491,6 +492,7 @@
 | `FACET_HALFRES_REJECT` | [FacetPackCompiler.java:3325](<../facet-vulkan/src/main/java/org/soutalab/facet/shader/compiler/FacetPackCompiler.java#L3325>) |
 | `FACET_HALFRES_UNSEEN` | [FacetPackCompiler.java:3328](<../facet-vulkan/src/main/java/org/soutalab/facet/shader/compiler/FacetPackCompiler.java#L3328>) |
 | `FACET_HAND_CLEAR` | [Lane2ImmediateRecorder.java:7045](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L7045>) |
+| `FACET_HAND_LIGHT` | [EntityRendererMixin.java:298](<../forge122/src/main/java/org/soutalab/facet/forge/mixin/core/EntityRendererMixin.java#L298>) |
 | `FACET_HAND_TRACE_DRAW` | [PackFrameExecutor.java:6106](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java#L6106>), [PackFrameExecutor.java:6142](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java#L6142>) |
 | `FACET_HAND_UV` | [ModelReplay.java:575](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/ModelReplay.java#L575>) |
 | `FACET_HINT_DISPLAY_LISTS` | [FacetGllessHint.java:1654](<../forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java#L1654>) |

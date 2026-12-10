@@ -271,6 +271,16 @@ public abstract class EntityRendererMixin {
      * vanilla's held-item supply reads. Guarded like every hint in this class: a seed must never
      * break the frame it feeds.
      */
+    // FACET_HAND_LIGHT: the pair the pin last supplied, printed only when it changes
+    // (item 29(b) re-separation: the acceptance leg had no log material proving the pin
+    // fired at all - FACET_ITEM_LIGHT is gated on a debug frame the leg never armed, and
+    // the gun batch never takes the Lane 2 ITEM path). Paired with FACET_DLREC_BRIGHT at
+    // the replay point and FACET_FFP_LIGHTMAP at the draw, this separates "the pin never
+    // fired" from "the pair arrived but the light-map term did not move the texel".
+    private static int facet$handLightLastPacked = Integer.MIN_VALUE;
+    private static int facet$handLightPrints;
+    private static final int FACET_HAND_LIGHT_PRINT_LIMIT = 256;
+
     private static void facet$seedHandLightmapFromPlayer() {
         try {
             net.minecraft.entity.Entity viewEntity = Minecraft.getMinecraft().getRenderViewEntity();
@@ -281,6 +291,14 @@ public abstract class EntityRendererMixin {
             net.minecraft.client.renderer.OpenGlHelper.setLightmapTextureCoords(
                     net.minecraft.client.renderer.OpenGlHelper.lightmapTexUnit,
                     (float) (packed & 0xFFFF), (float) ((packed >> 16) & 0xFFFF));
+            if (packed != facet$handLightLastPacked
+                    && facet$handLightPrints < FACET_HAND_LIGHT_PRINT_LIMIT) {
+                facet$handLightLastPacked = packed;
+                facet$handLightPrints++;
+                System.out.println("[Facet] FACET_HAND_LIGHT packed=" + packed
+                        + " x=" + (packed & 0xFFFF)
+                        + " y=" + ((packed >> 16) & 0xFFFF));
+            }
         } catch (RuntimeException | LinkageError ignored) {
             // A hint must never break the frame.
         }
