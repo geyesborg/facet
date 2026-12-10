@@ -18,8 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * draw can read. The mixin only runs inside the game, so the firing condition and the value passing are
  * source shapes: these pins hold the seat (the HEAD of the existing {@code func_78476_b} hand bracket,
  * after the bracket opens), the unpacking (the {@code getBrightnessForRender()} pair, low half then high
- * half), and the dual transfer (backend coordinate and GLSM mirror, the {@code LightmapCoordsMixin}
- * form), so a later refactor cannot quietly move the pin out of the hand window, feed it a different
+ * half), and the supply through {@code OpenGlHelper.setLightmapTextureCoords}, whose {@code LightmapCoordsMixin}
+ * head hook performs the dual transfer (backend coordinate and GLSM mirror), so a later refactor cannot quietly move the pin out of the hand window, feed it a different
  * entity's brightness, or drop one of the two mirrors and leave the display-list replay shading with
  * the stale residue again.
  */
@@ -45,7 +45,7 @@ class HandBrightnessPinContractTest {
 
     /** The pin helper's body: from its signature to the next injector in the file. */
     private static String pinBody(String mixin) {
-        int seat = mixin.indexOf("private static void facet$pinHandBrightness()");
+        int seat = mixin.indexOf("private static void facet$seedHandLightmapFromPlayer()");
         assertTrue(seat >= 0, "the hand brightness pin helper was not found");
         int end = mixin.indexOf("@Inject", seat);
         return mixin.substring(seat, end > seat ? end : mixin.length());
@@ -60,7 +60,7 @@ class HandBrightnessPinContractTest {
         assertTrue(head.contains("@Inject(method = \"func_78476_b\", at = @At(\"HEAD\"), require = 0)"),
                 "the begin hook must sit at the HEAD of func_78476_b (renderHand)");
         int begin = mixin.indexOf("FramePassTimings.begin(\"hand\")", hook);
-        int pin = mixin.indexOf("facet$pinHandBrightness();", hook);
+        int pin = mixin.indexOf("facet$seedHandLightmapFromPlayer();", hook);
         assertTrue(begin > hook && pin > begin,
                 "the pin fires inside the HEAD hook, after the hand bracket opens");
     }
@@ -68,11 +68,11 @@ class HandBrightnessPinContractTest {
     @Test
     void pinUnpacksTheLocalPlayersPair() throws IOException {
         String body = pinBody(entityRendererMixin());
-        assertTrue(body.contains("Minecraft.getMinecraft().player"),
-                "the pin reads the local player, not a render-view or captured entity");
-        assertTrue(body.contains("if (player == null)"),
-                "the pin must stand down when there is no local player");
-        int packed = body.indexOf("player.getBrightnessForRender()");
+        assertTrue(body.contains("Minecraft.getMinecraft().getRenderViewEntity()"),
+                "the pin reads the render view entity, the entity vanilla's hand supply reads");
+        assertTrue(body.contains("if (viewEntity == null)"),
+                "the pin must stand down when there is no render view entity");
+        int packed = body.indexOf("viewEntity.getBrightnessForRender()");
         int x = body.indexOf("packed & 0xFFFF");
         int y = body.indexOf("(packed >> 16) & 0xFFFF");
         assertTrue(packed >= 0 && x > packed && y > x,
@@ -83,16 +83,14 @@ class HandBrightnessPinContractTest {
     void pinFeedsBothMirrorsWithTheLightmapUnit() throws IOException {
         String body = pinBody(entityRendererMixin());
         int unpacked = body.indexOf("(packed >> 16) & 0xFFFF");
-        int backendFetch = body.indexOf("FacetBackends.current()");
-        int backend = body.indexOf("backend.setLightmapCoords(x, y)");
-        int mirror = body.indexOf("GLSMCurrentAttribs.setLightmapTextureCoords(");
-        assertTrue(backendFetch > unpacked && backend > backendFetch,
-                "the backend receives the pair through the current-backend seat, after the unpack");
-        assertTrue(body.contains("if (backend != null)"),
-                "the backend transfer must tolerate a frame with no backend yet");
-        assertTrue(mirror > unpacked, "the GLSM mirror receives the pair after the unpack");
+        int supply = body.indexOf("OpenGlHelper.setLightmapTextureCoords(");
+        int supplyEnd = supply < 0 ? -1 : body.indexOf("));", supply);
+        assertTrue(supply >= 0 && unpacked > supply && supplyEnd > unpacked,
+                "the pair is supplied as the arguments of the OpenGlHelper call (the unpack is inline "
+                        + "in the call), so LightmapCoordsMixin's head hook performs the dual forward "
+                        + "to the backend and the GLSM mirror");
         assertTrue(body.contains("OpenGlHelper.lightmapTexUnit"),
-                "the mirror transfer names the light-map unit, like LightmapCoordsMixin's forward");
+                "the supply names the light-map unit, like LightmapCoordsMixin's forward");
     }
 
     @Test
@@ -101,7 +99,7 @@ class HandBrightnessPinContractTest {
         int end = mixin.indexOf("private void facet$handPassTimedEnd(");
         assertTrue(end >= 0, "the hand bracket RETURN hook was not found");
         int close = mixin.indexOf("\n    }", end);
-        assertFalse(mixin.substring(end, close).contains("facet$pinHandBrightness"),
+        assertFalse(mixin.substring(end, close).contains("facet$seedHandLightmapFromPlayer"),
                 "the pin belongs to the start of the first-person scope only");
     }
 }

@@ -243,7 +243,7 @@ public abstract class EntityRendererMixin {
     private void facet$handPassTimedBegin(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("hand");
-        facet$pinHandBrightness();
+        facet$seedHandLightmapFromPlayer();
     }
 
     /**
@@ -264,25 +264,23 @@ public abstract class EntityRendererMixin {
      * first-person scope: a renderer that does supply its own coordinate overwrites this pin later in the
      * section and is unaffected, and the Lane 2 ITEM path keeps preferring its captured per-group
      * coordinates, so the families that already render correctly (the Flan's guns among them) do not move.
-     * The transfer is the same dual form {@code LightmapCoordsMixin} uses - the backend's current coordinate
-     * and the GLSM mirror's {@code lastBrightness} - because the two consumers read different mirrors.
-     * Guarded like every hint in this class: a pin must never break the frame it feeds.
+     * The supply goes through {@code OpenGlHelper.setLightmapTextureCoords} itself, so the existing
+     * {@code LightmapCoordsMixin} head hook performs the dual forward (backend coordinate and GLSM
+     * mirror {@code lastBrightness}) - there is exactly one forwarding seat for this pair in the
+     * codebase and this seed reuses it. The entity read is the render view entity, the same entity
+     * vanilla's held-item supply reads. Guarded like every hint in this class: a seed must never
+     * break the frame it feeds.
      */
-    private static void facet$pinHandBrightness() {
+    private static void facet$seedHandLightmapFromPlayer() {
         try {
-            net.minecraft.client.entity.EntityPlayerSP player = Minecraft.getMinecraft().player;
-            if (player == null) {
+            net.minecraft.entity.Entity viewEntity = Minecraft.getMinecraft().getRenderViewEntity();
+            if (viewEntity == null) {
                 return;
             }
-            int packed = player.getBrightnessForRender();
-            float x = packed & 0xFFFF;
-            float y = (packed >> 16) & 0xFFFF;
-            FacetBackend backend = FacetBackends.current();
-            if (backend != null) {
-                backend.setLightmapCoords(x, y);
-            }
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.setLightmapTextureCoords(
-                    net.minecraft.client.renderer.OpenGlHelper.lightmapTexUnit, x, y);
+            int packed = viewEntity.getBrightnessForRender();
+            net.minecraft.client.renderer.OpenGlHelper.setLightmapTextureCoords(
+                    net.minecraft.client.renderer.OpenGlHelper.lightmapTexUnit,
+                    (float) (packed & 0xFFFF), (float) ((packed >> 16) & 0xFFFF));
         } catch (RuntimeException | LinkageError ignored) {
             // A hint must never break the frame.
         }
