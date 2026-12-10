@@ -839,20 +839,14 @@ public final class GLSMDraws {
             guardUnsupportedFFP("glAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
         }
 
-    // Legacy pixel / array-element draws (e197 census): no seat and no raw route
-    // existed, so a raw GL11 call fell into the transformer's counted fallback and
-    // vanished silently. These are draws, not advisory state, so an explicit no-op
-    // would lie; the honest seat is the same guard refusal glRasterPos and glAccum
-    // already give (warn once, throw in strict mode). glBitmap/glDrawPixels/
-    // glCopyPixels draw at the raster position, which this engine does not carry,
-    // and glArrayElement fetches a vertex from the enabled client arrays inside a
-    // begin/end pair, which needs a draw-seat design of its own. Naming the refusal
-    // is what lets a mod (and the census) see which legacy draw was dropped.
-    public static void glArrayElement(int index) {
-            guardUnsupportedFFP("glArrayElement",
-                    "glArrayElement is not available in GL 3.3 core profile.");
-        }
-
+    // Legacy pixel draws (e197 census): no seat and no raw route existed, so a raw
+    // GL11 call fell into the transformer's counted fallback and vanished silently.
+    // These are draws, not advisory state, so an explicit no-op would lie; the honest
+    // seat is the same guard refusal glRasterPos and glAccum already give (warn once,
+    // throw in strict mode). glBitmap/glDrawPixels/glCopyPixels draw at the raster
+    // position, which this engine does not carry. Naming the refusal is what lets a
+    // mod (and the census) see which legacy draw was dropped. (glArrayElement has a
+    // real fetch seat above, e200; the e197 guard duplicate was dropped in train8.)
     public static void glBitmap(int width, int height, float xorig, float yorig,
             float xmove, float ymove, java.nio.ByteBuffer bitmap) {
             guardUnsupportedFFP("glBitmap", "glBitmap is not available in GL 3.3 core profile.");
