@@ -134,11 +134,51 @@ public final class ShaderManager {
         active = false;
     }
 
+    // FACET_FFP_LIGHTMAP: the unit-1 state a brightness-less FFP draw is about to shade
+    // under, printed only when the signature changes (item 29(b) re-separation: the hand
+    // pin's pair reaches the replay residual - FACET_DLREC_BRIGHT reads (0,240) by night
+    // and by day - yet the gun texel does not move, so the seat is downstream of the pin:
+    // unit 1 disabled or unbound at the draw, a combine whose constant alpha zeroes the
+    // light-map term, a texture matrix that does not map the pair onto the 16x16, or the
+    // light-map content itself. This one line separates the first four from the last.
+    private static String ffpLightmapLastSignature;
+    private static int ffpLightmapPrints;
+    private static final int FFP_LIGHTMAP_PRINT_LIMIT = 256;
+
+    private static void noteFfpLightmapState() {
+        if (ffpLightmapPrints >= FFP_LIGHTMAP_PRINT_LIMIT) return;
+        try {
+            final var textures = GLStateManager.getTextures();
+            final boolean enabled = textures.getTextureUnitStates(1).isEnabled();
+            final int binding = textures.getTextureUnitBindings(1).getBinding();
+            final var env = textures.getTexEnvState(1);
+            final var matrix = textures.getTextureUnitMatrix(1);
+            final String signature = "enabled=" + (enabled ? 1 : 0)
+                    + " binding=" + binding
+                    + " envMode=" + env.mode
+                    + " combineRgb=" + env.combineRgb
+                    + " envColorA=" + env.envColorA
+                    + " coord=" + org.soutalab.facet.glcompat.hooks.GLSMConfig.getLastBrightnessX()
+                    + "," + org.soutalab.facet.glcompat.hooks.GLSMConfig.getLastBrightnessY()
+                    + " mat=" + matrix.m00() + "," + matrix.m11() + "," + matrix.m30() + "," + matrix.m31();
+            if (!signature.equals(ffpLightmapLastSignature)) {
+                ffpLightmapLastSignature = signature;
+                ffpLightmapPrints++;
+                System.out.println("[Facet] FACET_FFP_LIGHTMAP " + signature);
+            }
+        } catch (RuntimeException | LinkageError ignored) {
+            // An instrument must never break the draw it observes.
+        }
+    }
+
     public void preDraw(boolean hasColor, boolean hasNormal, boolean hasTexCoord, boolean hasLightmap) {
         if (RenderSystem.isClipDistanceEmulated()) GLSMHooks.resolvePendingProgram();
         final boolean perfDebugEnabled = PerfSampler.isEnabled();
         final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.FFP_PREDRAW) : 0L;
         GLStateManager.flushDeferredVertexAttribs();
+        if (!hasLightmap) {
+            noteFfpLightmapState();
+        }
         GLStateManager.flushEntityIds(GLStateManager.ctx());
         final DeferredBlendHandler bh = GLSMHooks.blendHandler;
         if (bh != null) bh.flushDeferredBlend();
