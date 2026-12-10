@@ -4945,6 +4945,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         for (String name : new String[] {"glGenerateMipmap", "glGenerateMipmapEXT", "glGenerateMipmapARB"}) {
             routes.put(name, c -> GLSMTextures.glGenerateMipmap((int) c[0]));
         }
+        // DSA named-FBO forms: the renderbuffer sibling already routes through the name
+        // switch; these two had no route at all and fell into the counted refusal, so a
+        // DSA caller attached nothing and allocated no storage while reading success.
+        routes.put("glNamedFramebufferTexture",
+                c -> GLSMFramebuffer.glNamedFramebufferTexture((int) c[0], (int) c[1], (int) c[2], (int) c[3]));
+        routes.put("glNamedRenderbufferStorage",
+                c -> GLSMFramebuffer.glNamedRenderbufferStorage((int) c[0], (int) c[1], (int) c[2], (int) c[3]));
         return java.util.Collections.unmodifiableMap(routes);
     }
 
