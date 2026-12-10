@@ -3566,6 +3566,8 @@ public final class FacetGllessHint {
     /** A raw {@code GL11.glFinish}: the synchronisation point mods wait on before reading back. */
     public static void glFinish() {
         org.soutalab.facet.glcompat.GLSMDraws.glFinish();
+    }
+
     // Raw state setters (q-1187): each GLSM seat and its capture route already existed; the
     // transformer answered these names from its no-op set, so a mod setting them straight
     // through GL11/GL31 silently kept whichever value the last mirrored call left. The hint

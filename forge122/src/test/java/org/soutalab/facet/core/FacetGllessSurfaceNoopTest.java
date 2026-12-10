@@ -550,6 +550,8 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(transformer.contains(
                         "{\"glGenerateMipmapEXT\", \"(I)V\", \"glGenerateMipmap\"}"),
                 "glGenerateMipmapEXT is in the table-driven route set");
+    }
+
     @Test
     void indexedArrayVectorFormsRouteToTheIndexedSeats() throws IOException {
         String transformer = Files.readString(findRepoFile(
