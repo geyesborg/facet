@@ -1201,6 +1201,18 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glPolygonOffsetClamp", "(FFF)V", "glPolygonOffsetClamp"},
             {"glPolygonStipple", "(Ljava/nio/ByteBuffer;)V", "glPolygonStipple"},
             {"nglPolygonStipple", "(J)V", "glPolygonStipplePtr"},
+            // Client-active unit, interleaved client arrays, pixel transfer and the accumulation
+            // buffer: every GLSM seat already existed, but these raw names had no route, so a mod
+            // calling them straight through GL13/GL11 fell into the counted fallback - the
+            // client-active unit in particular decides which unit later texcoord-array state
+            // lands on, so dropping it silently misdirects that state to unit 0 (e162 census).
+            {"glClientActiveTexture", "(I)V", "glClientActiveTexture"},
+            {"glClientActiveTextureARB", "(I)V", "glClientActiveTexture"},
+            {"glInterleavedArrays", "(IIJ)V", "glInterleavedArrays"},
+            {"nglInterleavedArrays", "(IIJ)V", "glInterleavedArrays"},
+            {"glPixelTransferf", "(IF)V", "glPixelTransferf"},
+            {"glPixelTransferi", "(II)V", "glPixelTransferi"},
+            {"glAccum", "(IF)V", "glAccum"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
             // Current-attribute setters with no vertex-format consumer: routed to their GLSM seats so

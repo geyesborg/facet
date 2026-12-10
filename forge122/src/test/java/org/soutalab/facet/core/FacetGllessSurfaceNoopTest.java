@@ -267,6 +267,12 @@ class FacetGllessSurfaceNoopTest {
      * missing (e129 census, e132), so a mod writing them straight through GL11 kept the last
      * mirrored state. Source contract for the same classpath reason as the sampler routes above.
     void rawTexGenAndPolygonSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+     * Raw glClientActiveTexture, glInterleavedArrays, glPixelTransfer* and glAccum are routed
+     * to their GLSM seats, not dropped into the counted fallback: every seat already existed,
+     * only the transformer's raw route was missing. The client-active unit decides which unit
+     * later texcoord-array state lands on, so dropping it misdirects that state to unit 0.
+     * Source contract for the same classpath reason as the compile route above.
+    void clientActiveAndPixelFamilyAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -318,6 +324,19 @@ class FacetGllessSurfaceNoopTest {
                 {"glPolygonStipple", "(Ljava/nio/ByteBuffer;)V", "glPolygonStipple",
                         "GLSMRasterizer.glPolygonStipple(pattern)"},
                 {"nglPolygonStipple", "(J)V", "glPolygonStipplePtr", "memByteBuffer(pattern, 128)"},
+                {"glClientActiveTexture", "(I)V", "glClientActiveTexture",
+                        "GLSMTextures.glClientActiveTexture(texture)"},
+                {"glClientActiveTextureARB", "(I)V", "glClientActiveTexture",
+                        "GLSMTextures.glClientActiveTexture(texture)"},
+                {"glInterleavedArrays", "(IIJ)V", "glInterleavedArrays",
+                        "GLSMVertexInput.glInterleavedArrays(format, stride, pointer)"},
+                {"nglInterleavedArrays", "(IIJ)V", "glInterleavedArrays",
+                        "GLSMVertexInput.glInterleavedArrays(format, stride, pointer)"},
+                {"glPixelTransferf", "(IF)V", "glPixelTransferf",
+                        "GLSMDraws.glPixelTransferf(pname, param)"},
+                {"glPixelTransferi", "(II)V", "glPixelTransferi",
+                        "GLSMDraws.glPixelTransferi(pname, param)"},
+                {"glAccum", "(IF)V", "glAccum", "GLSMDraws.glAccum(op, value)"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
