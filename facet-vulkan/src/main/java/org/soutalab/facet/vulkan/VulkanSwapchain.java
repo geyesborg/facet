@@ -567,6 +567,24 @@ public final class VulkanSwapchain {
     /** Presents between sampled pairs ({@code -Dfacet.debug.flickerEvery}, default 30). */
     private static final int FLICKER_EVERY = Integer.getInteger("facet.debug.flickerEvery", 30);
     private long flickerWorstChanged = -1L;
+    /** Whether the one-time flicker configuration line has printed (see {@link #facet$presentDiagnostics}). */
+    private boolean flickerConfigLogged;
+    /** How many due flicker readbacks returned no pixels; reported, never silently dropped. */
+    private int flickerReadbackNulls;
+
+    /**
+     * Whether the present-count rule samples on this present: past {@code from}, a pair starts every
+     * {@code every} presents and its second frame is the very next present. The start test is
+     * {@code (seen - from - 1) % every == 0}, not {@code (seen - from) % every == 1}: the two agree
+     * for {@code every > 1}, but at {@code every == 1} (sample consecutive presents, the spelling a
+     * leg reaches for) the latter is {@code x % 1 == 1}, which is never true, so the first frame of
+     * the first pair was never taken and the instrument produced no output at all on a run whose
+     * prerequisites were complete (leg q-facet-v040-1070 arm1-r5; the armed path in
+     * q-facet-v040-1091 bypassed this rule, which is why the same jar sampled there).
+     */
+    static boolean flickerPairDue(int seen, int from, int every, boolean hasPrevious) {
+        return seen > from && (hasPrevious || (seen - from - 1) % Math.max(1, every) == 0);
+    }
 
     /**
      * {@return the mean colour of one row of a presented frame}, in picture order (row 0 is the top).
@@ -2743,6 +2761,15 @@ public final class VulkanSwapchain {
         // The fixture therefore arms the pair at a world tick it chooses (`-Dfacet.debug.flickerArm`, set from
         // the tick handler), and the next two presents are the pair. The property is read once per present, not
         // per offer, and only while the switch is on; without it the present-count rule above is unchanged.
+        // One line stating the resolved configuration, so a run with no FACET_FLICKER lines says why
+        // from its own log (arm-only and never armed, from past the run's presents, pairs exhausted)
+        // instead of leaving the next leg to re-derive it (q-facet-v040-1101).
+        if (FLICKER_SAMPLE && !this.flickerConfigLogged) {
+            this.flickerConfigLogged = true;
+            System.out.println("[Facet] FACET_FLICKER_CONFIG armOnly=" + FLICKER_ARM_ONLY
+                    + " from=" + FLICKER_FROM + " pairs=" + FLICKER_PAIRS + " every=" + FLICKER_EVERY
+                    + " dump=" + FLICKER_DUMP);
+        }
         if (FLICKER_SAMPLE && !this.flickerArmed && DebugProps.bool("facet.debug.flickerArm")) {
             this.flickerArmed = true;
             this.flickerSeen = 0;
@@ -2757,13 +2784,20 @@ public final class VulkanSwapchain {
         boolean flickerDue = FLICKER_SAMPLE && this.flickerSamples < 2 * FLICKER_PAIRS
                 && (FLICKER_ARM_ONLY
                         ? this.flickerArmed
-                        : this.flickerArmed || (++this.flickerSeen > FLICKER_FROM
-                                && (this.flickerPrevious != null
-                                        || (this.flickerSeen - FLICKER_FROM) % Math.max(1, FLICKER_EVERY) == 1)));
+                        : this.flickerArmed || flickerPairDue(++this.flickerSeen, FLICKER_FROM, FLICKER_EVERY,
+                                this.flickerPrevious != null));
         if (flickerDue) {
             int[] pixels = readBackBlock(this.context, image, this.format, this.width, this.height, 0, 0,
                     this.width, this.height);
-            if (pixels != null) {
+            if (pixels == null) {
+                // A due sample whose readback failed is a missing measurement, not a quiet frame:
+                // count it and say so (first, then every 64th) instead of dropping it silently.
+                this.flickerReadbackNulls++;
+                if (this.flickerReadbackNulls == 1 || this.flickerReadbackNulls % 64 == 0) {
+                    System.out.println("[Facet] FACET_FLICKER_READBACK_NULL present=" + this.flickerSeen
+                            + " nulls=" + this.flickerReadbackNulls);
+                }
+            } else {
                 this.flickerSamples++;
                 if (this.flickerPrevious == null) {
                     this.flickerPrevious = pixels;
