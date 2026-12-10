@@ -412,6 +412,31 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniform4i(location, x, y, z, w);
     }
 
+    /** A raw {@code GL30.glUniform1ui}: unsigned-int scalar uniform (the [fi] scalar route never matched ui). */
+    public static void glUniform1ui(int location, int x) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform1ui(location, x);
+    }
+
+    /** A raw {@code GL30.glUniform2ui}. */
+    public static void glUniform2ui(int location, int x, int y) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform2ui(location, x, y);
+    }
+
+    /** A raw {@code GL30.glUniform3ui}. */
+    public static void glUniform3ui(int location, int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform3ui(location, x, y, z);
+    }
+
+    /** A raw {@code GL30.glUniform4ui}. */
+    public static void glUniform4ui(int location, int x, int y, int z, int w) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform4ui(location, x, y, z, w);
+    }
+
+    /** A raw {@code GL40.glUniform1d}: double scalar uniform. */
+    public static void glUniform1d(int location, double x) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform1d(location, x);
+    }
+
     /**
      * The pointer forms ({@code nglUniform{1..4}fv}, {@code nglUniformMatrix{2..4}fv}): {@code components} is the
      * element size the route passes, so one helper serves every spelling. A transposed matrix is stored as GL would
