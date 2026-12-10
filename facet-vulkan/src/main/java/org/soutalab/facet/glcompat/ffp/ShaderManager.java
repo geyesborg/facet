@@ -242,6 +242,14 @@ public final class ShaderManager {
             return;
         }
 
+        // Item 29(b): the lightmap bracket's enable/disable travels the manager route
+        // (EntityRenderer.enableLightmap -> backend flag), never the GLSM face, so a
+        // draw inside an excursion entered before the bracket opened read unit 1 as
+        // disabled and the variant was built without a lightmap sampler - the hand gun
+        // shaded full-bright at night. Sync the gate's unit-1 enable from the bracket
+        // flag at variant selection, the last seat before the key packs it.
+        GLStateManager.getTextures().getTextureUnitStates(1).setEnabled(
+                org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().lightmapUnitEnabled());
         final int fkLen = FragmentKey.packFromState(currentFKScratch);
         final int fragUnitMask = FragmentKey.unitMaskFromPacked(currentFKScratch, fkLen);
         final long vkPacked = VertexKey.packFromState(hasColor, hasNormal, hasTexCoord, hasLightmap, fragUnitMask);
