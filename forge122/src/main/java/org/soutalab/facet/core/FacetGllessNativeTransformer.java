@@ -1143,6 +1143,19 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // The tex-gen / clip-plane query remainder (e190 census): the GLSMTexEnvGen and
+            // GLSMRasterizer seats existed but no raw route reached them, so a mod reading its
+            // own tex-gen mode/planes or clip plane straight through GL11 fell into the counted
+            // fallback and read whatever its buffer already held. Fixed-width writes (mode is one
+            // value, planes are four), so the pointer forms are safe to answer from the seats.
+            {"glGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+            {"nglGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+            {"glGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+            {"nglGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+            {"glGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+            {"nglGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+            {"glGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
+            {"nglGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
     };
