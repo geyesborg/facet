@@ -301,6 +301,10 @@ public final class FacetPackCompiler {
     private PackStateVariants activeStateVariants;
     /** S1 / P2-1: single-pass patch caches populated once per compile and cleared in finally. */
     private Map<ProgramSource, PatchedSources> activeFullscreenPatches;
+    /** q-facet-v040-1000: fullscreen programs that never materialized in the
+     * running compile, with reasons; consumed by the FACET_HALFRES_UNSEEN
+     * readout in applyHalfResCompositePlans. Null outside a compile. */
+    private List<UnseenProgram> activeUnseenPrograms;
     private Map<ComputeSource, String> activeComputePatches;
     /** Pre-compiled fullscreen/compute futures scoped to one buildOrderedPasses call. */
     private Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> activePrecompiledFullscreen;
@@ -452,18 +456,20 @@ public final class FacetPackCompiler {
 
         Map<ProgramSource, PatchedSources> fullscreenPatches = new java.util.IdentityHashMap<>();
         List<PatchedSources> orderedFullscreenPatches = new ArrayList<>();
+        List<UnseenProgram> unseenPrograms = new ArrayList<>();
         patchFullscreenGroup(programSet.getBegin(), directives, caps, TextureStage.BEGIN,
-                enablement, fullscreenPatches, orderedFullscreenPatches);
+                enablement, fullscreenPatches, orderedFullscreenPatches, unseenPrograms);
         patchFullscreenGroup(programSet.getShadowComposite(), directives, caps, TextureStage.SHADOWCOMP,
-                enablement, fullscreenPatches, orderedFullscreenPatches);
+                enablement, fullscreenPatches, orderedFullscreenPatches, unseenPrograms);
         patchFullscreenGroup(programSet.getPrepare(), directives, caps, TextureStage.PREPARE,
-                enablement, fullscreenPatches, orderedFullscreenPatches);
+                enablement, fullscreenPatches, orderedFullscreenPatches, unseenPrograms);
         patchFullscreenGroup(programSet.getDeferred(), directives, caps, TextureStage.DEFERRED,
-                enablement, fullscreenPatches, orderedFullscreenPatches);
+                enablement, fullscreenPatches, orderedFullscreenPatches, unseenPrograms);
         patchFullscreenGroup(programSet.getComposite(), directives, caps, TextureStage.COMPOSITE_AND_FINAL,
-                enablement, fullscreenPatches, orderedFullscreenPatches);
+                enablement, fullscreenPatches, orderedFullscreenPatches, unseenPrograms);
         programSet.getCompositeFinal().ifPresent(src ->
-                patchFullscreenSource(src, directives, caps, TextureStage.COMPOSITE_AND_FINAL, enablement)
+                patchFullscreenSourceTraced(src, directives, caps, TextureStage.COMPOSITE_AND_FINAL,
+                        enablement, unseenPrograms, "final")
                         .ifPresent(p -> {
                             fullscreenPatches.put(src, p);
                             orderedFullscreenPatches.add(p);
@@ -723,6 +729,7 @@ public final class FacetPackCompiler {
         }
         List<OrderedPass> passes;
         this.activeFullscreenPatches = fullscreenPatches;
+        this.activeUnseenPrograms = unseenPrograms;
         this.activeComputePatches = computePatches;
         this.activeSingleMipTargets = singleMipTargets;
         try {
@@ -734,6 +741,7 @@ public final class FacetPackCompiler {
                     uniformPacker.layout(), caps);
         } finally {
             this.activeFullscreenPatches = null;
+            this.activeUnseenPrograms = null;
             this.activeComputePatches = null;
             this.activeSingleMipTargets = null;
         }
@@ -2637,7 +2645,7 @@ public final class FacetPackCompiler {
      * folder-qualified name formed here. A program in the set never enters
      * the plan, whichever route would have compiled it.
      */
-    private record EnablementFilter(Set<String> disabledPrograms, String folderName) {
+    record EnablementFilter(Set<String> disabledPrograms, String folderName) {
         boolean disabled(String programName) {
             if (programName == null) {
                 return false;
@@ -2650,6 +2658,14 @@ public final class FacetPackCompiler {
     /** One program's resolved source and its patched stage sources, ready to lower. */
     private record PatchedSources(ProgramSource source, String vertex, String fragment,
                                   @Nullable String geometry) {
+    }
+
+    /**
+     * q-facet-v040-1000: one fullscreen program that never materialized in a
+     * compile - its group label, program name, and the reason it dropped out
+     * of the patch stage (invalid / disabled / transform-null / patched-null).
+     */
+    record UnseenProgram(String group, String program, String reason) {
     }
 
     /** A terrain kind's patch-phase result: both stream variants, held until the stage unions are known. */
@@ -2917,6 +2933,54 @@ public final class FacetPackCompiler {
     private Optional<PatchedSources> patchFullscreenSource(
             ProgramSource src, PackDirectives directives, PackCompilerCapabilities caps,
             TextureStage stage, EnablementFilter enablement) {
+        return patchFullscreenSourceTraced(src, directives, caps, stage, enablement, null, null);
+    }
+
+    /**
+     * q-facet-v040-1000: the pre-patch reason a fullscreen program never
+     * materializes, or null when the program is not an unseen candidate -
+     * either it proceeds to the transform patch, or it is an absent
+     * enumeration slot (no source files at all: the ProgramSet array holds
+     * one slot per possible numbered name, and an absent slot is not a
+     * program the pack ever had). The check order mirrors
+     * {@link #patchFullscreenSource}: invalid before disabled.
+     */
+    static String unseenReasonBeforePatch(ProgramSource src, EnablementFilter enablement) {
+        if (src == null) {
+            return null;
+        }
+        if (!src.isValid()) {
+            boolean absent = src.getVertexSource().isEmpty()
+                    && src.getFragmentSource().isEmpty()
+                    && src.getGeometrySource().isEmpty();
+            return absent ? null : "invalid";
+        }
+        if (enablement.disabled(src.getName())) {
+            return "disabled";
+        }
+        return null;
+    }
+
+    /**
+     * As {@link #patchFullscreenSource}, additionally recording every
+     * non-materialization into {@code unseen} (when non-null) as an
+     * {@link UnseenProgram} under {@code group}, for the
+     * FACET_HALFRES_UNSEEN readout. The recorded set is the patch-stage
+     * silent drops (Q1000 census L-B): invalid / disabled / transform-null /
+     * patched-null. SPIR-V compile failures are not silent - they propagate
+     * as exceptions - so they never appear here.
+     */
+    Optional<PatchedSources> patchFullscreenSourceTraced(
+            ProgramSource src, PackDirectives directives, PackCompilerCapabilities caps,
+            TextureStage stage, EnablementFilter enablement,
+            List<UnseenProgram> unseen, String group) {
+        String earlyReason = unseenReasonBeforePatch(src, enablement);
+        if (earlyReason != null) {
+            if (unseen != null) {
+                unseen.add(new UnseenProgram(group, src.getName(), earlyReason));
+            }
+            return Optional.empty();
+        }
         if (src == null || !src.isValid()) {
             return Optional.empty();
         }
@@ -2936,15 +3000,46 @@ public final class FacetPackCompiler {
         Map<PatchShaderType, String> transformed = TransformPatcher.patchComposite(
                 vsh, gsh, fsh, stage, directives.getTextureMap());
         if (transformed == null) {
+            if (unseen != null) {
+                unseen.add(new UnseenProgram(group, src.getName(), "transform-null"));
+            }
             return Optional.empty();
         }
         String patchedVsh = transformed.get(PatchShaderType.VERTEX);
         String patchedFsh = transformed.get(PatchShaderType.FRAGMENT);
         if (patchedVsh == null || patchedFsh == null) {
+            if (unseen != null) {
+                unseen.add(new UnseenProgram(group, src.getName(), "patched-null"));
+            }
             return Optional.empty();
         }
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh,
                 transformed.get(PatchShaderType.GEOMETRY)));
+    }
+
+    /** The readout group label for a fullscreen texture stage. */
+    private static String unseenGroupLabel(TextureStage stage) {
+        return switch (stage) {
+            case BEGIN -> "begin";
+            case SHADOWCOMP -> "shadowcomp";
+            case PREPARE -> "prepare";
+            case DEFERRED -> "deferred";
+            case COMPOSITE_AND_FINAL -> "composite";
+            default -> stage.name().toLowerCase(java.util.Locale.ROOT);
+        };
+    }
+
+    /** The FACET_HALFRES_UNSEEN line body, in the FACET_HALFRES_REJECT shape. */
+    static String formatUnseenSummary(List<UnseenProgram> unseen) {
+        StringBuilder summary = new StringBuilder();
+        for (UnseenProgram entry : unseen) {
+            if (summary.length() > 0) {
+                summary.append(", ");
+            }
+            summary.append(entry.group()).append('/').append(entry.program())
+                    .append('[').append(entry.reason()).append(']');
+        }
+        return summary.toString();
     }
 
     private void patchFullscreenGroup(
@@ -2954,15 +3049,18 @@ public final class FacetPackCompiler {
             TextureStage stage,
             EnablementFilter enablement,
             Map<ProgramSource, PatchedSources> cache,
-            List<PatchedSources> ordered) {
+            List<PatchedSources> ordered,
+            List<UnseenProgram> unseen) {
         if (sources == null) {
             return;
         }
+        String group = unseenGroupLabel(stage);
         for (ProgramSource src : sources) {
-            patchFullscreenSource(src, directives, caps, stage, enablement).ifPresent(p -> {
-                cache.put(src, p);
-                ordered.add(p);
-            });
+            patchFullscreenSourceTraced(src, directives, caps, stage, enablement, unseen, group)
+                    .ifPresent(p -> {
+                        cache.put(src, p);
+                        ordered.add(p);
+                    });
         }
     }
 
@@ -3225,6 +3323,10 @@ public final class FacetPackCompiler {
                         .append(rejection.reason()).append(']');
             }
             ShaderLogger.LOGGER.info("FACET_HALFRES_REJECT {}", rejectSummary);
+        }
+        if (activeUnseenPrograms != null && !activeUnseenPrograms.isEmpty()) {
+            ShaderLogger.LOGGER.info("FACET_HALFRES_UNSEEN {}",
+                    formatUnseenSummary(activeUnseenPrograms));
         }
         if (plans.isEmpty()) {
             return;
