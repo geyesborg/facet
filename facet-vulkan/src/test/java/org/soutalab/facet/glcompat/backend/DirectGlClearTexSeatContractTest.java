@@ -15,6 +15,7 @@ import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink;
 import org.soutalab.facet.core.glcompat.DrawCommand;
+import org.soutalab.facet.core.glcompat.IndexSpan;
 import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus.Reason;
