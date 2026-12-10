@@ -189,11 +189,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
     public static final int SEM_IS_ENABLED_I = 91;   // (cap,index) -> recorded indexed enable bit
     // Indexed raster state (q-1182): 92+ are past every in-flight SEM claim (#983 85-88, #984 85, #989 90).
-    public static final int SEM_VIEWPORT_INDEXED = 92;    // (index,x,y,w,h) float bits -> indexed viewport record
-    public static final int SEM_SCISSOR_INDEXED = 93;     // (index,x,y,w,h) -> indexed scissor record
-    public static final int SEM_DEPTH_RANGE_INDEXED = 94; // (index,near,far) doubles -> indexed depth range record
-    public static final int SEM_SAMPLE_MASK_I = 95;       // (index,mask) -> indexed sample mask record
-    public static final int SEM_MIN_SAMPLE_SHADING = 96;  // (value) float bits -> min sample shading record
+    public static final int SEM_VIEWPORT_INDEXED = 94;    // (index,x,y,w,h) float bits -> indexed viewport record
+    public static final int SEM_SCISSOR_INDEXED = 95;     // (index,x,y,w,h) -> indexed scissor record
+    public static final int SEM_DEPTH_RANGE_INDEXED = 96; // (index,near,far) doubles -> indexed depth range record
+    public static final int SEM_SAMPLE_MASK_I = 97;       // (index,mask) -> indexed sample mask record
+    public static final int SEM_MIN_SAMPLE_SHADING = 98;  // (value) float bits -> min sample shading record
 
     /** Shared by every unresolved name: the dispatch path must not allocate an empty array per unknown symbol. */
     private static final byte[] EMPTY_ARGS = new byte[0];
