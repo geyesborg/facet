@@ -559,6 +559,10 @@ public final class GlFunctionTable {
         // these two were unregistered entirely, so a DSA caller fell into the
         // unknown-symbol record and its default shape never landed.
         DirectGlCaptureEntry.fn("glNamedFramebufferParameteri", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_INT);
+        // Appended last (q-1201/q-1303): glMaterialiv was never registered, so its
+        // capture route in DirectGlCaptureEntry was unreachable and the name fell
+        // into the unknown-symbol record. SEM_NOOP row; the router is the route.
+        DirectGlCaptureEntry.fn("glMaterialiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetNamedFramebufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
     }
 }

@@ -125,6 +125,10 @@ public final class GLSMLighting {
     }
 
     public static void glMaterial(int face, int pname, FloatBuffer params) {
+        // Consumers below read params relatively and more than one may run
+        // (record + front + back); rewind to the entry position before each
+        // so an exact-size native buffer is never read past its end.
+        params.mark();
         ctx().exitCapture.material(face, pname);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
@@ -135,14 +139,18 @@ public final class GLSMLighting {
         }
         if (face == GL11.GL_FRONT) {
             mod(ctx().frontMaterial);
+            params.reset();
             glMaterialFront(pname, params);
         } else if (face == GL11.GL_BACK) {
             mod(ctx().backMaterial);
+            params.reset();
             glMaterialBack(pname, params);
         } else if (face == GL11.GL_FRONT_AND_BACK) {
             mod(ctx().frontMaterial);
             mod(ctx().backMaterial);
+            params.reset();
             glMaterialFront(pname, params);
+            params.reset();
             glMaterialBack(pname, params);
         } else {
             throw new RuntimeException("Unsupported face value for glMaterial: " + face);
@@ -151,6 +159,10 @@ public final class GLSMLighting {
     }
 
     public static void glMaterial(int face, int pname, IntBuffer params) {
+        // Consumers below read params relatively and more than one may run
+        // (record + front + back); rewind to the entry position before each
+        // so an exact-size native buffer is never read past its end.
+        params.mark();
         ctx().exitCapture.material(face, pname);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
@@ -167,14 +179,18 @@ public final class GLSMLighting {
         }
         if (face == GL11.GL_FRONT) {
             mod(ctx().frontMaterial);
+            params.reset();
             glMaterialFront(pname, params);
         } else if (face == GL11.GL_BACK) {
             mod(ctx().backMaterial);
+            params.reset();
             glMaterialBack(pname, params);
         } else if (face == GL11.GL_FRONT_AND_BACK) {
             mod(ctx().frontMaterial);
             mod(ctx().backMaterial);
+            params.reset();
             glMaterialFront(pname, params);
+            params.reset();
             glMaterialBack(pname, params);
         } else {
             throw new RuntimeException("Unsupported face value for glMaterial: " + face);

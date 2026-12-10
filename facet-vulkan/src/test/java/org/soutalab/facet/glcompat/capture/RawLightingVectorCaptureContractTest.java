@@ -38,8 +38,8 @@ final class RawLightingVectorCaptureContractTest {
         float diffuseR = ctx.frontMaterial.diffuse.x;
         float ambientR = ctx.lightModel.ambient.x;
         float twoSide = ctx.lightModel.twoSide;
-        ByteBuffer floats = MemoryUtil.memAlloc(16);
-        ByteBuffer ints = MemoryUtil.memAlloc(4);
+        ByteBuffer floats = MemoryUtil.memAlloc(64);
+        ByteBuffer ints = MemoryUtil.memAlloc(64);
         installEntry();
         try {
             FloatBuffer f = floats.asFloatBuffer();
