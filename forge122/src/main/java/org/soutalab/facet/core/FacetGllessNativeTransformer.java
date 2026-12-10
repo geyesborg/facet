@@ -1375,6 +1375,36 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
             {"glArrayElement", "(I)V", "glArrayElement"},
+            // ARB/NV bindless-texture handles (e254 census): not advertised and no GL
+            // handle is ever minted, but the raw spellings had no route, so calls vanished
+            // into the counted fallback. Routed to the GLSMTextures seats, which answer
+            // 0/false honestly and refuse resident/uniform writes by name.
+            {"glGetTextureHandleARB", "(I)J", "glGetTextureHandleARB"},
+            {"glGetTextureHandleNV", "(I)J", "glGetTextureHandleNV"},
+            {"glGetTextureSamplerHandleARB", "(II)J", "glGetTextureSamplerHandleARB"},
+            {"glGetTextureSamplerHandleNV", "(II)J", "glGetTextureSamplerHandleNV"},
+            {"glGetImageHandleARB", "(IIZII)J", "glGetImageHandleARB"},
+            {"glGetImageHandleNV", "(IIZII)J", "glGetImageHandleNV"},
+            {"glMakeTextureHandleResidentARB", "(J)V", "glMakeTextureHandleResidentARB"},
+            {"glMakeTextureHandleResidentNV", "(J)V", "glMakeTextureHandleResidentNV"},
+            {"glMakeTextureHandleNonResidentARB", "(J)V", "glMakeTextureHandleNonResidentARB"},
+            {"glMakeTextureHandleNonResidentNV", "(J)V", "glMakeTextureHandleNonResidentNV"},
+            {"glMakeImageHandleResidentARB", "(JI)V", "glMakeImageHandleResidentARB"},
+            {"glMakeImageHandleResidentNV", "(JI)V", "glMakeImageHandleResidentNV"},
+            {"glMakeImageHandleNonResidentARB", "(J)V", "glMakeImageHandleNonResidentARB"},
+            {"glMakeImageHandleNonResidentNV", "(J)V", "glMakeImageHandleNonResidentNV"},
+            {"glIsTextureHandleResidentARB", "(J)Z", "glIsTextureHandleResidentARB"},
+            {"glIsTextureHandleResidentNV", "(J)Z", "glIsTextureHandleResidentNV"},
+            {"glIsImageHandleResidentARB", "(J)Z", "glIsImageHandleResidentARB"},
+            {"glIsImageHandleResidentNV", "(J)Z", "glIsImageHandleResidentNV"},
+            {"glUniformHandleui64ARB", "(IJ)V", "glUniformHandleui64ARB"},
+            {"glUniformHandleui64NV", "(IJ)V", "glUniformHandleui64NV"},
+            {"glProgramUniformHandleui64ARB", "(IIJ)V", "glProgramUniformHandleui64ARB"},
+            {"glProgramUniformHandleui64NV", "(IIJ)V", "glProgramUniformHandleui64NV"},
+            {"nglUniformHandleui64vARB", "(IIJ)V", "nglUniformHandleui64vARB"},
+            {"nglUniformHandleui64vNV", "(IIJ)V", "nglUniformHandleui64vNV"},
+            {"nglProgramUniformHandleui64vARB", "(IIIJ)V", "nglProgramUniformHandleui64vARB"},
+            {"nglProgramUniformHandleui64vNV", "(IIIJ)V", "nglProgramUniformHandleui64vNV"},
     };
 
 

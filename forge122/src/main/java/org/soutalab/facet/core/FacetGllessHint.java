@@ -3465,6 +3465,111 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMTextures.glGenerateMipmap(target);
     }
 
+    /** Raw ARB/NV bindless-texture handle verbs (e254): forwarded to the GLSMTextures seats. */
+    public static long glGetTextureHandleARB(int texture) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureHandle(texture);
+    }
+
+    public static long glGetTextureHandleNV(int texture) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureHandle(texture);
+    }
+
+    public static long glGetTextureSamplerHandleARB(int texture, int sampler) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureSamplerHandle(texture, sampler);
+    }
+
+    public static long glGetTextureSamplerHandleNV(int texture, int sampler) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureSamplerHandle(texture, sampler);
+    }
+
+    public static long glGetImageHandleARB(int texture, int level, boolean layered, int layer, int format) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetImageHandle(texture, level, layered, layer, format);
+    }
+
+    public static long glGetImageHandleNV(int texture, int level, boolean layered, int layer, int format) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetImageHandle(texture, level, layered, layer, format);
+    }
+
+    public static void glMakeTextureHandleResidentARB(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleResident(handle);
+    }
+
+    public static void glMakeTextureHandleResidentNV(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleResident(handle);
+    }
+
+    public static void glMakeTextureHandleNonResidentARB(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleNonResident(handle);
+    }
+
+    public static void glMakeTextureHandleNonResidentNV(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleNonResident(handle);
+    }
+
+    public static void glMakeImageHandleResidentARB(long handle, int access) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleResident(handle, access);
+    }
+
+    public static void glMakeImageHandleResidentNV(long handle, int access) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleResident(handle, access);
+    }
+
+    public static void glMakeImageHandleNonResidentARB(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleNonResident(handle);
+    }
+
+    public static void glMakeImageHandleNonResidentNV(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleNonResident(handle);
+    }
+
+    public static boolean glIsTextureHandleResidentARB(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsTextureHandleResident(handle);
+    }
+
+    public static boolean glIsTextureHandleResidentNV(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsTextureHandleResident(handle);
+    }
+
+    public static boolean glIsImageHandleResidentARB(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsImageHandleResident(handle);
+    }
+
+    public static boolean glIsImageHandleResidentNV(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsImageHandleResident(handle);
+    }
+
+    public static void glUniformHandleui64ARB(int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64(location, value);
+    }
+
+    public static void glUniformHandleui64NV(int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64(location, value);
+    }
+
+    public static void glProgramUniformHandleui64ARB(int program, int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64(program, location, value);
+    }
+
+    public static void glProgramUniformHandleui64NV(int program, int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64(program, location, value);
+    }
+
+    public static void nglUniformHandleui64vARB(int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64v(location, count, address);
+    }
+
+    public static void nglUniformHandleui64vNV(int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64v(location, count, address);
+    }
+
+    public static void nglProgramUniformHandleui64vARB(int program, int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64v(program, location, count, address);
+    }
+
+    public static void nglProgramUniformHandleui64vNV(int program, int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64v(program, location, count, address);
+    }
+
     /** A raw {@code GL45.glBindTextureUnit}: binds a texture to a unit without moving the active unit. */
     public static void glBindTextureUnit(int unit, int texture) {
         org.soutalab.facet.glcompat.GLSMTextures.glBindTextureUnit(unit, texture);

@@ -390,6 +390,55 @@ class FacetGllessSurfaceNoopTest {
                 "array depth ranges forward element-wise to the indexed seat");
     }
 
+    /** Raw ARB/NV bindless-texture handle verbs route to their seats (e254). */
+    @Test
+    void bindlessTextureHandlesAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{{\"glGetTextureHandleARB\", \"(I)J\", \"glGetTextureHandleARB\"},
+                {\"glGetTextureHandleNV\", \"(I)J\", \"glGetTextureHandleNV\"},
+                {\"glGetTextureSamplerHandleARB\", \"(II)J\", \"glGetTextureSamplerHandleARB\"},
+                {\"glGetTextureSamplerHandleNV\", \"(II)J\", \"glGetTextureSamplerHandleNV\"},
+                {\"glGetImageHandleARB\", \"(IIZII)J\", \"glGetImageHandleARB\"},
+                {\"glGetImageHandleNV\", \"(IIZII)J\", \"glGetImageHandleNV\"},
+                {\"glMakeTextureHandleResidentARB\", \"(J)V\", \"glMakeTextureHandleResidentARB\"},
+                {\"glMakeTextureHandleResidentNV\", \"(J)V\", \"glMakeTextureHandleResidentNV\"},
+                {\"glMakeTextureHandleNonResidentARB\", \"(J)V\", \"glMakeTextureHandleNonResidentARB\"},
+                {\"glMakeTextureHandleNonResidentNV\", \"(J)V\", \"glMakeTextureHandleNonResidentNV\"},
+                {\"glMakeImageHandleResidentARB\", \"(JI)V\", \"glMakeImageHandleResidentARB\"},
+                {\"glMakeImageHandleResidentNV\", \"(JI)V\", \"glMakeImageHandleResidentNV\"},
+                {\"glMakeImageHandleNonResidentARB\", \"(J)V\", \"glMakeImageHandleNonResidentARB\"},
+                {\"glMakeImageHandleNonResidentNV\", \"(J)V\", \"glMakeImageHandleNonResidentNV\"},
+                {\"glIsTextureHandleResidentARB\", \"(J)Z\", \"glIsTextureHandleResidentARB\"},
+                {\"glIsTextureHandleResidentNV\", \"(J)Z\", \"glIsTextureHandleResidentNV\"},
+                {\"glIsImageHandleResidentARB\", \"(J)Z\", \"glIsImageHandleResidentARB\"},
+                {\"glIsImageHandleResidentNV\", \"(J)Z\", \"glIsImageHandleResidentNV\"},
+                {\"glUniformHandleui64ARB\", \"(IJ)V\", \"glUniformHandleui64ARB\"},
+                {\"glUniformHandleui64NV\", \"(IJ)V\", \"glUniformHandleui64NV\"},
+                {\"glProgramUniformHandleui64ARB\", \"(IIJ)V\", \"glProgramUniformHandleui64ARB\"},
+                {\"glProgramUniformHandleui64NV\", \"(IIJ)V\", \"glProgramUniformHandleui64NV\"},
+                {\"nglUniformHandleui64vARB\", \"(IIJ)V\", \"nglUniformHandleui64vARB\"},
+                {\"nglUniformHandleui64vNV\", \"(IIJ)V\", \"nglUniformHandleui64vNV\"},
+                {\"nglProgramUniformHandleui64vARB\", \"(IIIJ)V\", \"nglProgramUniformHandleui64vARB\"},
+                {\"nglProgramUniformHandleui64vNV\", \"(IIIJ)V\", \"nglProgramUniformHandleui64vNV\"}}) {
+            assertTrue(transformer.contains(route), "route row exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureHandle(texture);"),
+                "the hint delegates handle minting to the seat that answers the invalid handle");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleResident(handle);"),
+                "the hint delegates resident writes to the guard seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64v(location, count, address);"),
+                "the hint delegates handle-uniform vector writes to the guard seat");
+        String seat = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMTextures.java"));
+        assertTrue(seat.contains("guardUnsupportedFFP(\"glMakeTextureHandleResident\", BINDLESS_MSG)"),
+                "the seat refuses resident writes by name");
+        assertTrue(seat.contains("public static boolean glIsTextureHandleResident(long handle)"),
+                "the seat answers residency honestly");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
