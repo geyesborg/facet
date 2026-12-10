@@ -358,6 +358,8 @@ final class QueuedClear {
     final int mask;
     final float[] rgba;
     final double depth;
+    /** glClearStencil value the clear was issued with (mask bit 0x0400). */
+    final int stencil;
     /**
      * The glColorMask channel mask (R=1, G=2, B=4, A=8) the clear was issued under. It rides
      * the clear itself - not the ClearState reservation, which is spent at record time while
@@ -371,10 +373,15 @@ final class QueuedClear {
     }
 
     QueuedClear(int mask, float[] rgba, double depth, int channelMask) {
+        this(mask, rgba, depth, channelMask, FramebufferClearState.current().stencil());
+    }
+
+    QueuedClear(int mask, float[] rgba, double depth, int channelMask, int stencil) {
         this.mask = mask;
         this.rgba = rgba;
         this.depth = depth;
         this.channelMask = channelMask;
+        this.stencil = stencil;
     }
 }
 

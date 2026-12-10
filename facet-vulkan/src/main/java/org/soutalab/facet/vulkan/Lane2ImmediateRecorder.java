@@ -7627,7 +7627,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             QueuedClear clear = this.deferredMainPreClear;
             this.deferredMainPreClear = null;
             this.glsmFrameState.clearState().rescueCarriedToPending(this.targetRegistry.mainIdentity(),
-                    clear.mask, clear.rgba, clear.depth, clear.channelMask);
+                    clear.mask, clear.rgba, clear.depth, clear.channelMask, clear.stencil);
             this.mainClearsRescued++;
         }
         long main = this.targetRegistry.mainIdentity();
@@ -7642,7 +7642,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // the state machine, and the issue is not counted twice: it was counted
                 // when the queue took the clear.
                 this.glsmFrameState.clearState().rescueCarriedToPending(main, clear.mask,
-                        clear.rgba, clear.depth, clear.channelMask);
+                        clear.rgba, clear.depth, clear.channelMask, clear.stencil);
                 this.mainClearsRescued++;
             }
         }
@@ -20249,7 +20249,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.glsmFrameState.clearState().latch(this.targetRegistry.mainIdentity(), mask,
                 rgba[0], rgba[1], rgba[2], rgba[3], depth,
                 FramebufferClearState.current().pendingDrawFbo(),
-                FramebufferClearState.current().lastMainChannelMask());
+                FramebufferClearState.current().lastMainChannelMask(),
+                FramebufferClearState.current().lastMainStencil());
         this.targetStatistics.noteGameClearsLatchedForFrame();
         facet$reportGameClearLatch("frame", mask, rgba, depth);
     }
@@ -20648,7 +20649,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             for (QueuedClear clear : clears) {
                 boolean colorBit = (clear.mask & 0x4000) != 0;
                 boolean depthBit = (clear.mask & 0x0100) != 0;
-                if (!colorBit && !depthBit) {
+                boolean stencilBit = (clear.mask & 0x0400) != 0;
+                if (!colorBit && !depthBit && !stencilBit) {
                     continue;
                 }
                 if (colorBit && this.openPassColorCount > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
@@ -20669,12 +20671,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // re-issues both instead of deduping against a stale record.
                     this.passFrontFace = -1;
                     this.passBiasC = this.passBiasS = Float.NaN;
-                    if (depthBit) {
-                        facet$recordNativeQueuedClear(stack, clear, false, true, w, h);
+                    if (depthBit || stencilBit) {
+                        facet$recordNativeQueuedClear(stack, clear, false, depthBit, stencilBit, w, h);
                     }
                     this.gameClearsMaskedInPass++;
                 } else {
-                    facet$recordNativeQueuedClear(stack, clear, colorBit, depthBit, w, h);
+                    facet$recordNativeQueuedClear(stack, clear, colorBit, depthBit, stencilBit, w, h);
                 }
                 this.gameClearsAppliedInPass++;
                 if (facet$isDepthOnlyClear(clear.mask)
@@ -20694,8 +20696,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Records one queued clear (or one buffer half of it) as a native {@code vkCmdClearAttachments}. */
     private void facet$recordNativeQueuedClear(MemoryStack stack, QueuedClear clear,
-                                               boolean colorBit, boolean depthBit, int w, int h) {
-        int attachmentCount = (colorBit ? 1 : 0) + (depthBit ? 1 : 0);
+                                               boolean colorBit, boolean depthBit, boolean stencilBit,
+                                               int w, int h) {
+        int attachmentCount = (colorBit ? 1 : 0) + ((depthBit || stencilBit) ? 1 : 0);
         org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
                 org.lwjgl.vulkan.VkClearAttachment.calloc(attachmentCount, stack);
         int at = 0;
@@ -20705,10 +20708,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             a.clearValue().color().float32(0, clear.rgba[0]).float32(1, clear.rgba[1])
                     .float32(2, clear.rgba[2]).float32(3, clear.rgba[3]);
         }
-        if (depthBit) {
+        if (depthBit || stencilBit) {
             org.lwjgl.vulkan.VkClearAttachment a = attachments.get(at);
-            a.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
-            a.clearValue().depthStencil().depth((float) clear.depth).stencil(0);
+            // Stencil aspect only where the pass depth format has one; GL stencil clear on a
+            // stencil-less target is a no-op, and naming the aspect there is invalid.
+            boolean stencilAspect = stencilBit
+                    && VulkanDepthFormat.hasStencil(this.openPassDepthFormat);
+            a.aspectMask((depthBit ? VK_IMAGE_ASPECT_DEPTH_BIT : 0)
+                    | (stencilAspect ? VK_IMAGE_ASPECT_STENCIL_BIT : 0));
+            a.clearValue().depthStencil().depth((float) clear.depth).stencil(clear.stencil);
         }
         org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
         rect.get(0).rect().offset().set(0, 0);

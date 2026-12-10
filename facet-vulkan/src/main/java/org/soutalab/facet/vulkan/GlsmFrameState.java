@@ -52,6 +52,8 @@ public final class GlsmFrameState {
         public float blue;
         public float alpha;
         public double depth = 1.0D;
+        /** glClearStencil value the latest stencil-naming folded clear was issued with. */
+        public int stencil;
         /**
          * The glColorMask channel mask (R=1, G=2, B=4, A=8) the latest colour-naming folded
          * clear was issued under; moves under the same per-buffer rule as the colour fields.
@@ -72,6 +74,7 @@ public final class GlsmFrameState {
             copy.blue = this.blue;
             copy.alpha = this.alpha;
             copy.depth = this.depth;
+            copy.stencil = this.stencil;
             copy.channelMask = this.channelMask;
             copy.issueDrawFbo = this.issueDrawFbo;
             copy.issues = this.issues;
@@ -87,6 +90,12 @@ public final class GlsmFrameState {
         /** Folds one more issued clear, carrying the channel mask it was issued under. */
         void fold(int mask, float red, float green, float blue, float alpha, double depth,
                   int issueDrawFbo, int channelMask) {
+            fold(mask, red, green, blue, alpha, depth, issueDrawFbo, channelMask,
+                    FramebufferClearState.current().stencil());
+        }
+
+        void fold(int mask, float red, float green, float blue, float alpha, double depth,
+                  int issueDrawFbo, int channelMask, int stencil) {
             this.mask |= mask;
             if ((mask & 0x4000) != 0) {
                 this.red = red;
@@ -97,6 +106,9 @@ public final class GlsmFrameState {
             }
             if ((mask & 0x0100) != 0) {
                 this.depth = depth;
+            }
+            if ((mask & 0x0400) != 0) {
+                this.stencil = stencil;
             }
             this.issueDrawFbo = issueDrawFbo;
             this.issues++;
@@ -161,6 +173,7 @@ public final class GlsmFrameState {
         private int carriedMask;
         private final float[] carriedRgba = new float[4];
         private double carriedDepth;
+        private int carriedStencil;
         private int carriedDrawFbo;
         private long carriedGroupIdentity;
         /** The channel mask the reserved carried clear was issued under (R=1, G=2, B=4, A=8). */
@@ -197,13 +210,21 @@ public final class GlsmFrameState {
         /** Latches a clear, carrying the channel mask it was issued under. */
         public void latch(long identity, int mask, float red, float green, float blue,
                           float alpha, double depth, int issueDrawFbo, int channelMask) {
+            latch(identity, mask, red, green, blue, alpha, depth, issueDrawFbo, channelMask,
+                    FramebufferClearState.current().stencil());
+        }
+
+        /** Latches a clear with the stencil value it was issued with (snapshot seats pass theirs). */
+        public void latch(long identity, int mask, float red, float green, float blue,
+                          float alpha, double depth, int issueDrawFbo, int channelMask,
+                          int stencil) {
             PendingClear entry = this.pending.get(identity);
             if (entry == null) {
                 entry = new PendingClear();
                 entry.depth = depth;
                 this.pending.put(identity, entry);
             }
-            entry.fold(mask, red, green, blue, alpha, depth, issueDrawFbo, channelMask);
+            entry.fold(mask, red, green, blue, alpha, depth, issueDrawFbo, channelMask, stencil);
             this.issuedTotal++;
             this.routeCounts[ClearRoute.LATCH.ordinal()]++;
         }
@@ -292,6 +313,7 @@ public final class GlsmFrameState {
             this.carriedRgba[2] = rgba[2];
             this.carriedRgba[3] = rgba[3];
             this.carriedDepth = depth;
+            this.carriedStencil = FramebufferClearState.current().stencil();
             this.carriedDrawFbo = drawFbo;
             this.carriedGroupIdentity = groupIdentity;
             this.carriedChannelMask = channelMask;
@@ -370,6 +392,12 @@ public final class GlsmFrameState {
          */
         public void rescueCarriedToPending(long mainIdentity, int mask, float[] rgba,
                                            double depth, int channelMask) {
+            rescueCarriedToPending(mainIdentity, mask, rgba, depth, channelMask,
+                    this.carriedStencil);
+        }
+
+        public void rescueCarriedToPending(long mainIdentity, int mask, float[] rgba,
+                                           double depth, int channelMask, int stencil) {
             PendingClear entry = this.pending.get(mainIdentity);
             if (entry == null) {
                 entry = new PendingClear();
@@ -377,7 +405,7 @@ public final class GlsmFrameState {
                 this.pending.put(mainIdentity, entry);
             }
             entry.fold(mask, rgba[0], rgba[1], rgba[2], rgba[3], depth, this.carriedDrawFbo,
-                    channelMask);
+                    channelMask, stencil);
             if (this.carriedOutstanding > 0L) {
                 this.carriedOutstanding--;
             }

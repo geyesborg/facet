@@ -180,6 +180,7 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        org.soutalab.facet.vulkan.FramebufferClearState.current().clearStencil(s);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().stencilState.getClearValue() != s) {
             if (caching) {
