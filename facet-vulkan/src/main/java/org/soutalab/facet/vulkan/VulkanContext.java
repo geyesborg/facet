@@ -578,6 +578,18 @@ public final class VulkanContext {
     private int idleDeferredFenceCount;
     private int deferredSubmitsOutstanding;
     private int deferredSubmitsPeak;
+    /**
+     * The timeline counter value the most recent poll read, and the {@link #batchedSubmitCalls} count
+     * at that moment. A later poll in the same burst - no submission and no bounded wait in between -
+     * reuses the read instead of issuing a second {@code vkGetSemaphoreCounterValue}: the counter is
+     * monotonic, so the cached value is never ahead of the truth, and a poll is advisory (it only
+     * decides what to reclaim now versus at the next poll), so reading a value the driver already
+     * reported can only defer a reclaim, never fabricate one. A submission anywhere in the process
+     * advances the shared counter and voids the cache; a bounded wait voids it explicitly in
+     * {@link #facet$awaitDeferredEntry}. {@code -1} is "no usable read".
+     */
+    private long timelineCompletedCache = -1L;
+    private long timelineCompletedCacheSubmits = -1L;
     private long deferredReclaims;
     private long deferredWaits;
     private long deferredWaitMillis;
@@ -3134,6 +3146,19 @@ public final class VulkanContext {
     private boolean[] submitChunkSignals = new boolean[SUBMIT_CHUNK];
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
 
+    /**
+     * Batch composition counters (item 529, I3/I4), accumulated by {@link #submitChunk}'s per-entry
+     * loop - which already reads every entry's semaphore arrays to plan the submit groups - and read
+     * back by {@link #submitBatch} after the chunk loop. {@code submitBatch} resets both at entry;
+     * they replace the dedicated composition scan {@code submitBatch} used to run over the whole
+     * entry list after submission, a second full pass per flush whose field reads duplicated the
+     * submit loop's own. Access follows the same single-submitter discipline as
+     * {@link #flushBatchScratch}: a game-thread flush first idles the async presenter, so a worker
+     * submission never overlaps one.
+     */
+    private int submitChunkFrameEntries;
+    private int submitChunkSemaphoreEntries;
+
     private Throwable submitChunk(java.util.ArrayList<DeferredSubmit> entries, int from, int to, long fence,
             long timelineSemaphore, long timelineValue,
             long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask) {
@@ -3148,8 +3173,19 @@ public final class VulkanContext {
             boolean[] signals = this.submitChunkSignals;
             for (int i = from; i < to; i++) {
                 DeferredSubmit e = entries.get(i);
-                waits[i - from] = e.waitSemaphores != null && e.waitSemaphores.length > 0;
-                signals[i - from] = e.signalSemaphores != null && e.signalSemaphores.length > 0;
+                boolean hasWaits = e.waitSemaphores != null && e.waitSemaphores.length > 0;
+                boolean hasSignals = e.signalSemaphores != null && e.signalSemaphores.length > 0;
+                waits[i - from] = hasWaits;
+                signals[i - from] = hasSignals;
+                // The batch composition count (item 529, I3/I4) rides this loop: it already reads
+                // the two fields the count is made of, so submitBatch no longer re-reads them in a
+                // scan of its own after the queue has taken the batch.
+                if (e.frameSlot >= 0) {
+                    this.submitChunkFrameEntries++;
+                }
+                if (hasWaits || hasSignals) {
+                    this.submitChunkSemaphoreEntries++;
+                }
             }
             int groupCount = planSubmitGroupsInto(waits, signals, chunkSize, this.submitChunkGroups);
             int[] groups = this.submitChunkGroups;
@@ -3286,6 +3322,8 @@ public final class VulkanContext {
         // texture stitch: "OutOfMemoryError: Out of stack space" building one VkSubmitInfo array for all of them on the
         // 64 KiB MemoryStack). Chunks go to the queue in order and only the last arms the shared fence, which the
         // queue signals after every earlier submission - the same completion the single call gave.
+        this.submitChunkFrameEntries = 0;
+        this.submitChunkSemaphoreEntries = 0;
         for (int from = 0; from < entries.size(); from += SUBMIT_CHUNK) {
             int to = Math.min(entries.size(), from + SUBMIT_CHUNK);
             boolean firstChunk = from == 0;
@@ -3306,22 +3344,13 @@ public final class VulkanContext {
         this.batchedFlushes++;
         this.batchedSubmissions += entries.size();
         // Item 529, instruments I3/I4: the batch's identity, composition and submission time are recorded here,
-        // the one point every batch passes on its way to the queue. The composition scan reads fields the
-        // submit loop just read, once per flush rather than once per entry's hot path, and the ring note is
-        // four array writes; the submission time is what a later loss measures the fence's outstanding time
-        // from.
+        // the one point every batch passes on its way to the queue. The composition counts were accumulated
+        // by submitChunk's per-entry loop above (it reads the same fields to plan the submit groups), so no
+        // second pass over the entry list runs here; the ring note is four array writes, and the submission
+        // time is what a later loss measures the fence's outstanding time from.
         batch.submittedNanos = System.nanoTime();
-        int frameEntries = 0;
-        int semaphoreEntries = 0;
-        for (DeferredSubmit entry : entries) {
-            if (entry.frameSlot >= 0) {
-                frameEntries++;
-            }
-            if ((entry.waitSemaphores != null && entry.waitSemaphores.length > 0)
-                    || (entry.signalSemaphores != null && entry.signalSemaphores.length > 0)) {
-                semaphoreEntries++;
-            }
-        }
+        int frameEntries = this.submitChunkFrameEntries;
+        int semaphoreEntries = this.submitChunkSemaphoreEntries;
         batch.frameEntries = frameEntries;
         batch.deferredEntries = entries.size() - frameEntries;
         batch.semaphoreEntries = semaphoreEntries;
@@ -3406,6 +3435,27 @@ public final class VulkanContext {
     }
 
     /**
+     * {@return the frame timeline's completed counter value}, reusing the previous poll's read when
+     * no submission has been issued since it (see {@link #timelineCompletedCache}). The frame's
+     * confirm points poll in bursts - the slot wait polls, then the frame-boundary poll runs in the
+     * same breath - and each uncached read is a {@code vkGetSemaphoreCounterValue} ioctl, a fixed
+     * per-frame cost on the submit-confirmation seat that the slow-CPU HD host pays at the same
+     * amplified rate as the submit itself (RESIDUAL-1001 section 1.2: per-submit CPU 4.3x the RX
+     * host). Callers that already hold a fresher read pass it to
+     * {@link #facet$pollDeferredSubmits(long)} and never reach this.
+     */
+    private long facet$timelineCompletedCached() {
+        long submits = batchedSubmitCalls;
+        if (this.timelineCompletedCache >= 0L && this.timelineCompletedCacheSubmits == submits) {
+            return this.timelineCompletedCache;
+        }
+        long value = this.frameTimeline.completedValue();
+        this.timelineCompletedCache = value;
+        this.timelineCompletedCacheSubmits = submits;
+        return value;
+    }
+
+    /**
      * Polls deferred submissions using an optional caller-supplied completed timeline counter value.
      * When {@code knownCompletedTimelineValue >= 0L}, timeline-backed batches are judged against that value
      * without issuing a redundant {@code vkGetSemaphoreCounterValue} ioctl; when negative, the timeline
@@ -3433,7 +3483,7 @@ public final class VulkanContext {
             }
             if (head.batch != null && head.batch.timelineValue > 0L && this.frameTimeline != null) {
                 if (timelineCompleted < 0L) {
-                    timelineCompleted = this.frameTimeline.completedValue();
+                    timelineCompleted = facet$timelineCompletedCached();
                 }
                 if (timelineCompleted < head.batch.timelineValue) {
                     // Not reached: the value is signalled by the batch's last submit info in queue order, so
@@ -3601,6 +3651,9 @@ public final class VulkanContext {
         if (this.deviceLost) {
             throw facet$lostDevice("awaitDeferredEntry after previous loss");
         }
+        // A wait that returns has watched completion advance with its own eyes: the poll cache's
+        // read predates it and is void from here (see facet$timelineCompletedCached).
+        this.timelineCompletedCache = -1L;
         if (entry.batch != null && entry.batch.timelineValue > 0L && this.frameTimeline != null) {
             // R-56: a timeline batch has no fence to wait on; the wait is on the batch's counter value, with
             // the same outcome matrix as the fence wait below.
