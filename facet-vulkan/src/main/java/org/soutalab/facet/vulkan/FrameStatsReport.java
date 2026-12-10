@@ -278,7 +278,8 @@ final class FrameStatsReport {
                 // ones" could not be told apart from a log. These are deltas over the frames this report covers.
                 + funnel.facet$terrainPerFrameSummary(funnel.frameIntervalCount)
                 + " preflush[groupsPerFrame=" + (funnel.preflushFrames == 0 ? 0
-                        : funnel.preflushGroupsDrained / funnel.preflushFrames) + "]"
+                        : funnel.preflushGroupsDrained / funnel.preflushFrames)
+                        + " merged=" + funnel.preflushMerged + " coalesced=" + funnel.preflushCoalesced + "]"
                 + " framesNoClear=" + funnel.framesWithNoClearAtAll
                 + " drawn[perFrame=" + funnel.facet$drawnGroupsPerFrame() + "]"
                 + " modelMerge[draws=" + funnel.modelRunsDrawn + " merged=" + funnel.modelRunsMerged + "]"
