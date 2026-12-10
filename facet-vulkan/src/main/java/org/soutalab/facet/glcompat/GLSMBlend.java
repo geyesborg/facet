@@ -158,6 +158,7 @@ public final class GLSMBlend {
                 return;
             }
         }
+        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || red != ctx().clearColor.getRed() || green != ctx().clearColor.getGreen() || blue != ctx().clearColor.getBlue() || alpha != ctx().clearColor.getAlpha()) {
             if (caching) {
