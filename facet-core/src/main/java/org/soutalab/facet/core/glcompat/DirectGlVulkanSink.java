@@ -395,7 +395,23 @@ public interface DirectGlVulkanSink {
             int viewportX, int viewportY, int viewportWidth, int viewportHeight,
             boolean scissorTestEnabled,
             int scissorX, int scissorY, int scissorWidth, int scissorHeight,
-            float lineWidth, float depthRangeNear, float depthRangeFar, float pointSize, long hash) {
+            float lineWidth, float depthRangeNear, float depthRangeFar, float pointSize,
+            java.util.List<AttachmentBlend> perAttachmentBlend, long hash) {
+
+        /**
+         * One colour attachment's blend state (Vulkan enum values as plain ints, like the
+         * enclosing record): the per-draw-buffer form of the uniform fields above, from
+         * {@code glEnablei(GL_BLEND, i)} / {@code glBlendFuncSeparatei} /
+         * {@code glBlendEquationSeparatei}. {@code perAttachmentBlend} is empty while every
+         * buffer follows the uniform state - the common case, and the only form a device
+         * without {@code independentBlend} may serve - and otherwise holds one entry per
+         * attachment slot (eight, the renderer's attachment ceiling), so a slot the guest
+         * never wrote still carries its resolved state rather than a fallback guess.
+         */
+        public record AttachmentBlend(boolean blendEnable, int srcRgb, int dstRgb,
+                                      int srcAlpha, int dstAlpha,
+                                      int equationRgb, int equationAlpha) {
+        }
 
         /** GL's defaults, translated: ONE/ZERO blend, LESS depth, KEEP/KEEP/KEEP stencil. */
         public static final ExtendedFixedState DEFAULT = of(
@@ -429,6 +445,35 @@ public interface DirectGlVulkanSink {
                 boolean scissorTestEnabled,
                 int scissorX, int scissorY, int scissorWidth, int scissorHeight,
                 float lineWidth, float depthRangeNear, float depthRangeFar, float pointSize) {
+            return of(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb, blendEquationAlpha,
+                    blendConstantR, blendConstantG, blendConstantB, blendConstantA, depthFunc, logicOp,
+                    stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
+                    stencilFail, stencilDepthFail, stencilPass,
+                    backStencilFunc, backStencilRef, backStencilFuncMask, backStencilWriteMask,
+                    backStencilFail, backStencilDepthFail, backStencilPass,
+                    frontFaceCcw, polygonOffsetFillEnabled, polygonOffsetFactor, polygonOffsetUnits,
+                    viewportX, viewportY, viewportWidth, viewportHeight, scissorTestEnabled,
+                    scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
+                    depthRangeNear, depthRangeFar, pointSize, java.util.List.of());
+        }
+
+        /** The same state with the per-attachment blend form attached (empty = uniform). */
+        public static ExtendedFixedState of(
+                int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
+                int blendEquationRgb, int blendEquationAlpha,
+                float blendConstantR, float blendConstantG, float blendConstantB, float blendConstantA,
+                int depthFunc, int logicOp,
+                int stencilFunc, int stencilRef, int stencilFuncMask, int stencilWriteMask,
+                int stencilFail, int stencilDepthFail, int stencilPass,
+                int backStencilFunc, int backStencilRef, int backStencilFuncMask, int backStencilWriteMask,
+                int backStencilFail, int backStencilDepthFail, int backStencilPass,
+                boolean frontFaceCcw, boolean polygonOffsetFillEnabled,
+                float polygonOffsetFactor, float polygonOffsetUnits,
+                int viewportX, int viewportY, int viewportWidth, int viewportHeight,
+                boolean scissorTestEnabled,
+                int scissorX, int scissorY, int scissorWidth, int scissorHeight,
+                float lineWidth, float depthRangeNear, float depthRangeFar, float pointSize,
+                java.util.List<AttachmentBlend> perAttachmentBlend) {
             long hash = 0x9E3779B97F4A7C15L;
             int[] fields = {srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb, blendEquationAlpha,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
@@ -442,6 +487,17 @@ public interface DirectGlVulkanSink {
                 hash = (hash ^ field) * 0xBF58476D1CE4E5B9L;
                 hash ^= hash >>> 27;
             }
+            // The per-attachment form is pipeline state exactly like the uniform fields:
+            // a buffer whose factors or enable differ must not reuse the uniform pipeline.
+            for (AttachmentBlend attachment : perAttachmentBlend) {
+                int[] attachmentFields = {attachment.blendEnable() ? 1 : 0, attachment.srcRgb(),
+                        attachment.dstRgb(), attachment.srcAlpha(), attachment.dstAlpha(),
+                        attachment.equationRgb(), attachment.equationAlpha()};
+                for (int field : attachmentFields) {
+                    hash = (hash ^ field) * 0xBF58476D1CE4E5B9L;
+                    hash ^= hash >>> 27;
+                }
+            }
             return new ExtendedFixedState(srcRgb, dstRgb, srcAlpha, dstAlpha, blendEquationRgb,
                     blendEquationAlpha, blendConstantR, blendConstantG, blendConstantB, blendConstantA,
                     depthFunc, logicOp, stencilFunc, stencilRef, stencilFuncMask, stencilWriteMask,
@@ -452,7 +508,8 @@ public interface DirectGlVulkanSink {
                     polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
                     scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
-                    depthRangeNear, depthRangeFar, pointSize, hash);
+                    depthRangeNear, depthRangeFar, pointSize,
+                    java.util.List.copyOf(perAttachmentBlend), hash);
         }
 
         /** A copy with only the dynamic viewport/scissor/line-width/depth-range values replaced. */
@@ -470,7 +527,7 @@ public interface DirectGlVulkanSink {
                     polygonOffsetFactor, polygonOffsetUnits, viewportX, viewportY, viewportWidth, viewportHeight,
                     scissorTestEnabled,
                     scissorX, scissorY, scissorWidth, scissorHeight, lineWidth,
-                    depthRangeNear, depthRangeFar, pointSize, hash);
+                    depthRangeNear, depthRangeFar, pointSize, perAttachmentBlend, hash);
         }
     }
 }
