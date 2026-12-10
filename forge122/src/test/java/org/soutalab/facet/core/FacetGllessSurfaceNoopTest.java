@@ -332,6 +332,15 @@ class FacetGllessSurfaceNoopTest {
                 {"nglGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap", "GLStateManager.glGenerateTextureMipmap("},
                 {"glCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D", "GLStateManager.glCopyTextureSubImage3D("},
                 {"nglCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D", "GLStateManager.glCopyTextureSubImage3D("},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
         }
     }
 
