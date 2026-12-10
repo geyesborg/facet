@@ -780,7 +780,8 @@ public final class FacetPackCompiler {
                         directives.shouldRenderStars(),
                         directives.shouldRenderSkyDisc(),
                         directives.shouldRenderWeather(),
-                        directives.shouldRenderWeatherParticles()),
+                        directives.shouldRenderWeatherParticles(),
+                        directives.getSunPathRotation()),
                 null);
 
         ShaderLogger.LOGGER.info(

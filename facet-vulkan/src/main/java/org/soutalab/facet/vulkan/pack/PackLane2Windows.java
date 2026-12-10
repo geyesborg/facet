@@ -83,6 +83,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED;
     /** The bound frame's sky and weather display policy (the pack's own directives). */
     private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
+    /**
+     * The bound frame's raw celestial angle (0 at noon), the angle the
+     * captured celestial bracket was drawn under. The sky window's
+     * sunPathRotation composition needs it to re-enter that bracket
+     * (see {@link #celestialSunPathModelView}).
+     */
+    private float celestialAngle;
 
 
     // The uniform patch's matrix workspaces (#445): one set per window
@@ -103,6 +110,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private final float[] scratchInvertWorkspace = new float[16];
     private final float[] scratchWorldMatrix = new float[16];
     private final float[] scratchInvViewMatrix = new float[16];
+    // The celestial sunPathRotation composition's workspaces (item 6-kei):
+    // the bracket re-entry rotation and the composed model view, under the
+    // same fill-and-consume-inside-one-patch discipline as the scratches
+    // above. Two buffers because PackMatrixMath.multiply may alias neither
+    // input, and the captured model view itself must stay unmutated.
+    private final float[] scratchCelestialRotation = new float[16];
+    private final float[] scratchCelestialModelView = new float[16];
     // Zero-copy read view staging (audit Step 4 finding 4): a ring-backed
     // input's captured matrices are staged here through the session's view
     // (Lane2CaptureSession.inputModelViewInto) instead of materializing the
@@ -310,7 +324,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
               boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
               boolean shadowRenderPlayer, float shadowEntityCullDistance, boolean cloudsOff,
               org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering,
-              PackSkyWeatherDirectives skyWeatherDirectives) {
+              PackSkyWeatherDirectives skyWeatherDirectives, float celestialAngle) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
@@ -322,6 +336,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.particleOrdering = particleOrdering;
         this.skyWeatherDirectives = skyWeatherDirectives == null
                 ? PackSkyWeatherDirectives.DEFAULTS : skyWeatherDirectives;
+        this.celestialAngle = celestialAngle;
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
@@ -933,6 +948,74 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         };
     }
 
+    /**
+     * Whether a sky input rides the vanilla celestial bracket - the sun,
+     * moon and star draws renderSky issues inside its
+     * {@code RotY(-90°) * RotX(celestial * 360°)} bracket, the draws the
+     * host's sunPathRotation Z turn applies to (Iris/OptiFine form). The
+     * disc parts (dome, sunset fan, void) are drawn outside the bracket
+     * and keep their captured transform.
+     */
+    static boolean celestialBracketInput(Lane2CaptureLedger.Input input) {
+        return input.kind() == Lane2CaptureLedger.InputKind.SKY
+                && switch (input.skySubStage()) {
+                    case SUN, MOON, STARS -> true;
+                    case NONE, SUNSET, VOID -> false;
+                };
+    }
+
+    /**
+     * The captured celestial draw's model view with the pack's
+     * sunPathRotation composed into its bracket (item 6-kei,
+     * q-facet-v040-1113): the capture holds
+     * {@code view * RotY(-90°) * RotX(celestial * 2π)} and the host form is
+     * {@code view * RotY(-90°) * RotZ(sunPathRotation) * RotX(celestial * 2π)},
+     * so the replay transform is the captured one right-multiplied by the
+     * bracket re-entry {@code RotX(-celestial * 2π) * RotZ(sunPathRotation)
+     * * RotX(celestial * 2π)} - the view factor, bobbing included, cancels
+     * exactly and no camera fact is needed. The sun quad's centre direction
+     * then reads {@code RotY(-90°) * RotZ(sunPathRotation) * RotX(celestial
+     * * 2π) * (0, 1, 0)}, the feeder's sunDirectionWorld, so the quad lands
+     * on the pack's own sun direction instead of splitting from its glare.
+     * A zero rotation returns the captured matrix itself, unmutated.
+     * {@code rotationScratch} and {@code out} are caller workspaces;
+     * {@code out} may alias neither {@code captured} nor the scratch.
+     */
+    static float[] celestialSunPathModelView(float[] captured, float celestialAngle,
+                                             float sunPathRotationDegrees,
+                                             float[] rotationScratch, float[] out) {
+        if (captured == null || sunPathRotationDegrees == 0.0f
+                || !Float.isFinite(sunPathRotationDegrees)
+                || !Float.isFinite(celestialAngle)) {
+            return captured;
+        }
+        double cel = celestialAngle * (Math.PI * 2.0);
+        double spr = Math.toRadians(sunPathRotationDegrees);
+        // R = RotX(-cel) * RotZ(spr) * RotX(cel), column-major. With
+        // c = cos(cel), s = sin(cel), u = cos(spr), v = sin(spr) the product
+        // is, by rows:
+        //   [ u,      -v*c,     v*s    ]
+        //   [ v*c,     u*c*c+s*s, (1-u)*s*c ]
+        //   [ -v*s,    (1-u)*s*c, u*s*s+c*c ]
+        double c = Math.cos(cel);
+        double s = Math.sin(cel);
+        double u = Math.cos(spr);
+        double v = Math.sin(spr);
+        java.util.Arrays.fill(rotationScratch, 0.0f);
+        rotationScratch[0] = (float) u;
+        rotationScratch[1] = (float) (v * c);
+        rotationScratch[2] = (float) (-v * s);
+        rotationScratch[4] = (float) (-v * c);
+        rotationScratch[5] = (float) (u * c * c + s * s);
+        rotationScratch[6] = (float) ((1.0 - u) * s * c);
+        rotationScratch[8] = (float) (v * s);
+        rotationScratch[9] = (float) ((1.0 - u) * s * c);
+        rotationScratch[10] = (float) (u * s * s + c * c);
+        rotationScratch[15] = 1.0f;
+        PackMatrixMath.multiply(captured, rotationScratch, out);
+        return out;
+    }
+
     // ------------------------------------------------------------------ entities
 
     @Override
@@ -1482,6 +1565,18 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 PackMatrixMath.multiply(rebase, modelView, scratchModelView);
                 modelView = scratchModelView;
             }
+        } else if (celestialBracketInput(input)) {
+            // Item 6-kei (q-facet-v040-1113): the pack's sunPathRotation
+            // tilts the celestial path, and the host applies the Z turn to
+            // the vanilla sun/moon/star quads themselves, not only to the
+            // sun-direction uniforms the pack's glare reads. Compose it
+            // into the captured bracket transform so the quad centre lands
+            // on the pack's sun direction; a zero rotation (undeclared, or
+            // no pack window at all - this seat only runs under a pack)
+            // returns the captured matrix untouched.
+            modelView = celestialSunPathModelView(modelView, celestialAngle,
+                    skyWeatherDirectives.sunPathRotationDegrees(),
+                    scratchCelestialRotation, scratchCelestialModelView);
         }
         writeMatrix(record, OFF_MODEL_VIEW, modelView);
         if (resolveModelViewInverse(modelView)) {
