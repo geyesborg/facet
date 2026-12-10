@@ -200,6 +200,42 @@ public final class GLSMFramebuffer {
         return EXECUTOR.checkFramebufferStatus(target);
     }
 
+    public static void glFramebufferParameteri(int target, int pname, int param) {
+        rejectExitCapture();
+        EXECUTOR.framebufferParameteri(target, pname, param);
+    }
+
+    public static void glNamedFramebufferParameteri(int framebuffer, int pname, int param) {
+        rejectExitCapture();
+        EXECUTOR.namedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    public static int glGetFramebufferParameteri(int target, int pname) {
+        rejectExitCapture();
+        return EXECUTOR.getFramebufferParameteri(target, pname);
+    }
+
+    public static void glGetFramebufferParameteriv(int target, int pname, IntBuffer params) {
+        params.put(params.position(), glGetFramebufferParameteri(target, pname));
+    }
+
+    public static void glGetFramebufferParameteriv(int target, int pname, int[] params) {
+        params[0] = glGetFramebufferParameteri(target, pname);
+    }
+
+    public static int glGetNamedFramebufferParameteri(int framebuffer, int pname) {
+        rejectExitCapture();
+        return EXECUTOR.getNamedFramebufferParameteri(framebuffer, pname);
+    }
+
+    public static void glGetNamedFramebufferParameteriv(int framebuffer, int pname, IntBuffer params) {
+        params.put(params.position(), glGetNamedFramebufferParameteri(framebuffer, pname));
+    }
+
+    public static void glGetNamedFramebufferParameteriv(int framebuffer, int pname, int[] params) {
+        params[0] = glGetNamedFramebufferParameteri(framebuffer, pname);
+    }
+
     public static int glGetFramebufferAttachmentParameteri(int target, int attachment, int pname) {
         rejectExitCapture();
         return EXECUTOR.getFramebufferAttachmentParameteri(target, attachment, pname);

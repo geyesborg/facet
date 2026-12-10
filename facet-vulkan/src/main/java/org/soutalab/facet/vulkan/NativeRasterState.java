@@ -125,6 +125,12 @@ public final class NativeRasterState {
         // transformer's raw route reaches it instead of the counted fallback (e86).
         org.soutalab.facet.glcompat.GLSMRasterizer.glSampleCoverage(value, invert);
     }
+    public static void glProvokingVertex(int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glProvokingVertex(mode);
+    }
+    public static void glClampColor(int target, int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glClampColor(target, mode);
+    }
     public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glColorMask(red, green, blue, alpha);
         current().colorMask((red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
