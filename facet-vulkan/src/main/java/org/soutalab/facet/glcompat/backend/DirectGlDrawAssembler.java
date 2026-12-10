@@ -1556,16 +1556,60 @@ final class DirectGlDrawAssembler {
             samplerTextures = new long[count];
             program.samplerTexturesScratch = samplerTextures;
         }
+        long[] samplerSinks = program.samplerSinkScratch;
+        if (samplerSinks == null || samplerSinks.length != count) {
+            samplerSinks = new long[count];
+            program.samplerSinkScratch = samplerSinks;
+        }
         for (int i = 0; i < count; i++) {
             long resolved = 0L;
+            long sink = 0L;
             int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
             if (target != 0 && guestNames[i] != 0) {
-                long texture = this.shell.framebufferController.sinkTextureId(guestNames[i]);
-                resolved = texture == 0 ? guestNames[i] : texture;
+                // sinkTextureId carries a side effect (ensureSinkTextureShape), so
+                // the value is kept in the scratch for the sampler-resolve readout
+                // instead of being looked up a second time for the log line.
+                sink = this.shell.framebufferController.sinkTextureId(guestNames[i]);
+                resolved = sink == 0 ? guestNames[i] : sink;
             }
             samplerTextures[i] = resolved;
+            samplerSinks[i] = sink;
         }
         return samplerTextures;
+    }
+
+    /**
+     * The armed {@link GlProbeSamplerResolveLog} field string for one submitted
+     * draw: per sampler, in sampler order, the guest name bound, the sink id the
+     * resolution found (0 where it fell back to the guest name), the resolved
+     * value handed to the sink, the guest record's width/sinkCreated state, and
+     * the registry's mirror source for the guest name - the whitening split's
+     * one branch bit and both sides' facts on a single line (q-facet-v040-1084).
+     * Built only when the log is armed, after the resolution it reports.
+     */
+    private String samplerResolveFields(DirectGlRecords.Program program, int[] guestNames) {
+        StringBuilder fields = new StringBuilder();
+        for (int i = 0; i < program.samplerUnits.length; i++) {
+            if (i > 0) {
+                fields.append(' ');
+            }
+            int guest = guestNames[i];
+            fields.append("unit=").append(i)
+                    .append(" guest=").append(guest)
+                    .append(" sink=").append(program.samplerSinkScratch[i])
+                    .append(" resolved=").append(program.samplerTexturesScratch[i]);
+            DirectGlRecords.Texture rec = guest == 0 ? null
+                    : this.shell.resourceStore.textures.get(guest);
+            if (rec == null) {
+                fields.append(" rec=absent");
+            } else {
+                fields.append(" rec=present width=").append(rec.width)
+                        .append(" sinkCreated=").append(rec.sinkCreated);
+            }
+            fields.append(" mirrorSource=")
+                    .append(guest == 0 ? "no-entry" : this.shell.sink().facet$mirrorSourceFor(guest));
+        }
+        return fields.toString();
     }
 
     private void submit(DirectGlRecords.Program program, PrimitiveTopology topology,
@@ -1614,6 +1658,9 @@ final class DirectGlDrawAssembler {
         if (program.samplerUnits.length > 0) {
             this.shell.sink().shaderOps().setProgramSamplerTextures(activeSinkHandle,
                     resolveSamplerTextures(program, guestNames));
+            if (GlProbeSamplerResolveLog.enabled()) {
+                GlProbeSamplerResolveLog.drawLine(samplerResolveFields(program, guestNames));
+            }
         }
         if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
             // The block seat beside the sampler push: the guest buffers feeding the

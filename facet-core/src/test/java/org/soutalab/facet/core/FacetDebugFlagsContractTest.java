@@ -97,6 +97,17 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void samplerResolveKeyIsARegisteredDirectProperty() {
+        // q-facet-v040-1084: the sampler-resolve readout's arming key is a direct
+        // property read with DebugProps.bool in GlProbeSamplerResolveLog, while its
+        // line bound rides the probes token list. Registration is what keeps the
+        // direct read inside the minimal set this contract enforces, so a leg's
+        // -Dfacet.debug.samplerResolve=true is a sanctioned switch, not a stray key.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.debug.samplerResolve"),
+                "facet.debug.samplerResolve must be registered");
+    }
+
+    @Test
     void directPropertyCeilingFollowsTheRegistrationFormula() {
         // Ruling of 2026-12-05 (ELON-RULINGS-2026-12-05): the ceiling is derived, never
         // hand-raised. ceiling = ceil(registered / 16) * 16 + 16. When registrations

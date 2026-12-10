@@ -217,6 +217,14 @@ final class DirectGlRecords {
         /** Reusable per-draw guest sampler texture names, sized to {@link #samplerUnits} (prodwave26 candidate 7a). */
         int[] samplerGuestNamesScratch;
         /**
+         * Reusable per-draw sink texture ids the sampler resolution found, sized to
+         * {@link #samplerUnits} (0 where the resolution fell back to the guest name).
+         * Kept beside the resolved values so the sampler-resolve readout can state
+         * which side of the sink/guest branch each sampler took without calling the
+         * side-effecting sink lookup a second time (q-facet-v040-1084).
+         */
+        long[] samplerSinkScratch;
+        /**
          * The declared input types by location of {@link #declaredTypesCompiled}, built once
          * per compilation: the map is a pure function of the compiled program's attribute
          * table, so a relink (which replaces {@code compiled}) rebuilds it and every draw in
