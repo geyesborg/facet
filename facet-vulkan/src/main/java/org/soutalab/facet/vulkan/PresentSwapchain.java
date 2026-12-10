@@ -70,6 +70,17 @@ final class PresentSwapchain {
      */
     private boolean surfaceRecreationPending;
 
+    /**
+     * When the open surface-loss episode began (nanoTime), or 0 when none is open. Set by the
+     * creation that waits on SURFACE_LOST, cleared by the creation that lands. While it stands,
+     * a terminal supported=0 waits with it instead of refusing: issue #950's #957 retest showed
+     * the loss lands in exactly one creation and the next nineteen read supported=0 on every
+     * attempt, so keying the wait on the loss and the supported=0 sharing one creation let the
+     * escalation tear the session down about 21 s in. The wait is bounded by
+     * {@link VulkanSwapchain#SURFACE_LOSS_EPISODE_WAIT_MILLIS}; past it the refusal resumes.
+     */
+    private long surfaceLossEpisodeStartNanos;
+
     /** A request is owned by the window, not the replaceable swapchain wrapper. */
     private void releaseSwapchainForRebuild() {
         frame.context.facet$awaitAsyncPresentIdle();
@@ -329,6 +340,7 @@ final class PresentSwapchain {
                 creationOutcome);
         if (funnel.swapchain != null) {
             this.surfaceRecreationPending = false;
+            this.surfaceLossEpisodeStartNanos = 0L;
             funnel.swapchainCreationEscalation.recordSuccess();
             org.soutalab.facet.vulkan.FacetFramePacing.setFifoPacing(funnel.swapchain.presentModeIsFifo());
         }
@@ -367,8 +379,38 @@ final class PresentSwapchain {
                             + "the surface loss: " + funnel.pendingPresentedDumps + " (" + reasons + ")");
                 }
                 frame.reports.record("swapchain creation waiting: the surface was lost at creation: " + reasons);
+                if (this.surfaceLossEpisodeStartNanos == 0L) {
+                    this.surfaceLossEpisodeStartNanos = System.nanoTime();
+                }
                 System.out.println("[Facet] FACET_SWAPCHAIN_SURFACE_LOST_WAIT " + reasons);
                 return false;
+            }
+            long surfaceLossEpisodeAgeMillis = this.surfaceLossEpisodeStartNanos == 0L ? -1L
+                    : (System.nanoTime() - this.surfaceLossEpisodeStartNanos) / 1_000_000L;
+            if (org.soutalab.facet.vulkan.VulkanSwapchain.creationWaitsInSurfaceLossEpisode(
+                    creationOutcome.presentUnsupported, surfaceLossEpisodeAgeMillis)) {
+                // The sticky half of the wait above (issue #950, #957 retest): this creation met no
+                // loss of its own - every attempt read supported=0 on a surface the compositor had
+                // already left behind - but the episode the loss opened is still running, so this
+                // is the same dead-surface state, not the BH-19 refusal. Creation is retried on the
+                // next present and the escalation is left untouched until the episode ages out or
+                // a creation lands.
+                funnel.presentSkipReason = "present unsupported inside a surface-loss episode";
+                if (!funnel.pendingPresentedDumps.isEmpty()) {
+                    frame.reports.record("presented-image dump held while swapchain creation waits out "
+                            + "the surface-loss episode: " + funnel.pendingPresentedDumps + " (" + reasons + ")");
+                }
+                frame.reports.record("swapchain creation waiting: present unsupported inside a "
+                        + "surface-loss episode (ageMs=" + surfaceLossEpisodeAgeMillis + "): " + reasons);
+                System.out.println("[Facet] FACET_SWAPCHAIN_SURFACE_LOST_WAIT episodeAgeMs="
+                        + surfaceLossEpisodeAgeMillis + " " + reasons);
+                return false;
+            }
+            if (surfaceLossEpisodeAgeMillis > org.soutalab.facet.vulkan.VulkanSwapchain
+                    .SURFACE_LOSS_EPISODE_WAIT_MILLIS) {
+                // The episode aged out without a creation landing: the supported=0 below is the
+                // refusal again, and the next loss opens a fresh episode.
+                this.surfaceLossEpisodeStartNanos = 0L;
             }
             if (creationOutcome.awaitingSurfaceSize) {
                 // A wait, not a refused creation: the surface pins a 0x0 extent (a minimised window, or one
