@@ -1679,14 +1679,47 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // one run is carried into the next run instead of being re-read from packed[].
         boolean nextGeneral = commandCount > 0 && packed[offset * 4 + 3] != 0;
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrologue");
+        CameraPose c4Pose = (kind == TerrainPassKind.MAIN_CUTOUT && shell != null && !sampleCaptureArmed)
+                ? world.mainPose() : null;
+        List<org.soutalab.facet.core.geometry.SectionDesc> c4Descs =
+                c4Pose != null ? store.descriptors() : null;
+        double c4CamX = c4Pose != null ? c4Pose.x() : 0.0;
+        double c4CamY = c4Pose != null ? c4Pose.y() : 0.0;
+        double c4CamZ = c4Pose != null ? c4Pose.z() : 0.0;
         while (index < limit) {
             boolean general = nextGeneral;
+            boolean distantCutout = false;
             int end = index + 1;
+            if (c4Descs != null) {
+                int s0 = packed[index * 4 + 2];
+                if (s0 >= 0 && s0 < c4Descs.size()) {
+                    org.soutalab.facet.core.geometry.SectionDesc d0 = c4Descs.get(s0);
+                    double dx = d0.sectionX() * 16.0 + 8.0 - c4CamX;
+                    double dy = d0.sectionY() * 16.0 + 8.0 - c4CamY;
+                    double dz = d0.sectionZ() * 16.0 + 8.0 - c4CamZ;
+                    distantCutout = (dx * dx + dy * dy + dz * dz) >= 4096.0;
+                }
+            }
             while (end < limit) {
                 boolean endGeneral = packed[end * 4 + 3] != 0;
                 if (endGeneral != general) {
                     nextGeneral = endGeneral;
                     break;
+                }
+                if (c4Descs != null) {
+                    int se = packed[end * 4 + 2];
+                    boolean endDistant = false;
+                    if (se >= 0 && se < c4Descs.size()) {
+                        org.soutalab.facet.core.geometry.SectionDesc de = c4Descs.get(se);
+                        double dx = de.sectionX() * 16.0 + 8.0 - c4CamX;
+                        double dy = de.sectionY() * 16.0 + 8.0 - c4CamY;
+                        double dz = de.sectionZ() * 16.0 + 8.0 - c4CamZ;
+                        endDistant = (dx * dx + dy * dy + dz * dz) >= 4096.0;
+                    }
+                    if (endDistant != distantCutout) {
+                        nextGeneral = endGeneral;
+                        break;
+                    }
                 }
                 end++;
             }
@@ -1785,8 +1818,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkBind");
             if (shell != null) {
+                int progKind = distantCutout ? TerrainPassKind.MAIN_SOLID.ordinal() : kind.ordinal();
                 shell.bindTerrainProgram(general
-                        ? generalPrograms[kind.ordinal()] : axisPrograms[kind.ordinal()]);
+                        ? generalPrograms[progKind] : axisPrograms[progKind]);
             }
             if (usedSortedIndices) {
                 VK10.vkCmdBindIndexBuffer(cmd, sortedIndexBuffers[slot].buffer(), 0L,
