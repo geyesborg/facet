@@ -179,7 +179,7 @@ class DynamicStateIssuanceContractTest {
     @Test
     void hudCompositeBindResetsTheDynamicStateTrackers() throws IOException {
         String source = read(VULKAN + "Lane2ImmediateRecorder.java");
-        String body = methodBody(source, "void compositeHudCacheFront(");
+        String body = methodBody(source, "void facet$compositeHudCacheFront(");
         int record = body.indexOf("hudCacheCompositePass.record(");
         assertTrue(record >= 0, "the composite seat records the HUD composite pass");
         int reset = body.indexOf("facet$resetDynamicStateTrackers()", record);
