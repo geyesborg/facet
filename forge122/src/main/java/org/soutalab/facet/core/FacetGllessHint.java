@@ -3162,6 +3162,40 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** A raw {@code GL43.glInvalidateBufferData}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateBufferData(int buffer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateBufferData(buffer);
+    }
+
+    /** A raw {@code GL43.glInvalidateBufferSubData}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateBufferSubData(int buffer, long offset, long length) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateBufferSubData(buffer, offset, length);
+    }
+
+    /** A raw {@code GL43.glInvalidateTexImage}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateTexImage(int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateTexImage(texture, level);
+    }
+
+    /** A raw {@code GL43.glInvalidateTexSubImage}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateTexSubImage(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateTexSubImage(texture, level, xoffset, yoffset,
+                zoffset, width, height, depth);
+    }
+
+    /** A raw {@code GL43.glInvalidateFramebuffer} (pointer form): advisory, explicit no-op seat. */
+    public static void glInvalidateFramebufferPtr(int target, int numAttachments, long attachments) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateFramebuffer(target, numAttachments, attachments);
+    }
+
+    /** A raw {@code GL43.glInvalidateSubFramebuffer} (pointer form): advisory, explicit no-op seat. */
+    public static void glInvalidateSubFramebufferPtr(int target, int numAttachments, long attachments,
+            int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateSubFramebuffer(target, numAttachments,
+                attachments, x, y, width, height);
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
