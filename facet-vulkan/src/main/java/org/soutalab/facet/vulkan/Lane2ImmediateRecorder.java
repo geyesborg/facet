@@ -9852,6 +9852,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * present - one per frame, at a boundary, rather than two per batch anywhere.
      */
     public void captureWorldSnapshot() {
+        // W2-09 successor (q-facet-v040-1011): the boundary glue below - font flush, retained drop,
+        // group close, target drain/drop and the counter / clear audit - sits inside wpCamera's
+        // inclusive span (W209-GLUE-CONTAINMENT-2026-12-10, judgement 1). The report-only INSIDE
+        // bracket names that glue so a leg can read it apart from the camera setup it shares the
+        // span with; it ends where the glue ends, before the snapshot proper is stamped below.
+        FramePassTimings.begin("snapshotGlue");
+        try {
         // Frame boundary for the font batching (task-59): a held run must not survive into the next frame.
         if (this.fontBatch.facet$hasPendingWork()) {
             facet$flushPendingFontBatch("boundary");
@@ -9896,6 +9903,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.frameClearsAtLastBoundary = clears;
             gllessFrame.setFramesWithNoClear(this.framesWithNoClearAtAll);
             gllessFrame.setPresentLag(this.presentLagMax, this.presentLagOne, this.presentLagMore);
+        }
+        } finally {
+            FramePassTimings.end("snapshotGlue");
         }
         this.frame.frameSnapshotSinceBoundary = true;
         // The frame image as the frame that just ended left it, before the next frame's clear can touch it. Read here
