@@ -1610,6 +1610,12 @@ final class DirectGlDrawAssembler {
             fields.append(" mirrorSource=")
                     .append(guest == 0 ? "no-entry" : this.shell.sink().facet$mirrorSourceFor(guest));
         }
+        if (program.uniformBlock != null && program.uniformBlock.capacity() >= 288) {
+            fields.append(" ub208=").append(program.uniformBlock.getFloat(208))
+                    .append(',').append(program.uniformBlock.getFloat(212))
+                    .append(" ub224=").append(program.uniformBlock.getFloat(224))
+                    .append(',').append(program.uniformBlock.getFloat(244));
+        }
         return fields.toString();
     }
 
