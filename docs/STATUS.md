@@ -4474,3 +4474,15 @@ screenshots (854x480).
   the Rust renderer thread and window still exist, idle.
 - Agent shell, again: backticks inside ANY heredoc are executed, python
   heredocs included. STATUS sections go through the file tool, always.
+
+### Cleanroom taskbar debounce: upstream draft prepared (2026-12-09)
+
+- Confirmed on upstream `origin/main` at `0f5118e3` (0.7.19-alpha): the
+  debounce constant and field exist and are unused.
+- Local branch `fix/taskbar-progress-debounce` in `../cleanroom-fix`, from
+  `origin/main`, with the 5-line fix in `LoadingTracker.updateProgress` in the
+  working tree. NOT committed, NOT pushed, NOT compiled. The worktree was on
+  `fix/sdl-text-field-background` before (clean).
+- Issue and PR drafts: `%TEMP%\cleanroom-taskbar-draft.md`. Nothing posted.
+  The drafts do not claim the Explorer freeze, because Matthew has not yet
+  confirmed that the debounce cures it.
