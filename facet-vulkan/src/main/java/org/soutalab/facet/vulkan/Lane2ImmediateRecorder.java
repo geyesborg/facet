@@ -4943,6 +4943,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /** Item 29(b) offer census (q-1142): the variant-test inputs for one ITEM batch. */
+    private void facet$noteItemOffer(int[] state, long stateKey, int boundTexture, int vertexCount) {
+        if (ITEM_OFFER_LINES++ >= 256) {
+            return;
+        }
+        float[] cap = this.owner.facet$lightmapForCapture();
+        System.out.println("[Facet] FACET_ITEM_OFFER state8=" + (state.length > 8 ? state[8] : -1)
+                + " unit=" + (this.lightmapUnitEnabled ? 1 : 0)
+                + " flag=" + ((stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0 ? 1 : 0)
+                + " coords=" + (cap == null ? "null" : cap[0] + "," + cap[1])
+                + " tex=" + boundTexture + " verts=" + vertexCount);
+    }
+
     public void setLightEnabled(int index, boolean enabled) {
         this.immediateState.lightEnabled(index, enabled);
         this.immediateStatistics.noteImmediateStateCalls();
@@ -8528,6 +8541,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
     boolean hudCacheRedirectActive;
+    /**
+     * True while the open immediate pass's colour attachment is the HUD cache's owned back face
+     * (item 18, q-1134): the bound identity still names main, but the attachment is not the
+     * borrowed present image, so the P21 negative-height viewport must not apply to draws
+     * landing in it. Set at the window head's routing decision, cleared at the window tail.
+     */
+    boolean passHudBackFace;
     /** True while the HUD-cache override is suspended because a mod's own (non-main) FBO is bound. */
     boolean hudCacheOverrideSuspendedOffMain;
     private final org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass hudBackFacePass =
@@ -11915,6 +11935,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // pipeline from it, and the hash never sets it (facet$stateKey masks both).
                 stateKey |= POINT_KEY_BIT;
             }
+            if (formatId == VulkanImmediateFormats.ITEM && this.lightmapUnitEnabled) {
+                // The offer key cache leaves facet$stateScratch stale on a hit (see
+                // facet$offerStateKey): reading the lighting slot without
+                // materialising first answers with a previous batch's state, so an
+                // unlit hand batch could miss the lightmap-only variant whenever
+                // the last materialised batch was lit (item 29(b), q-1142).
+                facet$materializeOfferState();
+            }
             if (formatId == VulkanImmediateFormats.ITEM && state.length > 8 && state[8] == 0
                     && this.lightmapUnitEnabled && this.owner.facet$lightmapForCapture() != null) {
                 // Item 29 (b): an unlit ITEM batch inside a light-map-enabled bracket (the
@@ -11924,6 +11952,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // captured state the hash folds. facet$lightmapForCapture is the census-free
                 // read: this seat runs per batch, and the group seat notes the decision.
                 stateKey |= ITEM_LIGHTMAP_KEY_BIT;
+            }
+            if (formatId == VulkanImmediateFormats.ITEM && LightmapMirrorCensus.enabled()) {
+                facet$noteItemOffer(state, stateKey, boundTexture, vertexCount);
             }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
@@ -16902,6 +16933,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     private int[] lastUploadedLightmapPixels;
     private static int LIGHTMAP_IMAGE_LINES;
+    private static int ITEM_OFFER_LINES;
 
     private long lastUploadedLightmapImageHandle;
 
@@ -18193,6 +18225,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             hudCacheClear = this.hudBackFacePass.needsClear;
             this.hudBackFacePass.target = null;
         }
+        this.passHudBackFace = hudBackFaceWindow;
+        if (hudBackFaceWindow) {
+            GllessFrameTarget borrowTarget = offTargetTarget();
+            org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteCaptureWindow(
+                    borrowTarget != null && borrowTarget.hasLivePresentBorrow());
+        }
         if (wsTiming) {
             long now = System.nanoTime();
             this.wsHudNanos += now - this.wsMark;
@@ -18883,6 +18921,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.frame.facet$timestampPoolBase() + (windowSlot * 2) + 1);
             this.frame.immediatePassTimed = true;
         }
+        this.passHudBackFace = false;
     }
 
 
@@ -23745,6 +23784,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * order, so their draws keep the positive viewport and the baked front face.
      */
     boolean facet$currentTargetFlipped() {
+        if (this.passHudBackFace) {
+            // The HUD cache back face is owned and GL-ordered (item 18, q-1134): the bound
+            // identity still names main, but the attachment is not the borrowed present image,
+            // so the negative-height viewport would mirror the capture inside the back face and
+            // the display-order composite would mirror it again - upright, at the screen top.
+            return false;
+        }
         long identity = this.activeImmediateTarget;
         if (identity != 0L && identity != this.targetRegistry.mainIdentity()) {
             return false;

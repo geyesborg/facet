@@ -466,6 +466,65 @@ final class DirectGlExecutorTest {
     }
 
     @Test
+    void partialColorMaskRidesTheClearSpecAndAllOffDropsTheColourClear() {
+        // q-facet-v040-1150: the buffer writemasks affect glClear and
+        // glClearBuffer* alike, so an alpha-only glColorMask must reach the sink
+        // as channel bits - dropping it made the sink erase the RGB GL said to
+        // keep. All-off still drops the colour aspect entirely.
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        int fbo = framebufferWithColor(executor);
+        executor.bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        executor.colorMask(false, false, false, true);
+        executor.clearColor(0, 0, 0, 0);
+        executor.clear(GL_COLOR_BUFFER_BIT);
+        executor.clearBufferfv(0x1800, 0, FloatBuffer.wrap(new float[] {0, 0, 0, 0}));
+        executor.colorMask(false, false, false, false);
+        executor.clear(GL_COLOR_BUFFER_BIT);
+        executor.colorMask(true, true, true, true);
+        executor.clear(GL_COLOR_BUFFER_BIT);
+
+        assertEquals(List.of(
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0b1000)),
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0b1000)),
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0xF))), sink.clears);
+    }
+
+    @Test
+    void partialStencilMaskRidesTheClearSpecAndNoStencilBitsDropsTheStencilClear() {
+        // q-facet-v040-1153: the stencil writemask affects glClear and
+        // glClearBuffer* alike, so a partial glStencilMask must reach the sink -
+        // dropping it made the sink erase the stencil bits GL said to keep. A
+        // mask naming no stencil bit (0, or only bits above the stencil width)
+        // drops the stencil aspect entirely.
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        int fbo = framebufferWithColor(executor);
+        executor.bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        executor.stencilMask(0x0F);
+        executor.clearStencil(5);
+        executor.clear(GL_STENCIL_BUFFER_BIT);
+        executor.clearBufferiv(0x1802, 0, IntBuffer.wrap(new int[] {13})); // GL_STENCIL
+        executor.stencilMask(0x100);
+        executor.clear(GL_STENCIL_BUFFER_BIT);
+        executor.stencilMask(0);
+        executor.clear(GL_STENCIL_BUFFER_BIT);
+        executor.stencilMask(0xFFFFFFFF);
+        executor.clear(GL_STENCIL_BUFFER_BIT);
+
+        assertEquals(List.of(
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.STENCIL_ASPECT,
+                        0, 0, 0, 0, 1, 5, false, 0, 0, 0, 0, 0xF, 0x0F)),
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.STENCIL_ASPECT,
+                        0, 0, 0, 0, 0, 13, false, 0, 0, 0, 0, 0xF, 0x0F)),
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.STENCIL_ASPECT,
+                        0, 0, 0, 0, 1, 5, false, 0, 0, 0, 0, 0xF, 0xFF))), sink.clears);
+    }
+
+    @Test
     void boundAndNamedBlitsKeepTheirEndpointsAndUseSinkFramebufferIds() {
         FakeSink sink = new FakeSink();
         DirectGlExecutor executor = executorWith(sink);
