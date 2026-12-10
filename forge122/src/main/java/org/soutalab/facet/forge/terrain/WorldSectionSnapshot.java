@@ -412,7 +412,10 @@ public final class WorldSectionSnapshot {
      * Applies vanilla's render-light rule (World.getCombinedLight, via
      * getLightFromNeighborsFor) to the raw per-cell light in place: a cell whose state
      * uses neighbour brightness - air, leaves, and every other non-full-cube state -
-     * takes the maximum light over its six neighbours instead of its own stored value.
+     * takes the maximum light over its up/east/west/south/north neighbours instead of
+     * its own stored value. Vanilla's getLightFromNeighborsFor samples exactly those
+     * five cells; the DOWN neighbour is not read, so a bright cell below (a glowstone
+     * floor under leaves, lava under a slab) does not brighten the cell above it.
      * The stored arrays in this fixture are a binary cast (15 in the open, 0 in every
      * shadowed cell, no propagation gradient), so raw face reads go black across whole
      * canopies; the neighbour maximum at the face cell is what vanilla samples. Called
@@ -441,7 +444,9 @@ public final class WorldSectionSnapshot {
                     }
                     int maxSky = 0;
                     int maxBlock = 0;
-                    for (int dir = 0; dir < 6; dir++) {
+                    // TerrainDirs.DOWN (0) is excluded: vanilla reads up/east/west/
+                    // south/north only (see the method doc).
+                    for (int dir = TerrainDirs.UP; dir < 6; dir++) {
                         int nx = x + TerrainDirs.DX[dir];
                         int ny = y + TerrainDirs.DY[dir];
                         int nz = z + TerrainDirs.DZ[dir];

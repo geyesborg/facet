@@ -114,6 +114,27 @@ class TerrainBuildSchedulerTest {
     }
 
     @Test
+    void renderLightRuleIgnoresTheDownNeighbourLikeVanilla() {
+        // Vanilla World.getLightFromNeighborsFor samples up/east/west/south/north
+        // only; the DOWN neighbour is never read. A neighbour-brightness cell whose
+        // only bright neighbour is below it (glowstone floor under leaves) must
+        // stay at the maximum of the other five, not take the floor's light.
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        int cell = WorldSectionSnapshot.index(8, 8, 8);
+        int below = WorldSectionSnapshot.index(8, 7, 8);
+        int above = WorldSectionSnapshot.index(8, 9, 8);
+        snap.setNeighborBrightness(cell, true);
+        snap.skyLight()[below] = 15;
+        snap.blockLight()[below] = 15;
+        snap.skyLight()[above] = 4;
+        snap.blockLight()[above] = 2;
+        snap.applyRenderLightRule();
+        assertEquals(4, snap.skyLightAt(cell), "sky ignores the DOWN neighbour");
+        assertEquals(2, snap.blockLightAt(cell), "block light ignores the DOWN neighbour");
+    }
+
+    @Test
     void buildTimeLightRuleMatchesTheOldFillTimeApplication() {
         // The equivalence the move has to keep: meshing a snapshot whose rule was applied
         // by hand (the old fill-time form) and one whose rule the build applies must
