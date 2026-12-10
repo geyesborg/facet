@@ -56,6 +56,11 @@ final class DirectGlStateTracker {
 
     final Set<Integer> enabledCaps = new HashSet<>();
     final Map<Integer, Set<Integer>> enabledCapsIndexed = new HashMap<>();
+    // Indexed-enable exceptions/default (q-1164): enabledCaps is the index-0 seat,
+    // indexedCapDefault is the broadcast a scalar enable/disable leaves for other
+    // indices, and the two maps hold per-index exceptions recorded after it.
+    final Map<Integer, Set<Integer>> disabledCapsIndexed = new HashMap<>();
+    final Set<Integer> indexedCapDefault = new HashSet<>();
     int blendSrcRgb = 1, blendDstRgb = 0, blendSrcAlpha = 1, blendDstAlpha = 0; // GL_ONE, GL_ZERO
     int blendEquationRgb = 0x8006, blendEquationAlpha = 0x8006; // GL_FUNC_ADD
     final float[] blendColor = {0f, 0f, 0f, 0f};
@@ -634,26 +639,42 @@ final class DirectGlStateTracker {
 
     public void enable(int cap) {
         this.enabledCaps.add(cap);
+        this.indexedCapDefault.add(cap);
+        this.enabledCapsIndexed.remove(cap);
+        this.disabledCapsIndexed.remove(cap);
     }
 
     public void disable(int cap) {
         this.enabledCaps.remove(cap);
+        this.indexedCapDefault.remove(cap);
+        this.enabledCapsIndexed.remove(cap);
+        this.disabledCapsIndexed.remove(cap);
     }
 
     public void enablei(int cap, int index) {
+        if (index < 0) return;
         this.enabledCapsIndexed.computeIfAbsent(cap, key -> new HashSet<>()).add(index);
+        Set<Integer> off = this.disabledCapsIndexed.get(cap);
+        if (off != null) off.remove(index);
+        if (index == 0) this.enabledCaps.add(cap);
     }
 
     public void disablei(int cap, int index) {
-        Set<Integer> set = this.enabledCapsIndexed.get(cap);
-        if (set != null) {
-            set.remove(index);
-        }
+        if (index < 0) return;
+        this.disabledCapsIndexed.computeIfAbsent(cap, key -> new HashSet<>()).add(index);
+        Set<Integer> on = this.enabledCapsIndexed.get(cap);
+        if (on != null) on.remove(index);
+        if (index == 0) this.enabledCaps.remove(cap);
     }
 
     public boolean isEnabledIndexed(int cap, int index) {
-        Set<Integer> set = this.enabledCapsIndexed.get(cap);
-        return set != null && set.contains(index);
+        if (index < 0) return false;
+        if (index == 0) return this.enabledCaps.contains(cap);
+        Set<Integer> on = this.enabledCapsIndexed.get(cap);
+        if (on != null && on.contains(index)) return true;
+        Set<Integer> off = this.disabledCapsIndexed.get(cap);
+        if (off != null && off.contains(index)) return false;
+        return this.indexedCapDefault.contains(cap);
     }
 
     public void blendFunc(int sfactor, int dfactor) {
@@ -993,7 +1014,11 @@ final class DirectGlStateTracker {
 
     public int getIntegerIndexed(int pname, int index) {
         int compute = org.soutalab.facet.vulkan.GlComputeLimits.answer(pname, index);
-        return compute != Integer.MIN_VALUE ? compute : getInteger(pname);
+        if (compute != Integer.MIN_VALUE) return compute;
+        if (pname == GL_BLEND || pname == GL_SCISSOR_TEST) {
+            return isEnabledIndexed(pname, index) ? 1 : 0;
+        }
+        return getInteger(pname);
     }
 
     public long getInteger64Indexed(int pname, int index) {

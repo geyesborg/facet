@@ -187,6 +187,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_BLEND_EQUATION_I = 86;  // (buf,mode) -> indexed blend equations
     public static final int SEM_BLEND_EQUATION_SEPARATE_I = 87; // (buf,rgbMode,alphaMode) -> indexed blend equations
     public static final int SEM_BLEND_FUNC_I = 88;      // (buf,src,dst) -> indexed blend factors, as glBlendFunci does
+    // 85-88 are taken by in-flight PRs #983/#984; indexed enables start at 89 (q-1164).
+    public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
+    public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
+    public static final int SEM_IS_ENABLED_I = 91;   // (cap,index) -> recorded indexed enable bit
 
     /** Shared by every unresolved name: the dispatch path must not allocate an empty array per unknown symbol. */
     private static final byte[] EMPTY_ARGS = new byte[0];
@@ -848,6 +852,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_DISABLE:
                 setCapability((int) c[0], false);
                 return 0L;
+            case SEM_IS_ENABLED_I:
+                return sharedEnabledIndexed((int) c[0], (int) c[1]) ? 1L : 0L;
+            case SEM_ENABLE_I:
+                setCapabilityIndexed((int) c[0], (int) c[1], true);
+                return 0L;
+            case SEM_DISABLE_I:
+                setCapabilityIndexed((int) c[0], (int) c[1], false);
+                return 0L;
             case SEM_GET_INTEGERV:
                 getInts((int) c[0], c[1]);
                 return 0L;
@@ -1363,6 +1375,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (capability < 0 || capability >= 0x10000) {
             return;
         }
+        setCapabilitySeatsOnly(capability, enabled);
+        GlsmEnableState.current().set(capability, enabled);
+    }
+
+    /** The mirror/seat writes of {@link #setCapability}, without the flat-record broadcast. */
+    private static void setCapabilitySeatsOnly(int capability, boolean enabled) {
         switch (capability) {
             case 0x0B60: // GL_FOG
                 ImmediateFogState.current().enabled(enabled);
@@ -1439,7 +1457,35 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 break;
             default: break;
         }
-        GlsmEnableState.current().set(capability, enabled);
+    }
+
+    /**
+     * Records one indexed capability enable/disable (glEnablei/glDisablei, q-1164).
+     * Index 0 is the single target this renderer draws, so it takes the full scalar
+     * seat writes; a higher index must not move the scalar seats (the old SEM_ENABLE
+     * routing turned every buffer's blend on for glEnablei(GL_BLEND, 1)) and lands
+     * only in the indexed record the queries answer from.
+     */
+    public static void setCapabilityIndexed(int capability, int index, boolean enabled) {
+        if (capability < 0 || capability >= 0x10000 || index < 0) {
+            return;
+        }
+        if (index == 0) {
+            // Scalar seat writes without the scalar broadcast: setCapability would also
+            // reset the indexed default/exceptions for the other indices.
+            GlsmEnableState.current().setIndexed(capability, 0, enabled);
+            setCapabilitySeatsOnly(capability, enabled);
+            return;
+        }
+        GlsmEnableState.current().setIndexed(capability, index, enabled);
+    }
+
+    /** {@return whether an indexed capability is enabled}, from the indexed record. */
+    public static boolean sharedEnabledIndexed(int cap, int index) {
+        if (index == 0) {
+            return sharedEnabled(cap);
+        }
+        return GlsmEnableState.current().enabledIndexed(cap, index);
     }
 
     /** {@return whether a capability is enabled}, answered from the same records {@link #setCapability} writes. */
@@ -3875,7 +3921,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      */
     public static int getIntegerIndexed(int pname, int index) {
         int compute = GlComputeLimits.answer(pname, index);
-        return compute != Integer.MIN_VALUE ? compute : getInteger(pname);
+        if (compute != Integer.MIN_VALUE) return compute;
+        // Indexed capability queries (glGetIntegeri_v(GL_BLEND, i)) answer per index;
+        // the scalar fallthrough has no capability case and answered 0 (q-1164).
+        if (pname == 0x0BE2 || pname == 0x0C11) { // GL_BLEND / GL_SCISSOR_TEST: the indexed caps
+            return sharedEnabledIndexed(pname, index) ? 1 : 0;
+        }
+        return getInteger(pname);
     }
 
     /**

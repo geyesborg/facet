@@ -337,6 +337,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * the fallback for models without a known need for live context.
      */
     static boolean isDynamicModelState(IBlockState state, IBakedModel model) {
+        // CodeChickenLib custom render types (item 31, q-1149): FMP's multipart
+        // block answers a registry-created EnumBlockRenderType, neither MODEL
+        // nor LIQUID, so recordsGeometry kept it out of the pool and nothing
+        // ever drew its parts - wire and microblock presented invisible while
+        // the ordinary block and lamp beside them drew. Vanilla draws such a
+        // state by calling the CCL registry's handler into the chunk buffer
+        // per render layer; the geometry is a function of the cell's tile
+        // entity, so the state belongs on the per-cell dynamic capture path,
+        // whose CCL branch replays that handler (see captureCclCell).
+        if (cclHandles(state.getRenderType())) {
+            return true;
+        }
         if (state.getRenderType() != EnumBlockRenderType.MODEL) {
             return false;
         }
@@ -1435,7 +1447,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         t.leaves[id] = block instanceof BlockLeaves;
         t.mcEntity[id] = packMcEntity(block, state, t.liquid[id], packSettings);
-        t.layer[id] = (byte) layerOf(state);
+        // A CCL-handled state answers canRenderInLayer true for every layer
+        // (FMP's multipart block does), which layerOf reads as TRANSLUCENT;
+        // its captured records carry no per-quad layer, so the cell rides
+        // the cutout bucket - alpha-tested, unsorted - which is where the
+        // static parts (wire, microblock covers) belong in vanilla too.
+        t.layer[id] = (byte) (cclHandles(state.getRenderType())
+                ? TerrainLayer.CUTOUT.ordinal() : layerOf(state));
         t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid
                 || block instanceof net.minecraftforge.fluids.BlockFluidBase;
         t.sameBlockGroup[id] = sameBlockGroupOf(t, block);
@@ -2753,6 +2771,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     public void captureDynamicCell(WorldSectionSnapshot snapshot, int cellIndex, int stateId,
                                    IBlockState state, IBlockAccess world, BlockPos pos) {
         long started = System.nanoTime();
+        if (cclHandles(state.getRenderType())) {
+            int written = captureCclCell(snapshot, cellIndex, state, world, pos);
+            dynCaptureCellsTotal++;
+            dynCaptureQuadsTotal += written;
+            dynCaptureNanosTotal += System.nanoTime() - started;
+            return;
+        }
         IBlockState extended = state;
         try {
             IBlockState resolved = state.getBlock().getExtendedState(state, world, pos);
@@ -2804,6 +2829,261 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         dynCaptureCellsTotal++;
         dynCaptureQuadsTotal += written;
         dynCaptureNanosTotal += System.nanoTime() - started;
+    }
+
+    // CodeChickenLib's block-rendering registry, reached reflectively: Facet
+    // carries no compile dependency on CCL, and the registry class name plus
+    // its two static entry points are the stable contract FMP and kin register
+    // against. canHandle answers whether a custom EnumBlockRenderType has a
+    // handler; renderBlock is package-private in CCL, so it is opened once.
+    private static volatile java.lang.reflect.Method cclCanHandle;
+    private static volatile java.lang.reflect.Method cclRenderBlock;
+    private static volatile boolean cclLookupDone;
+    private static final java.util.Map<EnumBlockRenderType, Boolean> CCL_HANDLED =
+            new java.util.concurrent.ConcurrentHashMap<EnumBlockRenderType, Boolean>();
+
+    static boolean cclHandles(EnumBlockRenderType type) {
+        if (type == EnumBlockRenderType.MODEL || type == EnumBlockRenderType.LIQUID
+                || type == EnumBlockRenderType.INVISIBLE
+                || type == EnumBlockRenderType.ENTITYBLOCK_ANIMATED) {
+            return false;
+        }
+        Boolean cached = CCL_HANDLED.get(type);
+        if (cached != null) {
+            return cached.booleanValue();
+        }
+        boolean handled = false;
+        try {
+            if (!cclLookupDone) {
+                Class<?> registry = Class.forName(
+                        "codechicken.lib.render.block.BlockRenderingRegistry");
+                cclCanHandle = registry.getMethod("canHandle", EnumBlockRenderType.class);
+                cclRenderBlock = registry.getDeclaredMethod("renderBlock",
+                        IBlockAccess.class, BlockPos.class, IBlockState.class,
+                        net.minecraft.client.renderer.BufferBuilder.class);
+                cclRenderBlock.setAccessible(true);
+                cclLookupDone = true;
+            }
+            handled = Boolean.TRUE.equals(cclCanHandle.invoke(null, type));
+        } catch (Throwable ignored) {
+            // No CCL in this environment: custom types keep the old behaviour.
+            cclLookupDone = true;
+        }
+        CCL_HANDLED.put(type, Boolean.valueOf(handled));
+        return handled;
+    }
+
+    /**
+     * Captures one CCL-handled cell (item 31, q-1149): replays the registry
+     * handler the way vanilla's chunk rebuild does - once per render layer
+     * with Forge's current-layer slot set, into a BLOCK-format buffer
+     * translated to block-local coordinates - and converts the vertices to
+     * the dynamic record layout. A part that ignores the layer answers in
+     * every pass, so identical quads are recorded once. The vertex colour
+     * carries the part's tint times its directional shade; the record split
+     * recovers hue as a synthetic extra tint (index 1000+slot, written
+     * straight to the snapshot so the scanner's handler-based tint
+     * resolution never sees it) and brightness as the shade byte.
+     */
+    private int captureCclCell(WorldSectionSnapshot snapshot, int cellIndex,
+                               IBlockState state, IBlockAccess world, BlockPos pos) {
+        dynPositions.clear();
+        dynMeta.clear();
+        dynUvs.clear();
+        dynAtlasUvs.clear();
+        dynNeedsCorrection.clear();
+        dynCullFaces.clear();
+        dynLayerFaces.clear();
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        java.util.Map<Integer, Integer> tintSlots = new java.util.HashMap<Integer, Integer>();
+        net.minecraft.client.renderer.BufferBuilder buffer =
+                new net.minecraft.client.renderer.BufferBuilder(4096);
+        BlockRenderLayer previousLayer = net.minecraftforge.client.MinecraftForgeClient.getRenderLayer();
+        int written = 0;
+        try {
+            for (BlockRenderLayer layer : BlockRenderLayer.values()) {
+                net.minecraftforge.client.ForgeHooksClient.setRenderLayer(layer);
+                buffer.begin(org.lwjgl.opengl.GL11.GL_QUADS,
+                        net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK);
+                buffer.setTranslation(-pos.getX(), -pos.getY(), -pos.getZ());
+                try {
+                    cclRenderBlock.invoke(null, world, pos, state, buffer);
+                } catch (Throwable ignored) {
+                    // A handler that throws mid-pass keeps what it wrote.
+                }
+                buffer.finishDrawing();
+                written += appendCclVertices(buffer.getByteBuffer(), buffer.getVertexCount(),
+                        seen, tintSlots, snapshot, cellIndex);
+                buffer.reset();
+            }
+        } finally {
+            net.minecraftforge.client.ForgeHooksClient.setRenderLayer(previousLayer);
+        }
+        if (written > 0) {
+            snapshot.setDynamicCellQuads(cellIndex, dynPositions, dynMeta, dynUvs,
+                    dynCullFaces, dynLayerFaces);
+        }
+        return written;
+    }
+
+    /** Converts BLOCK-format vertices (28 B: pos 3f, colour 4ub, uv 2f, light 2s, normal 3b). */
+    private int appendCclVertices(java.nio.ByteBuffer bytes, int vertexCount,
+                                  java.util.Set<String> seen,
+                                  java.util.Map<Integer, Integer> tintSlots,
+                                  WorldSectionSnapshot snapshot, int cellIndex) {
+        java.nio.ByteBuffer in = bytes.duplicate();
+        in.order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        int written = 0;
+        float[] positions = new float[12];
+        float[] us = new float[4];
+        float[] vs = new float[4];
+        int[] reds = new int[4];
+        int[] greens = new int[4];
+        int[] blues = new int[4];
+        int[] alphas = new int[4];
+        for (int q = 0; q + 4 <= vertexCount; q += 4) {
+            StringBuilder key = new StringBuilder();
+            for (int c = 0; c < 4; c++) {
+                int v = (q + c) * 28;
+                positions[c * 3] = in.getFloat(v);
+                positions[c * 3 + 1] = in.getFloat(v + 4);
+                positions[c * 3 + 2] = in.getFloat(v + 8);
+                int color = in.getInt(v + 12);
+                reds[c] = color & 0xFF;
+                greens[c] = (color >>> 8) & 0xFF;
+                blues[c] = (color >>> 16) & 0xFF;
+                alphas[c] = (color >>> 24) & 0xFF;
+                us[c] = in.getFloat(v + 16);
+                vs[c] = in.getFloat(v + 20);
+                key.append(Float.floatToRawIntBits(positions[c * 3])).append(',')
+                        .append(Float.floatToRawIntBits(positions[c * 3 + 1])).append(',')
+                        .append(Float.floatToRawIntBits(positions[c * 3 + 2])).append(',')
+                        .append(color).append(',')
+                        .append(Float.floatToRawIntBits(us[c])).append(',')
+                        .append(Float.floatToRawIntBits(vs[c])).append(';');
+            }
+            if (!seen.add(key.toString())) {
+                continue;
+            }
+            float centroidU = (us[0] + us[1] + us[2] + us[3]) * 0.25f;
+            float centroidV = (vs[0] + vs[1] + vs[2] + vs[3]) * 0.25f;
+            TextureAtlasSprite sprite = spriteForAtlasUv(centroidU, centroidV);
+            int textureIndex = sprite == null ? 0 : sprites.indexFor(sprite);
+            for (int k = 0; k < 12; k++) {
+                dynPositions.add(positions[k]);
+            }
+            int maxChannel = 0;
+            int alpha = 255;
+            for (int c = 0; c < 4; c++) {
+                maxChannel = Math.max(maxChannel,
+                        Math.max(reds[c], Math.max(greens[c], blues[c])));
+                alpha = Math.min(alpha, alphas[c]);
+            }
+            int tintIndex = -1;
+            if (maxChannel > 0) {
+                int r = Math.max(reds[0], Math.max(reds[1], Math.max(reds[2], reds[3])));
+                int g = Math.max(greens[0], Math.max(greens[1], Math.max(greens[2], greens[3])));
+                int b = Math.max(blues[0], Math.max(blues[1], Math.max(blues[2], blues[3])));
+                int hue = ((r * 255 / maxChannel) << 16) | ((g * 255 / maxChannel) << 8)
+                        | (b * 255 / maxChannel);
+                if (hue != 0xFFFFFF) {
+                    Integer slot = tintSlots.get(Integer.valueOf(hue));
+                    if (slot == null) {
+                        slot = Integer.valueOf(1000 + tintSlots.size());
+                        tintSlots.put(Integer.valueOf(hue), slot);
+                        snapshot.setExtraTint(cellIndex, slot.intValue(), hue);
+                    }
+                    tintIndex = slot.intValue();
+                }
+            }
+            dynMeta.add(textureIndex);
+            dynMeta.add(geometricNormalPacked(positions));
+            dynMeta.add(tintIndex);
+            dynMeta.add(maxChannel | (alpha << 8));
+            float du = sprite == null ? 0.0f : sprite.getMaxU() - sprite.getMinU();
+            float dv = sprite == null ? 0.0f : sprite.getMaxV() - sprite.getMinV();
+            for (int c = 0; c < 4; c++) {
+                dynUvs.add(sprite == null
+                        ? org.soutalab.facet.core.geometry.GeneralQuad.FULL_SPRITE_UV_PACKED[c]
+                        : org.soutalab.facet.core.geometry.GeneralQuad.packUv(
+                                du > 0.0f ? (us[c] - sprite.getMinU()) / du : 0.0f,
+                                dv > 0.0f ? (vs[c] - sprite.getMinV()) / dv : 0.0f));
+            }
+            dynCullFaces.add((byte) -1);
+            dynLayerFaces.add((byte) -1);
+            written++;
+        }
+        return written;
+    }
+
+    /** The geometric normal of one quad, corners 0, 1, 3 (BLOCK bytes carry none usable). */
+    private static int geometricNormalPacked(float[] p) {
+        float ax = p[3] - p[0];
+        float ay = p[4] - p[1];
+        float az = p[5] - p[2];
+        float bx = p[9] - p[0];
+        float by = p[10] - p[1];
+        float bz = p[11] - p[2];
+        float nx = ay * bz - az * by;
+        float ny = az * bx - ax * bz;
+        float nz = ax * by - ay * bx;
+        float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+        if (len < 1.0e-9f) {
+            return org.soutalab.facet.core.geometry.GeneralQuad.packNormal(0.0f, 1.0f, 0.0f);
+        }
+        return org.soutalab.facet.core.geometry.GeneralQuad.packNormal(
+                nx / len, ny / len, nz / len);
+    }
+
+    /**
+     * The atlas sprite containing an atlas UV, searching the whole texture map
+     * (a CCL part's sprite is registered with the atlas but no baked model
+     * ever indexed it, so the sprite index alone cannot answer).
+     */
+    private TextureAtlasSprite spriteForAtlasUv(float u, float v) {
+        TextureAtlasSprite indexed = sprites.spriteContaining(u, v);
+        if (indexed != null) {
+            return indexed;
+        }
+        try {
+            net.minecraft.client.renderer.texture.TextureMap map =
+                    Minecraft.getMinecraft().getTextureMapBlocks();
+            for (java.lang.reflect.Field field : map.getClass().getDeclaredFields()) {
+                if (!Map.class.isAssignableFrom(field.getType())) {
+                    continue;
+                }
+                field.setAccessible(true);
+                Object value = field.get(map);
+                if (!(value instanceof Map)) {
+                    continue;
+                }
+                TextureAtlasSprite best = null;
+                float bestArea = Float.POSITIVE_INFINITY;
+                for (Object entry : ((Map<?, ?>) value).values()) {
+                    if (!(entry instanceof TextureAtlasSprite)) {
+                        continue;
+                    }
+                    TextureAtlasSprite sprite = (TextureAtlasSprite) entry;
+                    float du = sprite.getMaxU() - sprite.getMinU();
+                    float dv = sprite.getMaxV() - sprite.getMinV();
+                    if (du <= 0.0f || dv <= 0.0f || u < sprite.getMinU() || u > sprite.getMaxU()
+                            || v < sprite.getMinV() || v > sprite.getMaxV()) {
+                        continue;
+                    }
+                    float area = du * dv;
+                    if (area < bestArea) {
+                        bestArea = area;
+                        best = sprite;
+                    }
+                }
+                if (best != null) {
+                    return best;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Sprite 0 (missing) keeps the quad visible and counted by eye.
+        }
+        return null;
     }
 
     // One block entity's converted records, reused across captures (the scanner's

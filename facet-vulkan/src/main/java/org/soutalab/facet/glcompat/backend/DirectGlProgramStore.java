@@ -1294,7 +1294,25 @@ final class DirectGlProgramStore {
     }
 
     public void uniform1iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 1));
+        int[] values = readInts(value, 1);
+        DirectGlRecords.Program program = this.programs.get(this.currentProgram);
+        if (program != null && program.compiled != null) {
+            int sampler = resolveLocation(program, location) - program.compiled.uniforms().size();
+            if (sampler >= 0 && sampler < program.samplerUnits.length) {
+                // The array form of uniform1i's sampler branch: each value seats the
+                // texture unit of the sampler at that offset from the addressed one
+                // (a lone sampler takes values[0]; a run of samplers addressed from
+                // the first takes one unit each). Without this the write fell into
+                // putInts, whose member lookup answers null for sampler locations,
+                // and the assignment vanished silently.
+                int count = Math.min(values.length, program.samplerUnits.length - sampler);
+                for (int i = 0; i < count; i++) {
+                    program.samplerUnits[sampler + i] = values[i];
+                }
+                return;
+            }
+        }
+        putInts(location, values);
     }
 
     public void uniform2(int location, FloatBuffer value) {
@@ -1399,8 +1417,14 @@ final class DirectGlProgramStore {
 
     public void getUniformfv(int program, int location, FloatBuffer params) {
         DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null || rec.uniformBlock == null || rec.compiled == null
-                || location >= rec.compiled.uniforms().size()) {
+        if (rec == null || rec.uniformBlock == null || rec.compiled == null || location < 0) {
+            return;
+        }
+        int sampler = location - rec.compiled.uniforms().size();
+        if (sampler >= 0) {
+            if (sampler < rec.samplerUnits.length && params.hasRemaining()) {
+                params.put(params.position(), rec.samplerUnits[sampler]);
+            }
             return;
         }
         var member = rec.compiled.uniforms().get(location);
@@ -1414,8 +1438,21 @@ final class DirectGlProgramStore {
 
     public void getUniformiv(int program, int location, IntBuffer params) {
         DirectGlRecords.Program rec = this.programs.get(program);
-        if (rec == null || rec.uniformBlock == null || rec.compiled == null
-                || location >= rec.compiled.uniforms().size()) {
+        if (rec == null || rec.uniformBlock == null || rec.compiled == null || location < 0) {
+            return;
+        }
+        int sampler = location - rec.compiled.uniforms().size();
+        if (sampler >= 0) {
+            // A sampler location answers its seated texture unit (the readback of
+            // uniform1i/uniform1iv); answering nothing left the caller's buffer
+            // holding whatever it held before, indistinguishable from unit 0.
+            if (sampler < rec.samplerUnits.length) {
+                IntBuffer view = params.duplicate();
+                int count = Math.min(view.remaining(), rec.samplerUnits.length - sampler);
+                for (int i = 0; i < count; i++) {
+                    view.put(rec.samplerUnits[sampler + i]);
+                }
+            }
             return;
         }
         var member = rec.compiled.uniforms().get(location);

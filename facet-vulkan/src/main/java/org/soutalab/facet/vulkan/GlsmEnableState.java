@@ -21,6 +21,14 @@ public final class GlsmEnableState {
 
     private final byte[] enables = new byte[FLAT_MAP_SIZE];
     private final boolean[] capabilityObserved = new boolean[FLAT_MAP_SIZE];
+    // Indexed enables (glEnablei/glDisablei, q-1164): the scalar record above is the
+    // index-0 seat; indexedDefault is the broadcast value a scalar glEnable/glDisable
+    // leaves for every other index, and the two override maps hold per-index exceptions
+    // recorded after it. Without the separate default, glDisablei(cap, 0) after a scalar
+    // enable would silently turn every other index off too.
+    private final boolean[] indexedDefault = new boolean[FLAT_MAP_SIZE];
+    private final java.util.Map<Integer, java.util.Set<Integer>> indexedEnabled = new java.util.HashMap<>();
+    private final java.util.Map<Integer, java.util.Set<Integer>> indexedDisabled = new java.util.HashMap<>();
     private long version;
 
     private GlsmEnableState() {
@@ -35,6 +43,43 @@ public final class GlsmEnableState {
             this.version++;
         }
         this.capabilityObserved[capability] = true;
+        // A scalar enable/disable broadcasts to all indices (GL semantics): it resets
+        // the indexed default and drops per-index exceptions recorded before it.
+        if (this.indexedDefault[capability] != enabled) {
+            this.indexedDefault[capability] = enabled;
+            this.version++;
+        }
+        java.util.Set<Integer> on = this.indexedEnabled.remove(capability);
+        java.util.Set<Integer> off = this.indexedDisabled.remove(capability);
+        if ((on != null && !on.isEmpty()) || (off != null && !off.isEmpty())) this.version++;
+    }
+
+    /** Records one indexed enable/disable; index 0 also moves the scalar (index-0) seat. */
+    public void setIndexed(int capability, int index, boolean enabled) {
+        if (capability < 0 || capability >= FLAT_MAP_SIZE || index < 0) return;
+        java.util.Set<Integer> on = this.indexedEnabled.computeIfAbsent(capability, k -> new java.util.HashSet<>());
+        java.util.Set<Integer> off = this.indexedDisabled.computeIfAbsent(capability, k -> new java.util.HashSet<>());
+        boolean changed = enabled ? (on.add(index) | off.remove(index)) : (off.add(index) | on.remove(index));
+        if (changed) this.version++;
+        this.capabilityObserved[capability] = true;
+        if (index == 0) {
+            byte value = enabled ? (byte) 1 : (byte) 0;
+            if (this.enables[capability] != value) {
+                this.enables[capability] = value;
+                this.version++;
+            }
+        }
+    }
+
+    /** Whether an indexed capability is enabled: per-index exception, else the scalar broadcast. */
+    public boolean enabledIndexed(int capability, int index) {
+        if (capability < 0 || capability >= FLAT_MAP_SIZE || index < 0) return false;
+        if (index == 0) return enabled(capability);
+        java.util.Set<Integer> on = this.indexedEnabled.get(capability);
+        if (on != null && on.contains(index)) return true;
+        java.util.Set<Integer> off = this.indexedDisabled.get(capability);
+        if (off != null && off.contains(index)) return false;
+        return this.indexedDefault[capability];
     }
 
     public boolean enabled(int capability) {
