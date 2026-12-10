@@ -85,22 +85,45 @@ public final class GLSMCurrentAttribs {
         changeSecondaryColor(red, green, blue);
     }
 
-    public static void glTexCoord2f(float s, float t) {
-        if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-            ImmediateModeRecorder.setTexCoord(s, t);
-            return;
+    /**
+     * The {@code glTexCoord*} family writes the current coordinate of the <em>client</em> active texture unit
+     * ({@code glClientActiveTexture}), not always unit 0. Routing every spelling through the same branch
+     * {@link #glMultiTexCoord2f} uses keeps a mod that selects unit 1 and then calls {@code glTexCoord2f} from
+     * landing its lightmap coordinate in the primary UV pair (and vice versa). Unit 0 keeps the exact
+     * pre-existing behaviour, so callers that never touch the client unit are unaffected.
+     */
+    private static void dispatchTexCoord(float s, float t, float r, float q) {
+        final int unit = ctx().clientActiveTextureUnit;
+        if (unit == 0) {
+            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
+                ImmediateModeRecorder.setTexCoord(s, t);
+                return;
+            }
+            ShaderManager.setCurrentTexCoord(s, t, r, q);
+            ctx().dirtyTexCoordAttrib = true;
+        } else if (unit == 1) {
+            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
+                ImmediateModeRecorder.setLightmapCoord(s, t);
+                return;
+            }
+            setLightmapTextureCoords(GL13.GL_TEXTURE1, s, t);
+        } else if (unit >= 2 && unit < 4) {
+            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
+                ctx().unit23TexCoordSetDuringDraw = true;
+            }
+            beforeUncapturedStateChange();
+            ShaderManager.setCurrentTexCoord(unit, s, t, r, q);
+        } else {
+            ctx().exitCapture.reject();
         }
-        ShaderManager.setCurrentTexCoord(s, t, 0.0f, 1.0f);
-        ctx().dirtyTexCoordAttrib = true;
+    }
+
+    public static void glTexCoord2f(float s, float t) {
+        dispatchTexCoord(s, t, 0.0f, 1.0f);
     }
 
     public static void glTexCoord4f(float s, float t, float r, float q) {
-        if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-            ImmediateModeRecorder.setTexCoord(s, t);
-            return;
-        }
-        ShaderManager.setCurrentTexCoord(s, t, r, q);
-        ctx().dirtyTexCoordAttrib = true;
+        dispatchTexCoord(s, t, r, q);
     }
 
     public static void glVertexAttrib2f(int index, float v0, float v1) {
@@ -309,57 +332,27 @@ public final class GLSMCurrentAttribs {
         }
 
     public static void glTexCoord1f(float s) {
-            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-                ImmediateModeRecorder.setTexCoord(s, 0.0f);
-                return;
-            }
-            ShaderManager.setCurrentTexCoord(s, 0.0f, 0.0f, 1.0f);
-            ctx().dirtyTexCoordAttrib = true;
+            dispatchTexCoord(s, 0.0f, 0.0f, 1.0f);
         }
 
     public static void glTexCoord1d(double s) {
-            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-                ImmediateModeRecorder.setTexCoord((float) s, 0.0f);
-                return;
-            }
-            ShaderManager.setCurrentTexCoord((float) s, 0.0f, 0.0f, 1.0f);
-            ctx().dirtyTexCoordAttrib = true;
+            dispatchTexCoord((float) s, 0.0f, 0.0f, 1.0f);
         }
 
     public static void glTexCoord2d(double s, double t) {
-            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-                ImmediateModeRecorder.setTexCoord((float) s, (float) t);
-                return;
-            }
-            ShaderManager.setCurrentTexCoord((float) s, (float) t, 0.0f, 1.0f);
-            ctx().dirtyTexCoordAttrib = true;
+            dispatchTexCoord((float) s, (float) t, 0.0f, 1.0f);
         }
 
     public static void glTexCoord3f(float s, float t, float r) {
-            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-                ImmediateModeRecorder.setTexCoord(s, t);  // Only track s,t for 2D textures
-                return;
-            }
-            ShaderManager.setCurrentTexCoord(s, t, r, 1.0f);
-            ctx().dirtyTexCoordAttrib = true;
+            dispatchTexCoord(s, t, r, 1.0f);
         }
 
     public static void glTexCoord3d(double s, double t, double r) {
-            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-                ImmediateModeRecorder.setTexCoord((float) s, (float) t);
-                return;
-            }
-            ShaderManager.setCurrentTexCoord((float) s, (float) t, (float) r, 1.0f);
-            ctx().dirtyTexCoordAttrib = true;
+            dispatchTexCoord((float) s, (float) t, (float) r, 1.0f);
         }
 
     public static void glTexCoord4d(double s, double t, double r, double q) {
-            if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {
-                ImmediateModeRecorder.setTexCoord((float) s, (float) t);
-                return;
-            }
-            ShaderManager.setCurrentTexCoord((float) s, (float) t, (float) r, (float) q);
-            ctx().dirtyTexCoordAttrib = true;
+            dispatchTexCoord((float) s, (float) t, (float) r, (float) q);
         }
 
     public static void glVertexAttrib3f(int index, float v0, float v1, float v2) {
