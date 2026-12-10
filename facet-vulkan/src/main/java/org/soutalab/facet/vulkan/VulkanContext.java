@@ -466,9 +466,11 @@ public final class VulkanContext {
         private long fence;
         private long uploadSlotMask;
         /**
-         * Texture staging slices a frame-riding texture batch (H6) recorded into this entry's
-         * frame buffer, with the service that owns their pool: the batch's completion stamp is
-         * this entry's batch identity, resolved onto the slices at reclaim
+         * Texture staging slices a texture batch handed to this entry, with the service
+         * that owns their pool: either a frame-riding batch (H6) recorded into this
+         * entry's frame buffer, or a coalesced standalone batch (q-facet-v040-1002) whose
+         * own one-shot buffer this entry carries. The batch's completion stamp is this
+         * entry's batch identity, resolved onto the slices at reclaim
          * ({@link TextureStagingPool#resolveFrameRiding(long, long)}). Null for every entry
          * that carries no texture batch.
          */
@@ -910,12 +912,26 @@ public final class VulkanContext {
      * asked) into one command buffer from the context's own one-shot pool, and submit it
      * through the NORMAL deferred entry ({@link #facet$submitDeferred}) - the buffer is the
      * context's own, so the D1 external entry, which exists for buffers another owner must
-     * never see recycled or quarantined, does not apply. The submission is flushed before the
-     * stamp is read, because the timeline value is only allocated at flush time.
+     * never see recycled or quarantined, does not apply.
+     * <p>
+     * The standalone form itself has two sub-forms (q-facet-v040-1002). The coalesced form -
+     * the default: the batch's entry joins the pending batched submits and rides to the
+     * next natural flush point (the frame boundary / present) instead of forcing a
+     * vkQueueSubmit of its own; the batch's staging slices ride the entry
+     * ({@link DeferredSubmit#textureStagingSlices}) and its reclaim stamps them, exactly as
+     * a frame-riding batch's slices are stamped by the frame entry's reclaim, so this form
+     * reports {@link TextureUploadService.BatchSubmitter#FRAME_RIDING}. No ordering is
+     * lost: the flush this replaces never waited - it only submitted earlier - and every
+     * reader of the uploaded texels is a GPU command ordered after the copies in the same
+     * queue stream, which submission order already guarantees. The drain form - while a
+     * wait-driving drain is active: the submission is flushed before the stamp is read,
+     * because the timeline value is only allocated at flush time and the drain awaits the
+     * stamps it is handed, which a riding batch does not have until its reclaim.
      *
      * @return the completion stamp: the batch's timeline value, or its serial on the fence
      *         path; {@link TextureUploadService.BatchSubmitter#FRAME_RIDING} for a batch that
-     *         rode the frame buffer, whose stamp its reclaim resolves
+     *         rode the frame buffer or a coalesced deferred entry, whose stamp the carrying
+     *         entry's reclaim resolves
      */
     private long facet$submitTextureBatch(java.util.List<TextureUploadService.ResolvedUpload> batch) {
         if (UNIFIED_TRANSFER_PRELUDE && !this.textureDrainActive) {
@@ -945,8 +961,6 @@ public final class VulkanContext {
                 batchBytes += request.byteCount;
             }
         }
-        long token = facet$submitDeferred(commandBuffer, 0L);
-        facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
         for (TextureUploadService.ResolvedUpload resolved : batch) {
@@ -954,6 +968,23 @@ public final class VulkanContext {
                 ledger.noteDeferredIssued(resolved.request.byteCount);
             }
         }
+        if (!this.textureDrainActive) {
+            // Coalesced form (q-facet-v040-1002): no flush of our own. The entry joins
+            // the pending batched submits and the next natural flush point carries it;
+            // the slices ride the entry and resolve at its reclaim - the frame-riding
+            // ledger, one submission later than the drain form's own flush at the
+            // earliest, never earlier than the submission that actually carries them.
+            long[] slices = new long[batch.size()];
+            for (int i = 0; i < batch.size(); i++) {
+                slices[i] = batch.get(i).stagingOffset;
+            }
+            facet$submitDeferredTexture(commandBuffer, slices);
+            return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+        }
+        // Drain form: a drain awaits the stamps it is handed, and the timeline value is
+        // only allocated at flush time, so this form still flushes before reading it.
+        long token = facet$submitDeferred(commandBuffer, 0L);
+        facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
         if (this.frameTimeline != null) {
             long value = facet$deferredBatchTimelineValue(token);
             if (value > 0L) {
@@ -2351,6 +2382,24 @@ public final class VulkanContext {
      * Render thread only.
      */
     public long facet$submitDeferred(VkCommandBuffer commandBuffer, long uploadSlotMask) {
+        return facet$submitDeferredInternal(commandBuffer, uploadSlotMask, null);
+    }
+
+    /**
+     * The coalesced texture batch's deferred entry (q-facet-v040-1002): the batch's
+     * staging slices ride the entry, and its reclaim stamps them with the carrying
+     * batch's completion identity ({@link #facet$resolveFrameRidingTextureSlices}) -
+     * the same ledger a frame-riding batch's slices use, so the pool retires them at
+     * the submission that actually carried the copies, never at a stamp read early.
+     *
+     * @return the carrying batch's serial, as {@link #facet$submitDeferred} returns
+     */
+    private long facet$submitDeferredTexture(VkCommandBuffer commandBuffer, long[] textureSlices) {
+        return facet$submitDeferredInternal(commandBuffer, 0L, textureSlices);
+    }
+
+    private long facet$submitDeferredInternal(VkCommandBuffer commandBuffer, long uploadSlotMask,
+            long[] textureSlices) {
         if (commandBuffer == null) {
             throw new IllegalArgumentException("commandBuffer must not be null");
         }
@@ -2360,6 +2409,9 @@ public final class VulkanContext {
         entry.commandBuffer = commandBuffer;
         entry.externalBuffer = false;
         entry.uploadSlotMask = uploadSlotMask;
+        // Set unconditionally: a pooled entry must never carry a previous batch's slices.
+        entry.textureStagingSlices = textureSlices;
+        entry.textureStagingService = textureSlices != null ? this.textureUploadService : null;
         entry.batch = facet$currentBatch();
         entry.batch.pending++;
         entry.fence = entry.batch.fence;
