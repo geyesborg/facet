@@ -3390,6 +3390,8 @@ public final class FacetGllessHint {
     /** A raw {@code GL11.glLineStipple}: the repeat factor and pattern the fragment stipple discard reads. */
     public static void glLineStipple(int factor, short pattern) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glLineStipple(factor, pattern);
+    }
+
     /** A raw {@code GL11.glPolygonMode}: the front/back fill mode the rasterizer seat tracks. */
     public static void glPolygonMode(int face, int mode) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonMode(face, mode);
