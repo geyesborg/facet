@@ -75,7 +75,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // colour spelling is absent because the raw colour routes answer all 32 natives (glColor3/4 x
             // b/s/i/f/d/ub/us/ui and their 16 buffer forms) unconditionally, so the colour mirror and the font's
             // current colour no longer depend on which spelling a mod happened to call.
-            ,
             // glIndex*/glFogCoord* are routed to GLSMCurrentAttribs in DEFAULT_RETURN_ROUTES (e106).
             "glTexCoord3f", "glTexCoord4f", "glMultiTexCoord2d", "glMultiTexCoord3f",
             "glMultiTexCoord4f" // glRasterPos* is routed to the GLSMDraws guard (e106).
