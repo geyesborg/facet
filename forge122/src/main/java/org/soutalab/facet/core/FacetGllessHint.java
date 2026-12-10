@@ -3270,6 +3270,183 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** A raw {@code GL11.glMap1d} (buffer form): evaluator guard seat. */
+    public static void glMap1d(int target, double u1, double u2, int stride, int order,
+            java.nio.DoubleBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1d(target, u1, u2, stride, order, points);
+    }
+
+    /** A raw {@code GL11.nglMap1d} (pointer form): evaluator guard seat. */
+    public static void glMap1dPtr(int target, double u1, double u2, int stride, int order, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1d(target, u1, u2, stride, order, null);
+    }
+
+    /** A raw {@code GL11.glMap1f} (buffer form): evaluator guard seat. */
+    public static void glMap1f(int target, float u1, float u2, int stride, int order,
+            java.nio.FloatBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1f(target, u1, u2, stride, order, points);
+    }
+
+    /** A raw {@code GL11.nglMap1f} (pointer form): evaluator guard seat. */
+    public static void glMap1fPtr(int target, float u1, float u2, int stride, int order, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1f(target, u1, u2, stride, order, null);
+    }
+
+    /** A raw {@code GL11.glMap2d} (buffer form): evaluator guard seat. */
+    public static void glMap2d(int target, double u1, double u2, int ustride, int uorder,
+            double v1, double v2, int vstride, int vorder, java.nio.DoubleBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2d(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, points);
+    }
+
+    /** A raw {@code GL11.nglMap2d} (pointer form): evaluator guard seat. */
+    public static void glMap2dPtr(int target, double u1, double u2, int ustride, int uorder,
+            double v1, double v2, int vstride, int vorder, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2d(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, null);
+    }
+
+    /** A raw {@code GL11.glMap2f} (buffer form): evaluator guard seat. */
+    public static void glMap2f(int target, float u1, float u2, int ustride, int uorder,
+            float v1, float v2, int vstride, int vorder, java.nio.FloatBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2f(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, points);
+    }
+
+    /** A raw {@code GL11.nglMap2f} (pointer form): evaluator guard seat. */
+    public static void glMap2fPtr(int target, float u1, float u2, int ustride, int uorder,
+            float v1, float v2, int vstride, int vorder, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2f(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, null);
+    }
+
+    /** A raw {@code GL11.glMapGrid1d}: evaluator guard seat. */
+    public static void glMapGrid1d(int un, double u1, double u2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid1d(un, u1, u2);
+    }
+
+    /** A raw {@code GL11.glMapGrid1f}: evaluator guard seat. */
+    public static void glMapGrid1f(int un, float u1, float u2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid1f(un, u1, u2);
+    }
+
+    /** A raw {@code GL11.glMapGrid2d}: evaluator guard seat. */
+    public static void glMapGrid2d(int un, double u1, double u2, int vn, double v1, double v2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid2d(un, u1, u2, vn, v1, v2);
+    }
+
+    /** A raw {@code GL11.glMapGrid2f}: evaluator guard seat. */
+    public static void glMapGrid2f(int un, float u1, float u2, int vn, float v1, float v2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid2f(un, u1, u2, vn, v1, v2);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1d}: evaluator guard seat. */
+    public static void glEvalCoord1d(double u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(u);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1f}: evaluator guard seat. */
+    public static void glEvalCoord1f(float u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(u);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1dv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord1dv(java.nio.DoubleBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(u == null ? 0.0 : u.get(u.position()));
+    }
+
+    /** A raw {@code GL11.nglEvalCoord1dv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord1dvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(0.0);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1fv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord1fv(java.nio.FloatBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(u == null ? 0.0f : u.get(u.position()));
+    }
+
+    /** A raw {@code GL11.nglEvalCoord1fv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord1fvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(0.0f);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2d}: evaluator guard seat. */
+    public static void glEvalCoord2d(double u, double v) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(u, v);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2f}: evaluator guard seat. */
+    public static void glEvalCoord2f(float u, float v) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(u, v);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2dv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord2dv(java.nio.DoubleBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(0.0, 0.0);
+    }
+
+    /** A raw {@code GL11.nglEvalCoord2dv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord2dvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(0.0, 0.0);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2fv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord2fv(java.nio.FloatBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(0.0f, 0.0f);
+    }
+
+    /** A raw {@code GL11.nglEvalCoord2fv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord2fvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(0.0f, 0.0f);
+    }
+
+    /** A raw {@code GL11.glEvalMesh1}: evaluator guard seat. */
+    public static void glEvalMesh1(int mode, int i1, int i2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalMesh1(mode, i1, i2);
+    }
+
+    /** A raw {@code GL11.glEvalMesh2}: evaluator guard seat. */
+    public static void glEvalMesh2(int mode, int i1, int i2, int j1, int j2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalMesh2(mode, i1, i2, j1, j2);
+    }
+
+    /** A raw {@code GL11.glEvalPoint1}: evaluator guard seat. */
+    public static void glEvalPoint1(int i) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalPoint1(i);
+    }
+
+    /** A raw {@code GL11.glEvalPoint2}: evaluator guard seat. */
+    public static void glEvalPoint2(int i, int j) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalPoint2(i, j);
+    }
+
+    /** A raw {@code GL11.glPrioritizeTextures} (buffer form): advisory, explicit no-op seat. */
+    public static void glPrioritizeTextures(java.nio.IntBuffer textures,
+            java.nio.FloatBuffer priorities) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrioritizeTextures(textures, priorities);
+    }
+
+    /** A raw {@code GL11.nglPrioritizeTextures} (pointer form): advisory, explicit no-op seat. */
+    public static void glPrioritizeTexturesPtr(int n, long textures, long priorities) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrioritizeTextures(null, null);
+    }
+
+    /** A raw {@code GL11.glAreTexturesResident} (buffer form): all resident by construction. */
+    public static boolean glAreTexturesResident(java.nio.IntBuffer textures,
+            java.nio.ByteBuffer residences) {
+        return org.soutalab.facet.glcompat.GLSMDraws.glAreTexturesResident(textures, residences);
+    }
+
+    /** A raw {@code GL11.nglAreTexturesResident} (pointer form): all resident by construction. */
+    public static boolean glAreTexturesResidentPtr(int n, long textures, long residences) {
+        if (residences != 0L) {
+            for (int i = 0; i < n; i++) {
+                org.lwjgl.system.MemoryUtil.memPutByte(residences + i, (byte) 1);
+            }
+        }
+        return true;
+    }
+
     // Raw KHR_debug / GL43 debug family (e185 census): the GLSMDraws seats existed
     // (explicit no-ops in the executor, like the invalidate family), but the transformer
     // had no raw route, so a mod labelling objects or pushing debug groups straight

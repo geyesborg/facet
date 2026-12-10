@@ -839,6 +839,89 @@ public final class GLSMDraws {
             guardUnsupportedFFP("glAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
         }
 
+    // Evaluator family (e194 census): no seat and no raw route existed, so a raw
+    // GL11 glMap*/glEval* call fell into the counted fallback and the geometry it
+    // would have generated vanished silently. Evaluators are fixed-function
+    // Bernstein generation with no counterpart in the converter, so the honest
+    // form is the same guard glAccum/glRasterPos use: warn once (or throw when
+    // FFP_WARN_ON_UNSUPPORTED is off), never a silent no-op that looks supported.
+    private static final String EVALUATOR_MSG =
+            "GL evaluators (glMap/glEval) are not available in GL 3.3 core profile.";
+
+    public static void glMap1d(int target, double u1, double u2, int stride, int order,
+            java.nio.DoubleBuffer points) { guardUnsupportedFFP("glMap1d", EVALUATOR_MSG); }
+
+    public static void glMap1f(int target, float u1, float u2, int stride, int order,
+            java.nio.FloatBuffer points) { guardUnsupportedFFP("glMap1f", EVALUATOR_MSG); }
+
+    public static void glMap2d(int target, double u1, double u2, int ustride, int uorder,
+            double v1, double v2, int vstride, int vorder, java.nio.DoubleBuffer points) {
+        guardUnsupportedFFP("glMap2d", EVALUATOR_MSG);
+    }
+
+    public static void glMap2f(int target, float u1, float u2, int ustride, int uorder,
+            float v1, float v2, int vstride, int vorder, java.nio.FloatBuffer points) {
+        guardUnsupportedFFP("glMap2f", EVALUATOR_MSG);
+    }
+
+    public static void glMapGrid1d(int un, double u1, double u2) {
+        guardUnsupportedFFP("glMapGrid1d", EVALUATOR_MSG);
+    }
+
+    public static void glMapGrid1f(int un, float u1, float u2) {
+        guardUnsupportedFFP("glMapGrid1f", EVALUATOR_MSG);
+    }
+
+    public static void glMapGrid2d(int un, double u1, double u2, int vn, double v1, double v2) {
+        guardUnsupportedFFP("glMapGrid2d", EVALUATOR_MSG);
+    }
+
+    public static void glMapGrid2f(int un, float u1, float u2, int vn, float v1, float v2) {
+        guardUnsupportedFFP("glMapGrid2f", EVALUATOR_MSG);
+    }
+
+    public static void glEvalCoord1d(double u) { guardUnsupportedFFP("glEvalCoord1d", EVALUATOR_MSG); }
+
+    public static void glEvalCoord1f(float u) { guardUnsupportedFFP("glEvalCoord1f", EVALUATOR_MSG); }
+
+    public static void glEvalCoord2d(double u, double v) {
+        guardUnsupportedFFP("glEvalCoord2d", EVALUATOR_MSG);
+    }
+
+    public static void glEvalCoord2f(float u, float v) {
+        guardUnsupportedFFP("glEvalCoord2f", EVALUATOR_MSG);
+    }
+
+    public static void glEvalMesh1(int mode, int i1, int i2) {
+        guardUnsupportedFFP("glEvalMesh1", EVALUATOR_MSG);
+    }
+
+    public static void glEvalMesh2(int mode, int i1, int i2, int j1, int j2) {
+        guardUnsupportedFFP("glEvalMesh2", EVALUATOR_MSG);
+    }
+
+    public static void glEvalPoint1(int i) { guardUnsupportedFFP("glEvalPoint1", EVALUATOR_MSG); }
+
+    public static void glEvalPoint2(int i, int j) { guardUnsupportedFFP("glEvalPoint2", EVALUATOR_MSG); }
+
+    // Texture residency (e194 census): prioritisation is an advisory hint about
+    // paging that the Vulkan side does not perform, so ignoring it is
+    // spec-correct; every texture is resident by construction, so the query
+    // answers true and fills the residence bytes with GL_TRUE.
+    public static void glPrioritizeTextures(java.nio.IntBuffer textures,
+            java.nio.FloatBuffer priorities) {
+        }
+
+    public static boolean glAreTexturesResident(java.nio.IntBuffer textures,
+            java.nio.ByteBuffer residences) {
+        if (residences != null) {
+            for (int i = residences.position(); i < residences.limit(); i++) {
+                residences.put(i, (byte) 1);
+            }
+        }
+        return true;
+    }
+
     // The pixel/accumulation remainder (e173): these had no seat at all, so a raw
     // GL11 call fell into the transformer's counted fallback and vanished silently,
     // unlike glAccum/glPixelTransfer above which at least guard. Same guard form:
