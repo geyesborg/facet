@@ -306,7 +306,7 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates the depth range to its GLSM seat");
     }
 
-    /** Raw glWindowPos*/conditional-render/release-compiler verbs route to their seats (e228). */
+    /** Raw glWindowPos and conditional-render/release-compiler verbs route to their seats (e228). */
     @Test
     void windowPosConditionalAndReleaseCompilerAreRoutedNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(

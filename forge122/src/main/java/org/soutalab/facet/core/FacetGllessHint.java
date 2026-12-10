@@ -3217,7 +3217,7 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
-    /** Raw glWindowPos*/conditional-render/release-compiler verbs (e228): forwarded to the GLSMDraws seats. */
+    /** Raw glWindowPos and conditional-render/release-compiler verbs (e228): forwarded to the GLSMDraws seats. */
     public static void glWindowPos2d(double x, double y) {
         org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2d(x, y);
     }
