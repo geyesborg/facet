@@ -4964,6 +4964,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (ITEM_RECORD_LINES++ >= 128) {
             return;
         }
+        if (ITEM_RECORD_LINES == 50) {
+            System.out.println("[Facet] FACET_ITEM_RECORD dump=" + facet$mirrorProbe(16));
+        }
         System.out.println("[Facet] FACET_ITEM_RECORD coords="
                 + (group.lightmapCoords == null ? "null"
                         : group.lightmapCoords[0] + "," + group.lightmapCoords[1])
