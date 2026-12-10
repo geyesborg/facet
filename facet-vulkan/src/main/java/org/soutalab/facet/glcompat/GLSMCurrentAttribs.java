@@ -51,6 +51,41 @@ public final class GLSMCurrentAttribs {
         ctx().edgeFlagState.setEnabled(flag);
     }
 
+    public static void glIndexd(double index) {
+        if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
+        ctx().currentIndex = (float) index;
+    }
+
+    public static void glIndexf(float index) {
+        if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
+        ctx().currentIndex = index;
+    }
+
+    public static void glIndexi(int index) {
+        if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
+        ctx().currentIndex = index;
+    }
+
+    public static void glIndexs(short index) {
+        if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
+        ctx().currentIndex = index;
+    }
+
+    public static void glIndexub(byte index) {
+        if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
+        ctx().currentIndex = index & 0xFF;
+    }
+
+    public static void glFogCoordf(float coord) {
+        if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
+        ctx().currentFogCoordinate = coord;
+    }
+
+    public static void glFogCoordd(double coord) {
+        if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
+        ctx().currentFogCoordinate = (float) coord;
+    }
+
     public static void glColor4f(float red, float green, float blue, float alpha) {
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {

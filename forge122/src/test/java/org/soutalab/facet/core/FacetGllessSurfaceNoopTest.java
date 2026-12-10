@@ -239,4 +239,47 @@ class FacetGllessSurfaceNoopTest {
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
     }
+
+    /**
+     * glIndex-family/glFogCoord-family are routed to their GLSM seats and glRasterPos-family to the guard refusal, not
+     * answered by the no-op set (e106): a mod setting the current index or fog coordinate raw had the
+     * value dropped, so the matching query kept answering the initial value, and a raw raster position
+     * vanished instead of receiving the refusal the mirrored path gives.
+     */
+    @Test
+    void indexFogCoordAndRasterPosAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        for (String name : new String[]{"glIndexd", "glIndexf", "glIndexi", "glIndexs", "glFogCoordf",
+                "glRasterPos2i", "glRasterPos4f"}) {
+            assertTrue(!noopSet.contains("\"" + name + "\""),
+                    name + " has a route and must not be listed in the no-op set");
+        }
+        for (String route : new String[]{"{\"glIndexd\", \"(D)V\", \"glIndexd\"}",
+                "{\"glIndexf\", \"(F)V\", \"glIndexf\"}",
+                "{\"glIndexi\", \"(I)V\", \"glIndexi\"}",
+                "{\"glIndexs\", \"(S)V\", \"glIndexs\"}",
+                "{\"glIndexub\", \"(B)V\", \"glIndexub\"}",
+                "{\"glFogCoordf\", \"(F)V\", \"glFogCoordf\"}",
+                "{\"glFogCoordd\", \"(D)V\", \"glFogCoordd\"}",
+                "{\"nglFogCoordfv\", \"(J)V\", \"glFogCoordfv\"}",
+                "{\"nglIndexiv\", \"(J)V\", \"glIndexiv\"}",
+                "{\"nglIndexubv\", \"(J)V\", \"glIndexubv\"}",
+                "{\"glRasterPos2i\", \"(II)V\", \"glRasterPos2i\"}",
+                "{\"glRasterPos4f\", \"(FFFF)V\", \"glRasterPos4f\"}"}) {
+            assertTrue(transformer.contains(route), "route row exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexf(index);"),
+                "the hint delegates the index setters to the GLSM seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glFogCoordf(coord);"),
+                "the hint delegates the fog-coordinate setters to the GLSM seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);"),
+                "the hint delegates raster positions to the guard seat");
+    }
 }

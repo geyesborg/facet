@@ -3069,6 +3069,110 @@ public final class FacetGllessHint {
      * GL11 (the ATM3 pack's mods do - 2583 calls in one world leg) had it answered with a zero, so the mirror kept
      * whichever comparison the last GlStateManager call left.
      */
+    /**
+     * Raw current-attribute setters with no vertex-format consumer here ({@code glIndex*},
+     * {@code glFogCoord*}): the GLSM seat tracks the values so the matching queries answer what the
+     * mod set instead of the initial value the VOID_NOOPS answer left behind.
+     */
+    public static void glIndexd(double index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexd(index);
+    }
+
+    public static void glIndexf(float index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexf(index);
+    }
+
+    public static void glIndexi(int index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexi(index);
+    }
+
+    public static void glIndexs(short index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexs(index);
+    }
+
+    public static void glIndexub(byte index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexub(index);
+    }
+
+    public static void glFogCoordf(float coord) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glFogCoordf(coord);
+    }
+
+    public static void glFogCoordd(double coord) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glFogCoordd(coord);
+    }
+
+    // Buffer (ngl pointer) spellings of the same setters (e109 union): read the single value and
+    // forward to the scalar seat above.
+    public static void glFogCoordfv(long address) {
+        if (address != 0L) glFogCoordf(org.lwjgl.system.MemoryUtil.memGetFloat(address));
+    }
+
+    public static void glFogCoorddv(long address) {
+        if (address != 0L) glFogCoordd(org.lwjgl.system.MemoryUtil.memGetDouble(address));
+    }
+
+    public static void glIndexfv(long address) {
+        if (address != 0L) glIndexf(org.lwjgl.system.MemoryUtil.memGetFloat(address));
+    }
+
+    public static void glIndexdv(long address) {
+        if (address != 0L) glIndexd(org.lwjgl.system.MemoryUtil.memGetDouble(address));
+    }
+
+    public static void glIndexiv(long address) {
+        if (address != 0L) glIndexi(org.lwjgl.system.MemoryUtil.memGetInt(address));
+    }
+
+    public static void glIndexsv(long address) {
+        if (address != 0L) glIndexs(org.lwjgl.system.MemoryUtil.memGetShort(address));
+    }
+
+    public static void glIndexubv(long address) {
+        if (address != 0L) glIndexub(org.lwjgl.system.MemoryUtil.memGetByte(address));
+    }
+
+    /**
+     * Raw {@code glRasterPos*}: the same guard refusal the mirrored GLStateManager path gives, so a
+     * mod calling it raw is told (once) instead of having the call silently dropped while the
+     * raster queries keep answering GL's initial values.
+     */
+    public static void glRasterPos2f(float x, float y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2f(x, y);
+    }
+
+    public static void glRasterPos2d(double x, double y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2d(x, y);
+    }
+
+    public static void glRasterPos2i(int x, int y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);
+    }
+
+    public static void glRasterPos3f(float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos3f(x, y, z);
+    }
+
+    public static void glRasterPos3d(double x, double y, double z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos3d(x, y, z);
+    }
+
+    public static void glRasterPos3i(int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos3i(x, y, z);
+    }
+
+    public static void glRasterPos4f(float x, float y, float z, float w) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4f(x, y, z, w);
+    }
+
+    public static void glRasterPos4d(double x, double y, double z, double w) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4d(x, y, z, w);
+    }
+
+    public static void glRasterPos4i(int x, int y, int z, int w) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);

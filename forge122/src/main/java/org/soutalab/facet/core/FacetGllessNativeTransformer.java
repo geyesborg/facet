@@ -74,10 +74,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // b/s/i/f/d/ub/us/ui and their 16 buffer forms) unconditionally, so the colour mirror and the font's
             // current colour no longer depend on which spelling a mod happened to call.
             "glNormal3d",
-            "glIndexi", "glIndexf", "glEdgeFlag", "glFogCoordf",
+            "glEdgeFlag", // glIndex*/glFogCoord* are routed to GLSMCurrentAttribs in DEFAULT_RETURN_ROUTES (e106).
             "glTexCoord3f", "glTexCoord4f", "glMultiTexCoord2d", "glMultiTexCoord3f",
-            "glMultiTexCoord4f", "glNormal3i", "glRasterPos2i", "glRasterPos4f",
-            "glIndexd", "glIndexs",
+            "glMultiTexCoord4f", "glNormal3i", // glRasterPos* is routed to the GLSMDraws guard (e106).
             // The rest of the raster/clear state that the table lists as a no-op on purpose (the Vulkan side mirrors
             // that state through the GlStateManager hooks, not through these raw setters).
             "glDepthRange",             // glColorMaski and the indexed blend setters are routed to the single target's state below.
@@ -1145,6 +1144,32 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
+            // Current-attribute setters with no vertex-format consumer: routed to their GLSM seats so
+            // GL_CURRENT_INDEX / GL_CURRENT_FOG_COORDINATE answer what the mod set (e106). glRasterPos*
+            // goes to the same guard refusal the mirrored path gives instead of vanishing.
+            {"glIndexd", "(D)V", "glIndexd"},
+            {"glIndexf", "(F)V", "glIndexf"},
+            {"glIndexi", "(I)V", "glIndexi"},
+            {"glIndexs", "(S)V", "glIndexs"},
+            {"glIndexub", "(B)V", "glIndexub"},
+            {"glFogCoordf", "(F)V", "glFogCoordf"},
+            {"glFogCoordd", "(D)V", "glFogCoordd"},
+            {"nglFogCoordfv", "(J)V", "glFogCoordfv"},
+            {"nglFogCoorddv", "(J)V", "glFogCoorddv"},
+            {"nglIndexfv", "(J)V", "glIndexfv"},
+            {"nglIndexdv", "(J)V", "glIndexdv"},
+            {"nglIndexiv", "(J)V", "glIndexiv"},
+            {"nglIndexsv", "(J)V", "glIndexsv"},
+            {"nglIndexubv", "(J)V", "glIndexubv"},
+            {"glRasterPos2f", "(FF)V", "glRasterPos2f"},
+            {"glRasterPos2d", "(DD)V", "glRasterPos2d"},
+            {"glRasterPos2i", "(II)V", "glRasterPos2i"},
+            {"glRasterPos3f", "(FFF)V", "glRasterPos3f"},
+            {"glRasterPos3d", "(DDD)V", "glRasterPos3d"},
+            {"glRasterPos3i", "(III)V", "glRasterPos3i"},
+            {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
+            {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
+            {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
     };
 
 
