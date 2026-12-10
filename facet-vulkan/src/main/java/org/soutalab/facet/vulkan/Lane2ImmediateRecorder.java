@@ -4953,7 +4953,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " unit=" + (this.lightmapUnitEnabled ? 1 : 0)
                 + " flag=" + ((stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0 ? 1 : 0)
                 + " coords=" + (cap == null ? "null" : cap[0] + "," + cap[1])
-                + " tex=" + boundTexture + " verts=" + vertexCount);
+                + " tex=" + boundTexture + " verts=" + vertexCount
+                + " lmGlId=" + this.lightmapSourceGlId
+                + " lmSerial=" + (this.lightmapTexture == null ? -1 : this.lightmapTexture.instanceSerial())
+                + " lmBindless=" + facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId));
     }
 
     public void setLightEnabled(int index, boolean enabled) {
