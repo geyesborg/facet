@@ -410,13 +410,6 @@ class FacetGllessSurfaceNoopTest {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
                     route[0] + " has a route and must not be listed in the no-op set");
             assertTrue(transformer.contains(
-                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
-                    route[0] + " is in the table-driven route set");
-            assertTrue(hint.contains("GLSMCurrentAttribs." + route[0] + "(index,"),
-                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
-                    route[0] + " is in the table-driven route set");
-            assertTrue(hint.contains(route[3]),
-            assertTrue(hint.contains(route[2] + "." + route[0] + "("),
                             "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
                     route[0] + " is in the table-driven route set");
             assertTrue(hint.contains(route[3]),
