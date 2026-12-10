@@ -6943,6 +6943,25 @@ public final class ValidationClient {
                 // with the light-map unit disabled - so this value is what makes "a chest in the hotbar darkens in a
                 // dark place" measurable instead of source-derived.
                 inHand = new net.minecraft.item.ItemStack(net.minecraft.init.Blocks.CHEST);
+            } else if (held.indexOf(':') >= 0) {
+                // Arbitrary registry id (q-facet-v040-1048, item 32's prerequisite): a mod item or block item
+                // named as "modid:path" resolves through the item registry - block items are registered there
+                // too, so a mod's transparent block can be held exactly as the reporting environment held it.
+                // Before this branch every unrecognised value silently fell through to APPLE, so a leg naming
+                // the real item could never reproduce the held-item condition it claimed to stage. An unknown
+                // id is reported, never silently replaced.
+                try {
+                    net.minecraft.item.Item resolved = net.minecraft.item.Item.REGISTRY.getObject(
+                            new net.minecraft.util.ResourceLocation(held));
+                    if (resolved == null) {
+                        report.addProperty("heldItemRegistryError", "unknown item id: " + held);
+                    } else {
+                        inHand = new net.minecraft.item.ItemStack(resolved);
+                        report.addProperty("heldItemResolved", String.valueOf(resolved.getRegistryName()));
+                    }
+                } catch (Throwable error) {
+                    report.addProperty("heldItemRegistryError", String.valueOf(error));
+                }
             } else {
                 inHand = new net.minecraft.item.ItemStack(net.minecraft.init.Items.APPLE);
                 if ("enchanted".equals(held)) {
