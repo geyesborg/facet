@@ -1145,6 +1145,14 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
+            // Base-vertex draw remainder: GLSMDraws seats and capture cases already existed, but
+            // these raw names had no route, so a mod drawing through GL32/ARBDrawElementsBaseVertex
+            // fell into the counted fallback and the geometry silently never appeared (e179 census).
+            // glDrawElementsBaseVertex itself was already routed explicitly above.
+            {"glDrawRangeElementsBaseVertex", "(IIIILjava/nio/ByteBuffer;I)V", "glDrawRangeElementsBaseVertex"},
+            {"nglDrawRangeElementsBaseVertex", "(IIIIIJI)V", "glDrawRangeElementsBaseVertex"},
+            {"glMultiDrawElementsBaseVertex", "(ILjava/nio/IntBuffer;ILorg/lwjgl/PointerBuffer;Ljava/nio/IntBuffer;)V", "glMultiDrawElementsBaseVertex"},
+            {"nglMultiDrawElementsBaseVertex", "(IJIJIJ)V", "glMultiDrawElementsBaseVertex"},
     };
 
 
