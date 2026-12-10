@@ -412,6 +412,84 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniform4i(location, x, y, z, w);
     }
 
+    /** DSA program-addressed scalar uniforms (e231): values belong to the named program, bound or not. */
+    public static void glProgramUniform1f(int program, int location, float x) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform1f(program, location, x);
+    }
+
+    public static void glProgramUniform2f(int program, int location, float x, float y) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform2f(program, location, x, y);
+    }
+
+    public static void glProgramUniform3f(int program, int location, float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform3f(program, location, x, y, z);
+    }
+
+    public static void glProgramUniform4f(int program, int location, float x, float y, float z, float w) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform4f(program, location, x, y, z, w);
+    }
+
+    public static void glProgramUniform1i(int program, int location, int x) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform1i(program, location, x);
+    }
+
+    public static void glProgramUniform2i(int program, int location, int x, int y) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform2i(program, location, x, y);
+    }
+
+    public static void glProgramUniform3i(int program, int location, int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform3i(program, location, x, y, z);
+    }
+
+    public static void glProgramUniform4i(int program, int location, int x, int y, int z, int w) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform4i(program, location, x, y, z, w);
+    }
+
+    /** {@code nglProgramUniform{1..4}fv} and {@code nglProgramUniformMatrix{2,3,4,2x3,2x4,3x2,3x4,4x2,4x3}fv}. */
+    public static void glProgramUniformFloatv(int program, int location, int count, long values,
+                                              int components, boolean transpose, int columns, int rows) {
+        if (values == 0L || count <= 0) {
+            return;
+        }
+        if (columns > 0) {
+            java.nio.FloatBuffer buffer =
+                    org.lwjgl.system.MemoryUtil.memFloatBuffer(values, count * columns * rows);
+            org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformMatrix(
+                    program, location, columns, rows, transpose, buffer, count);
+            return;
+        }
+        java.nio.FloatBuffer buffer =
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(values, count * components);
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformFloatv(
+                program, location, count, components, buffer);
+    }
+
+    /** {@code nglProgramUniform{1..4}iv}. */
+    public static void glProgramUniformIntv(int program, int location, int count, long values,
+                                            int components) {
+        if (values == 0L || count <= 0) {
+            return;
+        }
+        java.nio.IntBuffer buffer = org.lwjgl.system.MemoryUtil.memIntBuffer(values, count * components);
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformIntv(
+                program, location, count, components, buffer);
+    }
+
+    /** {@code nglGetProgramUniform{iv,fv}}: a real readback of the named program's block. */
+    public static void glGetProgramUniformPtr(int program, int location, long params, boolean floats) {
+        if (params == 0L) {
+            return;
+        }
+        if (floats) {
+            org.soutalab.facet.glcompat.GLSMPrograms.glGetProgramUniformfv(
+                    program, location, org.lwjgl.system.MemoryUtil.memFloatBuffer(params, 16));
+        } else {
+            org.soutalab.facet.glcompat.GLSMPrograms.glGetProgramUniformiv(
+                    program, location, org.lwjgl.system.MemoryUtil.memIntBuffer(params, 16));
+        }
+    }
+
+
     /**
      * The pointer forms ({@code nglUniform{1..4}fv}, {@code nglUniformMatrix{2..4}fv}): {@code components} is the
      * element size the route passes, so one helper serves every spelling. A transposed matrix is stored as GL would
