@@ -481,6 +481,8 @@ class FacetGllessSurfaceNoopTest {
             assertTrue(hint.contains(route[3]),
                     "the hint forwards " + route[0] + " to its seat");
         }
+    }
+
     @Test
     void indexedArrayVectorFormsRouteToTheIndexedSeats() throws IOException {
         String transformer = Files.readString(findRepoFile(
