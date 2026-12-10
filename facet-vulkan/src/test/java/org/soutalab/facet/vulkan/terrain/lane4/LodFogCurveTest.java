@@ -30,6 +30,21 @@ class LodFogCurveTest {
     }
 
     @Test
+    void shortRangeLinearCurveIsMediumFogAndNeverStretches() {
+        // Linear form of the item 28 seat D1 medium-fog exclusion: an effect
+        // curve ending inside the near scene (here 0..5) must pass through
+        // verbatim, not stretch to the LOD far edge and erase the effect.
+        LodFogCurve.Effective eff = LodFogCurve.extend(1, 0.0f, 5.0f, 0.0f, 2048.0f);
+        assertEquals(1, eff.mode());
+        assertEquals(0.0f, eff.start(), 0.001f);
+        assertEquals(5.0f, eff.end(), 0.001f);
+        // Boundary: the shortest vanilla horizon curve (RD2 far plane, end
+        // 32) is horizon fog and still stretches.
+        LodFogCurve.Effective horizon = LodFogCurve.extend(1, 24.0f, 32.0f, 0.0f, 2048.0f);
+        assertEquals(2048.0f, horizon.end(), 0.001f);
+    }
+
+    @Test
     void degenerateLinearCurveFallsBackToOuterHalfBlend() {
         LodFogCurve.Effective eff = LodFogCurve.extend(1, 100.0f, 100.0f, 0.0f, 512.0f);
         assertEquals(512.0f, eff.end(), 0.001f);

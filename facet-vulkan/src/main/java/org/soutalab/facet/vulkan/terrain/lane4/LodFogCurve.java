@@ -13,7 +13,10 @@ package org.soutalab.facet.vulkan.terrain.lane4;
  *   <li><b>Linear (mode 1)</b>: start and end are scaled by the same factor,
  *       preserving the start/end ratio of the source curve, so the attenuation
  *       shape is unchanged and only its reach grows. The end never shrinks
- *       below the source end.</li>
+ *       below the source end. A short-range linear curve whose end sits
+ *       inside the near scene is medium/effect fog (the linear form of the
+ *       EXP medium fog below), not horizon fog, and is left untouched:
+ *       stretching it would erase the effect exactly as in item 28 seat D1.</li>
  *   <li><b>EXP (mode 2) / EXP2 (mode 3)</b>: density is rescaled so the
  *       distance at which visibility falls to {@code e^-3} (the effective fog
  *       wall) moves from its source position out to {@code lodFar}. A source
@@ -51,6 +54,16 @@ public final class LodFogCurve {
      */
     private static final double MEDIUM_FOG_WALL_MAX = 256.0;
 
+    /**
+     * Linear fog ending closer than this (blocks) is medium/effect fog, not
+     * horizon fog: the shortest vanilla horizon curve ends at the far plane
+     * of render distance 2 (32 blocks), while short-range linear effect
+     * curves end in the single digits / low tens. Such a curve is never
+     * stretched to the LOD far edge (linear form of the item 28 seat D1
+     * medium-fog exclusion).
+     */
+    private static final float MEDIUM_LINEAR_FOG_END_MAX = 32.0f;
+
     private LodFogCurve() {
     }
 
@@ -67,6 +80,11 @@ public final class LodFogCurve {
         }
         switch (fogMode) {
             case 1: {
+                if (fogEnd > 0.0f && fogEnd < MEDIUM_LINEAR_FOG_END_MAX) {
+                    // Medium/effect linear fog: keep the captured curve
+                    // verbatim on both lanes (see MEDIUM_LINEAR_FOG_END_MAX).
+                    return new Effective(1, fogStart, fogEnd, fogDensity);
+                }
                 if (fogEnd > fogStart && fogEnd > 0.0f) {
                     float scale = Math.max(1.0f, lodFar / fogEnd);
                     return new Effective(1, fogStart * scale, fogEnd * scale, fogDensity);
