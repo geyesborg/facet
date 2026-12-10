@@ -21,7 +21,11 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 93 registered keys -> ceil(93 / 16) * 16 + 16 = 112.
+     * Current basis: 96 registered keys -> ceil(96 / 16) * 16 + 16 = 112.
+     * (The Lane 4 item-3 keys {@code facet.debug.lane4DisableOverlapCullSkip} /
+     * {@code facet.debug.lane4DisableOverlapFragmentDiscard} /
+     * {@code facet.debug.lane4LightDebug} followed, q-facet-v040-1094, taking it
+     * 93 -&gt; 96 without moving the ceiling.)
      * (92nd key: {@code facet.debug.lane4DumpTiles}, added by q-facet-v040-1079's
      * tile disposition dump but left unregistered there, which turned main's
      * contract test red; registered by q-facet-v040-1091 without moving the ceiling.)
@@ -134,8 +138,11 @@ public final class FacetDebugFlags {
             "facet.debug.atlasPoisonRepeat",
             "facet.debug.lane1SinkTrace",
             "facet.debug.lane4DisableBayerFade",
+            "facet.debug.lane4DisableOverlapCullSkip",
             "facet.debug.lane4DisableOverlapDiscard",
+            "facet.debug.lane4DisableOverlapFragmentDiscard",
             "facet.debug.lane4DumpTiles",
+            "facet.debug.lane4LightDebug",
             "facet.debug.ltCacheProbe",
             "facet.debug.packRepackGrowthLog",
             "facet.debug.sampledTexelCapture",

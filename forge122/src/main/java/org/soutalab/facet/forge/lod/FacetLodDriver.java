@@ -503,14 +503,26 @@ public final class FacetLodDriver implements AutoCloseable {
     }
 
     /**
-     * Near-overlap mask, strict form (LANE4-RESIDUAL-FIX §5 item 1): a sub-chunk bit is set
-     * only when Lane 1 actually covers that chunk's terrain surface — for a majority of the
-     * chunk's non-empty columns, the section containing the column's topmost span must be
-     * resident in Lane 1. The previous form set the bit when ANY section (including purely
-     * underground / cave sections) was resident, which discarded the whole chunk's LOD
-     * surface and produced the mid-band dark-slab holes on look-back after fly-through.
-     * When no columnar grid exists for the chunk the LOD tile has no geometry there either,
-     * so the legacy any-section fallback is harmless and kept for that case only.
+     * Near-overlap mask, unanimous form (q-facet-v040-1094, after leg q-facet-v040-1080):
+     * a sub-chunk bit is set only when Lane 1 covers the chunk's terrain surface in
+     * <em>every</em> non-empty column — the section containing each column's topmost span
+     * must be resident in Lane 1. The previous majority form (bit set at &gt;=50% covered
+     * columns) still discarded the uncovered half of the chunk along with the covered
+     * half: leg1080's overlap-off A/B filled the item-3 central hole (sky rate
+     * 0.694 -&gt; 0.278, skippedFullOverlap 14 -&gt; 0), proving the mask family was the
+     * hole's seat, and a chunk-granular bit cannot express partial coverage — so partial
+     * coverage must resolve to "not covered" and let the LOD surface draw (the Bayer
+     * near-fade and depth order are what separate it from Lane 1 there). The form before
+     * that set the bit when ANY section (including purely underground / cave sections)
+     * was resident, which produced the mid-band dark-slab holes on look-back after
+     * fly-through (LANE4-RESIDUAL-FIX §5 item 1).
+     *
+     * <p>When no columnar grid exists for the chunk, coverage cannot be proven, so the
+     * bit stays clear. The legacy any-section fallback that used to run here claimed
+     * coverage from underground residency alone; it was only harmless while the tile
+     * truly had no geometry in that chunk, which stops being true the moment a grid
+     * that existed at tile-build time is later evicted from the cache — the mask
+     * refresh for resident tiles then discarded real LOD surface on cave residency.
      */
     int computeNearOverlapMask16(int dim, int l1TileX, int l1TileZ, FacetBackend backend) {
         int baseCx = l1TileX * 4;
@@ -539,14 +551,10 @@ public final class FacetLodDriver implements AutoCloseable {
     private boolean chunkSurfaceCoveredByNear(int dim, int cx, int cz, FacetBackend backend) {
         ColumnarSpan.ColumnGrid grid = getOrLoadChunk(dim, cx, cz);
         if (grid == null) {
-            for (int sy = 0; sy < 16; sy++) {
-                if (backend.facet$lane1HasSection(cx, sy, cz)) {
-                    return true;
-                }
-            }
+            // Coverage unprovable without the columnar grid; never claim it from
+            // residency alone (see computeNearOverlapMask16 javadoc).
             return false;
         }
-        int coveredColumns = 0;
         int surfaceColumns = 0;
         int w = grid.width;
         for (int z = 0; z < w; z++) {
@@ -568,12 +576,15 @@ public final class FacetLodDriver implements AutoCloseable {
                     continue;
                 }
                 surfaceColumns++;
-                if (backend.facet$lane1HasSection(cx, topY >> 4, cz)) {
-                    coveredColumns++;
+                if (!backend.facet$lane1HasSection(cx, topY >> 4, cz)) {
+                    // One uncovered surface column is enough: the chunk-granular bit
+                    // would discard that column's LOD surface with no Lane 1 surface
+                    // behind it (the leg1080 hole mechanism).
+                    return false;
                 }
             }
         }
-        return surfaceColumns > 0 && coveredColumns * 2 >= surfaceColumns;
+        return surfaceColumns > 0;
     }
 
     /**

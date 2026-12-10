@@ -54,6 +54,20 @@ class Lane4CensusContractTest {
     }
 
     @Test
+    void tileDumpRepeatsAtEveryCensusDueWithHeader() {
+        // q-facet-v040-1094: the dump must not be consumed at the first census-due
+        // (leg1080 read tiles=2 at frames=0 and never saw the final state).
+        assertTrue(Lane4LodFrontend.tileDumpDue(1L), "startup dump still fires");
+        assertFalse(Lane4LodFrontend.tileDumpDue(2L));
+        assertTrue(Lane4LodFrontend.tileDumpDue(Lane4LodFrontend.CENSUS_INTERVAL_CALLS),
+                "final-state dump fires at the periodic census");
+        assertTrue(Lane4LodFrontend.tileDumpDue(Lane4LodFrontend.CENSUS_INTERVAL_CALLS * 2L),
+                "and again at the next one — never one-shot");
+        assertEquals("[Facet] FACET_LANE4_TILE_DUMP call=600 frames=599 tiles=118",
+                Lane4LodFrontend.tileDumpHeaderLine(600L, 599L, 118));
+    }
+
+    @Test
     void darkQuadCountRequiresBothLightsZeroAndEmissiveClear() {
         int lit = org.soutalab.facet.core.lod.LodQuad.packWord1(10, 20, 30, 63, false, false);
         int darkW2 = org.soutalab.facet.core.lod.LodQuad.packWord2(0, 0, 0, 0, 0);
