@@ -839,6 +839,154 @@ public final class GLSMDraws {
             guardUnsupportedFFP("glAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
         }
 
+    // Transform-feedback varying declaration (q-1267, e205 getter remainder):
+    // this engine has no transform-feedback capture, so declaring varyings for
+    // capture is refused by name like the capture verbs themselves, instead
+    // of vanishing into the transformer's counted fallback.
+    public static void glTransformFeedbackVaryings(int program, CharSequence[] varyings, int bufferMode) {
+        guardUnsupportedFFP("glTransformFeedbackVaryings",
+                "Transform feedback capture is not available in this engine.");
+    }
+
+    // ARB_imaging family (e229 census): no seat and no raw route existed, so a raw
+    // glColorTable/glConvolution*/glHistogram/glMinmax call fell into the counted
+    // fallback and the imaging state silently vanished. The imaging pipeline is
+    // fixed-function pixel processing with no counterpart in the converter, so the
+    // honest form is the same guard glAccum/evaluators use: warn once (or throw when
+    // FFP_WARN_ON_UNSUPPORTED is off), never a silent no-op that looks supported.
+    // Parameter queries additionally answer 0 (no table/filter exists), so a caller
+    // that continues after the warning reads a defined value, not stale buffer bytes.
+    private static final String IMAGING_MSG =
+            "ARB_imaging (color table / convolution / histogram / minmax) is not available in GL 3.3 core profile.";
+
+    public static void glColorTable(int target, int internalformat, int width, int format, int type, java.nio.ByteBuffer data) {
+        guardUnsupportedFFP("glColorTable", IMAGING_MSG);
+    }
+
+    public static void glColorSubTable(int target, int start, int count, int format, int type, java.nio.ByteBuffer data) {
+        guardUnsupportedFFP("glColorSubTable", IMAGING_MSG);
+    }
+
+    public static void glCopyColorTable(int target, int internalformat, int x, int y, int width) {
+        guardUnsupportedFFP("glCopyColorTable", IMAGING_MSG);
+    }
+
+    public static void glCopyColorSubTable(int target, int start, int x, int y, int width) {
+        guardUnsupportedFFP("glCopyColorSubTable", IMAGING_MSG);
+    }
+
+    public static void glGetColorTable(int target, int format, int type, java.nio.ByteBuffer data) {
+        guardUnsupportedFFP("glGetColorTable", IMAGING_MSG);
+    }
+
+    public static void glGetColorTableParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        guardUnsupportedFFP("glGetColorTableParameteriv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0);
+    }
+
+    public static void glGetColorTableParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        guardUnsupportedFFP("glGetColorTableParameterfv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0.0f);
+    }
+
+    public static void glConvolutionFilter1D(int target, int internalformat, int width, int format, int type, java.nio.ByteBuffer image) {
+        guardUnsupportedFFP("glConvolutionFilter1D", IMAGING_MSG);
+    }
+
+    public static void glConvolutionFilter2D(int target, int internalformat, int width, int height, int format, int type, java.nio.ByteBuffer image) {
+        guardUnsupportedFFP("glConvolutionFilter2D", IMAGING_MSG);
+    }
+
+    public static void glConvolutionParameterf(int target, int pname, float param) {
+        guardUnsupportedFFP("glConvolutionParameterf", IMAGING_MSG);
+    }
+
+    public static void glConvolutionParameteri(int target, int pname, int param) {
+        guardUnsupportedFFP("glConvolutionParameteri", IMAGING_MSG);
+    }
+
+    public static void glConvolutionParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        guardUnsupportedFFP("glConvolutionParameterfv", IMAGING_MSG);
+    }
+
+    public static void glConvolutionParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        guardUnsupportedFFP("glConvolutionParameteriv", IMAGING_MSG);
+    }
+
+    public static void glCopyConvolutionFilter1D(int target, int internalformat, int x, int y, int width) {
+        guardUnsupportedFFP("glCopyConvolutionFilter1D", IMAGING_MSG);
+    }
+
+    public static void glCopyConvolutionFilter2D(int target, int internalformat, int x, int y, int width, int height) {
+        guardUnsupportedFFP("glCopyConvolutionFilter2D", IMAGING_MSG);
+    }
+
+    public static void glGetConvolutionFilter(int target, int format, int type, java.nio.ByteBuffer image) {
+        guardUnsupportedFFP("glGetConvolutionFilter", IMAGING_MSG);
+    }
+
+    public static void glGetConvolutionParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        guardUnsupportedFFP("glGetConvolutionParameterfv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0.0f);
+    }
+
+    public static void glGetConvolutionParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        guardUnsupportedFFP("glGetConvolutionParameteriv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0);
+    }
+
+    public static void glSeparableFilter2D(int target, int internalformat, int width, int height, int format, int type, java.nio.ByteBuffer row, java.nio.ByteBuffer column) {
+        guardUnsupportedFFP("glSeparableFilter2D", IMAGING_MSG);
+    }
+
+    public static void glGetSeparableFilter(int target, int format, int type, java.nio.ByteBuffer row, java.nio.ByteBuffer column, java.nio.ByteBuffer span) {
+        guardUnsupportedFFP("glGetSeparableFilter", IMAGING_MSG);
+    }
+
+    public static void glHistogram(int target, int width, int internalformat, boolean sink) {
+        guardUnsupportedFFP("glHistogram", IMAGING_MSG);
+    }
+
+    public static void glResetHistogram(int target) {
+        guardUnsupportedFFP("glResetHistogram", IMAGING_MSG);
+    }
+
+    public static void glGetHistogram(int target, boolean reset, int format, int type, java.nio.ByteBuffer values) {
+        guardUnsupportedFFP("glGetHistogram", IMAGING_MSG);
+    }
+
+    public static void glGetHistogramParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        guardUnsupportedFFP("glGetHistogramParameterfv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0.0f);
+    }
+
+    public static void glGetHistogramParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        guardUnsupportedFFP("glGetHistogramParameteriv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0);
+    }
+
+    public static void glMinmax(int target, int internalformat, boolean sink) {
+        guardUnsupportedFFP("glMinmax", IMAGING_MSG);
+    }
+
+    public static void glResetMinmax(int target) {
+        guardUnsupportedFFP("glResetMinmax", IMAGING_MSG);
+    }
+
+    public static void glGetMinmax(int target, boolean reset, int format, int type, java.nio.ByteBuffer values) {
+        guardUnsupportedFFP("glGetMinmax", IMAGING_MSG);
+    }
+
+    public static void glGetMinmaxParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        guardUnsupportedFFP("glGetMinmaxParameterfv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0.0f);
+    }
+
+    public static void glGetMinmaxParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        guardUnsupportedFFP("glGetMinmaxParameteriv", IMAGING_MSG);
+        if (params != null && params.hasRemaining()) params.put(params.position(), 0);
+    }
+
     // Transform feedback and separable-program pipelines (e205 census): the
     // gen/create/delete/is names already had generic routes, but every verb
     // that uses the objects fell into the transformer's counted fallback and

@@ -600,6 +600,36 @@ class FacetGllessSurfaceNoopTest {
     }
 
     /**
+     * Raw ARB_imaging family (e229 census): color-table, convolution, histogram and
+     * minmax verbs had no seat and no route, so they fell into the counted fallback.
+     * They are routed to GLSMDraws guard seats (parameter queries answer 0), not
+     * counted as no-ops. Source contract, same classpath reason as the routes above.
+     */
+    @Test
+    void rawImagingFamilyIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String seat = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        for (String name : new String[] {"glColorTable", "glColorSubTable", "glCopyColorTable", "glCopyColorSubTable", "glGetColorTable", "glGetColorTableParameteriv", "glGetColorTableParameterfv", "glConvolutionFilter1D", "glConvolutionFilter2D", "glConvolutionParameterf", "glConvolutionParameteri", "glConvolutionParameterfv", "glConvolutionParameteriv", "glCopyConvolutionFilter1D", "glCopyConvolutionFilter2D", "glGetConvolutionFilter", "glGetConvolutionParameterfv", "glGetConvolutionParameteriv", "glSeparableFilter2D", "glGetSeparableFilter", "glHistogram", "glResetHistogram", "glGetHistogram", "glGetHistogramParameterfv", "glGetHistogramParameteriv", "glMinmax", "glResetMinmax", "glGetMinmax", "glGetMinmaxParameterfv", "glGetMinmaxParameteriv"}) {
+            assertTrue(!noopSet.contains("\"" + name + "\""),
+                    name + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("\"" + name + "\", \""),
+                    name + " raw route is in the route table");
+            assertTrue(hint.contains("GLSMDraws." + name + "("),
+                    "the hint forwards " + name + " to its GLSMDraws guard seat");
+            assertTrue(seat.contains("guardUnsupportedFFP(\"" + name + "\", IMAGING_MSG)"),
+                    name + " seat is an explicit guard, not a silent no-op");
+        }
+    }
+
+    /**
      * Raw pixel/accumulation remainder and compiled-vertex-array lock are routed to
      * GLSMDraws guard seats, not dropped into the counted fallback: neither seat nor
      * route existed, so these GL11 names vanished silently where glAccum at least
@@ -867,6 +897,76 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates the fog-coordinate setters to the GLSM seat");
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);"),
                 "the hint delegates raster positions to the guard seat");
+    }
+
+    /**
+     * Transform-feedback / program-pipeline getters are routed to written
+     * empty answers, not counted away (q-1267): no capture and no separable
+     * execution exist, so queries answer not-active/empty and the varying
+     * declaration is refused by name at the guard seat.
+     */
+    @Test
+    void transformFeedbackPipelineGettersAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{
+                "{\"glTransformFeedbackVaryings\", \"(I[Ljava/lang/CharSequence;I)V\", \"glTransformFeedbackVaryings\"}",
+                "{\"nglTransformFeedbackVaryings\", \"(IIJI)V\", \"glTransformFeedbackVaryingsNative\"}",
+                "name.endsWith(\"glGetTransformFeedbackVarying\")",
+                "name.endsWith(\"glGetTransformFeedbackiv\")",
+                "name.endsWith(\"glGetProgramPipelineiv\")",
+                "name.endsWith(\"glGetProgramPipelineInfoLog\")"}) {
+            assertTrue(transformer.contains(route), "route exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains(
+                "org.soutalab.facet.glcompat.GLSMDraws.glTransformFeedbackVaryings(program, varyings, bufferMode);"),
+                "the hint delegates the varying declaration to the guard seat");
+        assertTrue(hint.contains("public static void glGetTransformFeedbackPipelineiv(int object, int pname, long params)"),
+                "the iv queries have a written-answer seat");
+        assertTrue(hint.contains(
+                "public static void glGetProgramPipelineInfoLog(int pipeline, int bufSize, long length, long infoLog)"),
+                "the pipeline info log has a written empty answer");
+    }
+
+    /**
+     * Program-setup remainder is routed, not counted away (e230): location
+     * binding reaches the existing GLSMPrograms seats, indexed-output/SSBO/
+     * subroutine/non-square-matrix verbs reach guard seats, and the
+     * introspection queries write empty answers.
+     */
+    @Test
+    void programSetupRemainderIsRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{
+                "{\"glBindAttribLocation\", \"(IILjava/lang/CharSequence;)V\", \"glBindAttribLocation\"}",
+                "{\"nglBindAttribLocation\", \"(IIJ)V\", \"glBindAttribLocationNative\"}",
+                "{\"glBindFragDataLocation\", \"(IILjava/lang/CharSequence;)V\", \"glBindFragDataLocation\"}",
+                "{\"nglBindFragDataLocationIndexed\", \"(IIIJ)V\", \"glBindFragDataLocationIndexedNative\"}",
+                "{\"glShaderStorageBlockBinding\", \"(III)V\", \"glShaderStorageBlockBinding\"}",
+                "{\"nglUniformSubroutinesiv\", \"(IIJ)V\", \"glUniformSubroutinesivNative\"}",
+                "{\"glUniformMatrix2x3fv\", \"(IZLjava/nio/FloatBuffer;)V\", \"glUniformMatrix2x3fv\"}",
+                "{\"nglUniformMatrix4x3fv\", \"(IIZJ)V\", \"glUniformMatrix4x3fvNative\"}",
+                "{\"nglGetUniformIndices\", \"(IIJJ)V\", \"glGetUniformIndicesNative\"}",
+                "{\"nglGetActiveAtomicCounterBufferiv\", \"(IIIJ)V\", \"glGetActiveAtomicCounterBufferivNative\"}",
+                "{\"nglGetActiveSubroutineUniformiv\", \"(IIIIJ)V\", \"glGetActiveSubroutineUniformivNative\"}",
+                "{\"nglGetProgramStageiv\", \"(IIIJ)V\", \"glGetProgramStageivNative\"}",
+                "{\"nglGetActiveSubroutineUniformName\", \"(IIIIJJ)V\", \"glGetActiveSubroutineUniformNameNative\"}",
+                "{\"nglGetActiveSubroutineName\", \"(IIIIJJ)V\", \"glGetActiveSubroutineNameNative\"}"}) {
+            assertTrue(transformer.contains(route), "route exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains(
+                "org.soutalab.facet.glcompat.GLSMPrograms.glBindAttribLocation(program, index, name);"),
+                "the hint delegates attribute location binding to the GLSM seat");
+        assertTrue(hint.contains(
+                "org.soutalab.facet.glcompat.GLSMPrograms.glBindFragDataLocation(program, colorNumber, name);"),
+                "the hint delegates fragment-output binding to the GLSM seat");
+        assertTrue(hint.contains("public static void glGetUniformIndicesNative(int program, int uniformCount,"),
+                "uniform indices have a written GL_INVALID_INDEX answer");
     }
 
     /**
