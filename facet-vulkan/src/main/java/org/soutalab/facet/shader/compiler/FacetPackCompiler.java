@@ -3212,8 +3212,20 @@ public final class FacetPackCompiler {
                 }
             }
         }
-        Map<String, PackExecutionPlan.HalfResPassPlan> plans = HalfResCompositePlanner.analyze(
+        HalfResCompositePlanner.Analysis halfResAnalysis = HalfResCompositePlanner.analyzeDetailed(
                 renderTargets, passes, namedBindings, storageTargetNames);
+        Map<String, PackExecutionPlan.HalfResPassPlan> plans = halfResAnalysis.plans();
+        if (!halfResAnalysis.rejections().isEmpty()) {
+            StringBuilder rejectSummary = new StringBuilder();
+            for (HalfResCompositePlanner.Rejection rejection : halfResAnalysis.rejections()) {
+                if (rejectSummary.length() > 0) {
+                    rejectSummary.append(", ");
+                }
+                rejectSummary.append(rejection.passName()).append('[')
+                        .append(rejection.reason()).append(']');
+            }
+            ShaderLogger.LOGGER.info("FACET_HALFRES_REJECT {}", rejectSummary);
+        }
         if (plans.isEmpty()) {
             return;
         }
