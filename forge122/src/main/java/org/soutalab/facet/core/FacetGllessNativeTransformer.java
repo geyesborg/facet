@@ -52,8 +52,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // like the answer came from the set and would shadow the route outright if the two were ever evaluated in
             // the other order. glLightfv/glLightModelfv and the whole unconditional colour family are routed above,
             // and are therefore absent.
-            "glLightf", "glLighti", "glLightiv", "glLightModelf", "glLightModeli",
-            "glLightModeliv", "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glShadeModel",
+            "glLightf", "glLighti", "glLightModelf", "glLightModeli",
+            "glColorMaterial", "glMaterialf", "glMateriali", "glShadeModel",
                         "glNormal3f", "glNormal3b", "glNormal3fv",
             // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
             // so an entry here never answers them (the listing is kept for the names that have no route).
@@ -3023,6 +3023,34 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 1);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glLightModelfv", "(IJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // Raw pointer-form light/material parameters: the int/float buffer seats in GLSMLighting
+            // already exist; only these ngl* spellings were dropped as no-ops (e105 census).
+            if (("glLightiv".equals(name) || "nglLightiv".equals(name)) && "(IIJ)V".equals(descriptor)) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glLightiv", "(IIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glLightModeliv".equals(name) || "nglLightModeliv".equals(name)) && "(IJ)V".equals(descriptor)) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.LLOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glLightModeliv", "(IJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glMaterialfv".equals(name) || "nglMaterialfv".equals(name)) && "(IIJ)V".equals(descriptor)) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMaterialfv", "(IIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

@@ -137,6 +137,36 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates compilation to the converter's program machine");
     }
 
+    /**
+     * The raw pointer-form light/material setters (e105 census) are routed to their GLSMLighting
+     * buffer seats, not dropped as no-ops: the seats existed, only the ngl* spellings were missing.
+     * Source contract as above.
+     */
+    @Test
+    void rawPointerLightingRoutesReachTheirSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glLightiv", "(IIJ)V", "GLSMLighting.glLight(light, pname,"},
+                {"glLightModeliv", "(IJ)V", "GLSMLighting.glLightModel(pname,"},
+                {"glMaterialfv", "(IIJ)V", "GLSMLighting.glMaterial(face, pname,"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("\"" + route[0] + "\".equals(name) || \"n" + route[0]
+                            + "\".equals(name)) && \"" + route[1] + "\".equals(descriptor)"),
+                    route[0] + " is routed in both spellings at its pointer descriptor");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
