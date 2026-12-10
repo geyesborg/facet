@@ -4454,3 +4454,21 @@ screenshots (854x480).
   is skipped as occluded) and its only work is decoding the feed, about
   0.23 ms per loop. Java still writes the feed except for GUI item quads.
   Fully retiring it means not writing the feed at all in Java mode; not done.
+
+### Rust feed switched off in Java mode (2026-12-09)
+
+-  drops the staged records when the Java renderer presents
+  (): the one place records cross to the Rust renderer, so
+  every producer and every  gate keeps working unchanged.
+- : the world is no longer streamed to Rust in Java
+  mode (dirty/waiting/light/quad queues cleared each tick, section encode
+  workers idle, no Rust copy of the world).
+-  restores both, for comparing the two renderers.
+- Measured after: the Rust thread makes 441 loop attempts per 10 s (was 4,666)
+  at 0.05 ms each (was 0.23 ms), presenting nothing. The scene renders as
+  before (entity test platform, rain). Client-thread allocation is unchanged
+  by this (about 100-107 MiB/s there): the records are still written, only
+  not sent. No fps difference outside run-to-run noise (544-573 fps).
+- Not measured: process memory before and after, and join time.
+- The camera block and the GL stub are still used from the native library;
+  the Rust renderer thread and window still exist, idle.

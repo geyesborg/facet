@@ -232,6 +232,10 @@ public final class WorldFeed implements IWorldEventListener {
             // Stragglers finishing after the queue drained still owe a splice.
             drainEncoded();
         }
+        if (worldUnused()) {
+            feed.flush();
+            return;
+        }
         if (world != null && !waiting.isEmpty() && probeTicks % 100 == 0) {
             // Catch-all for waiting marks whose chunk load event was missed (or
             // which arrived via a path that doesn't fire ChunkEvent.Load): merge
@@ -713,7 +717,24 @@ public final class WorldFeed implements IWorldEventListener {
     /** Same drain the client tick runs, for callers inside {@code loadWorld}'s
      * blocking loop: ticks don't run there, so the progress frames pump the
      * stream or the first real frame arrives with an empty pipeline. */
+    /** The Java renderer draws vanilla's own chunk compile: the world is not
+     * streamed to the Rust renderer (section encode workers, the block and
+     * light queues, and Rust's copy of the world all go idle). */
+    private boolean worldUnused() {
+        if (GuiCapture.wire()) {
+            return false;
+        }
+        dirty.clear();
+        waiting.clear();
+        lightDirty.clear();
+        pendingQuads.clear();
+        return true;
+    }
+
     void drainDirty() {
+        if (worldUnused()) {
+            return;
+        }
         if (world != null && !dirty.isEmpty() && NativeRender.ready()) {
             queueDirtySections();
         }

@@ -680,6 +680,16 @@ final class FeedBuffer {
                     + " of " + expectedEnd + " declared bytes before flush");
         }
         finishPoseRepeats();
+        if (!GuiCapture.wire()) {
+            // The Java renderer presents: nothing reads the feed. The staged
+            // records are dropped here, at the one place they would cross to
+            // the Rust renderer, so every producer keeps working unchanged.
+            // -Drustvulkan.feed=true keeps the feed for comparing renderers.
+            position = 0;
+            expectedEnd = 0;
+            writeEpoch++;
+            return;
+        }
         if (position > 0) {
             if (STATS) {
                 accountSubmitted();
