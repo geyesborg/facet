@@ -245,13 +245,25 @@ class PackSkyWeatherWindowContractTest {
                 (float) (-Math.sin(spr) * Math.cos(cel))};
     }
 
+    /** Column-major multiply for the tilt composition checks. */
+    private static float[] multiply(float[] a, float[] b) {
+        float[] out = new float[16];
+        org.soutalab.facet.core.shader.PackMatrixMath.multiply(a, b, out);
+        return out;
+    }
+
     @Test
     void celestialQuadCentreLandsOnThePackSunDirection() {
+        // q-facet-v040-1136: the tilt is a world-space pre-multiply, so the
+        // centre lands on the feeder direction whether the captured model
+        // view carries the vanilla bracket or not (the acceptance leg
+        // refuted the bracket premise of the right-multiply form: the quad
+        // took an east tilt instead of landing on the glare).
         for (float celestial : new float[]{0.0f, 0.1f, 0.25f, 0.5f, 0.75f, 0.93f}) {
             for (float spr : new float[]{-40.0f, 25.0f, 90.0f}) {
-                float[] captured = capturedBracket(celestial);
-                float[] composed = PackLane2Windows.celestialSunPathModelView(
-                        captured, celestial, spr, new float[16], new float[16]);
+                float[] tilt = new float[16];
+                PackLane2Windows.celestialTilt(spr, tilt, new float[16], new float[16]);
+                float[] composed = multiply(tilt, capturedBracket(celestial));
                 float[] sun = directionOf(composed, 0, 1, 0);
                 float[] expected = expectedSunDirection(celestial, spr);
                 for (int i = 0; i < 3; i++) {
@@ -268,16 +280,58 @@ class PackSkyWeatherWindowContractTest {
                 }
             }
         }
+        // Bracket-less capture at noon: the centre presents as the zenith
+        // (0,1,0) and the tilt alone must carry it onto the feeder
+        // direction - the exact seat the acceptance leg measured.
+        float[] tilt = new float[16];
+        PackLane2Windows.celestialTilt(-40.0f, tilt, new float[16], new float[16]);
+        float[] sun = directionOf(tilt, 0, 1, 0);
+        float[] expected = expectedSunDirection(0.0f, -40.0f);
+        for (int i = 0; i < 3; i++) {
+            assertEquals(expected[i], sun[i], 1e-5f,
+                    "bracket-less noon centre must land on the pack sun direction");
+        }
+    }
+
+    @Test
+    void celestialRebaseConjugatesThroughTheFrameViewOnce() {
+        // A camera view (RotX(70 degrees), looking up) and its inverse: the
+        // rebase is frameView * tilt * inverse(frameView), composed once.
+        double rad = Math.toRadians(70.0);
+        float c = (float) Math.cos(rad);
+        float sn = (float) Math.sin(rad);
+        float[] view = new float[]{1, 0, 0, 0, 0, c, sn, 0, 0, -sn, c, 0, 0, 0, 0, 1};
+        float[] inverse = new float[]{1, 0, 0, 0, 0, c, -sn, 0, 0, sn, c, 0, 0, 0, 0, 1};
+        PackLane2Windows windows = new PackLane2Windows(new Lane2CaptureSession(1L));
+        float[] rebase = windows.composeCelestialRebase(view, inverse, -40.0f);
+        assertTrue(rebase != null, "the rebase must compose from the frame view pair");
+        // Captured noon centre in view space, tilted, back in world space
+        // must read the feeder direction.
+        float[] capturedCentreView = directionOf(view, 0, 1, 0);
+        float[] tiltedView = directionOf(rebase,
+                capturedCentreView[0], capturedCentreView[1], capturedCentreView[2]);
+        float[] world = directionOf(inverse, tiltedView[0], tiltedView[1], tiltedView[2]);
+        float[] expected = expectedSunDirection(0.0f, -40.0f);
+        for (int i = 0; i < 3; i++) {
+            assertEquals(expected[i], world[i], 1e-5f,
+                    "the conjugated tilt must land the centre on the pack sun direction");
+        }
+        assertSame(rebase, windows.composeCelestialRebase(view, inverse, -40.0f),
+                "the composition is once per frame");
+        assertEquals(1, windows.celestialRebaseComputations());
     }
 
     @Test
     void zeroSunPathRotationLeavesTheCapturedTransformUntouched() {
-        float[] captured = capturedBracket(0.1f);
-        assertSame(captured, PackLane2Windows.celestialSunPathModelView(
-                captured, 0.1f, 0.0f, new float[16], new float[16]),
-                "an undeclared sunPathRotation must not touch the captured matrix");
+        PackLane2Windows windows = new PackLane2Windows(new Lane2CaptureSession(1L));
+        float[] identity = new float[]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        assertTrue(windows.composeCelestialRebase(identity, identity, 0.0f) == null,
+                "an undeclared sunPathRotation must not compose a tilt");
         assertEquals(0.0f, PackSkyWeatherDirectives.DEFAULTS.sunPathRotationDegrees(),
                 "the undeclared directives carry no sun path rotation");
+        PackLane2Windows noView = new PackLane2Windows(new Lane2CaptureSession(1L));
+        assertTrue(noView.composeCelestialRebase(null, null, -40.0f) == null,
+                "without the frame view the frame settles un-tilted, never guessed");
     }
 
     @Test
@@ -306,8 +360,8 @@ class PackSkyWeatherWindowContractTest {
                 "the compiler must carry sunPathRotation into the plan directives");
         String executor = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/"
                 + "PackFrameExecutor.java");
-        assertTrue(executor.contains("pack.frameState().celestialAngle"),
-                "the executor must bind the frame's celestial angle");
+        assertTrue(executor.contains("pack.executionPlan().skyWeatherDirectives()"),
+                "the executor must bind the plan directives carrying sunPathRotation");
         String windows = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/"
                 + "PackLane2Windows.java");
         assertTrue(windows.contains("celestialBracketInput(input)"),
