@@ -327,6 +327,62 @@ class FacetGllessSurfaceNoopTest {
                 "the named flush resolves through the live-buffer lookup, not a binding point");
     }
 
+    /**
+     * Raw legacy pixel / array-element draws are routed to the GLSMDraws guard seats, not
+     * dropped into the counted fallback (e197): neither seat nor route existed. They are
+     * draws at the raster position (or a client-array fetch), so the seat refuses by name
+     * like glRasterPos instead of silently no-oping. Source contract for the same classpath
+     * reason as above.
+     */
+    @Test
+    void legacyPixelDrawsAreRoutedToGuardSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String draws = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        String[][] routes = {
+                {"glArrayElement", "(I)V", "glArrayElement",
+                        "GLSMDraws.glArrayElement(index)"},
+                {"glBitmap", "(IIFFFFLjava/nio/ByteBuffer;)V", "glBitmap",
+                        "GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap)"},
+                {"nglBitmap", "(IIFFFFJ)V", "glBitmapPtr",
+                        "GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap)"},
+                {"glDrawPixels", "(IIIILjava/nio/ByteBuffer;)V", "glDrawPixels",
+                        "GLSMDraws.glDrawPixels(width, height, format, type, pixels)"},
+                {"glDrawPixels", "(IIIILjava/nio/IntBuffer;)V", "glDrawPixels",
+                        "GLSMDraws.glDrawPixels(width, height, format, type, pixels)"},
+                {"glDrawPixels", "(IIIILjava/nio/FloatBuffer;)V", "glDrawPixels",
+                        "GLSMDraws.glDrawPixels(width, height, format, type, pixels)"},
+                {"glDrawPixels", "(IIIILjava/nio/ShortBuffer;)V", "glDrawPixels",
+                        "GLSMDraws.glDrawPixels(width, height, format, type, pixels)"},
+                {"nglDrawPixels", "(IIIIJ)V", "glDrawPixelsPtr",
+                        "GLSMDraws.glDrawPixels(width, height, format, type, pixels)"},
+                {"glCopyPixels", "(IIIII)V", "glCopyPixels",
+                        "GLSMDraws.glCopyPixels(x, y, width, height, type)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " " + route[1] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+        for (String seat : new String[] {"glArrayElement", "glBitmap", "glDrawPixels", "glCopyPixels"}) {
+            assertTrue(draws.contains("public static void " + seat + "("),
+                    "the GLSMDraws seat for " + seat + " exists");
+            assertTrue(draws.contains("guardUnsupportedFFP(\"" + seat + "\""),
+                    "the GLSMDraws seat for " + seat + " refuses by name");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

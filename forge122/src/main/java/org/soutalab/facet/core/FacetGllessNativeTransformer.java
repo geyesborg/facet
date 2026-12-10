@@ -1148,6 +1148,20 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // call is a draw. It was in VOID_NOOPS, which means a mod drawing its boxes this way lost the rectangle itself.
             // The capture expands it with GL's own four (texcoord, vertex) pairs, in the layout the run is opened for.
             {"glRectf", "(FFFF)V", "glLegacyRectf"},
+            // Legacy pixel / array-element draws (e197 census): no seat and no route existed, so a raw
+            // GL11 call fell into the counted fallback and the draw vanished silently. They draw at the
+            // raster position (or fetch from the client arrays), neither of which this engine carries,
+            // so the seat is the glRasterPos family's guard refusal -- named and warned once, not a
+            // silent no-op. Buffer spellings are LWJGL's wrappers; ngl* are the natives under them.
+            {"glArrayElement", "(I)V", "glArrayElement"},
+            {"glBitmap", "(IIFFFFLjava/nio/ByteBuffer;)V", "glBitmap"},
+            {"nglBitmap", "(IIFFFFJ)V", "glBitmapPtr"},
+            {"glDrawPixels", "(IIIILjava/nio/ByteBuffer;)V", "glDrawPixels"},
+            {"glDrawPixels", "(IIIILjava/nio/IntBuffer;)V", "glDrawPixels"},
+            {"glDrawPixels", "(IIIILjava/nio/FloatBuffer;)V", "glDrawPixels"},
+            {"glDrawPixels", "(IIIILjava/nio/ShortBuffer;)V", "glDrawPixels"},
+            {"nglDrawPixels", "(IIIIJ)V", "glDrawPixelsPtr"},
+            {"glCopyPixels", "(IIIII)V", "glCopyPixels"},
             // glIsEnabled is a native returning a boolean: unhandled, it answered false for every capability.
             {"glIsEnabled", "(I)Z", "glIsEnabled"},
             // These typed natives otherwise return without ever reaching the existing pending-clear producer.
