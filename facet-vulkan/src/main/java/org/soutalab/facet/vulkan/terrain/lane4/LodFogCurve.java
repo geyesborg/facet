@@ -17,7 +17,13 @@ package org.soutalab.facet.vulkan.terrain.lane4;
  *   <li><b>EXP (mode 2) / EXP2 (mode 3)</b>: density is rescaled so the
  *       distance at which visibility falls to {@code e^-3} (the effective fog
  *       wall) moves from its source position out to {@code lodFar}. A source
- *       curve that already reaches past {@code lodFar} is left untouched.</li>
+ *       curve that already reaches past {@code lodFar} is left untouched.
+ *       So is a <i>medium</i> fog whose wall sits inside the near scene
+ *       (underwater density 0.1, wall 30 blocks; lava; blindness): that fog
+ *       describes the medium the camera is inside, not the horizon, and
+ *       stretching it to {@code lodFar} would erase it (item 28, seat D1,
+ *       q-facet-v040-1121). LOD fragments under a medium fog saturate to the
+ *       fog color, exactly as vanilla renders them.</li>
  *   <li><b>No fog (mode 0)</b>: a linear horizon blend is synthesized
  *       (start at 70% of {@code lodFar}, end at {@code lodFar}) toward the
  *       fog/sky color the caller supplies, so the LOD far edge still melts
@@ -37,6 +43,13 @@ public final class LodFogCurve {
 
     /** Horizon-blend start, as a fraction of the LOD far edge, when fog is off. */
     private static final float NO_FOG_BLEND_START_FRACTION = 0.70f;
+
+    /**
+     * Fog walls closer than this (blocks) are medium fog (underwater wall 30,
+     * lava/blindness shorter still), not horizon fog (vanilla/pack EXP walls
+     * sit at 300+), and are never stretched to the LOD far edge.
+     */
+    private static final double MEDIUM_FOG_WALL_MAX = 256.0;
 
     private LodFogCurve() {
     }
@@ -65,7 +78,7 @@ public final class LodFogCurve {
             case 2: {
                 if (fogDensity > 0.0f) {
                     double wall = WALL_EXPONENT / fogDensity;
-                    if (wall < lodFar) {
+                    if (wall >= MEDIUM_FOG_WALL_MAX && wall < lodFar) {
                         return new Effective(2, fogStart, fogEnd, (float) (WALL_EXPONENT / lodFar));
                     }
                 }
@@ -74,7 +87,7 @@ public final class LodFogCurve {
             case 3: {
                 if (fogDensity > 0.0f) {
                     double wall = Math.sqrt(WALL_EXPONENT) / fogDensity;
-                    if (wall < lodFar) {
+                    if (wall >= MEDIUM_FOG_WALL_MAX && wall < lodFar) {
                         return new Effective(3, fogStart, fogEnd, (float) (Math.sqrt(WALL_EXPONENT) / lodFar));
                     }
                 }
