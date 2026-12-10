@@ -63,7 +63,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // last: it stayed listed here on the old premise that a mod's GL program is a stub whose uniforms
             // nothing reads, and a shader whose compile was counted away kept its record's compiled flag down, so
             // the status query honestly answered 0 for a program the machine could have run.
-            "glVertex2i", "glLineStipple",
+            "glVertex2i",
             // Spellings whose only route belongs to the legacy capture, which runs above this set. The route is
             // consulted first, so the listing cannot shadow it. The unconditional routes are
             // the different case the note at the top of this set names: those names must not be listed at all.
@@ -1170,6 +1170,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // The line stipple pattern: the seat (GLSMRasterizer) and the fragment discard that reads it
+            // both exist, but the raw setter was answered by the no-op set, so a mod setting its dashed-line
+            // pattern straight through GL11 kept whichever pattern the last GlStateManager call left.
+            {"glLineStipple", "(IS)V", "glLineStipple"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
             // Current-attribute setters with no vertex-format consumer: routed to their GLSM seats so
