@@ -839,6 +839,15 @@ public final class GLSMDraws {
             guardUnsupportedFFP("glAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
         }
 
+    // Transform-feedback varying declaration (q-1267, e205 getter remainder):
+    // this engine has no transform-feedback capture, so declaring varyings for
+    // capture is refused by name like the capture verbs themselves, instead
+    // of vanishing into the transformer's counted fallback.
+    public static void glTransformFeedbackVaryings(int program, CharSequence[] varyings, int bufferMode) {
+        guardUnsupportedFFP("glTransformFeedbackVaryings",
+                "Transform feedback capture is not available in this engine.");
+    }
+
     public static void glFeedbackBuffer(int type, FloatBuffer buffer) {
         rejectExitCapture();
             FeedbackManager.glFeedbackBuffer(type, buffer);

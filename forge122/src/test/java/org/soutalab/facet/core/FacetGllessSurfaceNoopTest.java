@@ -438,4 +438,35 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);"),
                 "the hint delegates raster positions to the guard seat");
     }
+
+    /**
+     * Transform-feedback / program-pipeline getters are routed to written
+     * empty answers, not counted away (q-1267): no capture and no separable
+     * execution exist, so queries answer not-active/empty and the varying
+     * declaration is refused by name at the guard seat.
+     */
+    @Test
+    void transformFeedbackPipelineGettersAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{
+                "{\"glTransformFeedbackVaryings\", \"(I[Ljava/lang/CharSequence;I)V\", \"glTransformFeedbackVaryings\"}",
+                "{\"nglTransformFeedbackVaryings\", \"(IIJI)V\", \"glTransformFeedbackVaryingsNative\"}",
+                "name.endsWith(\"glGetTransformFeedbackVarying\")",
+                "name.endsWith(\"glGetTransformFeedbackiv\")",
+                "name.endsWith(\"glGetProgramPipelineiv\")",
+                "name.endsWith(\"glGetProgramPipelineInfoLog\")"}) {
+            assertTrue(transformer.contains(route), "route exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains(
+                "org.soutalab.facet.glcompat.GLSMDraws.glTransformFeedbackVaryings(program, varyings, bufferMode);"),
+                "the hint delegates the varying declaration to the guard seat");
+        assertTrue(hint.contains("public static void glGetTransformFeedbackPipelineiv(int object, int pname, long params)"),
+                "the iv queries have a written-answer seat");
+        assertTrue(hint.contains(
+                "public static void glGetProgramPipelineInfoLog(int pipeline, int bufSize, long length, long infoLog)"),
+                "the pipeline info log has a written empty answer");
+    }
 }
