@@ -2926,6 +2926,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean currentGroupPreTransformed;
 
+    /**
+     * Batches of the open group offered under a non-identity glModelView (issue #955): reset where the
+     * group opens, counted per append, stamped onto the group at close for the menu census.
+     */
+    int currentGroupOfferMvNonIdentityBatches;
+
     boolean currentGroupUsed;
 
     /**
@@ -12369,6 +12375,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // mod program's (their arbitrary GLSL vertex shaders were why the gate existed).
                 this.currentGroupPreTransformed = facet$allowPreTransform(retained != null, false,
                         facet$preTransformable(formatId, state));
+                this.currentGroupOfferMvNonIdentityBatches = 0;
                 if (this.currentGroupPreTransformed) {
                     this.immediateStatistics.notePreTransformedGroups();
                     java.util.Arrays.fill(this.currentGroupModelView, 0.0f);
@@ -12714,8 +12721,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 + " preTx=" + (this.currentGroupPreTransformed ? 1 : 0));
             }
             // An identity model view leaves the offered vertices unchanged.
-            float[] bakedModelView = this.currentGroupPreTransformed && !facet$isAffineIdentity(this.glModelView)
+            boolean offerMvNonIdentity = !facet$isAffineIdentity(this.glModelView);
+            float[] bakedModelView = this.currentGroupPreTransformed && offerMvNonIdentity
                     ? this.glModelView : null;
+            if (offerMvNonIdentity) {
+                this.currentGroupOfferMvNonIdentityBatches++;
+            }
             boolean appended = retained != null || facet$appendGroupVertices(vertexAddress, vertexStride,
                     vertexCount, drawMode, bakedModelView, batchAlphaOffset);
             long appendCpuEnd = BATCH_TIMINGS ? threadCpuNanos() : -1L;
@@ -19262,6 +19273,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // reads it instead of binding a set of its own; the field exists now so the conversion has its input.
             group.textureArrayIndex = this.currentGroupTextureIndex;
             group.viewportValues = this.currentGroupViewportValues;
+            group.preTransformed = this.currentGroupPreTransformed;
+            group.offerMvNonIdentityBatches = this.currentGroupOfferMvNonIdentityBatches;
             // A texgen group carries its twelve generated-coordinate rows in the same slot; the push writer tells the two
             // apart by length.
             group.texMatrix = this.currentGroupTexGen != null ? this.currentGroupTexGen : this.currentGroupTexMatrix;
@@ -24330,6 +24343,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                     && group.modelView[10] == 1.0f && group.modelView[12] == 0.0f
                                     && group.modelView[13] == 0.0f && group.modelView[14] == 0.0f ? 1 : 0)
                             + " target=" + group.target
+                            // Issue #955 discrimination (q-facet-v040-1114): offer-time modelView
+                            // identity rate, baked vertex bounds, and the viewport/target size in
+                            // the same window - the three facts that separate a rotation the
+                            // mirror never saw from a presentation-side fault.
+                            + " preTx=" + (group.preTransformed ? 1 : 0)
+                            + " offerMvNonIdentity=" + group.offerMvNonIdentityBatches + "/" + group.batches
+                            + " " + PixelSignatures.facet$meshPositionBounds(mesh)
+                            + " viewport=" + java.util.Arrays.toString(group.viewportValues)
+                            + " targetSize=" + this.targetWidth + "x" + this.targetHeight
                             + " mirrorSource=" + this.owner.facet$registry().facet$mirrorSourceFor(group.texture));
                 }
                 if (group.formatId == 2 && this.mirrorDrawLogs < MIRROR_DRAW_LOG_LIMIT
