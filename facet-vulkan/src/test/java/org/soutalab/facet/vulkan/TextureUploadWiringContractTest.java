@@ -95,9 +95,19 @@ class TextureUploadWiringContractTest {
         String armed = window(texture, "private boolean facet$uploadTransformArmed()", 400);
         assertTrue(armed.contains("poisonColour") && armed.contains("encodeIds"),
                 "poison and coordinate-encode keep the transforming legacy path");
-        String destroy = window(texture, "private void destroyImageResources()", 600);
+        String destroy = window(texture, "private void destroyImageResources()", 1800);
         assertTrue(destroy.contains("facet$drainTextureUploads()"),
                 "image destroy/recreate drains the queue before retiring the handle");
+        // q-facet-v040-1089: the drain alone does not protect the destroy - it has early
+        // exits (the frame-riding yield, the re-entrant no-op) that leave the queue
+        // non-empty, and a queued request freezes the raw handle it was enqueued with.
+        // The destroy therefore cancels its own image's queued requests, and the cancel
+        // must sit before the drain so the invariant holds even when the drain yields.
+        int cancelAt = destroy.indexOf("cancelRequestsFor(this.image)");
+        assertTrue(cancelAt >= 0,
+                "image destroy cancels its own image's queued requests (q-facet-v040-1089)");
+        assertTrue(cancelAt < destroy.indexOf("facet$drainTextureUploads()"),
+                "the cancel runs before the drain, so a yielding drain cannot strand a request");
     }
 
     @Test
@@ -118,11 +128,12 @@ class TextureUploadWiringContractTest {
     }
 
     @Test
-    void theSummaryLineCarriesTheThreeCounters() throws IOException {
+    void theSummaryLineCarriesTheFourCounters() throws IOException {
         String diagnostics = read(DIAGNOSTICS);
         assertTrue(diagnostics.contains("textureUploadSubmits="), "submits counter is spliced in");
         assertTrue(diagnostics.contains("textureUploadBytes="), "bytes counter is spliced in");
         assertTrue(diagnostics.contains("textureUploadDeferredBytes="), "deferred counter is spliced in");
+        assertTrue(diagnostics.contains("textureUploadCancelled="), "cancelled counter is spliced in");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
