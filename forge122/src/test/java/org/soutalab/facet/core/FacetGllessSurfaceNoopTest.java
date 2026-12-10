@@ -196,6 +196,17 @@ class FacetGllessSurfaceNoopTest {
         String[][] routes = {
                 {"nglDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
                 {"glDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
+                // Raw 3D texture remainder (e187): seats existed, raw route was missing.
+                {"glCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr", "GLStateManager.glCompressedTexImage3D("},
+                {"nglCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr", "GLStateManager.glCompressedTexImage3D("},
+                {"glCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr", "GLStateManager.glCompressedTexSubImage3D("},
+                {"nglCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr", "GLStateManager.glCompressedTexSubImage3D("},
+                {"glCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr", "GLStateManager.glCompressedTextureSubImage3D("},
+                {"nglCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr", "GLStateManager.glCompressedTextureSubImage3D("},
+                {"glTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr", "GLStateManager.glTextureSubImage3D("},
+                {"nglTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr", "GLStateManager.glTextureSubImage3D("},
+                {"glCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D", "GLSMTextures.glCopyTexSubImage3D("},
+                {"nglCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D", "GLSMTextures.glCopyTexSubImage3D("},
                 // Sampler vector pointer forms (e163): seats+capture existed, raw route was missing.
                 {"glSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
                 {"nglSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
