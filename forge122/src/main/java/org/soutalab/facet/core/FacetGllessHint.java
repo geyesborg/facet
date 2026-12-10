@@ -795,21 +795,38 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.GlsmImmediateState.current().lineWidth(width);
     }
 
-    /** Indexed blend/colour-mask state: index 0 is the single target this renderer has. */
+    /**
+     * Indexed blend/colour-mask state: index 0 is the single target this renderer has.
+     * Index 0 writes both seats, exactly as the capture route's unindexed cases do
+     * (DirectGlCaptureEntry SEM_BLEND_*): the GLSM seat feeds the executor, the native
+     * raster seat feeds this entry's own queries and the attrib snapshot. Writing only
+     * the native seat left the executor on stale blend state for transformer-routed
+     * callers (q-1171).
+     */
+    public static void glBlendFuncIndexed(int index, int src, int dst) {
+        if (index == 0) {
+            org.soutalab.facet.glcompat.GLSMBlend.glBlendFunc(src, dst);
+            org.soutalab.facet.vulkan.NativeRasterState.current().blendFunc(src, dst, src, dst);
+        }
+    }
+
     public static void glBlendFuncSeparateIndexed(int index, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
         if (index == 0) {
+            org.soutalab.facet.glcompat.GLSMBlend.glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
             org.soutalab.facet.vulkan.NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
         }
     }
 
     public static void glBlendEquationIndexed(int index, int mode) {
         if (index == 0) {
+            org.soutalab.facet.glcompat.GLSMBlend.glBlendEquation(mode);
             org.soutalab.facet.vulkan.NativeRasterState.current().blendEquation(mode, mode);
         }
     }
 
     public static void glBlendEquationSeparateIndexed(int index, int modeRgb, int modeAlpha) {
         if (index == 0) {
+            org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
             org.soutalab.facet.vulkan.NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
         }
     }
