@@ -3192,6 +3192,19 @@ public final class FacetGllessHint {
         }
     }
 
+    /**
+     * Raw {@code glDepthRange}/{@code glDepthRangef}: the GLSM seat tracks the range the
+     * GL_DEPTH_RANGE query answers from and forwards it to the executor, instead of the
+     * VOID_NOOPS answer leaving the mirrored range at whatever GlStateManager last set.
+     */
+    public static void glDepthRange(double near, double far) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
+    }
+
+    public static void glDepthRangef(float near, float far) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
+    }
+
     /** Raw uniform-block introspection: zeroed integer and empty-name answers. */
     public static void glGetActiveUniformInt(int program, int index, int pname, long out) {
         if (out != 0L) {

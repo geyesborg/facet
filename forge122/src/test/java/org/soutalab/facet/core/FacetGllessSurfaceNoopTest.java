@@ -214,6 +214,26 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /** Raw glDepthRange/glDepthRangef route to their GLSM seat, not the no-op set (e113). */
+    @Test
+    void rawDepthRangeIsRoutedToItsSeatNotCountedAsNoop() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        String noopSet = transformer.substring(setStart, setEnd);
+        assertTrue(!noopSet.contains("\"glDepthRange\""),
+                "glDepthRange has a route and must not be listed in the no-op set");
+        assertTrue(transformer.contains("{\"glDepthRange\", \"(DD)V\", \"glDepthRange\"}"),
+                "the route table carries glDepthRange");
+        assertTrue(transformer.contains("{\"glDepthRangef\", \"(FF)V\", \"glDepthRangef\"}"),
+                "the route table carries glDepthRangef");
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("GLSMDepthStencilAlpha.glDepthRange(near, far);"),
+                "the hint delegates the depth range to its GLSM seat");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

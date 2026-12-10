@@ -80,7 +80,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             "glIndexd", "glIndexs",
             // The rest of the raster/clear state that the table lists as a no-op on purpose (the Vulkan side mirrors
             // that state through the GlStateManager hooks, not through these raw setters).
-            "glDepthRange",             // glColorMaski and the indexed blend setters are routed to the single target's state below.
+            // glDepthRange/glDepthRangef are routed to GLSMDepthStencilAlpha below (e113); glColorMaski and the
+            // indexed blend setters are routed to the single target's state below.
             // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
                         "glHint", "glLogicOp", "glClampColor",
             "glReadBuffer", "glDrawBuffer",
@@ -1123,6 +1124,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glStencilMask", "(I)V", "glStencilMask"},
             {"glStencilMaskSeparate", "(II)V", "glStencilMaskSeparate"},
             {"glViewport", "(IIII)V", "glViewport"},
+            {"glDepthRange", "(DD)V", "glDepthRange"},
+            {"glDepthRangef", "(FF)V", "glDepthRangef"},
             // The texture-env family, both directions. RenderLivingBase.setBrightness writes the hurt overlay through
             // GlStateManager.glTexEnv*, lwjglx delegates those to these natives, and the generic rewrite below would drop
             // them - measured on legs plain-hurt3/plain-hurt4: a hurt zombie rendered untinted while the stub recorded
