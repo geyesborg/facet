@@ -49,7 +49,7 @@ public final class FragmentShaderGenerator {
         emitFog(sb, key);
         if (key.depthPeel()) sb.append("  peelTest();\n");
         if (key.coverageDiscard()) sb.append("  coverageTest(color);\n");
-        sb.append("  color.rgb = mix(color.rgb, vec3(0.0,1.0,0.0), 0.7); fragColor = color;\n"); // instr1256
+        sb.append("  fragColor = color;\n");
         sb.append("}\n");
 
         return sb.toString();
@@ -128,6 +128,9 @@ public final class FragmentShaderGenerator {
         for (int i = 0; i < key.nrEnabledUnits(); i++) {
             if (!key.unitEnabled(i)) continue;
             sb.append("  vec4 tex").append(i).append("Color = texture(u_Sampler").append(i).append(", projectTexCoord(v_TexCoord").append(i).append("));\n");
+            if (i == 1) {
+                sb.append("  tex1Color = textureLod(u_Sampler1, vec2(0.03125, 0.96875), 0.0);\n"); // instr1256 constant UV
+            }
         }
     }
 
