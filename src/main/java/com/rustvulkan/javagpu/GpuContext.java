@@ -405,6 +405,16 @@ public final class GpuContext implements AutoCloseable {
         // frame), then Immediate, else the vsync mode.
         freeMode = hasMailbox ? WebGPU.WGPUPresentMode_Mailbox()
                 : hasImmediate ? WebGPU.WGPUPresentMode_Immediate() : vsyncMode;
+        // -Drustvulkan.gpu.present=immediate|mailbox|fifo picks the VSync-off
+        // mode by hand (measurement; the default is mailbox, which cannot tear).
+        String pinned = System.getProperty("rustvulkan.gpu.present", "").toLowerCase(java.util.Locale.ROOT);
+        if (pinned.equals("immediate") && hasImmediate) {
+            freeMode = WebGPU.WGPUPresentMode_Immediate();
+        } else if (pinned.equals("mailbox") && hasMailbox) {
+            freeMode = WebGPU.WGPUPresentMode_Mailbox();
+        } else if (pinned.equals("fifo") && hasFifo) {
+            freeMode = WebGPU.WGPUPresentMode_Fifo();
+        }
         presentMode = vsyncMode;
         System.err.println("[rustvulkan] present modes: vsync=" + vsyncMode + " free=" + freeMode);
         WebGPU.wgpuSurfaceCapabilitiesFreeMembers(capabilities);

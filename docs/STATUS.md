@@ -4725,3 +4725,45 @@ clear weather, `gpu.timeSubmit=true`, GPU ms per frame by leaving parts out
   3. a smaller vertex (16 bytes instead of 28).
   4. the opaque layer through its own shader: no discard, one atlas sample
      instead of two.
+
+### Client-thread CPU profile; terrain draw list (2026-12-09 late)
+
+Compact vertex is parked (Matthew). This round: where the client thread goes
+on the RTX 4080.
+
+- `build/jfr-cpu.ps1`: JFR execution samples of the client thread, self time
+  and inclusive time. With the pacer sleeping there are only about 420-500
+  samples per 20 s, so single-digit percentages are a handful of samples.
+- First profile (entity platform, render distance 32, 7,530 section layers):
+  25-30 % of samples in `ChunkRenderContainer.addRenderChunk` -> our hook,
+  shown as `Int2LongOpenHashMap.get`: one hash lookup per visible section
+  layer per frame. Next: JourneyMap's HUD overlay about 9-10 %, entity
+  rendering about 7 %, tile entities (the end portal renderer) up to 14 % in
+  one run, `JavaGpuProbe.render` 5-9 %.
+- Change: a render chunk now carries its position and its four layers' arena
+  entries (`TerrainChunk`, implemented by `RenderChunkMixin`), valid while its
+  stamp equals `TerrainPipeline.stamp()`; the stamp moves on every arena
+  upload/release and on `setPosition` the chunk drops its cache. The frame's
+  draw records are built in plain int arrays and copied to the upload staging
+  once (`drawInts`/`sortedInts`/`indirectInts`).
+  - A first version cached per `VertexBuffer` and still spent 30-48 % there:
+    the cost is the memory walk per layer (chunk -> buffer array -> buffer ->
+    entry), not the hashing. Caching on the chunk removes those hops.
+  - A version that did not bump the stamp on uploads was wrong for chunks
+    whose buffers are replaced; the stamp bump is back.
+- New perf figure `terrain list`: client-thread ms per presented frame inside
+  `renderBlockLayer` (vanilla's loop plus our hook): 0.35 ms for 7,530 layers.
+  There is NO before figure for it, and frame cost before/after (2.6 vs 2.1 ms)
+  is one sample each, within the window-to-window spread. So the gain is not
+  established; the profile after the change was taken while chunks were still
+  loading (`refresh` 27 %) and is not a steady-state reading either.
+- Present mode: `-Drustvulkan.gpu.present=immediate|mailbox|fifo` (or
+  `gpu.present=` in the dev properties) picks the VSync-off mode. Immediate
+  versus the default mailbox on the 4080: interval p50/p90/p95 4.19/5.5-5.8/
+  5.8-6.0 and latency p50 2.1-2.9 ms in both. No measurable difference, so
+  the default stays mailbox (it cannot tear).
+- Unexplained: latency p50 and `render cpu` p50 flip between about 0.5 and
+  1.5 ms (latency 2.0 vs 3.0) from one 10 s window to the next on an
+  unchanged scene.
+- Not done: facing-based culling, GPU occlusion culling, the solid-layer
+  shader. Those are the GPU-side items; this round was CPU-side only.

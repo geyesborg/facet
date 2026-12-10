@@ -187,6 +187,7 @@ public final class TerrainPipeline implements AutoCloseable {
         this.queue = queue;
         this.arena = arena;
         chunks.defaultReturnValue(-1L);
+        stamp++;
         drawBuffer = buffer((long) MAX_DRAWS * DRAW_BYTES, Wgpu.BUFFER_USAGE_STORAGE, "terrain draws");
         cameraBuffer = buffer(CAMERA_BYTES, Wgpu.BUFFER_USAGE_UNIFORM, "terrain camera");
         drawStaging = arena.allocate((long) MAX_DRAWS * DRAW_BYTES, 16);
@@ -441,11 +442,13 @@ public final class TerrainPipeline implements AutoCloseable {
         }
         WebGPU.wgpuQueueWriteBuffer(queue, pages.get(page), offset, vertices, bytes);
         chunks.put(glBuffer, pack(page, offset, vertexCount));
+        stamp++;
     }
 
     public void release(int glBuffer) {
         long entry = chunks.remove(glBuffer);
         if (entry >= 0) {
+            stamp++;
             freeRange(pageFree.get(page(entry)), offset(entry), (long) vertices(entry) * VERTEX_BYTES);
         }
     }
@@ -502,6 +505,7 @@ public final class TerrainPipeline implements AutoCloseable {
             }
         }
         chunks.put(glBuffer, pack(page, offset, vertexCount));
+        stamp++;
     }
 
     private static long allocate(TreeMap<Long, Long> free, long bytes) {
@@ -553,19 +557,53 @@ public final class TerrainPipeline implements AutoCloseable {
         cameraStaging.set(ValueLayout.JAVA_FLOAT, 156, fog[7]);
     }
 
+    /** Moves whenever an arena entry is added, replaced or removed, and when
+     * a pipeline is created: what render chunks cached under an older stamp
+     * is read again. While chunks are being rebuilt (some tens of times a
+     * second) those frames take the slow path; all the others do not. */
+    private static long stamp = 1;
+
+    public static long stamp() {
+        return stamp;
+    }
+
+    private long lookups;
+
+    /** Hash lookups since the last call (the log line's {@code lookups=}). */
+    public long takeLookups() {
+        long n = lookups;
+        lookups = 0;
+        return n;
+    }
+
+    /** The arena entry of a chunk layer's buffer, or -1 when it has none. */
+    public long entry(int glBuffer) {
+        lookups++;
+        return chunks.get(glBuffer);
+    }
+
     /** Queues one visible chunk layer at its camera-relative offset. */
     public void add(int glBuffer, float dx, float dy, float dz, int layer) {
+        add(chunks.get(glBuffer), dx, dy, dz, layer);
+    }
+
+    /** The frame's draw records, eight ints each, in emission order; plain
+     * arrays, copied to the upload staging once per frame. */
+    private final int[] drawInts = new int[MAX_DRAWS * 8];
+    private final int[] sortedInts = new int[MAX_DRAWS * 8];
+    private final int[] indirectInts = new int[MAX_DRAWS * 5];
+
+    public void add(long entry, float dx, float dy, float dz, int layer) {
         boolean translucent = layer == 3;
-        long entry = chunks.get(glBuffer);
         if (entry < 0 || drawCount >= MAX_DRAWS) {
             return;
         }
-        long at = (long) drawCount * DRAW_BYTES;
-        drawStaging.set(ValueLayout.JAVA_FLOAT, at, dx);
-        drawStaging.set(ValueLayout.JAVA_FLOAT, at + 4, dy);
-        drawStaging.set(ValueLayout.JAVA_FLOAT, at + 8, dz);
-        drawStaging.set(ValueLayout.JAVA_INT, at + 12, (int) (offset(entry) / 4));
-        drawStaging.set(ValueLayout.JAVA_INT, at + 16, layer);
+        int at = drawCount * 8;
+        drawInts[at] = Float.floatToRawIntBits(dx);
+        drawInts[at + 1] = Float.floatToRawIntBits(dy);
+        drawInts[at + 2] = Float.floatToRawIntBits(dz);
+        drawInts[at + 3] = (int) (offset(entry) / 4);
+        drawInts[at + 4] = layer;
         // Sort key: opaque before translucent, then page.
         drawPage[drawCount] = (translucent ? MAX_PAGES : 0) + page(entry);
         int quads = vertices(entry) / 4;
@@ -701,15 +739,17 @@ public final class TerrainPipeline implements AutoCloseable {
         int[] cursor = java.util.Arrays.copyOf(starts, keys);
         for (int i = 0; i < drawCount; i++) {
             int slot = cursor[drawPage[i]]++;
-            MemorySegment.copy(drawStaging, (long) i * DRAW_BYTES, sortedStaging, (long) slot * DRAW_BYTES, DRAW_BYTES);
+            System.arraycopy(drawInts, i * 8, sortedInts, slot * 8, 5);
             sortedPage[slot] = drawVerts[i];
-            long at = (long) slot * INDIRECT_BYTES;
-            indirectStaging.set(ValueLayout.JAVA_INT, at, drawVerts[i]);
-            indirectStaging.set(ValueLayout.JAVA_INT, at + 4, 1);
-            indirectStaging.set(ValueLayout.JAVA_INT, at + 8, 0);
-            indirectStaging.set(ValueLayout.JAVA_INT, at + 12, 0);
-            indirectStaging.set(ValueLayout.JAVA_INT, at + 16, slot);
+            int at = slot * 5;
+            indirectInts[at] = drawVerts[i];
+            indirectInts[at + 1] = 1;
+            indirectInts[at + 2] = 0;
+            indirectInts[at + 3] = 0;
+            indirectInts[at + 4] = slot;
         }
+        MemorySegment.copy(sortedInts, 0, sortedStaging, ValueLayout.JAVA_INT, 0, drawCount * 8);
+        MemorySegment.copy(indirectInts, 0, indirectStaging, ValueLayout.JAVA_INT, 0, drawCount * 5);
         ensureIndices(maxQuads);
         lastSections = drawCount;
         lastQuads = frameQuads;

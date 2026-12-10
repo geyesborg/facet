@@ -201,7 +201,7 @@ public final class JavaPerf {
     /** Where a presented frame's client-thread time goes: acquiring the
      * surface image, recording (uploads and command encoding), submitting,
      * presenting. On a software adapter the last two are the rasterizer. */
-    private static final long[] PHASE_NANOS = new long[5];
+    private static final long[] PHASE_NANOS = new long[6];
 
     private static int sleeps;
     private static long oversleepNanos;
@@ -227,7 +227,7 @@ public final class JavaPerf {
         surfaceHeight = height;
     }
 
-    static void phase(int index, long nanos) {
+    public static void phase(int index, long nanos) {
         PHASE_NANOS[index] += nanos;
     }
 
@@ -341,6 +341,7 @@ public final class JavaPerf {
             oversleepNanos = 0;
             oversleepMax = 0;
         }
+        phases += String.format(Locale.ROOT, ", terrain list %.3f", PHASE_NANOS[5] / 1e6 / presented);
         if (PHASE_NANOS[4] != 0) {
             phases += String.format(Locale.ROOT, ", pending writes %.2f", PHASE_NANOS[4] / 1e6 / presented);
         }

@@ -223,15 +223,32 @@ public final class JavaTerrain {
             JavaTextures.captureMipmapped(atlasId, 0,
                     net.minecraft.client.Minecraft.getMinecraft().gameSettings.mipmapLevels + 1);
         }
-        VertexBuffer buffer = chunk.getVertexBufferByLayer(layer.ordinal());
-        if (buffer == null) {
+        TerrainChunk cached = (TerrainChunk) chunk;
+        if (cached.rvStamp() != TerrainPipeline.stamp()) {
+            refresh(target, cached, chunk);
+        }
+        int ordinal = layer.ordinal();
+        long entry = cached.rvEntry(ordinal);
+        if (entry < 0) {
             return;
         }
-        BlockPos pos = chunk.getPosition();
-        target.add(((VertexBufferAccessor) buffer).rvGlBufferId(),
-                (float) (pos.getX() - viewX), (float) (pos.getY() - viewY), (float) (pos.getZ() - viewZ),
-                layer.ordinal());
+        target.add(entry, (float) (cached.rvX() - viewX), (float) (cached.rvY() - viewY),
+                (float) (cached.rvZ() - viewZ), ordinal);
     }
+
+    /** Re-reads a render chunk's position and its layers' arena entries. */
+    private static void refresh(TerrainPipeline target, TerrainChunk cached, RenderChunk chunk) {
+        long[] entries = REFRESH;
+        for (int i = 0; i < 4; i++) {
+            VertexBuffer buffer = chunk.getVertexBufferByLayer(i);
+            entries[i] = buffer == null ? -1L : target.entry(((VertexBufferAccessor) buffer).rvGlBufferId());
+        }
+        BlockPos pos = chunk.getPosition();
+        cached.rvSet(TerrainPipeline.stamp(), pos.getX(), pos.getY(), pos.getZ(), entries[0], entries[1],
+                entries[2], entries[3]);
+    }
+
+    private static final long[] REFRESH = new long[4];
 
     private static final float[] CLEAR = new float[3];
 
@@ -339,7 +356,8 @@ public final class JavaTerrain {
         if (now >= nextLog) {
             nextLog = now + 10_000_000_000L;
             System.err.println("[javaterrain] draws=" + target.drawCount() + " sections=" + target.lastSections()
-                    + " quads=" + target.lastQuads() + " resident=" + target.residentChunks()
+                    + " quads=" + target.lastQuads() + " lookups=" + target.takeLookups() + " stamp="
+                    + TerrainPipeline.stamp() + " resident=" + target.residentChunks()
                     + " pages=" + target.pages() + " arenaMiB=" + (target.arenaBytes() >> 20) + " freeMiB=" + (target.freeBytes() >> 20)
                     + " grows=" + target.grows() + " indirect=" + target.indirect()
                     + " compiles=" + COMPILES.sum() + " compileAvgMs="

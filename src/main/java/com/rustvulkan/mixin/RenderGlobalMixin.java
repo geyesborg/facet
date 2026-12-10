@@ -142,6 +142,7 @@ public abstract class RenderGlobalMixin {
             at = @At("HEAD"), cancellable = true)
     private void rustvulkan$blockLayer(BlockRenderLayer layer, double partialTicks, int pass, Entity entity,
             CallbackInfoReturnable<Integer> cir) {
+        rvLayerStart = System.nanoTime();
         if (layer == BlockRenderLayer.SOLID) {
             FogCapture.capture(false);
         }
@@ -150,6 +151,18 @@ public abstract class RenderGlobalMixin {
         if (EntityCapture.vanillaOff("terrain")) {
             cir.setReturnValue(0);
         }
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private long rvLayerStart;
+
+    /** Client-thread time vanilla's visible-chunk loop (and our hook in it)
+     * takes per frame, for the perf line. */
+    @Inject(method = "renderBlockLayer(Lnet/minecraft/util/BlockRenderLayer;DILnet/minecraft/entity/Entity;)I",
+            at = @At("RETURN"))
+    private void rvLayerEnd(BlockRenderLayer layer, double partialTicks, int pass, Entity entity,
+            CallbackInfoReturnable<Integer> cir) {
+        com.rustvulkan.JavaPerf.phase(5, System.nanoTime() - rvLayerStart);
     }
 
     @Inject(method = "loadRenderers", at = @At("TAIL"))
