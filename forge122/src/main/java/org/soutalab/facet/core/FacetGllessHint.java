@@ -3440,6 +3440,89 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glReleaseShaderCompiler();
     }
 
+    /** Raw texture-view/multisample/APPLE-range/LPointer verbs (e232): forwarded to the GLSMDraws guard seats. */
+    public static void glTextureView(int texture, int target, int origtexture, int internalformat,
+            int minlevel, int numlevels, int minlayer, int numlayers) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTextureView(texture, target, origtexture, internalformat,
+                minlevel, numlevels, minlayer, numlayers);
+    }
+
+    public static void glTexImage2DMultisample(int target, int samples, int internalformat,
+            int width, int height, boolean fixedsamplelocations) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTexImage2DMultisample(target, samples, internalformat,
+                width, height, fixedsamplelocations);
+    }
+
+    public static void glVertexArrayRangeAPPLE(int size, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexArrayRangeAPPLE(size, pointer);
+    }
+
+    public static void glVertexArrayRangeEXT(int size, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexArrayRangeEXT(size, pointer);
+    }
+
+    public static void glFlushVertexArrayRangeAPPLE(int length, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlushVertexArrayRangeAPPLE(length, pointer);
+    }
+
+    public static void glFlushVertexArrayRangeEXT(int length, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlushVertexArrayRangeEXT(length, pointer);
+    }
+
+    public static void glClientStorageAPPLE(int pname) {
+        org.soutalab.facet.glcompat.GLSMDraws.glClientStorageAPPLE(pname);
+    }
+
+    public static void glDrawElementArrayAPPLE(int mode, int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawElementArrayAPPLE(mode, first, count);
+    }
+
+    public static void glDrawRangeElementArrayAPPLE(int mode, int start, int end, int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawRangeElementArrayAPPLE(mode, start, end, first, count);
+    }
+
+    public static void glMultiDrawElementArrayAPPLE(int mode, long first, long count, int primcount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMultiDrawElementArrayAPPLE(mode, first, count, primcount);
+    }
+
+    public static void glMultiDrawRangeElementArrayAPPLE(int mode, int start, int end,
+            long first, long count, int primcount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMultiDrawRangeElementArrayAPPLE(mode, start, end,
+                first, count, primcount);
+    }
+
+    public static void glVertexAttribLPointer(int index, int size, int type, boolean normalized,
+            int stride, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexAttribLPointer(index, size, type, normalized,
+                stride, pointer);
+    }
+
+    /** Float twin of glGetTexLevelParameteriv (e232): same measured answer, written as float. */
+    public static void glGetTexLevelParameterfv(int target, int level, int pname, long params) {
+        int measured = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.texLevelSize(target, level, pname);
+        int value = org.soutalab.facet.vulkan.TextureLevelAnswer.withFallback(measured, pname);
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutFloat(params, (float) value);
+    }
+
+    /** Named float level-parameter query (e232): written zero answer, like the other named getters. */
+    public static void glGetTextureLevelParameterfv(int texture, int level, int pname, long params) {
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** Double generic-attrib query (e232): written zero answer (no LPointer seat exists). */
+    public static void glGetVertexAttribLdv(int index, int pname, long params) {
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutDouble(params, 0.0d);
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);

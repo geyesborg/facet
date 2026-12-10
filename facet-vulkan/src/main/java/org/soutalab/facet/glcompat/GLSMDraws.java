@@ -487,6 +487,73 @@ public final class GLSMDraws {
     public static void glReleaseShaderCompiler() {
     }
 
+    // Texture-view / multisample-image / APPLE vertex-array-range remainder (e232 census):
+    // none of these has a seat in this engine (no texture views, no multisample texture
+    // images, no client-memory vertex ranges), so each refuses by name instead of
+    // vanishing into the counted fallback and leaving a mod believing it took effect.
+    public static void glTextureView(int texture, int target, int origtexture, int internalformat,
+            int minlevel, int numlevels, int minlayer, int numlayers) {
+        guardUnsupportedFFP("glTextureView", "Texture views are not available in this engine.");
+    }
+
+    public static void glTexImage2DMultisample(int target, int samples, int internalformat,
+            int width, int height, boolean fixedsamplelocations) {
+        guardUnsupportedFFP("glTexImage2DMultisample",
+                "Multisample texture images are not available in this engine.");
+    }
+
+    public static void glVertexArrayRangeAPPLE(int size, long pointer) {
+        guardUnsupportedFFP("glVertexArrayRangeAPPLE",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glVertexArrayRangeEXT(int size, long pointer) {
+        guardUnsupportedFFP("glVertexArrayRangeEXT",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glFlushVertexArrayRangeAPPLE(int length, long pointer) {
+        guardUnsupportedFFP("glFlushVertexArrayRangeAPPLE",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glFlushVertexArrayRangeEXT(int length, long pointer) {
+        guardUnsupportedFFP("glFlushVertexArrayRangeEXT",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glClientStorageAPPLE(int pname) {
+        guardUnsupportedFFP("glClientStorageAPPLE",
+                "Client storage hints are not available in this engine.");
+    }
+
+    public static void glDrawElementArrayAPPLE(int mode, int first, int count) {
+        guardUnsupportedFFP("glDrawElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glDrawRangeElementArrayAPPLE(int mode, int start, int end, int first, int count) {
+        guardUnsupportedFFP("glDrawRangeElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glMultiDrawElementArrayAPPLE(int mode, long first, long count, int primcount) {
+        guardUnsupportedFFP("glMultiDrawElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glMultiDrawRangeElementArrayAPPLE(int mode, int start, int end,
+            long first, long count, int primcount) {
+        guardUnsupportedFFP("glMultiDrawRangeElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glVertexAttribLPointer(int index, int size, int type, boolean normalized,
+            int stride, long pointer) {
+        guardUnsupportedFFP("glVertexAttribLPointer",
+                "Double-precision vertex attrib pointers are not available in this engine.");
+    }
+
     /**
      * {@code glArrayElement}: emit the vertex the enabled client arrays hold at {@code index}
      * into the open immediate block (e200). Before this seat the raw call had no route at all,
