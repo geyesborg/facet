@@ -15881,23 +15881,47 @@ public final class ValidationClient {
     private boolean facet$placeProjectRedMicroblock(net.minecraft.world.WorldServer world, int x, int groundY,
             int z, StringBuilder detail) {
         try {
-            Class<?> materialRegistry = Class.forName("codechicken.microblock.MicroMaterialRegistry");
-            java.lang.reflect.Method materialId = materialRegistry.getMethod("materialID", String.class);
+            // The material is picked from the registry's own id map, not by guessing a name:
+            // materialID answers 0 for a name it does not know, and a part built on material 0
+            // has no mapping - the client then dies in TMicroOcclusionClient.recalcBounds with
+            // getBounds() null when the desc packet lands (q-0849 minimal3: "Missing mapping
+            // for part with ID: minecraft:stone", microMaterial=minecraft:stone/0, particle-tick
+            // NPE; q-1130: tile.stone/stone also resolve to 0 in this environment). The id map
+            // is the registry's (name, material) array indexed by material id, so the first
+            // stone-named entry at a positive index is a material that certainly exists; the
+            // candidate names are recorded so a registry with no stone at all is visible.
+            Class<?> registryObject = Class.forName("codechicken.microblock.MicroMaterialRegistry$");
+            Object registry = registryObject.getField("MODULE$").get(null);
+            Object[] idMap = (Object[]) registryObject
+                    .getMethod("codechicken$microblock$MicroMaterialRegistry$$idMap").invoke(registry);
             int material = -1;
             String materialName = "none";
-            // "tile.stone" first and id 0 rejected: materialID answers 0 for a name it does not
-            // know, and a part built on material 0 has no mapping - the client then dies in
-            // TMicroOcclusionClient.recalcBounds with getBounds() null when the desc packet lands
-            // (q-0849 minimal3: "Missing mapping for part with ID: minecraft:stone",
-            // microMaterial=minecraft:stone/0, particle-tick NPE).
-            for (String candidate : new String[] {"tile.stone", "minecraft:stone", "stone"}) {
-                Object id = materialId.invoke(null, candidate);
-                if (id instanceof Integer && ((Integer) id).intValue() > 0) {
-                    material = ((Integer) id).intValue();
-                    materialName = candidate;
-                    break;
+            StringBuilder materialCandidates = new StringBuilder();
+            int materialCandidateCount = 0;
+            if (idMap != null) {
+                for (int i = 1; i < idMap.length; i++) {
+                    if (idMap[i] == null) {
+                        continue;
+                    }
+                    Object name = idMap[i].getClass().getMethod("_1").invoke(idMap[i]);
+                    if (!(name instanceof String)) {
+                        continue;
+                    }
+                    materialCandidateCount++;
+                    if (materialCandidateCount <= 12) {
+                        if (materialCandidates.length() > 0) {
+                            materialCandidates.append(',');
+                        }
+                        materialCandidates.append(name).append('/').append(i);
+                    }
+                    if (material < 0 && ((String) name).contains("stone")) {
+                        material = i;
+                        materialName = (String) name;
+                    }
                 }
             }
+            detail.append(" microMaterials=").append(materialCandidateCount)
+                    .append('[').append(materialCandidates).append(']');
             if (material < 0) {
                 detail.append(" microError=no stone material registered");
                 return false;
