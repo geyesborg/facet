@@ -195,7 +195,19 @@ public final class TerrainSectionStore {
     private int translucentCount;
 
     private final int[] mutationRingSlot = new int[MUTATION_RING_SIZE];
-    private long slotMutationSeq;
+    /**
+     * The store's mutation currency. Every write to the slot table - in
+     * particular every change to {@code slotHighWater} and the per-layer quad
+     * maxima - happens under this store's monitor and is followed, as the
+     * last write of the same critical section, by a bump of this sequence
+     * (slotPut / slotRemove / the mid-block apply seat). The field is
+     * volatile so a reader may poll it without the monitor
+     * ({@link #slotMutationSeqVolatile()}): observing the sequence unchanged
+     * since a monitor-held sync proves the synced values still stand, because
+     * any intervening mutation would have bumped the sequence before
+     * releasing the monitor, and the volatile write makes that bump visible.
+     */
+    private volatile long slotMutationSeq;
     private int maxAxisLayerQuads;
     private int maxGeneralLayerQuads;
 
@@ -1470,6 +1482,17 @@ public final class TerrainSectionStore {
     }
 
     public synchronized long slotMutationSeq() {
+        return slotMutationSeq;
+    }
+
+    /**
+     * Lock-free read of {@link #slotMutationSeq()} for change detection only:
+     * callers compare it against the sequence of a previous monitor-held sync
+     * and skip re-acquiring the monitor when it is unchanged. It must never
+     * be used to read the values the sequence guards - those reads still take
+     * the monitor (see the field's contract).
+     */
+    public long slotMutationSeqVolatile() {
         return slotMutationSeq;
     }
 
