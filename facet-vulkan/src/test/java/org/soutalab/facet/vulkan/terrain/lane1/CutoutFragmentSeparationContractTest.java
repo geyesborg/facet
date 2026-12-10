@@ -50,13 +50,16 @@ class CutoutFragmentSeparationContractTest {
     }
 
     @Test
-    void sharedStageAndGeneralStageAreUntouched() {
-        // The S6 contract on the shared stage stands as-is: the separation lives
-        // entirely in the dedicated CUTOUT stage, not in a shared-stage branch.
-        assertFalse(Lane1Shaders.TERRAIN_FRAGMENT.contains("fragTiled"),
-                "the shared axis stage gains no cutout branch");
-        assertFalse(Lane1Shaders.TERRAIN_FRAGMENT.contains("texture(atlas, uv)"),
-                "the shared axis stage keeps its no-implicit-fetch pin");
+    void sharedStageCarriesTheSameSingleCellFastPath() {
+        // The vanilla-2x batch extends the single-cell fast path to the shared
+        // (SOLID) axis stage: its tiled branch keeps the S6 explicit-gradient
+        // fetch, and only the single-cell branch uses the implicit fetch.
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains("layout(location = 6) flat in float fragTiled;"),
+                "the shared axis stage consumes the tiled flag");
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(GRADIENT_FETCH),
+                "the shared stage's tiled branch keeps the explicit-gradient S6 fetch");
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains("texel = texture(atlas, uv);"),
+                "the shared stage's single-cell branch fetches with implicit derivatives");
         assertTrue(Lane1Shaders.GENERAL_FRAGMENT.contains("texture(atlas, fragAtlasUv)"),
                 "the general stage keeps its original fetch");
     }

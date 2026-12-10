@@ -33,12 +33,14 @@ class AxisFragmentGradientContractTest {
                     "the cell origin UV is pre-multiplied flat from the vertex stage");
             assertTrue(source.contains("vec2 invAtlasCells;"),
                     "the cell reciprocal comes from the FogBlock uniform");
-            assertTrue(source.contains("vec2 uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;"),
+            assertTrue(source.contains("uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;"),
                     "the composed atlas UV is unchanged: cell select plus fract tiling");
             assertTrue(source.contains(GRADIENT_FETCH),
                     "the fetch's gradients come from the unwrapped local coordinate");
-            assertFalse(source.contains("texture(atlas, uv)"),
-                    "no implicit-LOD atlas fetch remains on the axis path");
+            assertTrue(source.contains("if (fragTiled > 0.5)"),
+                    "the explicit-gradient fetch is the tiled (merged-face) branch");
+            assertTrue(source.contains("texel = texture(atlas, uv);"),
+                    "the implicit-LOD fetch is confined to the single-cell branch, whose local UV has no fract() wrap");
             assertFalse(source.contains("dFdx(fract(fragLocalUv))"),
                     "the gradients must not pass through fract() - that is the spike itself");
             assertFalse(source.contains("dFdy(fract(fragLocalUv))"),

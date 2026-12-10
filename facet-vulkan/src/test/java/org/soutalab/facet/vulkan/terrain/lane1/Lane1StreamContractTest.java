@@ -89,6 +89,13 @@ class Lane1StreamContractTest {
         setField(frontend, Lane1TerrainFrontend.class, "indirectCursor", new int[CURSOR_SLOTS]);
         setField(frontend, Lane1TerrainFrontend.class, "indirectBuffers",
                 new VulkanHostBuffer[CURSOR_SLOTS]);
+        setField(frontend, Lane1TerrainFrontend.class, "sortedIndexCursor", new int[CURSOR_SLOTS]);
+        setField(frontend, Lane1TerrainFrontend.class, "sortedIndexBuffers",
+                new VulkanHostBuffer[CURSOR_SLOTS]);
+        setField(frontend, Lane1TerrainFrontend.class, "sortedIndexSegments",
+                new java.lang.foreign.MemorySegment[CURSOR_SLOTS]);
+        setField(frontend, Lane1TerrainFrontend.class, "sortedIndexSegmentAddresses",
+                new long[CURSOR_SLOTS]);
         Method rebuild = Lane1TerrainFrontend.class.getDeclaredMethod("rebuildDrawStage");
         rebuild.setAccessible(true);
         rebuild.invoke(frontend);
