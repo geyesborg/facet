@@ -181,6 +181,10 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.blendEquationSeparate(modeRGB, modeAlpha);
     }
 
+    public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
+        this.runtime.stateTracker.blendEquationSeparatei(buf, modeRGB, modeAlpha);
+    }
+
     public void blendColor(float red, float green, float blue, float alpha) {
         this.runtime.stateTracker.blendColor(red, green, blue, alpha);
     }
@@ -223,6 +227,9 @@ public final class DirectGlExecutor {
 
     public void stencilMask(int mask) {
         this.runtime.stateTracker.stencilMask(mask);
+        // Lane 2 ledger mirror (q-1167): attrib-stack restores call the executor
+        // directly, bypassing the GLSM setters that also write it.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
     }
 
     public void stencilFuncSeparate(int face, int func, int ref, int mask) {
@@ -235,6 +242,9 @@ public final class DirectGlExecutor {
 
     public void stencilMaskSeparate(int face, int mask) {
         this.runtime.stateTracker.stencilMaskSeparate(face, mask);
+        if (face != 0x0405) { // not GL_BACK: front (or front-and-back) governs clears
+            org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
+        }
     }
 
     public void viewport(int x, int y, int width, int height) {
@@ -251,10 +261,17 @@ public final class DirectGlExecutor {
 
     public void clearColor(float red, float green, float blue, float alpha) {
         this.runtime.stateTracker.clearColor(red, green, blue, alpha);
+        // One GL clear-colour state, two ledgers: the Lane 3 tracker above and the
+        // Lane 2 latch (FramebufferClearState) the queued/main clears snapshot.
+        // Mirror here so every executor caller (GLSM setters, attrib restore)
+        // keeps both in step, as glClearStencil already does (q-1162).
+        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
     }
 
     public void clearDepth(double depth) {
         this.runtime.stateTracker.clearDepth(depth);
+        org.soutalab.facet.vulkan.FramebufferClearState.current()
+                .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
     }
 
     public void clearStencil(int s) {
@@ -489,6 +506,30 @@ public final class DirectGlExecutor {
         this.runtime.resourceStore.samplerParameterf(sampler, pname, param);
     }
 
+    public void samplerParameteriv(int sampler, int pname, int[] params) {
+        this.runtime.resourceStore.samplerParameteriv(sampler, pname, params);
+    }
+
+    public void samplerParameterfv(int sampler, int pname, float[] params) {
+        this.runtime.resourceStore.samplerParameterfv(sampler, pname, params);
+    }
+
+    public int getSamplerParameteri(int sampler, int pname) {
+        return this.runtime.resourceStore.getSamplerParameteri(sampler, pname);
+    }
+
+    public float getSamplerParameterf(int sampler, int pname) {
+        return this.runtime.resourceStore.getSamplerParameterf(sampler, pname);
+    }
+
+    public int[] getSamplerBorderColorI(int sampler) {
+        return this.runtime.resourceStore.getSamplerBorderColorI(sampler);
+    }
+
+    public float[] getSamplerBorderColor(int sampler) {
+        return this.runtime.resourceStore.getSamplerBorderColor(sampler);
+    }
+
     public int genFramebuffers() {
         return this.runtime.framebufferController.genFramebuffers();
     }
@@ -527,6 +568,10 @@ public final class DirectGlExecutor {
 
     public void renderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) {
         this.runtime.framebufferController.renderbufferStorageMultisample(target, samples, internalformat, width, height);
+    }
+
+    public void namedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        this.runtime.framebufferController.namedRenderbufferStorage(renderbuffer, internalformat, width, height);
     }
 
     public void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {

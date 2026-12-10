@@ -4944,16 +4944,47 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /** Item 29(b) offer census (q-1142): the variant-test inputs for one ITEM batch. */
-    private void facet$noteItemOffer(int[] state, long stateKey, int boundTexture, int vertexCount) {
-        if (ITEM_OFFER_LINES++ >= 256) {
+    private void facet$noteItemOffer(int formatId, int[] state, long stateKey, int boundTexture, int vertexCount) {
+        if (ITEM_OFFER_LINES++ >= 512) {
             return;
         }
+        facet$materializeOfferState();
         float[] cap = this.owner.facet$lightmapForCapture();
-        System.out.println("[Facet] FACET_ITEM_OFFER state8=" + (state.length > 8 ? state[8] : -1)
+        System.out.println("[Facet] FACET_ITEM_OFFER fmt=" + formatId + " state8=" + (state.length > 8 ? state[8] : -1)
                 + " unit=" + (this.lightmapUnitEnabled ? 1 : 0)
                 + " flag=" + ((stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0 ? 1 : 0)
                 + " coords=" + (cap == null ? "null" : cap[0] + "," + cap[1])
-                + " tex=" + boundTexture + " verts=" + vertexCount);
+                + " tex=" + boundTexture + " verts=" + vertexCount
+                + " lmGlId=" + this.lightmapSourceGlId
+                + " lmSerial=" + (this.lightmapTexture == null ? -1 : this.lightmapTexture.instanceSerial())
+                + " lmBindless=" + facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId));
+    }
+
+    /** Item 29(b) record census (q-1142): the lit ITEM record's light-map pair as written. */
+    private void facet$noteItemRecord(ImmediateGroup group, java.nio.ByteBuffer push) {
+        if (ITEM_RECORD_LINES++ >= 128) {
+            return;
+        }
+        if (ITEM_RECORD_LINES == 50) {
+            System.out.println("[Facet] FACET_ITEM_RECORD dump=" + facet$mirrorProbe(16));
+        }
+        System.out.println("[Facet] FACET_ITEM_RECORD coords="
+                + (group.lightmapCoords == null ? "null"
+                        : group.lightmapCoords[0] + "," + group.lightmapCoords[1])
+                + " push208=" + push.getFloat(208) + "," + push.getFloat(212)
+                + " batches=" + group.batches + " tex=" + group.texture);
+    }
+
+    /** Item 29(b) prepare census (q-1142): the variant the ITEM pipeline resolved to. */
+    private void facet$noteItemPrepare(boolean itemLit, VulkanImmediateItemRecordsPipeline value,
+            long descriptor, int textureId) {
+        if (ITEM_PREPARE_LINES++ >= 128) {
+            return;
+        }
+        System.out.println("[Facet] FACET_ITEM_PREPARE itemLit=" + (itemLit ? 1 : 0)
+                + " lit=" + (value.lit() ? 1 : 0) + " lmOnly=" + (value.lightmapOnly() ? 1 : 0)
+                + " desc=" + descriptor + " tex=" + textureId
+                + " fallback=" + (this.facet$lastPrepareWasFallback ? 1 : 0));
     }
 
     public void setLightEnabled(int index, boolean enabled) {
@@ -11953,8 +11984,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // read: this seat runs per batch, and the group seat notes the decision.
                 stateKey |= ITEM_LIGHTMAP_KEY_BIT;
             }
-            if (formatId == VulkanImmediateFormats.ITEM && LightmapMirrorCensus.enabled()) {
-                facet$noteItemOffer(state, stateKey, boundTexture, vertexCount);
+            if (LightmapMirrorCensus.enabled() && this.lightmapUnitEnabled) {
+                facet$noteItemOffer(formatId, state, stateKey, boundTexture, vertexCount);
             }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
@@ -16934,6 +16965,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private int[] lastUploadedLightmapPixels;
     private static int LIGHTMAP_IMAGE_LINES;
     private static int ITEM_OFFER_LINES;
+    private static int ITEM_RECORD_LINES;
+    private static int ITEM_PREPARE_LINES;
 
     private long lastUploadedLightmapImageHandle;
 
@@ -17568,6 +17601,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             descriptor = facet$descriptorSet(value.lit() || value.lightmapOnly()
                     ? value.descriptorSetFor(texture, this.lightmapTexture)
                     : value.descriptorSetFor(texture), "prepare");
+            if (LightmapMirrorCensus.enabled()) {
+                facet$noteItemPrepare(itemLit, value, descriptor, textureId);
+            }
             pipeline = value;
         } else if (format == 3) {
             VulkanImmediateBlockRecordsPipeline value = (VulkanImmediateBlockRecordsPipeline)
@@ -24626,6 +24662,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         push.putFloat(208, coords[0]);
                         push.putFloat(212, coords[1]);
                         this.immediateStatistics.noteLightmapCoordGroups();
+                    }
+                    if (group.formatId == VulkanImmediateFormats.ITEM && LightmapMirrorCensus.enabled()) {
+                        facet$noteItemRecord(group, push);
                     }
                 }
                 // The fog block. The unlit families read it at 128..207, the same region as the lighting payload, so

@@ -137,6 +137,83 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates compilation to the converter's program machine");
     }
 
+    /**
+     * The raw sampler/texture-unit setters of the e94 census are routed to their GLSM seats,
+     * not dropped into the counted fallback: each seat and capture route already existed, only
+     * the transformer's raw route was missing, so a mod binding a sampler, setting sampler
+     * parameters, generating mipmaps, binding a texture unit or assigning a uniform-block
+     * binding straight through GL33/GL45 kept the last mirrored value. Source contract for
+     * the same classpath reason as the compile route above.
+     */
+    @Test
+    void rawSamplerSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glBindSampler", "(II)V", "GLSMTextures.glBindSampler(unit, sampler)"},
+                {"glSamplerParameteri", "(III)V", "GLSMTextures.glSamplerParameteri(sampler, pname, param)"},
+                {"glSamplerParameterf", "(IIF)V", "GLSMTextures.glSamplerParameterf(sampler, pname, param)"},
+                {"glGenerateMipmap", "(I)V", "GLSMTextures.glGenerateMipmap(target)"},
+                {"glBindTextureUnit", "(II)V", "GLSMTextures.glBindTextureUnit(unit, texture)"},
+                {"glUniformBlockBinding", "(III)V", "GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+
+    /**
+     * Raw glDrawBuffers and glSecondaryColor3* are routed to their GLSM seats, not counted as
+     * no-ops: both seats and capture routes already existed, only the transformer's raw route was
+     * missing, so a mod setting MRT draw buffers or the secondary colour straight through
+     * GL20/GL14 kept the last mirrored value. glAlphaFunc already had an explicit route yet stayed
+     * listed in the no-op set, contrary to the set's own rule. Source contract for the same
+     * classpath reason as the compile route above.
+     */
+    @Test
+    void drawBuffersAndSecondaryColorAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"nglDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
+                {"glDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
+                {"glSecondaryColor3f", "(FFF)V", "glSecondaryColor3f", "GLSMCurrentAttribs.glSecondaryColor3f(red, green, blue)"},
+                {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d", "GLSMCurrentAttribs.glSecondaryColor3d(red, green, blue)"},
+                {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b", "GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue)"},
+                {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub", "GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+        assertTrue(!noopSet.contains("\"glAlphaFunc\""),
+                "glAlphaFunc has an explicit route and must not be listed in the no-op set");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

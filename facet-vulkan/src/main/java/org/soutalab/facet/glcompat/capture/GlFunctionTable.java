@@ -180,6 +180,11 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glCompressedTexImage2D", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COMPRESSED_TEXIMAGE, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glTexSubImage2D", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXSUBIMAGE, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glPixelStorei", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_PIXEL_STORE, A_INT, A_INT);
+        // e86: the float spellings of seated state were no-op rows, so raw callers lost
+        // the value (floats never reach the no-op slots). Real rows marshal A_FLOAT.
+        DirectGlCaptureEntry.fn("glPixelStoref", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_PIXEL_STORE, A_INT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glPointSize", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_POINT_SIZE, A_FLOAT);
+        DirectGlCaptureEntry.fn("glSampleCoverage", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_SAMPLE_COVERAGE, A_FLOAT, A_INT);
         DirectGlCaptureEntry.fn("glViewport", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_VIEWPORT, A_INT, A_INT, A_INT, A_INT);
         // Texture-environment state. The stub used to no-op all of it, so the two queries the renderer asks - the
         // combine mode and the environment colour, both on the lightmap unit - returned zero and the hurt flash was
@@ -323,6 +328,16 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glBlendFuncSeparate", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_SEPARATE, A_INT, A_INT, A_INT, A_INT);
         DirectGlCaptureEntry.fn("glBlendEquation", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION, A_INT);
         DirectGlCaptureEntry.fn("glBlendEquationSeparate", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_SEPARATE, A_INT, A_INT);
+        // Indexed forms (q-1163): buffer 0 is the attachment this renderer has, so these
+        // must land like their unindexed forms instead of the no-op table they sat in.
+        DirectGlCaptureEntry.fn("glBlendFunci", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendFuncSeparatei", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_SEPARATE_I, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationi", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_I, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationSeparatei", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_SEPARATE_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendFuncIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendFuncSeparateIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_SEPARATE_I, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_I, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationSeparateIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_SEPARATE_I, A_INT, A_INT, A_INT);
         // BH-10: the Fancy-cloud depth-only pass reaches this through GlStateManager.colorMask, which is itself
         // cached and calls GL11.glColorMask only when the mask changes - so the stub is the one place that sees the
         // change that matters (false,false,false,false at RenderGlobal:1655).
@@ -393,13 +408,12 @@ public final class GlFunctionTable {
         String[] noops = {
                 "glBindRenderbuffer",
                 "glBindSampler", "glBindBufferBase", "glBindBufferRange",
-                "glBlendFuncSeparatei", "glBlendEquationi", "glBlendEquationSeparatei",
                 "glBlendColor", "glColorMaski", "glDepthMask", "glDepthFunc", "glDepthRange",
                 "glClearBufferfv", "glClearBufferiv",
                 "glClearBufferuiv", "glStencilFunc", "glStencilFuncSeparate", "glStencilOp", "glStencilOpSeparate",
                 "glStencilMask", "glStencilMaskSeparate", "glPolygonMode",
-                "glPointSize", "glPrimitiveRestartIndex", "glProvokingVertex",                "glSampleCoverage", "glSampleMaski", "glLogicOp", "glHint",
-                "glPixelStoref", "glReadBuffer", "glDrawBuffer", "glDrawBuffers", "glClampColor",
+                "glPrimitiveRestartIndex", "glProvokingVertex",                "glSampleMaski", "glLogicOp", "glHint",
+                "glReadBuffer", "glDrawBuffer", "glDrawBuffers", "glClampColor",
                 "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glLightf", "glLightfv",
                 "glLighti", "glLightiv", "glLightModelf", "glLightModelfv", "glLightModeli", "glLightModeliv",
                 "glShadeModel", "glTexGeni", "glTexGenf", "glTexGeniv", "glTexGenfv", "glAlphaFunc", "glNormal3f",
@@ -517,6 +531,16 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        // Appended last (e97 sampler vector family): glSamplerParameterfv was
+        // unregistered entirely and the getSamplerParameter* queries had no
+        // table row, so both fell into the unknown-symbol record. The vector
+        // setter carries a direct route in DirectGlCaptureEntry; the queries
+        // answer from the sampler record via SEM_STATUS.
+        DirectGlCaptureEntry.fn("glSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterIiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterIuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         // Appended last (q-1182): indexed raster state had no rows at all, so the calls
         // vanished as unknown symbols. glSampleMaski keeps its noop-list position above
         // with real semantics; these four are new names and renumber nothing.

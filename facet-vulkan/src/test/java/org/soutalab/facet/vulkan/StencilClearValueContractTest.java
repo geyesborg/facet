@@ -59,4 +59,32 @@ class StencilClearValueContractTest {
                 "the discard rescue folds the same value back into the pending record");
         state.clearStencil(0);
     }
+
+    @Test
+    void aPartialStencilWriteMaskStripsTheLane2StencilBit() {
+        // q-1167: Lane 2's native clears erase every stencil bit, so effectiveClearMask
+        // strips the stencil bit unless the front write mask names the whole plane;
+        // the Lane 3 divert in the capture entrance carries the masked clear itself.
+        NativeRasterState raster = NativeRasterState.current();
+        int saved = raster.stencilWriteMask();
+        try {
+            raster.stencilWriteMask(0xFFFFFFFF);
+            assertEquals(0x4400, FramebufferClearState.effectiveClearMask(0x4400),
+                    "GL default full mask keeps the stencil bit");
+            raster.stencilWriteMask(0xFF);
+            assertEquals(0x4400, FramebufferClearState.effectiveClearMask(0x4400),
+                    "8-bit full mask keeps the stencil bit");
+            raster.stencilWriteMask(0x0F);
+            assertEquals(0x4000, FramebufferClearState.effectiveClearMask(0x4400),
+                    "partial mask strips the stencil bit, colour half untouched");
+            raster.stencilWriteMask(0);
+            assertEquals(0x4000, FramebufferClearState.effectiveClearMask(0x4400),
+                    "zero mask strips the stencil bit");
+            raster.stencilWriteMask(0x100);
+            assertEquals(0x4000, FramebufferClearState.effectiveClearMask(0x4400),
+                    "bits above the plane name nothing and strip the stencil bit");
+        } finally {
+            raster.stencilWriteMask(saved);
+        }
+    }
 }

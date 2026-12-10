@@ -22,6 +22,7 @@ import org.soutalab.facet.glcompat.GLSMBuffers;
 import org.soutalab.facet.glcompat.GLSMDepthStencilAlpha;
 import org.soutalab.facet.glcompat.GLSMDraws;
 import org.soutalab.facet.glcompat.GLSMEnable;
+import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.GLSMFog;
 import org.soutalab.facet.glcompat.GLSMFramebuffer;
 import org.soutalab.facet.glcompat.GLSMMatrices;
@@ -184,6 +185,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_LIST_BASE = 75;      // (base) -> the offset glCallLists adds to every name
     public static final int SEM_CALL_LISTS = 76;     // (count, type, address) -> execute a run of display lists
     public static final int SEM_BIND_IMAGE_TEXTURE = 77; // full GL image-unit tuple -> native ledger
+    public static final int SEM_BLEND_FUNC_SEPARATE_I = 85; // (buf,srcRgb,dstRgb,srcAlpha,dstAlpha) -> indexed blend factors
+    public static final int SEM_BLEND_EQUATION_I = 86;  // (buf,mode) -> indexed blend equations
+    public static final int SEM_BLEND_EQUATION_SEPARATE_I = 87; // (buf,rgbMode,alphaMode) -> indexed blend equations
+    public static final int SEM_BLEND_FUNC_I = 88;      // (buf,src,dst) -> indexed blend factors, as glBlendFunci does
     // 85-88 are taken by in-flight PRs #983/#984; indexed enables start at 89 (q-1164).
     public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
@@ -194,6 +199,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_DEPTH_RANGE_INDEXED = 96; // (index,near,far) doubles -> indexed depth range record
     public static final int SEM_SAMPLE_MASK_I = 97;       // (index,mask) -> indexed sample mask record
     public static final int SEM_MIN_SAMPLE_SHADING = 98;  // (value) float bits -> min sample shading record
+    // 92=#989 SEM_BLEND_COLOR, 93=#984 (renumbered), 94-98=#990 indexed raster (renumbered); 99-100 here (e93).
+    public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
+    public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
 
     /** Shared by every unresolved name: the dispatch path must not allocate an empty array per unknown symbol. */
     private static final byte[] EMPTY_ARGS = new byte[0];
@@ -977,6 +985,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     PixelUnpackState.current().pixelStore((int) c[0], (int) c[1]);
                 }
                 return 0L;
+            case SEM_POINT_SIZE:
+                // Was a no-op row (e86): a raw glPointSize never reached the GLSM seat,
+                // so the point-size query and the sink's size push kept the initial 1.0.
+                GLSMRasterizer.glPointSize(f(c[0]));
+                return 0L;
+            case SEM_SAMPLE_COVERAGE:
+                // Was a no-op row (e86): a raw glSampleCoverage never reached the GLSM
+                // seat, so GL_SAMPLE_COVERAGE_VALUE/INVERT answered the initial values.
+                GLSMRasterizer.glSampleCoverage(f(c[0]), c[1] != 0L);
+                return 0L;
             case SEM_VIEWPORT:
                 FramebufferViewportState.current().set((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
                 return 0L;
@@ -988,11 +1006,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 recordClear((int) c[0]);
                 return 0L;
             case SEM_CLEAR_COLOR:
-                FramebufferClearState.current().clearColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
+                GLSMBlend.glClearColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
                 return 0L;
             case SEM_CLEAR_DEPTH:
                 double depth = "glClearDepth".equals(fn.name) ? d(c[0]) : (double) f(c[0]);
-                FramebufferClearState.current().clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
+                GLSMDepthStencilAlpha.glClearDepth(depth);
                 return 0L;
             case SEM_CLEAR_STENCIL:
                 GLSMDepthStencilAlpha.glClearStencil((int) c[0]);
@@ -1160,6 +1178,44 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_BLEND_EQUATION_SEPARATE:
                 GLSMBlend.glBlendEquationSeparate((int) c[0], (int) c[1]);
                 NativeRasterState.current().blendEquation((int) c[0], (int) c[1]);
+                return 0L;
+            // Indexed blend state (q-1163): these sat in the no-op table, so even buf=0 -
+            // the one attachment this renderer has - silently kept the previous factors,
+            // while the transformer route applied index 0 to the native raster seat.
+            // Buffer 0 is the unindexed call (both seats, as above); buffers beyond 0 are
+            // recorded in the tracker (blendFuncForBuffer/blendEquationForBuffer) instead
+            // of vanishing, matching blendFuncSeparatei's existing record contract.
+            case SEM_BLEND_FUNC_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendFunc((int) c[1], (int) c[2]);
+                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                } else if ((int) c[0] > 0) {
+                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                }
+                return 0L;
+            case SEM_BLEND_FUNC_SEPARATE_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendFuncSeparate((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                } else if ((int) c[0] > 0) {
+                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                }
+                return 0L;
+            case SEM_BLEND_EQUATION_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendEquation((int) c[1]);
+                    NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
+                } else if ((int) c[0] > 0) {
+                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
+                }
+                return 0L;
+            case SEM_BLEND_EQUATION_SEPARATE_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendEquationSeparate((int) c[1], (int) c[2]);
+                    NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
+                } else if ((int) c[0] > 0) {
+                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
+                }
                 return 0L;
             case SEM_BEGIN:
                 GLSMDraws.glBegin((int) c[0]);
@@ -3813,6 +3869,22 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glGetTexParameterfv":
                 MemoryUtil.memPutFloat(out, GLSMTextures.glGetTexParameterf(obj, pname));
                 return;
+            case "glGetSamplerParameteriv": case "glGetSamplerParameterIiv": case "glGetSamplerParameterIuiv":
+                if (pname == 0x1004) {
+                    int[] v = GLSMTextures.glGetSamplerBorderColorI(obj);
+                    for (int i = 0; i < 4; i++) MemoryUtil.memPutInt(out + 4L * i, v[i]);
+                } else {
+                    MemoryUtil.memPutInt(out, GLSMTextures.glGetSamplerParameteri(obj, pname));
+                }
+                return;
+            case "glGetSamplerParameterfv":
+                if (pname == 0x1004) {
+                    float[] v = GLSMTextures.glGetSamplerBorderColor(obj);
+                    for (int i = 0; i < 4; i++) MemoryUtil.memPutFloat(out + 4L * i, v[i]);
+                } else {
+                    MemoryUtil.memPutFloat(out, GLSMTextures.glGetSamplerParameterf(obj, pname));
+                }
+                return;
             case "glGetQueryObjectiv":
                 MemoryUtil.memPutInt(out, GLSMQueries.glGetQueryObjecti(obj, pname));
                 return;
@@ -4036,7 +4108,42 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /** The scalar half of {@link #getInts}; {@link Integer#MIN_VALUE} means "not a tracked scalar pname". */
+    /** The stencil slice of {@link #getIntegerValue}; MIN_VALUE for non-stencil pnames. */
+    private static int stencilIntegerValue(int pname) {
+        switch (pname) {
+            // Stencil state pnames: the GLSM StencilState ledger is written by every
+            // stencil setter on both routes (capture noop-routing and the transformer
+            // hint), so answer from it. This entrance used to answer only
+            // GL_STENCIL_BACK_WRITEMASK with a hardcoded 0xFF and leave the rest
+            // unanswered (read as 0), diverging from the GLSM/tracker entrances.
+            case 0x0B92: return GLStateManager.ctx().stencilState.getFuncFront(); // GL_STENCIL_FUNC
+            case 0x0B93: return GLStateManager.ctx().stencilState.getValueMaskFront(); // GL_STENCIL_VALUE_MASK
+            case 0x0B94: return GLStateManager.ctx().stencilState.getFailOpFront(); // GL_STENCIL_FAIL
+            case 0x0B95: return GLStateManager.ctx().stencilState.getZFailOpFront(); // GL_STENCIL_PASS_DEPTH_FAIL
+            case 0x0B96: return GLStateManager.ctx().stencilState.getZPassOpFront(); // GL_STENCIL_PASS_DEPTH_PASS
+            case 0x0B97: return GLStateManager.ctx().stencilState.getRefFront(); // GL_STENCIL_REF
+            case 0x0B98: return GLStateManager.ctx().stencilState.getWriteMaskFront(); // GL_STENCIL_WRITEMASK
+            case 0x0B91: return GLStateManager.ctx().stencilState.getClearValue(); // GL_STENCIL_CLEAR_VALUE
+            case 0x8800: return GLStateManager.ctx().stencilState.getFuncBack(); // GL_STENCIL_BACK_FUNC
+            case 0x8801: return GLStateManager.ctx().stencilState.getFailOpBack(); // GL_STENCIL_BACK_FAIL
+            case 0x8802: return GLStateManager.ctx().stencilState.getZFailOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_FAIL
+            case 0x8803: return GLStateManager.ctx().stencilState.getZPassOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_PASS
+            case 0x8CA3: return GLStateManager.ctx().stencilState.getRefBack(); // GL_STENCIL_BACK_REF
+            case 0x8CA4: return GLStateManager.ctx().stencilState.getValueMaskBack(); // GL_STENCIL_BACK_VALUE_MASK
+            case 0x8CA5: return GLStateManager.ctx().stencilState.getWriteMaskBack(); // GL_STENCIL_BACK_WRITEMASK
+            default:
+                return Integer.MIN_VALUE;
+        }
+    }
+
     private int getIntegerValue(int pname) {
+        // Stencil pnames answer from their own method: this switch is at HotSpot's
+        // HugeMethodLimit and the stencil family pushed it over (q-1175). No stencil
+        // answer is Integer.MIN_VALUE, so it doubles as the not-a-stencil-pname mark.
+        int stencil = stencilIntegerValue(pname);
+        if (stencil != Integer.MIN_VALUE) {
+            return stencil;
+        }
         NativeRasterState raster = NativeRasterState.current();
         NativeTextureBindings textures = NativeTextureBindings.current();
         switch (pname) {
@@ -4090,8 +4197,6 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return FramebufferBindings.current().drawFramebuffer();
             case 0x8CAA: // GL_READ_FRAMEBUFFER_BINDING
                 return FramebufferBindings.current().readFramebuffer();
-            case 0x8CA5: // GL_STENCIL_BACK_WRITEMASK - no stencil state is kept; GL's default makes every bit writable
-                return 0xFF;
             case 0x0B33: // GL_LIST_INDEX - the display list being compiled, which the model path keys on
                 return Lane2StateMirror.current().register().compilingListId();
             case 0x8B8D: // GL_CURRENT_PROGRAM
@@ -4397,8 +4502,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 0, (float) FramebufferClearState.current().depth(), asDouble);
                 return;
             }
-            case 0x0B91: { // GL_STENCIL_CLEAR_VALUE - no stencil state is recorded, GL's default is 0
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
+            case 0x0B91: { // GL_STENCIL_CLEAR_VALUE, from the same ledger the int query reads
+                putFloatOrDouble(out, 0, GLStateManager.ctx().stencilState.getClearValue(), asDouble);
                 return;
             }
             case 0x0BC1: { // GL_ALPHA_TEST_FUNC, as a float as glGetFloatv reports enums
@@ -5000,6 +5105,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         for (String name : new String[] {"glGenerateMipmap", "glGenerateMipmapEXT", "glGenerateMipmapARB"}) {
             routes.put(name, c -> GLSMTextures.glGenerateMipmap((int) c[0]));
         }
+        // DSA named-FBO forms: the renderbuffer sibling already routes through the name
+        // switch; these two had no route at all and fell into the counted refusal, so a
+        // DSA caller attached nothing and allocated no storage while reading success.
+        routes.put("glNamedFramebufferTexture",
+                c -> GLSMFramebuffer.glNamedFramebufferTexture((int) c[0], (int) c[1], (int) c[2], (int) c[3]));
+        routes.put("glNamedRenderbufferStorage",
+                c -> GLSMFramebuffer.glNamedRenderbufferStorage((int) c[0], (int) c[1], (int) c[2], (int) c[3]));
         return java.util.Collections.unmodifiableMap(routes);
     }
 
@@ -5277,6 +5389,22 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glSamplerParameterf":
                 GLSMTextures.glSamplerParameterf((int) c[0], (int) c[1], f(c[2]));
+                return 0L;
+            case "glSamplerParameteriv": case "glSamplerParameterIiv": case "glSamplerParameterIuiv":
+                if (c[2] != 0L) {
+                    int n = (int) c[1] == 0x1004 ? 4 : 1;
+                    int[] values = new int[n];
+                    for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetInt(c[2] + 4L * i);
+                    GLSMTextures.glSamplerParameteriv((int) c[0], (int) c[1], values);
+                }
+                return 0L;
+            case "glSamplerParameterfv":
+                if (c[2] != 0L) {
+                    int n = (int) c[1] == 0x1004 ? 4 : 1;
+                    float[] values = new float[n];
+                    for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetFloat(c[2] + 4L * i);
+                    GLSMTextures.glSamplerParameterfv((int) c[0], (int) c[1], values);
+                }
                 return 0L;
             case "glTexSubImage1D":
                 GLSMTextures.glTexSubImage1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],

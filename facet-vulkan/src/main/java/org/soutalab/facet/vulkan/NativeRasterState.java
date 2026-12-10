@@ -39,6 +39,10 @@ public final class NativeRasterState {
     private int blendEquationRgb = Lane2ImmediateState.BLEND_FUNC_ADD;
     private int blendEquationAlpha = Lane2ImmediateState.BLEND_FUNC_ADD;
     private int colorMask = 0xF;
+    // Front glStencilMask write mask (q-1167): Lane 2's clear seats read it through
+    // FramebufferClearState.effectiveClearMask; before this field the live mask lived only
+    // in the GLSM cache and the Lane 3 tracker, neither readable from Lane 2. Full by default.
+    private int stencilWriteMask = 0xFFFFFFFF;
     private boolean cullEnabled;
     private int cullFace = Lane2ImmediateState.CULL_BACK;
     private int frontFace = 0x0901;
@@ -115,6 +119,12 @@ public final class NativeRasterState {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(rgb, alpha);
         current().blendEquation(rgb, alpha);
     }
+    public static void glSampleCoverage(float value, boolean invert) {
+        // No raster-seat field: the coverage pair lives in the GLSM rasterizer state
+        // (GLContextState.sampleCoverageValue/Invert). This door exists so the
+        // transformer's raw route reaches it instead of the counted fallback (e86).
+        org.soutalab.facet.glcompat.GLSMRasterizer.glSampleCoverage(value, invert);
+    }
     public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glColorMask(red, green, blue, alpha);
         current().colorMask((red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
@@ -162,6 +172,13 @@ public final class NativeRasterState {
         if (this.blendEquationRgb == rgb && this.blendEquationAlpha == alpha) return;
         changing();
         this.blendEquationRgb = rgb; this.blendEquationAlpha = alpha;
+        this.version++;
+    }
+    public int stencilWriteMask() { return this.stencilWriteMask; }
+    public void stencilWriteMask(int mask) {
+        if (this.stencilWriteMask == mask) return;
+        changing();
+        this.stencilWriteMask = mask;
         this.version++;
     }
     public int colorMask() { return this.colorMask; }

@@ -135,6 +135,10 @@ final class DirectGlRecords {
     static final class Sampler {
         final Map<Integer, Integer> intParams = new HashMap<>();
         final Map<Integer, Float> floatParams = new HashMap<>();
+        // GL_TEXTURE_BORDER_COLOR is the one four-component sampler pname; the
+        // float and integer spellings keep separate ledgers, as GL does.
+        float[] borderColor;
+        int[] borderColorI;
     }
 
     static final class Renderbuffer {
