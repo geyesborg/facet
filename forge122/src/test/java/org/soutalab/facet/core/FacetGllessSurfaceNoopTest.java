@@ -295,6 +295,16 @@ class FacetGllessSurfaceNoopTest {
                 {"glVertexAttrib4f", "(IFFFF)V"},
                 {"glVertexAttrib4d", "(IDDDD)V"},
                 {"glVertexAttrib4Nub", "(IBBBB)V"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains("GLSMCurrentAttribs." + route[0] + "(index,"),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
     }
 
     /**
@@ -324,8 +334,17 @@ class FacetGllessSurfaceNoopTest {
                 {"glPushName", "(I)V", "glPushName", "GLSMDraws.glPushName(name)"},
                 {"glPopName", "()V", "glPopName", "GLSMDraws.glPopName()"},
                 {"glLoadName", "(I)V", "glLoadName", "GLSMDraws.glLoadName(name)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
     }
-
 
     /**
      * Raw GL43 vertex-binding family and GL42 glBindImageTexture are routed to their GLSM
@@ -349,6 +368,16 @@ class FacetGllessSurfaceNoopTest {
                 {"glVertexAttribFormat", "(IIIZI)V", "GLSMVertexInput"},
                 {"glVertexAttribIFormat", "(IIII)V", "GLSMVertexInput"},
                 {"glBindImageTexture", "(IIIZIII)V", "GLSMTextures"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[2] + "." + route[0] + "("),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
     }
 
     /**

@@ -3312,6 +3312,8 @@ public final class FacetGllessHint {
     /** A raw {@code GL11.glLoadName}: name-stack stub seat. */
     public static void glLoadName(int name) {
         org.soutalab.facet.glcompat.GLSMDraws.glLoadName(name);
+    }
+
     // Raw GL43 vertex-binding family and image-unit binding: the GLSM seats served the
     // mirrored path, but no raw route answered these spellings, so a mod setting up a VAO
     // through GL43 (or binding an image unit through GL42) straight through LWJGL fell into
@@ -3334,6 +3336,8 @@ public final class FacetGllessHint {
 
     public static void glBindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
         org.soutalab.facet.glcompat.GLSMTextures.glBindImageTexture(unit, texture, level, layered, layer, access, format);
+    }
+
     /** A raw {@code GL15.glBeginQuery}: starts the occlusion/timer query the result routes answer for. */
     public static void glBeginQuery(int target, int id) {
         org.soutalab.facet.glcompat.GLSMQueries.glBeginQuery(target, id);
