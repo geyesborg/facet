@@ -245,6 +245,40 @@ class FacetGllessSurfaceNoopTest {
     }
 
     /**
+     * Raw tex-gen / clip-plane queries are routed to their seats, not dropped into the
+     * counted fallback: seats existed, no raw route reached them (e190 census). Source
+     * contract for the same classpath reason as above.
+     */
+    @Test
+    void texGenAndClipPlaneQueriesAreRoutedToTheirSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+                {"nglGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+                {"glGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+                {"nglGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+                {"glGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+                {"nglGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+                {"glGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
+                {"nglGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
+        };
+        for (String[] route : routes) {
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " must be routed to " + route[2]);
+            assertTrue(hint.contains("void " + route[2] + "("),
+                    "hint seat " + route[2] + " must exist");
+        }
+        assertTrue(hint.contains("GLSMTexEnvGen.glGetTexGen(coord, pname,"),
+                "tex-gen queries must answer from the GLSMTexEnvGen seat");
+        assertTrue(hint.contains("GLSMRasterizer.glGetClipPlane(plane,"),
+                "clip-plane query must answer from the GLSMRasterizer seat");
+    }
+
+    /**
      * Raw evaluator + texture-residency family is routed to explicit seats, not
      * dropped into the counted fallback: neither seat nor route existed.
      * Evaluators guard (geometry must not vanish silently); prioritisation is

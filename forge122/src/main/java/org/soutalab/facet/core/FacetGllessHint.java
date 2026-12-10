@@ -1356,6 +1356,38 @@ public final class FacetGllessHint {
         }
     }
 
+    /** {@code nglGetTexGeniv}: the int read-back (mode is one value), through the out pointer. */
+    public static void glGetTexGenInt(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memIntBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetTexGenfv}: mode (one float) or object/eye plane (four floats). */
+    public static void glGetTexGenFloats(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memFloatBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetTexGendv}: mode (one double) or object/eye plane (four doubles). */
+    public static void glGetTexGenDoubles(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetClipPlane}: the eye-space plane equation, four doubles through the out pointer. */
+    public static void glGetClipPlanePtr(int plane, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMRasterizer.glGetClipPlane(plane,
+                    org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4));
+        }
+    }
+
     /**
      * Calls of each native the transformer rewrote, when {@code -Dfacet.glless.census=true} made it count them.
      *
