@@ -375,7 +375,8 @@ class FacetGllessSurfaceNoopTest {
             assertTrue(hint.contains(route[3]),
                     "the hint forwards " + route[0] + " to its GLSM seat");
         }
-        for (String seat : new String[] {"glArrayElement", "glBitmap", "glDrawPixels", "glCopyPixels"}) {
+        // glArrayElement has a real fetch seat (e200), not a guard refusal; only the pixel draws refuse.
+        for (String seat : new String[] {"glBitmap", "glDrawPixels", "glCopyPixels"}) {
             assertTrue(draws.contains("public static void " + seat + "("),
                     "the GLSMDraws seat for " + seat + " exists");
             assertTrue(draws.contains("guardUnsupportedFFP(\"" + seat + "\""),
