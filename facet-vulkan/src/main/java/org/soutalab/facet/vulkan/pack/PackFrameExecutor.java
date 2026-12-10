@@ -527,6 +527,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     /** The last ShadowPass of the plan, or null: the frame directives use last-wins semantics. */
     private final PackExecutionPlan.OrderedPass.ShadowPass lastShadowPass;
     private final boolean needsShadowUniformSlice;
+    private final boolean needsFullscreenUniformSlice;
     private final boolean usesCenterDepthSmooth;
     /**
      * State-bucket variant selection (q-facet-v040-0487, SPEC-CONST-FULL
@@ -589,6 +590,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.shadowReuse = new ShadowMapReuseController(plan);
         this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
         this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
+        this.needsFullscreenUniformSlice = needsFullscreenUniformSlice(plan);
         this.usesCenterDepthSmooth = pack.usesCenterDepthSmooth();
         this.stateSpecEnabled = pack.stateVariants() != null;
         this.halfResCompositeEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
@@ -1526,6 +1528,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     continue;
                 }
                 if (slice == PackStageSlice.SHADOW && !needsShadowUniformSlice) {
+                    continue;
+                }
+                if (slice == PackStageSlice.FULLSCREEN && !needsFullscreenUniformSlice) {
                     continue;
                 }
                 java.lang.foreign.MemorySegment sliceSegment = uniforms.stageSegment(slot, slice);
@@ -6547,6 +6552,33 @@ public final class PackFrameExecutor implements AutoCloseable {
     static boolean hasPlannedShadowPass(PackExecutionPlan plan) {
         for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
             if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * W2-05: the FULLSCREEN slice is consumed only by the fullscreen pass kinds
+     * (begin / shadow-composite / prepare / deferred / composite / final, all routed
+     * through runFullscreenPass) and by compute passes outside the shadow stage
+     * (runComputePass binds FULLSCREEN for every non-SHADOW stage). A plan with
+     * none of those — a terrain-only pack — never reads the slice, so patching it
+     * (a full block copy plus the stage-dependent field writes) every frame is
+     * pure packUniforms cost. Mirrors {@link #needsShadowUniformSlice}.
+     */
+    static boolean needsFullscreenUniformSlice(PackExecutionPlan plan) {
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass
+                    || pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass
+                    || pass instanceof PackExecutionPlan.OrderedPass.PreparePass
+                    || pass instanceof PackExecutionPlan.OrderedPass.DeferredPass
+                    || pass instanceof PackExecutionPlan.OrderedPass.CompositePass
+                    || pass instanceof PackExecutionPlan.OrderedPass.FinalPass) {
+                return true;
+            }
+            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
+                    && compute.stage() != PackExecutionPlan.OrderedPass.ComputeStage.SHADOW) {
                 return true;
             }
         }
