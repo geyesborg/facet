@@ -3173,6 +3173,65 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
+    /**
+     * Raw transform-feedback / program-pipeline verbs (e205 census): forwarded
+     * to the GLSMDraws guard seats so a mod using them raw is told by name
+     * instead of having the capture or pipeline draw silently counted away.
+     */
+    public static void glBindTransformFeedback(int target, int id) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBindTransformFeedback(target, id);
+    }
+
+    public static void glBeginTransformFeedback(int primitiveMode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBeginTransformFeedback(primitiveMode);
+    }
+
+    public static void glEndTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glEndTransformFeedback();
+    }
+
+    public static void glPauseTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPauseTransformFeedback();
+    }
+
+    public static void glResumeTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glResumeTransformFeedback();
+    }
+
+    public static void glDrawTransformFeedback(int mode, int id) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedback(mode, id);
+    }
+
+    public static void glDrawTransformFeedbackStream(int mode, int id, int stream) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackStream(mode, id, stream);
+    }
+
+    public static void glDrawTransformFeedbackInstanced(int mode, int id, int instanceCount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackInstanced(mode, id, instanceCount);
+    }
+
+    public static void glDrawTransformFeedbackStreamInstanced(int mode, int id, int stream,
+            int instanceCount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackStreamInstanced(mode, id, stream,
+                instanceCount);
+    }
+
+    public static void glBindProgramPipeline(int pipeline) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBindProgramPipeline(pipeline);
+    }
+
+    public static void glUseProgramStages(int pipeline, int stages, int program) {
+        org.soutalab.facet.glcompat.GLSMDraws.glUseProgramStages(pipeline, stages, program);
+    }
+
+    public static void glActiveShaderProgram(int pipeline, int program) {
+        org.soutalab.facet.glcompat.GLSMDraws.glActiveShaderProgram(pipeline, program);
+    }
+
+    public static void glValidateProgramPipeline(int pipeline) {
+        org.soutalab.facet.glcompat.GLSMDraws.glValidateProgramPipeline(pipeline);
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
