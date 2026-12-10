@@ -248,7 +248,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     public void submitDraw(DirectGlDrawState state, VertexBindingSpan vertices, IndexSpan indices,
                            DrawCommand draw) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
-        if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()) {
+        if (state.programHandle() == 6) { // instr1256: suppress program6 everywhere
             if (HAND_CENSUS1256++ < 300) {
                 System.out.println("[Facet] FACET_HAND_SINK1256 program=" + state.programHandle()
                         + " target=" + state.renderTargetId() + " indexed=" + draw.indexed() + " suppressed=1");
