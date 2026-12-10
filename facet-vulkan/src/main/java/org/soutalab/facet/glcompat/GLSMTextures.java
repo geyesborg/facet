@@ -785,6 +785,8 @@ public final class GLSMTextures {
             return texture;
         }
 
+    private static int HAND_TEX1256;
+
     public static void enableTexture() {
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
@@ -807,6 +809,10 @@ public final class GLSMTextures {
                 }
             }
             final int textureUnit = getActiveTextureUnit();
+            if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() && HAND_TEX1256++ < 100) {
+                System.out.println("[Facet] FACET_HAND_TEX1256 disable unit=" + textureUnit);
+                new Throwable("hand disableTexture").printStackTrace(System.out);
+            }
             postTextureUnitState(textureUnit, false);
             ctx().textures.getTextureUnitStates(textureUnit).disable();
         }
