@@ -25,6 +25,7 @@ import org.soutalab.facet.glcompat.GLSMEnable;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.GLSMFog;
 import org.soutalab.facet.glcompat.GLSMFramebuffer;
+import org.soutalab.facet.glcompat.GLSMLighting;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.GLSMPrograms;
 import org.soutalab.facet.glcompat.GLSMQueries;
@@ -5484,6 +5485,46 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glShadeModel":
                 GLSMRasterizer.glShadeModel((int) c[0]);
+                return 0L;
+            case "glLineStipple":
+                GLSMRasterizer.glLineStipple((int) c[0], (short) c[1]);
+                return 0L;
+            // Raw lighting scalar setters (e99): the GLSMLighting seats existed and the
+            // mirrored GlStateManager path wrote them, but these names sat in the no-op
+            // table with no route here and in the transformer's VOID_NOOPS, so a mod
+            // setting spot/attenuation/material/light-model state straight through GL11
+            // silently kept whichever value the last mirrored call left. Guards mirror
+            // GL's own error cases (bad light/face is dropped, never thrown into the
+            // caller): the seats index lightDataStates[light - GL_LIGHT0] unchecked and
+            // throw on an unknown material face.
+            case "glLightf":
+                if (c[0] >= 0x4000 && c[0] < 0x4008) {
+                    GLSMLighting.glLightf((int) c[0], (int) c[1], f(c[2]));
+                }
+                return 0L;
+            case "glLighti":
+                if (c[0] >= 0x4000 && c[0] < 0x4008) {
+                    GLSMLighting.glLighti((int) c[0], (int) c[1], (int) c[2]);
+                }
+                return 0L;
+            case "glLightModelf":
+                GLSMLighting.glLightModelf((int) c[0], f(c[1]));
+                return 0L;
+            case "glLightModeli":
+                GLSMLighting.glLightModeli((int) c[0], (int) c[1]);
+                return 0L;
+            case "glColorMaterial":
+                GLSMLighting.glColorMaterial((int) c[0], (int) c[1]);
+                return 0L;
+            case "glMaterialf":
+                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
+                    GLSMLighting.glMaterialf((int) c[0], (int) c[1], f(c[2]));
+                }
+                return 0L;
+            case "glMateriali":
+                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
+                    GLSMLighting.glMateriali((int) c[0], (int) c[1], (int) c[2]);
+                }
                 return 0L;
             case "glClipPlane":
                 if (c[1] != 0L) {

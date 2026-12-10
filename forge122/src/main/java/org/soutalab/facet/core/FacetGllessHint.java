@@ -966,6 +966,65 @@ public final class FacetGllessHint {
         }
     }
 
+    // Raw lighting scalar setters + shade model (e99): each GLSM seat and its capture route
+    // already existed; the transformer answered these names from its no-op set, so a mod
+    // setting them straight through GL11 silently kept the last mirrored value. The hint
+    // forwards to the same seat the mirrored path writes. Guards mirror GL's error cases:
+    // the seats index lightDataStates[light - GL_LIGHT0] unchecked and throw on a bad face.
+
+    /** A raw {@code GL11.glLightf}: spot exponent/cutoff and attenuation terms. */
+    public static void glLightf(int light, int pname, float param) {
+        if (light >= 0x4000 && light < 0x4008) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLightf(light, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glLighti}: the integer spelling of {@link #glLightf}. */
+    public static void glLighti(int light, int pname, int param) {
+        if (light >= 0x4000 && light < 0x4008) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLighti(light, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glLightModelf}: local-viewer / two-side lighting switches. */
+    public static void glLightModelf(int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModelf(pname, param);
+    }
+
+    /** A raw {@code GL11.glLightModeli}: colour control / local-viewer / two-side. */
+    public static void glLightModeli(int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModeli(pname, param);
+    }
+
+    /** A raw {@code GL11.glColorMaterial}: which material term the vertex colour replaces. */
+    public static void glColorMaterial(int face, int mode) {
+        org.soutalab.facet.glcompat.GLSMLighting.glColorMaterial(face, mode);
+    }
+
+    /** A raw {@code GL11.glMaterialf}: shininess, the one scalar material term. */
+    public static void glMaterialf(int face, int pname, float param) {
+        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMaterialf(face, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glMateriali}: the integer spelling of {@link #glMaterialf}. */
+    public static void glMateriali(int face, int pname, int param) {
+        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMateriali(face, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glShadeModel}: flat vs smooth interpolation (2.0e4 calls measured). */
+    public static void glShadeModel(int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glShadeModel(mode);
+    }
+
+    /** A raw {@code GL11.glLineStipple}: the stipple factor/pattern the rasterizer seat carries (e103). */
+    public static void glLineStipple(int factor, short pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glLineStipple(factor, pattern);
+    }
+
     /**
      * Raw fog parameter setters. Vanilla reaches fog through the GlStateManager mixin, but a mod that sets it straight
      * through GL leaves the mirror at whatever the last mirrored call wrote. The setters are absolute, so applying the
