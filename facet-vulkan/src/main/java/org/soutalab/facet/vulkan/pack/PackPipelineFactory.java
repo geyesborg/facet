@@ -89,7 +89,9 @@ final class PackPipelineFactory implements AutoCloseable {
             boolean fullscreenPass,
             boolean depthBoundsTest,
             float minDepthBounds,
-            float maxDepthBounds) {
+            float maxDepthBounds,
+            float depthBiasConstantFactor,
+            float depthBiasSlopeFactor) {
 
         GraphicsRequest(
                 String cacheKey,
@@ -107,8 +109,50 @@ final class PackPipelineFactory implements AutoCloseable {
                 DepthCompareOp depthCompareOp) {
             this(cacheKey, vertexWords, fragmentWords, geometryWords, pipelineLayout,
                     colorFormats, depthFormat, blendSpec, depthTest, depthWrite, cullBack,
-                    topology, depthCompareOp, false, false, 0.0f, 1.0f);
+                    topology, depthCompareOp, false, false, 0.0f, 1.0f, 0.0f, 0.0f);
         }
+
+        GraphicsRequest(
+                String cacheKey,
+                int[] vertexWords,
+                int[] fragmentWords,
+                int[] geometryWords,
+                long pipelineLayout,
+                List<Integer> colorFormats,
+                int depthFormat,
+                BlendStateSpec blendSpec,
+                boolean depthTest,
+                boolean depthWrite,
+                boolean cullBack,
+                int topology,
+                DepthCompareOp depthCompareOp,
+                boolean fullscreenPass,
+                boolean depthBoundsTest,
+                float minDepthBounds,
+                float maxDepthBounds) {
+            this(cacheKey, vertexWords, fragmentWords, geometryWords, pipelineLayout,
+                    colorFormats, depthFormat, blendSpec, depthTest, depthWrite, cullBack,
+                    topology, depthCompareOp, fullscreenPass, depthBoundsTest,
+                    minDepthBounds, maxDepthBounds, 0.0f, 0.0f);
+        }
+    }
+
+    /**
+     * The depth bias the destroy-progress overlay carries in vanilla: the break
+     * overlay's bracket enables {@code glPolygonOffset(-3, -3)} (factor, units), and
+     * the GL-to-Vulkan mapping the Lane 2 immediate path already uses
+     * ({@code facet$issueGroupDepthBias}) sends units to the constant factor and
+     * factor to the slope factor - both are -3 here, so the pair is unambiguous.
+     * The pack path bakes it into the {@code gbuffers_damagedblock} pipeline
+     * statically: the DESTROY window is single-program by construction, so no
+     * per-group propagation is needed (item 25 residual, q-facet-v040-1051).
+     */
+    static final float DESTROY_DEPTH_BIAS_CONSTANT_FACTOR = -3.0f;
+    static final float DESTROY_DEPTH_BIAS_SLOPE_FACTOR = -3.0f;
+
+    /** Whether a request's bias pair turns pipeline depth bias on at all. */
+    static boolean depthBiasEnabled(float constantFactor, float slopeFactor) {
+        return constantFactor != 0.0f || slopeFactor != 0.0f;
     }
 
     /**
@@ -554,7 +598,12 @@ final class PackPipelineFactory implements AutoCloseable {
                             .lineWidth(1.0f)
                             .cullMode(request.cullBack() ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE)
                             .frontFace(FRONT_FACE)
-                            .depthBiasEnable(false);
+                            .depthBiasEnable(depthBiasEnabled(
+                                    request.depthBiasConstantFactor(),
+                                    request.depthBiasSlopeFactor()))
+                            .depthBiasConstantFactor(request.depthBiasConstantFactor())
+                            .depthBiasSlopeFactor(request.depthBiasSlopeFactor())
+                            .depthBiasClamp(0.0f);
 
             VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO)

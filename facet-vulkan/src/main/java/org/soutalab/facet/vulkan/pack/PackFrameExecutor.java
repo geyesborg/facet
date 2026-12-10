@@ -2838,9 +2838,19 @@ public final class PackFrameExecutor implements AutoCloseable {
         // The factory caches by this string, so the formats ride in it: a scope
         // whose slot is UNDEFINED (null view) is a different pipeline from the
         // same shape with a real format there (VUID-08912).
+        // Item 25 residual (q-facet-v040-1051): the destroy-progress overlay is the
+        // one pack window whose GL bracket carries a polygon offset - vanilla's
+        // glPolygonOffset(-3, -3) around the break overlay. The captured offset
+        // never reached the pack path (the factory fixed depthBiasEnable(false)),
+        // so the DESTROY window drew at the block surface's own depth. The window
+        // is single-program by construction, so the bias is baked statically into
+        // the gbuffers_damagedblock pipeline instead of propagated per group; the
+        // suffix keeps its pipeline distinct in the factory cache.
+        boolean destroyBias = "gbuffers_damagedblock".equals(programName);
         String cacheKey = programName + "@" + targets.width() + "x" + targets.height()
                 + "/" + colorFormats
                 + "/" + depthFormat
+                + (destroyBias ? "/destroyBias" : "")
                 + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
@@ -2856,7 +2866,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // 2 colours was BSL's IndexOutOfBounds at generation time.
                 colorFormats, depthFormat, spec.blendSpec().covering(colorFormats.size()),
                 depthFormat != 0, spec.depthWrite(), spec.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp());
+                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, spec.depthCompareOp(),
+                false, false, 0.0f, 1.0f,
+                destroyBias ? PackPipelineFactory.DESTROY_DEPTH_BIAS_CONSTANT_FACTOR : 0.0f,
+                destroyBias ? PackPipelineFactory.DESTROY_DEPTH_BIAS_SLOPE_FACTOR : 0.0f);
         long pipeline = pipelines.graphicsPipeline(request);
         if (byShape == null) {
             byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
