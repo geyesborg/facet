@@ -384,4 +384,43 @@ class SectionMesherGeneralLightContractTest {
             assertEquals(15, aoStep(field), "corner " + c + " AO step is unoccluded");
         }
     }
+
+    /** The door broad face as the pool actually records it: no cullface
+     * (null list), only a layer facing - the form that bypassed the
+     * cull-derived inset rule (items 8/27 re-report, q-facet-v040-0847). */
+    private static SectionMesherTest.Stub insetLayerDoorStub(boolean modelAo) {
+        SectionMesherTest.Stub stub = insetDoorStub(modelAo);
+        SectionMesherTest.Stub.Row row = stub.rows[PLANT];
+        row.quadCullFaces = new int[]{-1};
+        row.quadLayerFaces = new int[]{TerrainDirs.EAST};
+        return stub;
+    }
+
+    @Test
+    void insetAoOffLayerQuadTakesOwnCellLightWhenFaceCellIsDark() {
+        // AO off = vanilla's flat lighter: the half-cell shift of an inset
+        // quad stays in its own cell whatever list it came from, so the
+        // stone against the door cannot blacken the broad face.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, PLANT);
+        light(snap, 8, 8, 8, 15, 3);
+        light(snap, 9, 8, 8, 0, 0);
+        int word = meshLightWord(snap, insetLayerDoorStub(false));
+        assertEquals(lightWord(15, 3), word,
+                "an inset AO-off layer quad takes its own cell's light");
+    }
+
+    @Test
+    void insetAoOnLayerQuadKeepsFacingCellLightBeltPin() {
+        // AO on = the smooth lighter interpolates at the shifted position,
+        // so an inset layer quad's light leans into the facing cell (the
+        // IE conveyor belt pin) - unchanged by the door correction.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, PLANT);
+        light(snap, 8, 8, 8, 15, 3);
+        light(snap, 9, 8, 8, 7, 2);
+        int word = meshLightWord(snap, insetLayerDoorStub(true));
+        assertEquals(lightWord(7, 2), word,
+                "an inset AO-on layer quad keeps the facing cell's light");
+    }
 }
