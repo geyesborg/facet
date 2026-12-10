@@ -1310,9 +1310,10 @@ public final class Lane1Shaders {
                 };
                 void main() {
                 """.formatted(VertexLightCapture.CAPTURE_BINDING).stripTrailing())
-                .replace("fragColor.rgb *= (textureLod(lightMap, lightUv, 0.0).rgb + evaluateLights(d.section, local, relative));",
+                .replace("fragColor.rgb *= (sampleLightMap(lightSums) + evaluateLights(d.section, local, relative));",
                         """
-                        vec3 sampledLight = textureLod(lightMap, lightUv, 0.0).rgb;
+                        vec2 lightUv = lightSums / 64.0 + vec2(1.0 / 32.0);
+                                vec3 sampledLight = sampleLightMap(lightSums);
                                 vertexLightEntries[uint(gl_VertexIndex) & %du] = uvec4(
                                         uint(clamp(lightUv.x, 0.0, 1.0) * 65535.0) | (uint(clamp(lightUv.y, 0.0, 1.0) * 65535.0) << 16u),
                                         packUnorm4x8(vec4(sampledLight, 1.0)),

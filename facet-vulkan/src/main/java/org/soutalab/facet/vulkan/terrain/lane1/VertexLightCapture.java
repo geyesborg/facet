@@ -11,8 +11,9 @@ import org.soutalab.facet.core.FacetDebugFlags;
 /**
  * Vertex-stage light-sample capture for q-facet-v040-0909 (the successor
  * instrument to q-facet-v040-0906's DrawSampleAudit): the light map is sampled
- * in the VERTEX stage ({@code textureLod(lightMap, lightUv, 0.0)} folded into
- * fragColor), and q-0906 proved the descriptor, the mirror view/generation and
+ * in the VERTEX stage ({@code sampleLightMap(lightSums)} folded into
+ * fragColor; on the pre-C3-LUT main this was textureLod(lightMap, lightUv, 0.0),
+ * and the capture still records that lightUv = lightSums/64 + 1/32), and q-0906 proved the descriptor, the mirror view/generation and
  * the device content all clean while the presented terrain stays black
  * (blackFraction 0.8159). What nobody had measured is the sample itself.
  *
@@ -25,7 +26,7 @@ import org.soutalab.facet.core.FacetDebugFlags;
  * packedLightUv packs the 6-bit light fields the shader derived:
  * {@code blockLight | skyLight << 6} scaled back from the sampled coordinate,
  * packedSampledTexel is {@code packUnorm4x8} of the value
- * {@code textureLod} actually returned, and stream is 1 (axis) or 2
+ * {@code sampleLightMap} actually returned, and stream is 1 (axis) or 2
  * (general)). The drain aggregates by (lightUv, texel): a texel of zero for
  * live lightUv values pins the sampler/binding at draw time; live texels with
  * a black presentation move the seat downstream of the vertex fold.
