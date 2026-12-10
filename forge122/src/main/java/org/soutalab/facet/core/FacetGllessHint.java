@@ -3377,6 +3377,62 @@ public final class FacetGllessHint {
                 org.lwjgl.system.MemoryUtil.memGetInt(address + 8L));
     }
 
+    // Raw generic vertex attributes: the GLSMCurrentAttribs seat existed for the mirrored
+    // path, but no raw route answered these spellings, so a mod setting a constant attribute
+    // straight through GL20 kept the executor's default (0, 0, 0, 1) (e155 census).
+    public static void glVertexAttrib1s(int index, short v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1s(index, v0);
+    }
+
+    public static void glVertexAttrib1f(int index, float v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1f(index, v0);
+    }
+
+    public static void glVertexAttrib1d(int index, double v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1d(index, v0);
+    }
+
+    public static void glVertexAttrib2s(int index, short v0, short v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2s(index, v0, v1);
+    }
+
+    public static void glVertexAttrib2f(int index, float v0, float v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2f(index, v0, v1);
+    }
+
+    public static void glVertexAttrib2d(int index, double v0, double v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2d(index, v0, v1);
+    }
+
+    public static void glVertexAttrib3s(int index, short v0, short v1, short v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3s(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib3f(int index, float v0, float v1, float v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3f(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib3d(int index, double v0, double v1, double v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3d(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib4s(int index, short v0, short v1, short v2, short v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4s(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4d(int index, double v0, double v1, double v2, double v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4d(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4Nub(int index, byte v0, byte v1, byte v2, byte v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4Nub(index, v0, v1, v2, v3);
+    }
+
+
     /** Maps the bound buffer's storage, as {@code glMapBuffer}/{@code glMapBufferRange} do; 0 is GL's NULL. */
     public static long glMapBuffer(int target, boolean range, long offset, long length, int access) {
         return org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mapBufferRoute(target, range, offset, length, access);
