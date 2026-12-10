@@ -1982,6 +1982,17 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 return;
             }
             if ("(III)V".equals(descriptor)
+                    && ((name.endsWith("glBlendFunci") && !name.endsWith("glBlendFuncSeparatei"))
+                            || name.endsWith("glBlendFuncIndexedEXT"))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBlendFuncIndexed", "(III)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(III)V".equals(descriptor)
                     && (name.endsWith("glBlendEquationSeparatei") || name.endsWith("glBlendEquationSeparateIndexedEXT"))) {
                 for (int slot = 0; slot < 3; slot++) {
                     method.visitVarInsn(Opcodes.ILOAD, slot);
