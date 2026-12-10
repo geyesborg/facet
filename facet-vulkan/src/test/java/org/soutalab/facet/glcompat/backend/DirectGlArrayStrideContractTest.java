@@ -126,6 +126,45 @@ class DirectGlArrayStrideContractTest {
         }
     }
 
+    private static final String MATRIX_ARRAY_FRAGMENT = """
+            #version 120
+            uniform mat4 bones[2];
+            uniform float tail;
+            void main() {
+                vec4 p = bones[0] * vec4(1.0) + bones[1] * vec4(1.0);
+                gl_FragColor = p * tail;
+            }
+            """;
+
+    @Test
+    void matrixArrayBulkWriteSeatsEveryMatrixAndCapsAtMemberLength() {
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        int program = link(runtime, MATRIX_ARRAY_FRAGMENT);
+        DirectGlProgramStore store = runtime.programStore;
+        DirectGlRecords.Program rec = store.programs.get(program);
+
+        store.uniform1f(store.getUniformLocation(program, "tail"), 7f);
+        float[] matrices = new float[48];
+        for (int i = 0; i < matrices.length; i++) {
+            matrices[i] = i + 1f;
+        }
+        // Three matrices offered to a mat4[2]: both elements must land (the classic
+        // entry used to drop everything past the first) and the third must not
+        // overrun into the following member.
+        store.uniformMatrix4(store.getUniformLocation(program, "bones"), false,
+                FloatBuffer.wrap(matrices));
+
+        int bones = offsetOf(rec, "bones");
+        assertEquals(1f, rec.uniformBlock.getFloat(bones));
+        assertEquals(16f, rec.uniformBlock.getFloat(bones + 60),
+                "first matrix last column sits at its std140 vec4 slot");
+        assertEquals(17f, rec.uniformBlock.getFloat(bones + 64),
+                "second matrix of the array is seated, not dropped");
+        assertEquals(32f, rec.uniformBlock.getFloat(bones + 64 + 60));
+        assertEquals(7f, rec.uniformBlock.getFloat(offsetOf(rec, "tail")),
+                "over-count matrix does not overrun the member");
+    }
+
     @Test
     void structMemberArraysStrideThroughTheLeafSupply() {
         DirectGlRuntime runtime = new DirectGlRuntime();
