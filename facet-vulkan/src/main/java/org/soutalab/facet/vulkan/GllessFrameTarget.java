@@ -1067,6 +1067,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
         // instance ends here, before the first barrier records; the next
         // converter entrance reopens it through the resume construction.
         DirectGlFrameBridge.closeConverterRendering(commandBuffer);
+        // Guard seat for the W2-16 deferred release (q-facet-v040-1032): a release deferred by an earlier
+        // window of this frame must be recorded before this acquire's barriers, because the acquire's
+        // premise is the released layout/owner state. Placing the discharge here covers every acquire call
+        // site (the Lane 2 window seats and the coordinator's pack seat) with one ordering guarantee.
+        dischargeDeferredRelease(commandBuffer);
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;
@@ -1108,6 +1113,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private long glsmAppliedTotal;
         private boolean glsmSnapshot;
         private boolean defaultAcquired;
+        private boolean deferredReleaseOwed;
         // Parallel arrays, not two boxed maps: a snapshot is taken for every window flush (~10 a frame) and covers
         // every chain pair, while a rollback that reads it back is rare.
         private int chainCount;
@@ -1138,6 +1144,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             snapshot.glsmLatched = null;
         }
         snapshot.defaultAcquired = this.defaultPair.acquired;
+        snapshot.deferredReleaseOwed = this.deferredReleaseOwed;
         int size = this.chainPairs.size();
         if (snapshot.chainKeys == null || snapshot.chainKeys.length < size) {
             snapshot.chainKeys = new long[size];
@@ -1177,6 +1184,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             this.glsmFrameState.clearState().restoreAppliedTotal(snapshot.glsmAppliedTotal);
         }
         this.defaultPair.acquired = snapshot.defaultAcquired;
+        this.deferredReleaseOwed = snapshot.deferredReleaseOwed;
         for (int i = 0; i < snapshot.chainCount; i++) {
             Pair pair = this.chainPairs.get(snapshot.chainKeys[i]);
             if (pair != null) {
@@ -1189,6 +1197,49 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     /** Recordings discarded before submission and rolled back (BH-26). */
     private int recordingRollbacks;
+
+    /*
+     * W2-16 remainder (q-facet-v040-1032): deferred release obligation. On the unified-buffer window path
+     * (frameBufferOpen) a window's release barrier pair performs no layout transition in steady state - it is
+     * purely the visibility dependency - so consecutive windows in one frame each pay it for nothing the next
+     * window's acquire does not re-establish. The window path therefore defers its release into this obligation
+     * instead of recording it, and the obligation is discharged exactly once: at the frame boundary
+     * (FrameCoordinator.facet$finishFrameBuffer, the main seat) or, if the same target is acquired again first,
+     * at the head of recordAcquireBarriers (the guard seat, covering every acquire call site). The obligation
+     * lives on the target, not the window, and endFrame() must not clear it: a window's endFrame runs per window,
+     * so clearing there would evaporate the obligation before the boundary seat can record it.
+     */
+    private boolean deferredReleaseOwed;
+    private boolean deferredReleaseFrameImageAttached;
+
+    /** Defers this window's release: the barrier pair is recorded later by {@link #dischargeDeferredRelease}. */
+    public void deferReleaseBarriers(boolean frameImageAttached) {
+        this.deferredReleaseOwed = true;
+        this.deferredReleaseFrameImageAttached = frameImageAttached;
+    }
+
+    /** {@return whether a deferred release is still owed}. */
+    public boolean hasDeferredReleaseOwed() {
+        return this.deferredReleaseOwed;
+    }
+
+    /**
+     * Records the deferred release into {@code commandBuffer} and clears the obligation. A no-op when nothing
+     * is owed, so both discharge seats can call it unconditionally.
+     */
+    public void dischargeDeferredRelease(VkCommandBuffer commandBuffer) {
+        if (!this.deferredReleaseOwed) {
+            return;
+        }
+        boolean attached = this.deferredReleaseFrameImageAttached;
+        this.deferredReleaseOwed = false;
+        recordReleaseBarriers(commandBuffer, attached);
+    }
+
+    /** Drops the obligation without recording it: the recording that carried it was discarded unsubmitted. */
+    void dropDeferredRelease() {
+        this.deferredReleaseOwed = false;
+    }
 
     /** {@return how many recordings were discarded and rolled back}. */
     public int recordingRollbacks() {

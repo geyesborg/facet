@@ -1447,7 +1447,19 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // recording the tracker has already left, nor the reverse.
             this.commandState.reset();
             this.frameBufferOpen = (false);
+            // The discarded recording never reaches the queue, so a W2-16 deferred release owed on it dies
+            // with it (the rollback form); recording it into a buffer that is about to be reset would be a
+            // barrier for draws that will never exist.
+            if (this.funnel.frameTarget instanceof GllessFrameTarget stalledTarget) {
+                stalledTarget.dropDeferredRelease();
+            }
             return;
+        }
+        // Main seat for the W2-16 deferred release (q-facet-v040-1032): every window release deferred on the
+        // unified-buffer path is recorded here, after the last window's records and before the buffer ends,
+        // so a frame pays the release pair once instead of once per window.
+        if (this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget) {
+            gllessTarget.dischargeDeferredRelease(this.commandBuffer);
         }
         markStage(Stage.UPLOAD);
         this.context.facet$supplyUploadBudgetFrameKey(this.frameId);
