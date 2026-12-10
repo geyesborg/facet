@@ -489,6 +489,30 @@ public final class DirectGlExecutor {
         this.runtime.resourceStore.samplerParameterf(sampler, pname, param);
     }
 
+    public void samplerParameteriv(int sampler, int pname, int[] params) {
+        this.runtime.resourceStore.samplerParameteriv(sampler, pname, params);
+    }
+
+    public void samplerParameterfv(int sampler, int pname, float[] params) {
+        this.runtime.resourceStore.samplerParameterfv(sampler, pname, params);
+    }
+
+    public int getSamplerParameteri(int sampler, int pname) {
+        return this.runtime.resourceStore.getSamplerParameteri(sampler, pname);
+    }
+
+    public float getSamplerParameterf(int sampler, int pname) {
+        return this.runtime.resourceStore.getSamplerParameterf(sampler, pname);
+    }
+
+    public int[] getSamplerBorderColorI(int sampler) {
+        return this.runtime.resourceStore.getSamplerBorderColorI(sampler);
+    }
+
+    public float[] getSamplerBorderColor(int sampler) {
+        return this.runtime.resourceStore.getSamplerBorderColor(sampler);
+    }
+
     public int genFramebuffers() {
         return this.runtime.framebufferController.genFramebuffers();
     }

@@ -2464,11 +2464,12 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             if ("(IIJ)V".equals(descriptor)
                     && (name.endsWith("glGetSamplerParameteriv") || name.endsWith("glGetSamplerParameterIiv")
                             || name.endsWith("glGetSamplerParameterIuiv") || name.endsWith("glGetSamplerParameterfv"))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitVarInsn(Opcodes.LLOAD, 2);
-                method.visitInsn(Opcodes.ICONST_1);
-                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(name.endsWith("glGetSamplerParameterfv") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glZeroOut", "(JIZ)V", false);
+                        "glGetSamplerParameter", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

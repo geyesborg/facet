@@ -511,5 +511,15 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        // Appended last (e97 sampler vector family): glSamplerParameterfv was
+        // unregistered entirely and the getSamplerParameter* queries had no
+        // table row, so both fell into the unknown-symbol record. The vector
+        // setter carries a direct route in DirectGlCaptureEntry; the queries
+        // answer from the sampler record via SEM_STATUS.
+        DirectGlCaptureEntry.fn("glSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterIiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetSamplerParameterIuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
     }
 }

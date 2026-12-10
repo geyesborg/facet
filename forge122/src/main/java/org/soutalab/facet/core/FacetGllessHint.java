@@ -3296,6 +3296,28 @@ public final class FacetGllessHint {
         org.lwjgl.system.MemoryUtil.memPutInt(out, value);
     }
 
+    /** Raw {@code glGetSamplerParameter*}: answer from the sampler record (e97), not a zeroed stub. */
+    public static void glGetSamplerParameter(int sampler, int pname, long out, boolean asFloat) {
+        if (out == 0L) {
+            return;
+        }
+        if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR, four components
+            if (asFloat) {
+                float[] v = org.soutalab.facet.glcompat.GLSMTextures.glGetSamplerBorderColor(sampler);
+                for (int i = 0; i < 4; i++) org.lwjgl.system.MemoryUtil.memPutFloat(out + 4L * i, v[i]);
+            } else {
+                int[] v = org.soutalab.facet.glcompat.GLSMTextures.glGetSamplerBorderColorI(sampler);
+                for (int i = 0; i < 4; i++) org.lwjgl.system.MemoryUtil.memPutInt(out + 4L * i, v[i]);
+            }
+        } else if (asFloat) {
+            org.lwjgl.system.MemoryUtil.memPutFloat(out,
+                    org.soutalab.facet.glcompat.GLSMTextures.glGetSamplerParameterf(sampler, pname));
+        } else {
+            org.lwjgl.system.MemoryUtil.memPutInt(out,
+                    org.soutalab.facet.glcompat.GLSMTextures.glGetSamplerParameteri(sampler, pname));
+        }
+    }
+
     /** Raw unmodelled getters: a zeroed output is deterministic, unlike an untouched caller buffer. */
     public static void glZeroOut(long out, int count, boolean wide) {
         if (out == 0L || count <= 0) {

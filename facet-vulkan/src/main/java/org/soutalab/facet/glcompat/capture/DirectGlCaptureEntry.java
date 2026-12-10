@@ -3761,6 +3761,22 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glGetTexParameterfv":
                 MemoryUtil.memPutFloat(out, GLSMTextures.glGetTexParameterf(obj, pname));
                 return;
+            case "glGetSamplerParameteriv": case "glGetSamplerParameterIiv": case "glGetSamplerParameterIuiv":
+                if (pname == 0x1004) {
+                    int[] v = GLSMTextures.glGetSamplerBorderColorI(obj);
+                    for (int i = 0; i < 4; i++) MemoryUtil.memPutInt(out + 4L * i, v[i]);
+                } else {
+                    MemoryUtil.memPutInt(out, GLSMTextures.glGetSamplerParameteri(obj, pname));
+                }
+                return;
+            case "glGetSamplerParameterfv":
+                if (pname == 0x1004) {
+                    float[] v = GLSMTextures.glGetSamplerBorderColor(obj);
+                    for (int i = 0; i < 4; i++) MemoryUtil.memPutFloat(out + 4L * i, v[i]);
+                } else {
+                    MemoryUtil.memPutFloat(out, GLSMTextures.glGetSamplerParameterf(obj, pname));
+                }
+                return;
             case "glGetQueryObjectiv":
                 MemoryUtil.memPutInt(out, GLSMQueries.glGetQueryObjecti(obj, pname));
                 return;
@@ -5222,6 +5238,22 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glSamplerParameterf":
                 GLSMTextures.glSamplerParameterf((int) c[0], (int) c[1], f(c[2]));
+                return 0L;
+            case "glSamplerParameteriv": case "glSamplerParameterIiv": case "glSamplerParameterIuiv":
+                if (c[2] != 0L) {
+                    int n = (int) c[1] == 0x1004 ? 4 : 1;
+                    int[] values = new int[n];
+                    for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetInt(c[2] + 4L * i);
+                    GLSMTextures.glSamplerParameteriv((int) c[0], (int) c[1], values);
+                }
+                return 0L;
+            case "glSamplerParameterfv":
+                if (c[2] != 0L) {
+                    int n = (int) c[1] == 0x1004 ? 4 : 1;
+                    float[] values = new float[n];
+                    for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetFloat(c[2] + 4L * i);
+                    GLSMTextures.glSamplerParameterfv((int) c[0], (int) c[1], values);
+                }
                 return 0L;
             case "glTexSubImage1D":
                 GLSMTextures.glTexSubImage1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],

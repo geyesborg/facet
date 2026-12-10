@@ -3080,6 +3080,16 @@ public class GLStateManager {
             public static void glBindSamplers(int first, int[] samplers) { GLSMTextures.glBindSamplers(first, samplers); }
     public static void glSamplerParameteri(int sampler, int pname, int param) { GLSMTextures.glSamplerParameteri(sampler, pname, param); }
     public static void glSamplerParameterf(int sampler, int pname, float param) { GLSMTextures.glSamplerParameterf(sampler, pname, param); }
+    public static void glSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameteriv(int sampler, int pname, int[] params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIiv(sampler, pname, params); }
+    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIuiv(sampler, pname, params); }
+    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
+    public static void glSamplerParameterfv(int sampler, int pname, float[] params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
+    public static void glGetSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameteriv(sampler, pname, params); }
+    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIiv(sampler, pname, params); }
+    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIuiv(sampler, pname, params); }
+    public static void glGetSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glGetSamplerParameterfv(sampler, pname, params); }
 
     static void glMaterialFront(int pname, FloatBuffer params) {
         switch (pname) {
