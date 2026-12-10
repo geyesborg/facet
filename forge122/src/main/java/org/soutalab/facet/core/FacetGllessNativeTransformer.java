@@ -3035,6 +3035,68 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            // Immutable-storage remainder (e188 census): 1D and multisample forms, bound and DSA.
+            // The ngl spellings carry the trailing function-pointer long, which is dropped.
+            if (name.endsWith("glTextureStorage1D")
+                    && ("(IIII)V".equals(descriptor) || "(IIIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 4; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageNamed1D", "(IIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glTexStorage1D".equals(name) || "nglTexStorage1D".equals(name))
+                    && ("(IIII)V".equals(descriptor) || "(IIIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 4; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorage1D", "(IIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTextureStorage2DMultisample")
+                    && ("(IIIIIZ)V".equals(descriptor) || "(IIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageNamedMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTextureStorage3DMultisample")
+                    && ("(IIIIIIZ)V".equals(descriptor) || "(IIIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageNamedMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glTexStorage2DMultisample".equals(name) || "nglTexStorage2DMultisample".equals(name))
+                    && ("(IIIIIZ)V".equals(descriptor) || "(IIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glTexStorage3DMultisample".equals(name) || "nglTexStorage3DMultisample".equals(name))
+                    && ("(IIIIIIZ)V".equals(descriptor) || "(IIIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             // Buffer storage and sub-data. Without these the mod's VBO never reached the buffer mirror the draw path
             // reads, so an unindexed draw sampled an empty or stale buffer.
             if ("(IJJJ)V".equals(descriptor)
