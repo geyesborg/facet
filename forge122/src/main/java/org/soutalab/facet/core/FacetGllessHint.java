@@ -3173,6 +3173,55 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
+    /**
+     * Raw legacy pixel / array-element draws ({@code glArrayElement}, {@code glBitmap},
+     * {@code glDrawPixels}, {@code glCopyPixels}): the same guard refusal the raster-position
+     * family gives, so a mod calling them raw is told (once) instead of having the draw
+     * silently counted away. Buffer spellings forward to the one seat; the pointer spellings
+     * are LWJGL's {@code ngl*} natives under the wrapper.
+     */
+    public static void glArrayElement(int index) {
+        org.soutalab.facet.glcompat.GLSMDraws.glArrayElement(index);
+    }
+
+    public static void glBitmap(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, java.nio.ByteBuffer bitmap) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+    }
+
+    public static void glBitmapPtr(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, long bitmap) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+    }
+
+    public static void glDrawPixels(int width, int height, int format, int type,
+            java.nio.ByteBuffer pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    public static void glDrawPixels(int width, int height, int format, int type,
+            java.nio.IntBuffer pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    public static void glDrawPixels(int width, int height, int format, int type,
+            java.nio.FloatBuffer pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    public static void glDrawPixels(int width, int height, int format, int type,
+            java.nio.ShortBuffer pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    public static void glDrawPixelsPtr(int width, int height, int format, int type, long pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    public static void glCopyPixels(int x, int y, int width, int height, int type) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyPixels(x, y, width, height, type);
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
