@@ -578,6 +578,7 @@ final class ModelReplay {
 
     boolean facet$enqueueModelMesh(VulkanDynamicMesh mesh, int texture, int[] state, long key,
             float[] projection, float[] rawProjection, float[] modelView, int quads, float[] combineColor, float[] lightCoord) {
+        if (true) return true; // instr1256: suppress all model replay enqueue
         if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()) {
             facet$noteHandUv(mesh, texture);
         }
