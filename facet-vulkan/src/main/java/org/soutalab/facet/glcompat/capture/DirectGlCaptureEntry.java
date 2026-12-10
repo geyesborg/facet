@@ -22,6 +22,7 @@ import org.soutalab.facet.glcompat.GLSMBuffers;
 import org.soutalab.facet.glcompat.GLSMDepthStencilAlpha;
 import org.soutalab.facet.glcompat.GLSMDraws;
 import org.soutalab.facet.glcompat.GLSMEnable;
+import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.GLSMFog;
 import org.soutalab.facet.glcompat.GLSMFramebuffer;
 import org.soutalab.facet.glcompat.GLSMMatrices;
@@ -3983,8 +3984,26 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return FramebufferBindings.current().drawFramebuffer();
             case 0x8CAA: // GL_READ_FRAMEBUFFER_BINDING
                 return FramebufferBindings.current().readFramebuffer();
-            case 0x8CA5: // GL_STENCIL_BACK_WRITEMASK - no stencil state is kept; GL's default makes every bit writable
-                return 0xFF;
+            // Stencil state pnames: the GLSM StencilState ledger is written by every
+            // stencil setter on both routes (capture noop-routing and the transformer
+            // hint), so answer from it. This entrance used to answer only
+            // GL_STENCIL_BACK_WRITEMASK with a hardcoded 0xFF and leave the rest
+            // unanswered (read as 0), diverging from the GLSM/tracker entrances.
+            case 0x0B92: return GLStateManager.ctx().stencilState.getFuncFront(); // GL_STENCIL_FUNC
+            case 0x0B93: return GLStateManager.ctx().stencilState.getValueMaskFront(); // GL_STENCIL_VALUE_MASK
+            case 0x0B94: return GLStateManager.ctx().stencilState.getFailOpFront(); // GL_STENCIL_FAIL
+            case 0x0B95: return GLStateManager.ctx().stencilState.getZFailOpFront(); // GL_STENCIL_PASS_DEPTH_FAIL
+            case 0x0B96: return GLStateManager.ctx().stencilState.getZPassOpFront(); // GL_STENCIL_PASS_DEPTH_PASS
+            case 0x0B97: return GLStateManager.ctx().stencilState.getRefFront(); // GL_STENCIL_REF
+            case 0x0B98: return GLStateManager.ctx().stencilState.getWriteMaskFront(); // GL_STENCIL_WRITEMASK
+            case 0x0B91: return GLStateManager.ctx().stencilState.getClearValue(); // GL_STENCIL_CLEAR_VALUE
+            case 0x8800: return GLStateManager.ctx().stencilState.getFuncBack(); // GL_STENCIL_BACK_FUNC
+            case 0x8801: return GLStateManager.ctx().stencilState.getFailOpBack(); // GL_STENCIL_BACK_FAIL
+            case 0x8802: return GLStateManager.ctx().stencilState.getZFailOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_FAIL
+            case 0x8803: return GLStateManager.ctx().stencilState.getZPassOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_PASS
+            case 0x8CA3: return GLStateManager.ctx().stencilState.getRefBack(); // GL_STENCIL_BACK_REF
+            case 0x8CA4: return GLStateManager.ctx().stencilState.getValueMaskBack(); // GL_STENCIL_BACK_VALUE_MASK
+            case 0x8CA5: return GLStateManager.ctx().stencilState.getWriteMaskBack(); // GL_STENCIL_BACK_WRITEMASK
             case 0x0B33: // GL_LIST_INDEX - the display list being compiled, which the model path keys on
                 return Lane2StateMirror.current().register().compilingListId();
             case 0x8B8D: // GL_CURRENT_PROGRAM
@@ -4290,8 +4309,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 0, (float) FramebufferClearState.current().depth(), asDouble);
                 return;
             }
-            case 0x0B91: { // GL_STENCIL_CLEAR_VALUE - no stencil state is recorded, GL's default is 0
-                putFloatOrDouble(out, 0, 0.0f, asDouble);
+            case 0x0B91: { // GL_STENCIL_CLEAR_VALUE, from the same ledger the int query reads
+                putFloatOrDouble(out, 0, GLStateManager.ctx().stencilState.getClearValue(), asDouble);
                 return;
             }
             case 0x0BC1: { // GL_ALPHA_TEST_FUNC, as a float as glGetFloatv reports enums
