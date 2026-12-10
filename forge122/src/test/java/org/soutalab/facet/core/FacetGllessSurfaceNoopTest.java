@@ -214,6 +214,45 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * The raw rasterizer fixed-function setters (polygon mode, point parameters, clip plane)
+     * are routed to their GLSM seats, not dropped into the counted fallback: the seats existed,
+     * only the transformer's raw routes were missing (e131 census), so a mod setting them
+     * straight through GL11/GL14 kept the last mirrored state. Source contract for the same
+     * classpath reason as the sampler routes above.
+     */
+    @Test
+    void rawRasterizerSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glPolygonMode", "(II)V", "GLSMRasterizer.glPolygonMode(face, mode)"},
+                {"glPointParameterf", "(IF)V", "GLSMRasterizer.glPointParameterf(pname, param)"},
+                {"glPointParameteri", "(II)V", "GLSMRasterizer.glPointParameteri(pname, param)"},
+                {"glPointParameterfv", "(ILjava/nio/FloatBuffer;)V",
+                        "GLSMRasterizer.glPointParameter(pname, params)"},
+                {"glPointParameteriv", "(ILjava/nio/IntBuffer;)V",
+                        "GLSMRasterizer.glPointParameter(pname, params)"},
+                {"glClipPlane", "(ILjava/nio/DoubleBuffer;)V",
+                        "GLSMRasterizer.glClipPlane(plane, equation)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

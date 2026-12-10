@@ -3111,6 +3111,36 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMTextures.glGenerateMipmap(target);
     }
 
+    /** A raw {@code GL11.glPolygonMode}: the front/back fill mode the rasterizer seat tracks. */
+    public static void glPolygonMode(int face, int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonMode(face, mode);
+    }
+
+    /** A raw {@code GL14.glPointParameterf}: point attenuation/threshold state. */
+    public static void glPointParameterf(int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameterf(pname, param);
+    }
+
+    /** A raw {@code GL14.glPointParameteri}: point attenuation/threshold state. */
+    public static void glPointParameteri(int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameteri(pname, param);
+    }
+
+    /** A raw {@code GL14.glPointParameterfv}: the buffer form of the point-parameter seat. */
+    public static void glPointParameterfv(int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameter(pname, params);
+    }
+
+    /** A raw {@code GL14.glPointParameteriv}: the buffer form of the point-parameter seat. */
+    public static void glPointParameteriv(int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameter(pname, params);
+    }
+
+    /** A raw {@code GL11.glClipPlane}: the user clip-plane equation the seat transforms. */
+    public static void glClipPlane(int plane, java.nio.DoubleBuffer equation) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glClipPlane(plane, equation);
+    }
+
     /** A raw {@code GL45.glBindTextureUnit}: binds a texture to a unit without moving the active unit. */
     public static void glBindTextureUnit(int unit, int texture) {
         org.soutalab.facet.glcompat.GLSMTextures.glBindTextureUnit(unit, texture);
