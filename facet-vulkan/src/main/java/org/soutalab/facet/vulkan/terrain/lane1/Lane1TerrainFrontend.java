@@ -392,6 +392,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final long[] syncedDescSeq = new long[]{-1L, -1L, -1L};
     /** Last store slotMutationSeq synced into stagedSectionKeys (-1 = full sync needed). */
     private long stagedKeysSeq = -1L;
+    /**
+     * Last store slotMutationSeq {@link #stageDescriptors()} synced descCount and the
+     * index-buffer capacities from (-1 = never). stageDescriptors' whole output is a
+     * function of (store identity, slotMutationSeq) - the store bumps the sequence on
+     * every change to slotHighWater / the per-layer quad maxima, as the last write of
+     * the mutating critical section - so while the sequence stands, the monitor round
+     * trip would re-read the values already in force and is skipped. Guarded by this
+     * frontend's monitor (every stageDescriptors caller holds it), like the other sync
+     * sequences; reset by {@link #invalidateSlotSync()}.
+     */
+    private long stagedStoreSeq = -1L;
     /** Scratch buffer for draining dirty slot indices from TerrainSectionStore. */
     private final int[] dirtySlotScratch = new int[4096];
 
@@ -840,6 +851,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private void invalidateSlotSync() {
         this.descStore = null;
         this.stagedKeysSeq = -1L;
+        this.stagedStoreSeq = -1L;
         java.util.Arrays.fill(this.syncedDescSeq, -1L);
         java.util.Arrays.fill(this.syncedCullFaceSeq, -1L);
         java.util.Arrays.fill(this.syncedShadowFaceSeq, -1L);
@@ -1825,6 +1837,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             invalidateSlotSync();
             descStore = store;
         }
+        // Monitor shrink (RESIDUAL-1001 section 4-B): while the store's mutation
+        // sequence stands at the value this method last synced, descCount and the
+        // index-buffer capacities already hold that sequence's values - the store
+        // bumps the sequence on every change to them, so an unchanged sequence
+        // (read lock-free; the field is volatile) proves the synchronized block
+        // below would re-read identical values. A mutation still in flight has
+        // not bumped yet, so skipping linearizes this call before it; the next
+        // call after its bump syncs. This drops one store-monitor round trip
+        // from every prepareFrame / supplyFrameDescriptors in steady state,
+        // where the sequence stands for long stretches.
+        if (stagedStoreSeq == store.slotMutationSeqVolatile()) {
+            return;
+        }
         long stageStoreWaitBegin = supplyTiming ? System.nanoTime() : 0L;
         synchronized (store) {
             long stageStoreAcquired = supplyStoreAcquired(stageStoreWaitBegin);
@@ -1833,6 +1858,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 axisIndices.ensureCapacity(store.maxAxisLayerQuads());
                 generalIndices.ensureCapacity(store.maxGeneralLayerQuads());
             }
+            stagedStoreSeq = store.slotMutationSeq();
             supplyStoreWorkEnd(stageStoreAcquired);
         }
     }
@@ -1895,6 +1921,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (descStore != store) {
             invalidateSlotSync();
             descStore = store;
+        }
+        // Monitor shrink (RESIDUAL-1001 section 4-B): the locked path below early-
+        // returns when this slot already synced the store's current mutation
+        // sequence, and descCount already holds that sequence's high-water (the
+        // sequence fixes the value - every store mutation bumps it). So when the
+        // lock-free volatile read shows the sequence unchanged, the monitor round
+        // trip is skipped entirely; the semantics are the locked early return's,
+        // linearized before any mutation whose bump has not landed yet.
+        if (syncedDescSeq[slot] == store.slotMutationSeqVolatile()) {
+            return;
         }
         long currentSeq;
         int highWater;
