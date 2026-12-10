@@ -1010,6 +1010,11 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMRasterizer.glShadeModel(mode);
     }
 
+    /** A raw {@code GL11.glLineStipple}: the stipple factor/pattern the rasterizer seat carries (e103). */
+    public static void glLineStipple(int factor, short pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glLineStipple(factor, pattern);
+    }
+
     /**
      * Raw fog parameter setters. Vanilla reaches fog through the GlStateManager mixin, but a mod that sets it straight
      * through GL leaves the mirror at whatever the last mirrored call wrote. The setters are absolute, so applying the

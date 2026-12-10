@@ -65,7 +65,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // last: it stayed listed here on the old premise that a mod's GL program is a stub whose uniforms
             // nothing reads, and a shader whose compile was counted away kept its record's compiled flag down, so
             // the status query honestly answered 0 for a program the machine could have run.
-            "glVertex2i", "glLineStipple",
+            "glVertex2i", // glLineStipple is routed to GLSMRasterizer in DEFAULT_RETURN_ROUTES (e103).
             // Spellings whose only route belongs to the legacy capture, which runs above this set. The route is
             // consulted first, so the listing cannot shadow it. The unconditional routes are
             // the different case the note at the top of this set names: those names must not be listed at all.
@@ -1092,6 +1092,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glMaterialf", "(IIF)V", "glMaterialf"},
             {"glMateriali", "(III)V", "glMateriali"},
             {"glShadeModel", "(I)V", "glShadeModel"},
+            {"glLineStipple", "(IS)V", "glLineStipple"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the

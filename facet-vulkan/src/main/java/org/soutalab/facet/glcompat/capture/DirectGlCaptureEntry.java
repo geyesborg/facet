@@ -5414,6 +5414,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glShadeModel":
                 GLSMRasterizer.glShadeModel((int) c[0]);
                 return 0L;
+            case "glLineStipple":
+                GLSMRasterizer.glLineStipple((int) c[0], (short) c[1]);
+                return 0L;
             // Raw lighting scalar setters (e99): the GLSMLighting seats existed and the
             // mirrored GlStateManager path wrote them, but these names sat in the no-op
             // table with no route here and in the transformer's VOID_NOOPS, so a mod

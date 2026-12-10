@@ -255,6 +255,7 @@ class FacetGllessSurfaceNoopTest {
                 {"glMaterialf", "(IIF)V", "GLSMLighting.glMaterialf(face, pname, param)"},
                 {"glMateriali", "(III)V", "GLSMLighting.glMateriali(face, pname, param)"},
                 {"glShadeModel", "(I)V", "GLSMRasterizer.glShadeModel(mode)"},
+                {"glLineStipple", "(IS)V", "GLSMRasterizer.glLineStipple(factor, pattern)"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
@@ -265,6 +266,8 @@ class FacetGllessSurfaceNoopTest {
             assertTrue(hint.contains(route[2]),
                     "the hint forwards " + route[0] + " to its GLSM seat");
         }
+        assertTrue(!noopSet.contains("\"glAlphaFunc\""),
+                "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
 }
