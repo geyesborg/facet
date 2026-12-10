@@ -4486,3 +4486,26 @@ screenshots (854x480).
 - Issue and PR drafts: `%TEMP%\cleanroom-taskbar-draft.md`. Nothing posted.
   The drafts do not claim the Explorer freeze, because Matthew has not yet
   confirmed that the debounce cures it.
+
+### Taskbar debounce confirmed; what is left of Rust (2026-12-09)
+
+- Matthew confirmed: with the debounce the desktop stays clickable during a
+  load. The upstream history explains "I thought that got fixed": Cleanroom
+  commit 37281f39 (baka-gourd, 2026-08-13) added the debounce, and the project
+  overhaul 6bb602ec (Rongmario, 2026-09-23) lost the check when it rewrote
+  `setWindowProgress` for SDL. Nothing about it was ever posted by us (GitHub
+  search, 2026-12-09). The draft in `%TEMP%\cleanroom-taskbar-draft.md` now
+  says it is a regression and names both commits.
+- Inventory for removing the Rust renderer (`native/src`, 37.6k lines):
+  - still needed in Java mode: `gl_stub.rs` (2.7k lines; LWJGL binds its
+    function addresses, Java reads its state block). It depends on nothing in
+    the crate but `crate::lock`, so it can become its own small crate.
+  - not needed in Java mode: everything else (renderer, world, entities, GUI,
+    sky, weather, panorama, post, loading, input, feed, protocol, ...). The
+    renderer thread, its wgpu device and its hidden window are still created
+    at start-up today.
+  - blockers before deleting: the Java renderer is opt-in (`javagpu=true` or
+    `-Drustvulkan.javagpu=true`), so the Rust renderer is still the default;
+    when the Java probe cannot start, the fallback is the Rust window; the
+    cargo tests, `entityBridgeCheck` and the feed/protocol contracts in
+    AGENTS.md all belong to the Rust renderer.
