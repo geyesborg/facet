@@ -363,7 +363,7 @@ public final class FacetPackCompiler {
                 ? PackCompilerCapabilities.DEFAULT_VULKAN_13
                 : capabilities;
         PackCompilerCapabilities.setActive(caps);
-        this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")
+        this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec", true)
                 ? new PackStateVariants() : null;
 
         ProgramSet programSet = pack.getProgramSet(dimensionName == null ? "overworld" : dimensionName);

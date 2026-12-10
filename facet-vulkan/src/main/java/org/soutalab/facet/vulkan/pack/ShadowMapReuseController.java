@@ -120,7 +120,7 @@ final class ShadowMapReuseController {
      * An explicit property value of {@code 1} still disables the cadence layer
      * (the strict A/B form); see {@link #parseInterval(String)}.
      */
-    static final int DEFAULT_UPDATE_INTERVAL = 2;
+    static final int DEFAULT_UPDATE_INTERVAL = 4;
 
     /** Parse floor for an explicit interval value: {@code 1} keeps the cadence layer inert. */
     static final int MIN_UPDATE_INTERVAL = 1;

@@ -896,9 +896,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.opaqueGbufferActiveColors = gbufferActive.opaque();
         this.translucentGbufferActiveColors = gbufferActive.translucent();
         this.handActiveColors = gbufferActive.hand();
-        this.mainSolidDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
+        boolean depthPrepassProbe = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.debug.packDepthPrepass", true);
+        this.mainSolidDepthPrepass = depthPrepassProbe && shouldUseOpaqueTerrainDepthPrepass(
                 pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_SOLID));
-        this.mainCutoutDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
+        this.mainCutoutDepthPrepass = depthPrepassProbe && shouldUseOpaqueTerrainDepthPrepass(
                 pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_CUTOUT));
     }
 
@@ -4159,7 +4161,96 @@ public final class PackFrameExecutor implements AutoCloseable {
         float farPlane = fs.farPlane;
 
         List<ActiveRenderTargets.RenderTargetView> fullColorViews = fullTargets.colorAttachments();
-        for (int i = 0; i < outputs.size() && i < fullColorViews.size(); i++) {
+        boolean fusedDispatched = false;
+        if (outputs.size() == 2 && fullColorViews.size() == 2
+                && fullDepthView != VK_NULL_HANDLE && fullColor0GuideView != VK_NULL_HANDLE) {
+            String out0 = outputs.get(0);
+            String out1 = outputs.get(1);
+            PackExecutionPlan.UpsampleMode mode0 = halfResPlan.outputUpsamples().getOrDefault(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(out0),
+                    PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
+            PackExecutionPlan.UpsampleMode mode1 = halfResPlan.outputUpsamples().getOrDefault(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(out1),
+                    PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
+            int w0 = attachments.width(out0), h0 = attachments.height(out0);
+            int w1 = attachments.width(out1), h1 = attachments.height(out1);
+            if (w0 == w1 && h0 == h1) {
+                int guidedIdx = -1;
+                int auxIdx = -1;
+                if (mode0 == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED
+                        && mode1 == PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL) {
+                    guidedIdx = 0;
+                    auxIdx = 1;
+                } else if (mode1 == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED
+                        && mode0 == PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL) {
+                    guidedIdx = 1;
+                    auxIdx = 0;
+                }
+                if (guidedIdx >= 0) {
+                    PackAttachments.HalfResScratch guidedScratch = halfResScratchList.get(guidedIdx);
+                    PackAttachments.HalfResScratch auxScratch = halfResScratchList.get(auxIdx);
+                    ActiveRenderTargets.RenderTargetView guidedDst = fullColorViews.get(guidedIdx);
+                    ActiveRenderTargets.RenderTargetView auxDst = fullColorViews.get(auxIdx);
+                    bilateralUpsampler.recordFusedGuidedBilateralUpsample(
+                            cmd, slot, currentFrameId,
+                            guidedDst.format(), guidedDst.imageViewHandle(),
+                            auxDst.format(), auxDst.imageViewHandle(),
+                            guidedScratch.view, auxScratch.view,
+                            fullDepthView, fullColor0GuideView,
+                            guidedScratch.width, guidedScratch.height,
+                            w0, h0, nearPlane, farPlane);
+                    fusedDispatched = true;
+                }
+            }
+        } else if (outputs.size() == 3 && fullColorViews.size() == 3
+                && fullDepthView != VK_NULL_HANDLE && fullColor0GuideView != VK_NULL_HANDLE) {
+            int w0 = attachments.width(outputs.get(0)), h0 = attachments.height(outputs.get(0));
+            boolean sameSize = attachments.width(outputs.get(1)) == w0 && attachments.height(outputs.get(1)) == h0
+                    && attachments.width(outputs.get(2)) == w0 && attachments.height(outputs.get(2)) == h0;
+            if (sameSize) {
+                int guidedIdx = -1;
+                int aux0Idx = -1;
+                int aux1Idx = -1;
+                boolean allMatch = true;
+                for (int i = 0; i < 3; i++) {
+                    PackExecutionPlan.UpsampleMode m = halfResPlan.outputUpsamples().getOrDefault(
+                            org.soutalab.facet.core.shader.PackImageNames.canonical(outputs.get(i)),
+                            PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
+                    if (m == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED && guidedIdx < 0) {
+                        guidedIdx = i;
+                    } else if (m == PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL) {
+                        if (aux0Idx < 0) {
+                            aux0Idx = i;
+                        } else if (aux1Idx < 0) {
+                            aux1Idx = i;
+                        } else {
+                            allMatch = false;
+                        }
+                    } else {
+                        allMatch = false;
+                    }
+                }
+                if (allMatch && guidedIdx >= 0 && aux0Idx >= 0 && aux1Idx >= 0) {
+                    PackAttachments.HalfResScratch guidedScratch = halfResScratchList.get(guidedIdx);
+                    PackAttachments.HalfResScratch aux0Scratch = halfResScratchList.get(aux0Idx);
+                    PackAttachments.HalfResScratch aux1Scratch = halfResScratchList.get(aux1Idx);
+                    ActiveRenderTargets.RenderTargetView guidedDst = fullColorViews.get(guidedIdx);
+                    ActiveRenderTargets.RenderTargetView aux0Dst = fullColorViews.get(aux0Idx);
+                    ActiveRenderTargets.RenderTargetView aux1Dst = fullColorViews.get(aux1Idx);
+                    bilateralUpsampler.recordFusedGuided2BilateralUpsample(
+                            cmd, slot, currentFrameId,
+                            guidedDst.format(), guidedDst.imageViewHandle(),
+                            aux0Dst.format(), aux0Dst.imageViewHandle(),
+                            aux1Dst.format(), aux1Dst.imageViewHandle(),
+                            guidedScratch.view, aux0Scratch.view, aux1Scratch.view,
+                            fullDepthView, fullColor0GuideView,
+                            guidedScratch.width, guidedScratch.height,
+                            w0, h0, nearPlane, farPlane);
+                    fusedDispatched = true;
+                }
+            }
+        }
+        for (int i = 0; !fusedDispatched && i < outputs.size() && i < fullColorViews.size(); i++) {
             String outName = outputs.get(i);
             PackAttachments.HalfResScratch scratch = halfResScratchList.get(i);
             ActiveRenderTargets.RenderTargetView dstView = fullColorViews.get(i);

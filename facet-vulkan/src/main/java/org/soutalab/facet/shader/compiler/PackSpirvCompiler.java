@@ -797,7 +797,7 @@ public interface PackSpirvCompiler {
             // itself is probe-gated and returns its input).
             int[] stateVariantBaseWords = null;
             String stateVariantLowered = null;
-            if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")) {
+            if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec", true)) {
                 SpirvStateFoldPass.FoldTarget target =
                         SpirvStateFoldPass.resolveTarget(lowered.fragment(), STATE_FOLD_FIELDS);
                 if (target != null) {
@@ -887,7 +887,7 @@ public interface PackSpirvCompiler {
          * layout the translator produced for this program.
          */
         private static int[] applyStateFold(String programName, int[] fragWords, String loweredFragment) {
-            if (!org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")) {
+            if (!org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec", true)) {
                 return fragWords;
             }
             SpirvStateFoldPass.FoldTarget target =
