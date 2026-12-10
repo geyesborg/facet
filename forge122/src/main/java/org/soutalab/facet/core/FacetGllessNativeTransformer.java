@@ -1143,6 +1143,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // Scalar uniform remainder (e178 census): the mod-program scalar route matches only
+            // glUniform[1-4][fi], so raw unsigned-int and double scalar uniforms fell into the
+            // counted fallback and the program kept its previous values, while the
+            // GLStateManager EXECUTOR seats already existed.
+            {"glUniform1ui", "(II)V", "glUniform1ui"},
+            {"glUniform2ui", "(III)V", "glUniform2ui"},
+            {"glUniform3ui", "(IIII)V", "glUniform3ui"},
+            {"glUniform4ui", "(IIIII)V", "glUniform4ui"},
+            {"glUniform1d", "(ID)V", "glUniform1d"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
     };

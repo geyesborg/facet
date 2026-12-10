@@ -223,6 +223,39 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * Raw unsigned-int and double scalar uniforms are routed to their GLStateManager seats, not
+     * dropped into the counted fallback: the mod-program scalar route matches only
+     * glUniform[1-4][fi]. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void scalarUniformUiAndDoubleRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glUniform1ui", "(II)V", "glUniform1ui", "GLStateManager.glUniform1ui(location, x)"},
+                {"glUniform2ui", "(III)V", "glUniform2ui", "GLStateManager.glUniform2ui(location, x, y)"},
+                {"glUniform3ui", "(IIII)V", "glUniform3ui", "GLStateManager.glUniform3ui(location, x, y, z)"},
+                {"glUniform4ui", "(IIIII)V", "glUniform4ui", "GLStateManager.glUniform4ui(location, x, y, z, w)"},
+                {"glUniform1d", "(ID)V", "glUniform1d", "GLStateManager.glUniform1d(location, x)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLStateManager seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
