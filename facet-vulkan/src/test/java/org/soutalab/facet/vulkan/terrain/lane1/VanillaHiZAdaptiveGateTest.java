@@ -98,4 +98,18 @@ class VanillaHiZAdaptiveGateTest {
         assertFalse(packMethod.contains("vanillaHiZGate"),
                 "shaderpack Hi-Z build path must never consult the vanilla adaptive gate");
     }
+
+    @Test
+    void vanillaHiZReadsDepthInDepthStencilReadOnlyOptimal() throws Exception {
+        Path path = Path.of("src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        if (!Files.exists(path)) {
+            path = Path.of("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        }
+        String src = Files.readString(path);
+        int coreIdx = src.indexOf("private LongConsumer recordHiZBuildCore(");
+        assertTrue(coreIdx > 0);
+        String core = src.substring(coreIdx, coreIdx + 1200);
+        assertTrue(core.contains("VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL"),
+                "vanilla Hi-Z seed must sample depth in DEPTH_STENCIL_READ_ONLY_OPTIMAL, not GENERAL");
+    }
 }

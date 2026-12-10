@@ -3391,14 +3391,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                             AsyncComputeQueue async) {
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         int setBank = packSource ? 1 : 0;
-        // C-2a: the pack path only ever SAMPLES depthtex0 (the SPD/seed shaders read it
-        // with texelFetch), so it never needs the storage layout. GENERAL forced
-        // Gen9.5 to expand and resynchronise the depth image's Hi-Z/CCS state, and the
-        // composite programs sample the same image in SHADER_READ_ONLY_OPTIMAL right
-        // after - one round trip and one restore transition per frame for nothing.
+        // C-2a + vanilla depth read-only: both HIZ_COMPUTE and HIZ_SPD_COMPUTE only ever
+        // sample sourceDepth (uniform sampler2D via texelFetch), never as a storage image.
+        // Pack stays in SHADER_READ_ONLY_OPTIMAL (matching downstream composite samplers).
+        // Vanilla uses DEPTH_STENCIL_READ_ONLY_OPTIMAL instead of GENERAL so AMD RDNA2
+        // (HTILE) and Intel Gen9.5 (Hi-Z/CCS) avoid a full-screen depth decompress and
+        // re-sync round-trip every frame.
         int depthReadLayout = packSource
                 ? VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                : VK10.VK_IMAGE_LAYOUT_GENERAL;
+                : VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         ensureHiZResources(slot, setBank, target, depthImage, width, height, depthFormat, depthReadLayout);
         HiZImage image = pyramid;
         boolean split = !packSource && async != null && image.levels > 1;
