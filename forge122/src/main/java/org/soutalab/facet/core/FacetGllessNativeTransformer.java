@@ -1080,6 +1080,42 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Evaluator + texture-residency family (e194 census): no seat and no route
+            // existed, so raw GL11 calls fell into the counted fallback. Evaluators get
+            // guard seats (geometry would otherwise vanish silently); prioritisation
+            // is advisory and residency is always true, so those seats are exact.
+            {"glMap1d", "(IDDIILjava/nio/DoubleBuffer;)V", "glMap1d"},
+            {"nglMap1d", "(IDDIIJ)V", "glMap1dPtr"},
+            {"glMap1f", "(IFFIILjava/nio/FloatBuffer;)V", "glMap1f"},
+            {"nglMap1f", "(IFFIIJ)V", "glMap1fPtr"},
+            {"glMap2d", "(IDDIIDDIILjava/nio/DoubleBuffer;)V", "glMap2d"},
+            {"nglMap2d", "(IDDIIDDIIJ)V", "glMap2dPtr"},
+            {"glMap2f", "(IFFIIFFIILjava/nio/FloatBuffer;)V", "glMap2f"},
+            {"nglMap2f", "(IFFIIFFIIJ)V", "glMap2fPtr"},
+            {"glMapGrid1d", "(IDD)V", "glMapGrid1d"},
+            {"glMapGrid1f", "(IFF)V", "glMapGrid1f"},
+            {"glMapGrid2d", "(IDDIDD)V", "glMapGrid2d"},
+            {"glMapGrid2f", "(IFFIFF)V", "glMapGrid2f"},
+            {"glEvalCoord1d", "(D)V", "glEvalCoord1d"},
+            {"glEvalCoord1f", "(F)V", "glEvalCoord1f"},
+            {"glEvalCoord1dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord1dv"},
+            {"nglEvalCoord1dv", "(J)V", "glEvalCoord1dvPtr"},
+            {"glEvalCoord1fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord1fv"},
+            {"nglEvalCoord1fv", "(J)V", "glEvalCoord1fvPtr"},
+            {"glEvalCoord2d", "(DD)V", "glEvalCoord2d"},
+            {"glEvalCoord2f", "(FF)V", "glEvalCoord2f"},
+            {"glEvalCoord2dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord2dv"},
+            {"nglEvalCoord2dv", "(J)V", "glEvalCoord2dvPtr"},
+            {"glEvalCoord2fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord2fv"},
+            {"nglEvalCoord2fv", "(J)V", "glEvalCoord2fvPtr"},
+            {"glEvalMesh1", "(III)V", "glEvalMesh1"},
+            {"glEvalMesh2", "(IIIII)V", "glEvalMesh2"},
+            {"glEvalPoint1", "(I)V", "glEvalPoint1"},
+            {"glEvalPoint2", "(II)V", "glEvalPoint2"},
+            {"glPrioritizeTextures", "(Ljava/nio/IntBuffer;Ljava/nio/FloatBuffer;)V", "glPrioritizeTextures"},
+            {"nglPrioritizeTextures", "(IJJ)V", "glPrioritizeTexturesPtr"},
+            {"glAreTexturesResident", "(Ljava/nio/IntBuffer;Ljava/nio/ByteBuffer;)Z", "glAreTexturesResident"},
+            {"nglAreTexturesResident", "(IJJ)Z", "glAreTexturesResidentPtr"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).

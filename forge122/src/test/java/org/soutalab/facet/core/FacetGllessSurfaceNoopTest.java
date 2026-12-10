@@ -223,6 +223,76 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * Raw evaluator + texture-residency family is routed to explicit seats, not
+     * dropped into the counted fallback: neither seat nor route existed.
+     * Evaluators guard (geometry must not vanish silently); prioritisation is
+     * advisory and residency is always true. Source contract as above.
+     */
+    @Test
+    void evaluatorAndResidencyFamilyIsRoutedToExplicitSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String draws = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        String[][] routes = {
+                {"glMap1d", "(IDDIILjava/nio/DoubleBuffer;)V", "glMap1d", "GLSMDraws.glMap1d(target"},
+                {"nglMap1d", "(IDDIIJ)V", "glMap1dPtr", "GLSMDraws.glMap1d(target"},
+                {"glMap1f", "(IFFIILjava/nio/FloatBuffer;)V", "glMap1f", "GLSMDraws.glMap1f(target"},
+                {"nglMap1f", "(IFFIIJ)V", "glMap1fPtr", "GLSMDraws.glMap1f(target"},
+                {"glMap2d", "(IDDIIDDIILjava/nio/DoubleBuffer;)V", "glMap2d", "GLSMDraws.glMap2d(target"},
+                {"nglMap2d", "(IDDIIDDIIJ)V", "glMap2dPtr", "GLSMDraws.glMap2d(target"},
+                {"glMap2f", "(IFFIIFFIILjava/nio/FloatBuffer;)V", "glMap2f", "GLSMDraws.glMap2f(target"},
+                {"nglMap2f", "(IFFIIFFIIJ)V", "glMap2fPtr", "GLSMDraws.glMap2f(target"},
+                {"glMapGrid1d", "(IDD)V", "glMapGrid1d", "GLSMDraws.glMapGrid1d(un"},
+                {"glMapGrid1f", "(IFF)V", "glMapGrid1f", "GLSMDraws.glMapGrid1f(un"},
+                {"glMapGrid2d", "(IDDIDD)V", "glMapGrid2d", "GLSMDraws.glMapGrid2d(un"},
+                {"glMapGrid2f", "(IFFIFF)V", "glMapGrid2f", "GLSMDraws.glMapGrid2f(un"},
+                {"glEvalCoord1d", "(D)V", "glEvalCoord1d", "GLSMDraws.glEvalCoord1d(u)"},
+                {"glEvalCoord1f", "(F)V", "glEvalCoord1f", "GLSMDraws.glEvalCoord1f(u)"},
+                {"glEvalCoord1dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord1dv", "GLSMDraws.glEvalCoord1d(u =="},
+                {"nglEvalCoord1dv", "(J)V", "glEvalCoord1dvPtr", "GLSMDraws.glEvalCoord1d(0.0)"},
+                {"glEvalCoord1fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord1fv", "GLSMDraws.glEvalCoord1f(u =="},
+                {"nglEvalCoord1fv", "(J)V", "glEvalCoord1fvPtr", "GLSMDraws.glEvalCoord1f(0.0f)"},
+                {"glEvalCoord2d", "(DD)V", "glEvalCoord2d", "GLSMDraws.glEvalCoord2d(u, v)"},
+                {"glEvalCoord2f", "(FF)V", "glEvalCoord2f", "GLSMDraws.glEvalCoord2f(u, v)"},
+                {"glEvalCoord2dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord2dv", "GLSMDraws.glEvalCoord2d(0.0, 0.0)"},
+                {"nglEvalCoord2dv", "(J)V", "glEvalCoord2dvPtr", "GLSMDraws.glEvalCoord2d(0.0, 0.0)"},
+                {"glEvalCoord2fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord2fv", "GLSMDraws.glEvalCoord2f(0.0f, 0.0f)"},
+                {"nglEvalCoord2fv", "(J)V", "glEvalCoord2fvPtr", "GLSMDraws.glEvalCoord2f(0.0f, 0.0f)"},
+                {"glEvalMesh1", "(III)V", "glEvalMesh1", "GLSMDraws.glEvalMesh1(mode"},
+                {"glEvalMesh2", "(IIIII)V", "glEvalMesh2", "GLSMDraws.glEvalMesh2(mode"},
+                {"glEvalPoint1", "(I)V", "glEvalPoint1", "GLSMDraws.glEvalPoint1(i)"},
+                {"glEvalPoint2", "(II)V", "glEvalPoint2", "GLSMDraws.glEvalPoint2(i, j)"},
+                {"glPrioritizeTextures", "(Ljava/nio/IntBuffer;Ljava/nio/FloatBuffer;)V",
+                        "glPrioritizeTextures", "GLSMDraws.glPrioritizeTextures(textures"},
+                {"nglPrioritizeTextures", "(IJJ)V", "glPrioritizeTexturesPtr",
+                        "GLSMDraws.glPrioritizeTextures(null, null)"},
+                {"glAreTexturesResident", "(Ljava/nio/IntBuffer;Ljava/nio/ByteBuffer;)Z",
+                        "glAreTexturesResident", "GLSMDraws.glAreTexturesResident(textures"},
+                {"nglAreTexturesResident", "(IJJ)Z", "glAreTexturesResidentPtr", "memPutByte(residences"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+        assertTrue(draws.contains("guardUnsupportedFFP(\"glEvalMesh1\", EVALUATOR_MSG)"),
+                "the evaluator seat guards instead of silently dropping geometry");
+        assertTrue(draws.contains("public static boolean glAreTexturesResident"),
+                "the residency seat exists and answers true");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
