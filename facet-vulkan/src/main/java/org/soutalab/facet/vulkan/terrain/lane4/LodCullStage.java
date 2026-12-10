@@ -13,6 +13,21 @@ import java.util.Arrays;
  */
 public final class LodCullStage {
 
+    /** Per-tile cull outcome, recorded per slot by {@link #cull} (item 3 tile dump, q-facet-v040-1079). */
+    public static final byte DISP_INACTIVE = 0;
+    public static final byte DISP_OVERLAP_SKIP = 1;
+    public static final byte DISP_FRUSTUM_CULL = 2;
+    public static final byte DISP_VISIBLE = 3;
+
+    public static String dispositionName(byte disp) {
+        return switch (disp) {
+            case DISP_OVERLAP_SKIP -> "OVERLAP_SKIP";
+            case DISP_FRUSTUM_CULL -> "FRUSTUM_CULL";
+            case DISP_VISIBLE -> "VISIBLE";
+            default -> "INACTIVE";
+        };
+    }
+
     public static final class VisibleSet {
         public int[] opaqueSlots = new int[256];
         public int opaqueCount;
@@ -31,6 +46,26 @@ public final class LodCullStage {
         public int visibleTilesL2;
         public int visibleTilesL3;
 
+        // Cull-outcome breakdown (item 3 discrimination, q-facet-v040-1079): closes the
+        // identity testedTiles = inactiveTiles + skippedFullOverlap + frustumCulled
+        // + visibleTiles, which the pre-instrument census could not separate.
+        public int inactiveTiles;
+        public int skippedFullOverlap;
+        public int frustumCulled;
+        /** Visible tiles with a partial near-overlap mask (0 &lt; mask &lt; 0xFFFF). */
+        public int partialMaskTiles;
+        /** Sum of popcount(nearOverlapMask16) over visible tiles. */
+        public int maskedSubChunksInVisible;
+
+        /** Per-slot cull outcome (DISP_*), parallel to the desc array given to cull(). */
+        public byte[] dispositions = new byte[256];
+        /** Slots covered by {@link #dispositions} in the latest cull (0 when none ran). */
+        public int dispositionTiles;
+
+        public byte disposition(int slot) {
+            return slot >= 0 && slot < dispositionTiles ? dispositions[slot] : DISP_INACTIVE;
+        }
+
         void reset() {
             opaqueCount = 0;
             opaqueQuads = 0;
@@ -42,6 +77,12 @@ public final class LodCullStage {
             visibleTilesL1 = 0;
             visibleTilesL2 = 0;
             visibleTilesL3 = 0;
+            inactiveTiles = 0;
+            skippedFullOverlap = 0;
+            frustumCulled = 0;
+            partialMaskTiles = 0;
+            maskedSubChunksInVisible = 0;
+            dispositionTiles = 0;
         }
 
         void addOpaque(int slot, int quads) {
@@ -101,6 +142,10 @@ public final class LodCullStage {
         if (tileCount <= 0 || descs == null) {
             return;
         }
+        if (out.dispositions.length < tileCount) {
+            out.dispositions = new byte[tileCount];
+        }
+        out.dispositionTiles = tileCount;
 
         double camX = camera.x();
         double camY = camera.y();
@@ -109,6 +154,8 @@ public final class LodCullStage {
         for (int slot = 0; slot < tileCount; slot++) {
             LodTileDesc d = descs[slot];
             if (d == null || !d.active()) {
+                out.inactiveTiles++;
+                out.dispositions[slot] = DISP_INACTIVE;
                 continue;
             }
             // Skip tiles whose all 16 sub-chunks are already covered by a finer level
@@ -117,6 +164,8 @@ public final class LodCullStage {
             // A fully covered tile would discard every fragment anyway; skipping it here
             // only saves the vertex work.
             if (skipFullNearOverlap && d.nearOverlapMask16() == 0xFFFF) {
+                out.skippedFullOverlap++;
+                out.dispositions[slot] = DISP_OVERLAP_SKIP;
                 continue;
             }
 
@@ -129,11 +178,20 @@ public final class LodCullStage {
             float maxZ = minZ + tileW;
 
             if (frustum != null && !isAabbVisible(frustum, minX, minY, minZ, maxX, maxY, maxZ)) {
+                out.frustumCulled++;
+                out.dispositions[slot] = DISP_FRUSTUM_CULL;
                 continue;
             }
             if (frustum != null && !isAabbInsidePlane(frustum, FrustumPlanes.FAR,
                     minX, minY, minZ, maxX, maxY, maxZ)) {
                 out.culledByFarPlane++;
+            }
+
+            out.dispositions[slot] = DISP_VISIBLE;
+            int mask16 = d.nearOverlapMask16() & LodTileDesc.NEAR_OVERLAP_MASK;
+            if (mask16 != 0 && mask16 != LodTileDesc.NEAR_OVERLAP_MASK) {
+                out.partialMaskTiles++;
+                out.maskedSubChunksInVisible += Integer.bitCount(mask16);
             }
 
             out.visibleTiles++;

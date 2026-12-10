@@ -17,22 +17,55 @@ class Lane4CensusContractTest {
     @Test
     void censusLineCarriesEveryDiagnosticsField() {
         String line = Lane4LodFrontend.censusLine(true, 1234L, 567,
-                89L, 40L, 30L, 19L, 1000L, 25L, 120L, 31L, true, 7L);
+                89L, 40L, 30L, 19L, 1000L, 25L, 120L, 31L, true, 7L,
+                11L, 13L, 17L, 23L, 29L, 37L);
         assertEquals("[Facet] FACET_LANE4_CENSUS enabled=true frames=1234 tiles=567"
                 + " visibleTiles=89 visibleTilesL1=40 visibleTilesL2=30 visibleTilesL3=19"
                 + " opaqueQuads=1000 translucentQuads=25 testedTiles=120"
-                + " culledByFarPlane=31 boundLightmapIsReal=true uploadRefusals=7", line);
+                + " culledByFarPlane=31 boundLightmapIsReal=true uploadRefusals=7"
+                + " inactiveTiles=11 skippedFullOverlap=13 frustumCulled=17"
+                + " partialMaskTiles=23 maskedSubChunksInVisible=29 darkQuadsVisible=37", line);
     }
 
     @Test
     void censusLineReadsZeroStateAsZeroNotAbsent() {
         String line = Lane4LodFrontend.censusLine(false, 0L, 0,
-                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, false, 0L);
+                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, false, 0L,
+                0L, 0L, 0L, 0L, 0L, 0L);
         assertTrue(line.contains("enabled=false"), line);
         assertTrue(line.contains("visibleTilesL1=0"), line);
         assertTrue(line.contains("opaqueQuads=0"), line);
         assertTrue(line.contains("boundLightmapIsReal=false"), line);
         assertTrue(line.contains("uploadRefusals=0"), line);
+        assertTrue(line.contains("inactiveTiles=0"), line);
+        assertTrue(line.contains("skippedFullOverlap=0"), line);
+        assertTrue(line.contains("frustumCulled=0"), line);
+        assertTrue(line.contains("partialMaskTiles=0"), line);
+        assertTrue(line.contains("maskedSubChunksInVisible=0"), line);
+        assertTrue(line.contains("darkQuadsVisible=0"), line);
+    }
+
+    @Test
+    void tileDumpLineCarriesDispositionAndDarkCount() {
+        String line = Lane4LodFrontend.tileDumpLine(42, 2, -1024, 2048, 0x0FF0,
+                LodCullStage.DISP_FRUSTUM_CULL, 512, 500);
+        assertEquals("[Facet] FACET_LANE4_TILE slot=42 level=2 originX=-1024 originZ=2048"
+                + " mask=0x0FF0 disp=FRUSTUM_CULL opaqueQuads=512 darkOpaqueQuads=500", line);
+    }
+
+    @Test
+    void darkQuadCountRequiresBothLightsZeroAndEmissiveClear() {
+        int lit = org.soutalab.facet.core.lod.LodQuad.packWord1(10, 20, 30, 63, false, false);
+        int darkW2 = org.soutalab.facet.core.lod.LodQuad.packWord2(0, 0, 0, 0, 0);
+        int skyOnlyW2 = org.soutalab.facet.core.lod.LodQuad.packWord2(1, 0, 0, 0, 0);
+        int emissiveW1 = org.soutalab.facet.core.lod.LodQuad.packWord1(10, 20, 30, 63, false, true);
+        int[] words = {
+                0, lit, darkW2,        // dark: counted
+                0, lit, skyOnlyW2,     // skyLight 1: not dark
+                0, emissiveW1, darkW2, // emissive: not dark
+        };
+        assertEquals(1, LodTileStore.countDarkOpaqueQuads(words, 3));
+        assertEquals(0, LodTileStore.countDarkOpaqueQuads(null, 3));
     }
 
     @Test

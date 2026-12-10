@@ -27,6 +27,9 @@ public final class LodTileStore {
     private LodTileDesc[] sortedDescs = new LodTileDesc[64];
     private long[] opaqueAllocSize = new long[64];
     private long[] transAllocSize = new long[64];
+    /** Per-slot count of opaque quads with skyLight==0, blockLight==0 and the emissive
+     * bit clear (item 3 dark-quad census, q-facet-v040-1079); parallel to sortedDescs. */
+    private int[] darkOpaqueQuads = new int[64];
     private int count;
 
     private long generation;
@@ -91,6 +94,8 @@ public final class LodTileStore {
             copyIntWords(slabSpace.segment(trOffset, trBytes), raw.translucentWords(), raw.translucentQuadCount() * 3);
         }
 
+        int darkQuads = countDarkOpaqueQuads(raw.opaqueWords(), raw.opaqueQuadCount());
+
         int lodAndFlags = LodTileDesc.packLodAndFlags(raw.lodLevel(), true, raw.nearOverlapMask16());
         int yBounds = LodTileDesc.packYBounds(raw.minY(), raw.maxY());
         LodTileDesc desc = new LodTileDesc(
@@ -107,6 +112,7 @@ public final class LodTileStore {
             sortedDescs[existingIdx] = desc;
             opaqueAllocSize[existingIdx] = opBytes;
             transAllocSize[existingIdx] = trBytes;
+            darkOpaqueQuads[existingIdx] = darkQuads;
         } else {
             int insertPos = -(existingIdx + 1);
             ensureCapacity(count + 1);
@@ -116,11 +122,13 @@ public final class LodTileStore {
                 System.arraycopy(sortedDescs, insertPos, sortedDescs, insertPos + 1, tail);
                 System.arraycopy(opaqueAllocSize, insertPos, opaqueAllocSize, insertPos + 1, tail);
                 System.arraycopy(transAllocSize, insertPos, transAllocSize, insertPos + 1, tail);
+                System.arraycopy(darkOpaqueQuads, insertPos, darkOpaqueQuads, insertPos + 1, tail);
             }
             sortedKeys[insertPos] = key;
             sortedDescs[insertPos] = desc;
             opaqueAllocSize[insertPos] = opBytes;
             transAllocSize[insertPos] = trBytes;
+            darkOpaqueQuads[insertPos] = darkQuads;
             count++;
         }
 
@@ -163,6 +171,7 @@ public final class LodTileStore {
             System.arraycopy(sortedDescs, idx + 1, sortedDescs, idx, tail);
             System.arraycopy(opaqueAllocSize, idx + 1, opaqueAllocSize, idx, tail);
             System.arraycopy(transAllocSize, idx + 1, transAllocSize, idx, tail);
+            System.arraycopy(darkOpaqueQuads, idx + 1, darkOpaqueQuads, idx, tail);
         }
         count--;
         sortedDescs[count] = null;
@@ -224,6 +233,42 @@ public final class LodTileStore {
         return refusalCount;
     }
 
+    /** Dark opaque quad count of the tile at sorted slot {@code slot} (0 when out of range). */
+    public synchronized int darkOpaqueQuadsAt(int slot) {
+        return slot >= 0 && slot < count ? darkOpaqueQuads[slot] : 0;
+    }
+
+    /** Sum of {@link #darkOpaqueQuadsAt} over all resident tiles. */
+    public synchronized long totalDarkOpaqueQuads() {
+        long total = 0L;
+        for (int i = 0; i < count; i++) {
+            total += darkOpaqueQuads[i];
+        }
+        return total;
+    }
+
+    /**
+     * Counts opaque quads whose packed light is fully dark: word2 skyLight (bits 0-3)
+     * and blockLight (bits 4-7) both zero — i.e. the low byte of word2 is zero — and
+     * word1's emissive bit (bit 31, the bit the fragment stage bypasses the lightmap
+     * for) clear. Runs at upload time only; never on the presentation path.
+     */
+    static int countDarkOpaqueQuads(int[] opaqueWords, int quadCount) {
+        if (opaqueWords == null) {
+            return 0;
+        }
+        int dark = 0;
+        int words = Math.min(opaqueWords.length, quadCount * 3);
+        for (int w = 0; w + 2 < words; w += 3) {
+            int word1 = opaqueWords[w + 1];
+            int word2 = opaqueWords[w + 2];
+            if ((word2 & 0xFF) == 0 && word1 >= 0) {
+                dark++;
+            }
+        }
+        return dark;
+    }
+
     private void releaseOldAllocations(int idx, long releaseTimelineValue) {
         LodTileDesc old = sortedDescs[idx];
         long opSz = opaqueAllocSize[idx];
@@ -243,6 +288,7 @@ public final class LodTileStore {
         sortedDescs = Arrays.copyOf(sortedDescs, cap);
         opaqueAllocSize = Arrays.copyOf(opaqueAllocSize, cap);
         transAllocSize = Arrays.copyOf(transAllocSize, cap);
+        darkOpaqueQuads = Arrays.copyOf(darkOpaqueQuads, cap);
     }
 
     private static void copyIntWords(MemorySegment dst, int[] words, int wordCount) {
