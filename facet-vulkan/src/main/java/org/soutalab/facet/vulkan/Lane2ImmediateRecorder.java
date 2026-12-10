@@ -16439,13 +16439,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 this.wsMark = System.nanoTime();
                             }
                             if (gllessTarget != null) {
+                                // W2-16 deferred release (q-facet-v040-1032): on the unified-buffer
+                                // path the release is owed to the frame boundary instead of recorded
+                                // per window; FrameCoordinator.facet$finishFrameBuffer discharges it,
+                                // and any earlier re-acquire discharges it first. The direct path
+                                // (frameBufferOpen false) submits right after this window, so there
+                                // is no later seat and the release stays immediate there.
                                 if (this.frame.frameBufferOpen) {
-                                    // W2-16 deferred release (q-facet-v040-1032): on the unified-buffer
-                                    // path the release is owed to the frame boundary instead of recorded
-                                    // per window; FrameCoordinator.facet$finishFrameBuffer discharges it,
-                                    // and any earlier re-acquire discharges it first. The direct path
-                                    // (frameBufferOpen false) submits right after this window, so there
-                                    // is no later seat and the release stays immediate there.
                                     gllessTarget.deferReleaseBarriers(this.frame.windowFrameImageAttached);
                                 } else {
                                     gllessTarget.recordReleaseBarriers(this.frame.commandBuffer,
