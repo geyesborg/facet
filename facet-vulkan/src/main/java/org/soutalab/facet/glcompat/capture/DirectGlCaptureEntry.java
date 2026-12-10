@@ -163,7 +163,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_TEXSUBIMAGE = 40;     // (target,level,x,y,w,h,fmt,type,pixels) -> patch into a captured level
     public static final int SEM_TEXSUBIMAGE_NAMED = 83; // (texture,level,x,y,w,h,fmt,type,pixels) -> the same patch, texture named (DSA)
     public static final int SEM_TEXIMAGE_NAMED_PIXELS = 84; // (texture,target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8 under the name (EXT DSA)
-    public static final int SEM_COLOR_MASK_I = 85;    // (index,r,g,b,a) -> indexed colour mask; index 0 is the single target (q-1169)
+    public static final int SEM_COLOR_MASK_I = 93;    // (index,r,g,b,a) -> indexed colour mask; index 0 is the single target (q-1169)
     public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> BC image upload
     public static final int SEM_PIXEL_STORE = 42;     // (pname,value) -> the unpack state upload conversion needs
     public static final int SEM_VERTEX_POINTER = 43;  // (size,type,stride,offset) -> how to read the bound array buffer
