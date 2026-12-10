@@ -245,6 +245,57 @@ class FacetGllessSurfaceNoopTest {
     }
 
     /** Raw glDepthRange/glDepthRangef route to their GLSM seat, not the no-op set (e113). */
+
+    /**
+     * e222 (q-1226): the vector and integer spellings of the generic-attribute family route
+     * to the GLSMCurrentAttribs seat through the hint's readers; before this they fell into
+     * the counted fallback and a constant attribute set through them never landed. Source
+     * contract for the same classpath reason as the secondary-colour test above.
+     */
+    @Test
+    void vertexAttribVectorAndIntegerFormsAreRoutedToTheirSeat() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[] vectorForms = {
+                "glVertexAttrib1sv", "glVertexAttrib1fv", "glVertexAttrib1dv",
+                "glVertexAttrib2sv", "glVertexAttrib2fv", "glVertexAttrib2dv",
+                "glVertexAttrib3sv", "glVertexAttrib3fv", "glVertexAttrib3dv",
+                "glVertexAttrib4sv", "glVertexAttrib4fv", "glVertexAttrib4dv",
+                "glVertexAttrib4bv", "glVertexAttrib4iv", "glVertexAttrib4ubv",
+                "glVertexAttrib4usv", "glVertexAttrib4uiv",
+                "glVertexAttrib4Nbv", "glVertexAttrib4Nsv", "glVertexAttrib4Niv",
+                "glVertexAttrib4Nubv", "glVertexAttrib4Nusv", "glVertexAttrib4Nuiv",
+                "glVertexAttribI1iv", "glVertexAttribI2iv", "glVertexAttribI3iv", "glVertexAttribI4iv",
+                "glVertexAttribI1uiv", "glVertexAttribI2uiv", "glVertexAttribI3uiv", "glVertexAttribI4uiv",
+        };
+        for (String name : vectorForms) {
+            assertTrue(transformer.contains("{\"" + name + "\", \"(IJ)V\", \"" + name + "\"}"),
+                    name + " plain pointer spelling is routed");
+            assertTrue(transformer.contains("{\"n" + name + "\", \"(IJ)V\", \"" + name + "\"}"),
+                    name + " LWJGL ngl spelling is routed");
+            assertTrue(hint.contains("public static void " + name + "(int index, long address)"),
+                    name + " has a hint reader");
+        }
+        String[][] integerForms = {
+                {"glVertexAttribI1i", "(II)V"}, {"glVertexAttribI2i", "(III)V"},
+                {"glVertexAttribI3i", "(IIII)V"}, {"glVertexAttribI4i", "(IIIII)V"},
+                {"glVertexAttribI1ui", "(II)V"}, {"glVertexAttribI2ui", "(III)V"},
+                {"glVertexAttribI3ui", "(IIII)V"}, {"glVertexAttribI4ui", "(IIIII)V"},
+        };
+        for (String[] form : integerForms) {
+            assertTrue(transformer.contains(
+                            "{\"" + form[0] + "\", \"" + form[1] + "\", \"" + form[0] + "\"}"),
+                    form[0] + " is routed");
+            assertTrue(hint.contains("public static void " + form[0] + "(int index, int v0"),
+                    form[0] + " has a hint entry");
+        }
+        assertTrue(hint.contains("GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3)"),
+                "the fill funnels into the seat's 4f write");
+        assertTrue(hint.contains("ATTRIB_NUBYTE"), "normalised spellings keep their scale rule");
+    }
+
     @Test
     void rawDepthRangeIsRoutedToItsSeatNotCountedAsNoop() throws IOException {
         String transformer = Files.readString(findRepoFile(
