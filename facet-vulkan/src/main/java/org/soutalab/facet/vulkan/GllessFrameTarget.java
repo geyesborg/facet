@@ -2213,6 +2213,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /** The colour image the identity's chain pair renders into and its consumers sample, or 0 before it exists. */
+    /** {@return true iff the chain pair for {@code identity} was cleared to (0,0,0,0) and has not been drawn to since}. */
+    public boolean isChainPairClearedTransparentBlack(long identity) {
+        Pair pair = this.chainPairs.get(identity);
+        return pair != null && pair.exists() && pair.acquired && pair.clearedTransparentBlack;
+    }
+
+    /** Marks a chain pair's color content as non-empty (rendered or copied into). */
+    public void markChainPairDirty(long identity) {
+        Pair pair = this.chainPairs.get(identity);
+        if (pair != null) {
+            pair.clearedTransparentBlack = false;
+        }
+    }
+
     public long chainPairColorImage(long identity) {
         checkAlive();
         Pair pair = existingChainPair(identity);
@@ -3668,6 +3682,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private long generation;
         private int clears;
         private int selfTests;
+        /** True iff color image was cleared to (0,0,0,0) with full channel mask and has had no draws since. */
+        private boolean clearedTransparentBlack;
 
         private Pair(String label, boolean dedicatedPool) {
             this.label = label;
@@ -4168,6 +4184,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 clearExtras(command, color, range);
 
                 recordClearToAttachment(command);
+                this.clearedTransparentBlack = (clearColor[0] == 0.0f && clearColor[1] == 0.0f && clearColor[2] == 0.0f && clearColor[3] == 0.0f);
                 this.clears++;
             }
         }
@@ -4238,6 +4255,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             // partial mask with the masked form instead of erasing every channel.
             this.deferredChannelMask = NativeRasterState.current().colorMask();
             this.deferredClearPending = true;
+            this.clearedTransparentBlack = !MaskedClearDraw.requiresMaskedForm(this.deferredChannelMask)
+                    && this.deferredClearColour[0] == 0.0f && this.deferredClearColour[1] == 0.0f
+                    && this.deferredClearColour[2] == 0.0f && this.deferredClearColour[3] == 0.0f;
             this.clears++;
         }
 
@@ -4434,6 +4454,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     // half stays native. See recordMaskedClearWith.
                     recordMaskedClearWith(command, stack, rgba, depthValue,
                             (mask & 0x0100) != 0, channelMask, maskedDraw);
+                    this.clearedTransparentBlack = false;
                     this.clears++;
                     return;
                 }
@@ -4466,6 +4487,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     clearExtras(command, extraColor, range);
                 }
                 recordClearToAttachment(command);
+                if ((mask & 0x4000) != 0) {
+                    this.clearedTransparentBlack = (rgba[0] == 0.0f && rgba[1] == 0.0f && rgba[2] == 0.0f && rgba[3] == 0.0f);
+                }
                 this.clears++;
             }
         }
@@ -4645,6 +4669,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT, depth, range);
 
                 recordClearToAttachment(command);
+                if (first) {
+                    float[] cc = new float[4];
+                    FramebufferClearState.current().clearColor(cc);
+                    this.clearedTransparentBlack = (cc[0] == 0.0f && cc[1] == 0.0f && cc[2] == 0.0f && cc[3] == 0.0f);
+                }
                 this.clears++;
             }
         }
@@ -5105,6 +5134,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             this.width = 0;
             this.height = 0;
             this.acquired = false;
+            this.clearedTransparentBlack = false;
         }
 
         /** {@return this pair's own counters, labelled with the identity stream that feeds it}. */

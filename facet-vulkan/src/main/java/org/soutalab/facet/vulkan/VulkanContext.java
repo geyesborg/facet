@@ -5600,6 +5600,24 @@ public final class VulkanContext {
      * had, so the feature is an acceleration of the existing bookkeeping where it exists, never a new gate.
      */
     private boolean timelineSemaphoreSupported;
+    /** Whether VK_KHR_fragment_shading_rate pipelineFragmentShadingRate was reported and enabled (Wave 3B VRS). */
+    private boolean pipelineFragmentShadingRateSupported;
+    private static final int[] VRS_COMBINER_KEEP = {
+            org.lwjgl.vulkan.KHRFragmentShadingRate.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+            org.lwjgl.vulkan.KHRFragmentShadingRate.VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR
+    };
+    /** {@return whether pipeline-level VK_KHR_fragment_shading_rate is enabled on this device}. */
+    public boolean pipelineFragmentShadingRateSupported() {
+        return this.pipelineFragmentShadingRateSupported;
+    }
+    /** Issues vkCmdSetFragmentShadingRateKHR(width x height, KEEP, KEEP) on a command buffer. */
+    public static void setFragmentShadingRate(org.lwjgl.vulkan.VkCommandBuffer cmd, int width, int height) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkExtent2D size = org.lwjgl.vulkan.VkExtent2D.calloc(stack)
+                    .width(width).height(height);
+            org.lwjgl.vulkan.KHRFragmentShadingRate.vkCmdSetFragmentShadingRateKHR(cmd, size, VRS_COMBINER_KEEP);
+        }
+    }
     /** {@return whether {@code VkPhysicalDeviceVulkan12Features.shaderFloat16} was reported and enabled}. */
     public boolean isShaderFloat16Supported() { return this.shaderFloat16Supported; }
     /**
@@ -6305,6 +6323,28 @@ public final class VulkanContext {
             if (this.memoryBudgetSupported) {
                 deviceExtensions.add(org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             }
+            // Wave 3B: VK_KHR_fragment_shading_rate (pipelineFragmentShadingRate) for hardware
+            // distance-ring VRS on RDNA2+ / modern GPUs. Guarded by extension + feature query
+            // and kill-switch -Dfacet.vulkan.vrs=false; Intel UHD 630 / Lavapipe do not advertise it.
+            boolean vrsDisabled = "false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.vrs"));
+            if (!vrsDisabled && advertised.contains(
+                    org.lwjgl.vulkan.KHRFragmentShadingRate.VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)) {
+                org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsrQuery =
+                        org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.calloc(stack)
+                                .sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceFeatures2 fsrFeat2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceFeatures2.calloc(stack)
+                                .sType$Default()
+                                .pNext(fsrQuery.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, fsrFeat2);
+                if (fsrQuery.pipelineFragmentShadingRate()) {
+                    this.pipelineFragmentShadingRateSupported = true;
+                    deviceExtensions.add(
+                            org.lwjgl.vulkan.KHRFragmentShadingRate.VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
+                }
+            }
+            System.out.println("[Facet] FACET_VRS pipelineFragmentShadingRate="
+                    + this.pipelineFragmentShadingRateSupported);
             PointerBuffer names = stack.mallocPointer(deviceExtensions.size());
             for (String extension : deviceExtensions) {
                 names.put(stack.UTF8(extension));
@@ -6729,6 +6769,16 @@ public final class VulkanContext {
                     }
                     createInfo.pNext(indexingFeatures.address());
                 }
+            }
+            org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsrEnable = null;
+            if (this.pipelineFragmentShadingRateSupported) {
+                fsrEnable = org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.calloc(stack)
+                        .sType$Default()
+                        .pipelineFragmentShadingRate(true);
+                if (createInfo.pNext() != 0L) {
+                    org.lwjgl.system.MemoryUtil.memPutLong(fsrEnable.address() + 8L, createInfo.pNext());
+                }
+                createInfo.pNext(fsrEnable.address());
             }
             PointerBuffer handle = stack.mallocPointer(1);
             int createResult = vkCreateDevice(this.physicalDevice, createInfo, null, handle);

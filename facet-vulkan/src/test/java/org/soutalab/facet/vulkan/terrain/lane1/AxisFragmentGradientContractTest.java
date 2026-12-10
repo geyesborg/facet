@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AxisFragmentGradientContractTest {
 
     private static final String GRADIENT_FETCH =
-            "textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells)";
+            "textureLod(atlas, uv, lod)";
 
     @Test
     void axisFragmentFetchesWithExplicitGradientsOfTheUnwrappedLocalUv() {

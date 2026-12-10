@@ -16872,6 +16872,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      *
      * @return whether the mirror now holds the owner's whole content
      */
+    private int[] lastUploadedLightmapPixels;
+    private long lastUploadedLightmapImageHandle;
+
+    boolean facet$isLightmapContentCurrent() {
+        if (this.lightmapTexture == null || !this.lightmapTexture.hasFullContent()
+                || this.lastUploadedLightmapPixels == null) {
+            return false;
+        }
+        int[] ownerPixels = LightmapIdSource.lightmapPixels();
+        return ownerPixels != null
+                && this.lightmapTexture.image() == this.lastUploadedLightmapImageHandle
+                && java.util.Arrays.equals(ownerPixels, this.lastUploadedLightmapPixels);
+    }
+
     boolean facet$refreshLightmapContent() {
         if (this.lightmapTexture == null || !this.lightmapTexture.hasFullContent()) {
             return false;
@@ -16894,12 +16908,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         boolean usable = image != null && side >= LightmapExtent.MINIMUM_SIDE
                 && image.width() == side && image.height() == side;
         if (usable) {
+            if (unconditional && image.image() == this.lastUploadedLightmapImageHandle
+                    && this.lastUploadedLightmapPixels != null
+                    && java.util.Arrays.equals(pixels, this.lastUploadedLightmapPixels)) {
+                return true;
+            }
             try {
                 if (unconditional) {
                     image.uploadFromImageUnconditional(side, side, facet$argbToRgba(pixels));
                 } else {
                     image.uploadFromImage(side, side, facet$argbToRgba(pixels));
                 }
+                if (this.lastUploadedLightmapPixels == null || this.lastUploadedLightmapPixels.length != pixels.length) {
+                    this.lastUploadedLightmapPixels = pixels.clone();
+                } else {
+                    System.arraycopy(pixels, 0, this.lastUploadedLightmapPixels, 0, pixels.length);
+                }
+                this.lastUploadedLightmapImageHandle = image.image();
             } catch (RuntimeException | LinkageError error) {
                 this.lastLightmapSupplyFailure = "the owner's light map pixels would not upload: " + error;
                 usable = false;
@@ -18404,6 +18429,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     passColorFormat = offTarget.chainPairFormatClass(chainIdentityValue).vkFormat();
                     passColorCount = windowColorCount;
                     passDepthView = offTarget.chainPairDepthView(chainIdentityValue);
+                    offTarget.markChainPairDirty(chainIdentityValue);
                     for (int slot = 0; slot < passColorCount; slot++) {
                         passColorViews.put(slot, offTarget.chainPairColorViewAt(chainIdentityValue, slot));
                     }

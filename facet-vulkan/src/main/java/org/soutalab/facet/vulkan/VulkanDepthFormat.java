@@ -262,6 +262,17 @@ public final class VulkanDepthFormat {
             decision = "facet.vulkan.depthFormat=" + override + " (override, verified usable)";
             return wanted;
         }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties.malloc(stack);
+            vkGetPhysicalDeviceProperties(device, props);
+            if (props.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                    && usable(device, VK_FORMAT_D24_UNORM_S8_UINT)) {
+                chosenName = NAMES[1];
+                decision = "chose " + NAMES[1] + " (integrated GPU 4-byte depth preference)"
+                        + capabilityNote(device);
+                return VK_FORMAT_D24_UNORM_S8_UINT;
+            }
+        }
         int picked = firstUsableIndex(format -> usable(device, format));
         if (picked >= 0) {
             chosenName = NAMES[picked];

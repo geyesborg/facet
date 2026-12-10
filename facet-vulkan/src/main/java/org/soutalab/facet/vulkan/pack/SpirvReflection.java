@@ -35,6 +35,7 @@ public final class SpirvReflection {
     private static final int OP_TYPE_STRUCT = 30;
     private static final int OP_TYPE_POINTER = 32;
     private static final int OP_CONSTANT = 43;
+    private static final int OP_CONSTANT_NULL = 46;
     private static final int OP_FUNCTION_CALL = 57;
     private static final int OP_VARIABLE = 59;
     private static final int OP_LOAD = 61;
@@ -42,8 +43,26 @@ public final class SpirvReflection {
     private static final int OP_IN_BOUNDS_ACCESS_CHAIN = 66;
     private static final int OP_DECORATE = 71;
     private static final int OP_MEMBER_DECORATE = 72;
+    private static final int OP_COPY_OBJECT = 83;
+    private static final int OP_SAMPLED_IMAGE = 86;
+    private static final int OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87;
+    private static final int OP_IMAGE_SAMPLE_EXPLICIT_LOD = 88;
+    private static final int OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD = 89;
+    private static final int OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD = 90;
+    private static final int OP_IMAGE_SAMPLE_PROJ_IMPLICIT_LOD = 91;
+    private static final int OP_IMAGE_SAMPLE_PROJ_EXPLICIT_LOD = 92;
+    private static final int OP_IMAGE_SAMPLE_PROJ_DREF_IMPLICIT_LOD = 93;
+    private static final int OP_IMAGE_SAMPLE_PROJ_DREF_EXPLICIT_LOD = 94;
     private static final int OP_IMAGE_FETCH = 95;
+    private static final int OP_IMAGE_GATHER = 96;
+    private static final int OP_IMAGE_DREF_GATHER = 97;
     private static final int OP_IMAGE = 100;
+    private static final int OP_IMAGE_QUERY_SIZE_LOD = 103;
+    private static final int OP_IMAGE_QUERY_SIZE = 104;
+    private static final int OP_IMAGE_QUERY_LOD = 105;
+    private static final int OP_IMAGE_QUERY_LEVELS = 106;
+    private static final int OP_IMAGE_QUERY_SAMPLES = 107;
+    private static final int IMAGE_OPERAND_LOD_MASK = 0x2;
 
     // Decorations.
     private static final int DECORATION_BLOCK = 2;
@@ -210,6 +229,134 @@ public final class SpirvReflection {
                 int imageId = words[i + 3];
                 if (imageTargetIds.contains(imageId) || loadedTargetIds.contains(imageId)) {
                     return true;
+                }
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
+    /**
+     * Returns {@code true} if the given SPIR-V module may sample mip levels &gt; 0 from the
+     * {@code UniformConstant} variable decorated with {@code binding}, and {@code false} if the
+     * binding is provably unused or only ever read at explicit LOD 0 (e.g. {@code texelFetch(..., 0)}
+     * or {@code textureLod(..., 0.0)}).
+     *
+     * <p>Conservative: returns {@code true} for trivial/dummy modules ({@code words == null || words.length <= 5}),
+     * any implicit-LOD sample, any non-zero or dynamic explicit LOD, any {@code OpFunctionCall}
+     * receiving the handle, or any unrecognised consumer instruction.
+     */
+    public static boolean bindingNeedsMipmaps(int[] words, int binding) {
+        if (words == null || words.length <= 5) {
+            return true;
+        }
+        Map<Integer, Integer> varIdToBinding = new LinkedHashMap<>();
+        Set<Integer> zeroConstantIds = new HashSet<>();
+        Set<Integer> trackedIds = new HashSet<>();
+        int i = 5;
+        while (i < words.length) {
+            int header = words[i];
+            int wordCount = (header >>> 16) & 0xFFFF;
+            int opcode = header & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                break;
+            }
+            if (opcode == OP_DECORATE && wordCount >= 4 && words[i + 2] == DECORATION_BINDING) {
+                varIdToBinding.put(words[i + 1], words[i + 3]);
+            } else if (opcode == OP_CONSTANT && wordCount == 4 && words[i + 3] == 0) {
+                // Covers int 0, uint 0u, and IEEE-754 float +0.0f (bit pattern 0x00000000).
+                zeroConstantIds.add(words[i + 2]);
+            } else if (opcode == OP_CONSTANT_NULL && wordCount == 3) {
+                zeroConstantIds.add(words[i + 2]);
+            } else if (opcode == OP_VARIABLE && wordCount >= 4 && words[i + 3] == STORAGE_UNIFORM_CONSTANT) {
+                int varId = words[i + 2];
+                Integer b = varIdToBinding.get(varId);
+                if (b != null && b == binding) {
+                    trackedIds.add(varId);
+                }
+            } else if (!trackedIds.isEmpty()) {
+                switch (opcode) {
+                    case OP_LOAD, OP_IMAGE, OP_COPY_OBJECT -> {
+                        if (wordCount >= 4 && trackedIds.contains(words[i + 3])) {
+                            trackedIds.add(words[i + 2]);
+                        }
+                    }
+                    case OP_SAMPLED_IMAGE -> {
+                        if (wordCount >= 5 && (trackedIds.contains(words[i + 3]) || trackedIds.contains(words[i + 4]))) {
+                            trackedIds.add(words[i + 2]);
+                        }
+                    }
+                    case OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN -> {
+                        if (wordCount >= 4 && trackedIds.contains(words[i + 3])) {
+                            trackedIds.add(words[i + 2]);
+                        }
+                    }
+                    case OP_IMAGE_FETCH -> {
+                        // OpImageFetch ResultType ResultId Image Coordinate [ImageOperands [Id...]]
+                        if (wordCount >= 5 && trackedIds.contains(words[i + 3])) {
+                            if (wordCount == 5) {
+                                // No image operands -> implicit LOD 0.
+                            } else if (wordCount >= 7 && (words[i + 5] & IMAGE_OPERAND_LOD_MASK) != 0 && (words[i + 5] & 0x5) == 0
+                                    && zeroConstantIds.contains(words[i + 6])) {
+                                // Explicit LOD = 0.
+                            } else {
+                                return true;
+                            }
+                        }
+                    }
+                    case OP_IMAGE_SAMPLE_EXPLICIT_LOD, OP_IMAGE_SAMPLE_PROJ_EXPLICIT_LOD -> {
+                        // OpImageSampleExplicitLod ResultType ResultId SampledImage Coordinate ImageOperands Id...
+                        if (wordCount >= 5 && trackedIds.contains(words[i + 3])) {
+                            if (wordCount >= 7 && (words[i + 5] & IMAGE_OPERAND_LOD_MASK) != 0 && (words[i + 5] & 0x5) == 0
+                                    && zeroConstantIds.contains(words[i + 6])) {
+                                // Explicit LOD = 0.0f.
+                            } else {
+                                return true;
+                            }
+                        }
+                    }
+                    case OP_IMAGE_SAMPLE_DREF_EXPLICIT_LOD, OP_IMAGE_SAMPLE_PROJ_DREF_EXPLICIT_LOD -> {
+                        // OpImageSampleDrefExplicitLod ResultType ResultId SampledImage Coordinate Dref ImageOperands Id...
+                        if (wordCount >= 6 && trackedIds.contains(words[i + 3])) {
+                            if (wordCount >= 8 && (words[i + 6] & IMAGE_OPERAND_LOD_MASK) != 0 && (words[i + 6] & 0x5) == 0
+                                    && zeroConstantIds.contains(words[i + 7])) {
+                                // Explicit LOD = 0.0f.
+                            } else {
+                                return true;
+                            }
+                        }
+                    }
+                    case OP_IMAGE_SAMPLE_IMPLICIT_LOD,
+                         OP_IMAGE_SAMPLE_DREF_IMPLICIT_LOD,
+                         OP_IMAGE_SAMPLE_PROJ_IMPLICIT_LOD,
+                         OP_IMAGE_SAMPLE_PROJ_DREF_IMPLICIT_LOD,
+                         OP_IMAGE_GATHER,
+                         OP_IMAGE_DREF_GATHER,
+                         OP_IMAGE_QUERY_LOD -> {
+                        if (wordCount >= 4 && trackedIds.contains(words[i + 3])) {
+                            return true;
+                        }
+                    }
+                    case OP_IMAGE_QUERY_SIZE_LOD, OP_IMAGE_QUERY_SIZE, OP_IMAGE_QUERY_LEVELS, OP_IMAGE_QUERY_SAMPLES -> {
+                        // Metadata queries do not read generated mipmap texels.
+                    }
+                    case OP_FUNCTION_CALL -> {
+                        // Passing the sampler/image handle to a callee: cannot prove LOD 0 locally.
+                        for (int op = 4; op < wordCount; op++) {
+                            if (trackedIds.contains(words[i + op])) {
+                                return true;
+                            }
+                        }
+                    }
+                    default -> {
+                        // Conservative: if any other instruction references a tracked handle as an operand, assume mipmaps needed.
+                        int startOp = (opcode == OP_DECORATE || opcode == OP_NAME || opcode == OP_ENTRY_POINT) ? wordCount : 3;
+                        for (int op = startOp; op < wordCount; op++) {
+                            if (trackedIds.contains(words[i + op])) {
+                                return true;
+                            }
+                        }
+                    }
                 }
             }
             i += wordCount;

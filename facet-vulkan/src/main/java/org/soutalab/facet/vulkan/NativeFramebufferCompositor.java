@@ -1,5 +1,8 @@
 package org.soutalab.facet.vulkan;
 
+import static org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
+import static org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+import static org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA;
 import static org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
 
 /**
@@ -48,6 +51,21 @@ final class NativeFramebufferCompositor {
                     + " sourceIdentity=0x" + Long.toHexString(sourceIdentity) + " sourceIsMain=" + sourceIsMain
                     + " reason=no native source extent/name");
             throw new IllegalArgumentException("framebuffer composite has no native source extent/name");
+        }
+        if (!opaque && !sourceIsMain && sourceIdentity != 0L) {
+            GllessFrameTarget offTarget = b.offTargetTarget();
+            if (offTarget != null && offTarget.isChainPairClearedTransparentBlack(sourceIdentity)) {
+                int[] checkState = b.facet$captureState();
+                // For a (0,0,0,0) source blended with ADD and (SRC_ALPHA|ONE, ONE_MINUS_SRC_ALPHA|ONE)
+                // and RGB-only writeMask (state[11]=7), output == dst identically.
+                if (checkState[0] != 0
+                        && checkState[12] == VK_BLEND_OP_ADD
+                        && (checkState[1] == VK_BLEND_FACTOR_SRC_ALPHA || checkState[1] == VK_BLEND_FACTOR_ONE)
+                        && (checkState[2] == VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA || checkState[2] == VK_BLEND_FACTOR_ONE)) {
+                    this.selfCopiesSkipped++;
+                    return;
+                }
+            }
         }
         b.closeCurrentImmediateGroup();
         // Registering the source is not a framebuffer bind: the destination must remain the current render target.

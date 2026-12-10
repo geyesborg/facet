@@ -187,7 +187,8 @@ class UhdResidualPerfContractTest {
         TerrainStageProgram withGeom = solidProgram(cleanVert, minimalSpirv(), minimalSpirv(), BlendStateSpec.opaque(1), true);
 
         int igpu = VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-        assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withDiscard));
+        // MAIN_SOLID blocks are opaque and run depth-only (fs=null) prepass even when shared gbuffers_terrain has discard.
+        assertTrue(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withDiscard));
         assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withFragDepth));
         assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withBlend));
         assertFalse(PackFrameExecutor.shouldUseMainSolidDepthPrepass(igpu, withGeom));

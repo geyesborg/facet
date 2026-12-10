@@ -98,11 +98,23 @@ public final class SectionVisibilityGraph {
     private boolean mainCacheSlotView;
     private CameraPose mainCachePose;
     private FrustumPlanes mainCacheFrustum;
+    private double mainCacheX;
+    private double mainCacheY;
+    private double mainCacheZ;
+    private int mainCacheCamSX;
+    private int mainCacheCamSY;
+    private int mainCacheCamSZ;
+    private boolean mainCacheHysteresisEligible;
+    private long mainCacheEpoch;
     private int[] mainVisibleBits = new int[0];
     private int[] mainVisibleSlots = new int[0];
     private boolean mainVisibleSlotsValid;
     private int mainVisibleCount;
     private int mainSectionCount;
+
+    public long mainCacheEpoch() {
+        return mainCacheEpoch;
+    }
 
     // Cached shadow-view result (depends only on store generation!)
     private long shadowCacheGen = -1L;
@@ -174,15 +186,32 @@ public final class SectionVisibilityGraph {
             mainVisibleBits = new int[Math.max(words, 16)];
         }
         long gen = view.generation;
-        if (mainCacheGen == gen && mainCacheSlotView
-                && java.util.Objects.equals(mainCachePose, pose)
-                && java.util.Objects.equals(mainCacheFrustum, frustum)) {
-            return mainVisibleBits;
+        if (mainCacheGen == gen && mainCacheSlotView) {
+            if (java.util.Objects.equals(mainCachePose, pose)
+                    && java.util.Objects.equals(mainCacheFrustum, frustum)) {
+                return mainVisibleBits;
+            }
+            if (mainCacheHysteresisEligible && pose != null && frustum != null && mainCacheFrustum != null) {
+                int camSX = Math.floorDiv((int) Math.floor(pose.x()), 16);
+                int camSY = Math.floorDiv((int) Math.floor(pose.y()), 16);
+                int camSZ = Math.floorDiv((int) Math.floor(pose.z()), 16);
+                if (camSX == mainCacheCamSX && camSY == mainCacheCamSY && camSZ == mainCacheCamSZ) {
+                    double dx = pose.x() - mainCacheX;
+                    double dy = pose.y() - mainCacheY;
+                    double dz = pose.z() - mainCacheZ;
+                    if (dx * dx + dy * dy + dz * dz < 0.5625
+                            && frustum.planesWithinTolerance(mainCacheFrustum, 0.002f, 0.75f)) {
+                        return mainVisibleBits;
+                    }
+                }
+            }
         }
         mainCacheGen = gen;
         mainCacheSlotView = true;
         mainCachePose = pose;
         mainCacheFrustum = frustum;
+        mainCacheHysteresisEligible = false;
+        mainCacheEpoch++;
         mainSectionCount = view.activeCount;
 
         if (!ENABLED || view.activeCount == 0 || pose == null || frustum == null) {
@@ -225,6 +254,8 @@ public final class SectionVisibilityGraph {
         mainCacheSlotView = false;
         mainCachePose = pose;
         mainCacheFrustum = frustum;
+        mainCacheHysteresisEligible = false;
+        mainCacheEpoch++;
         mainSectionCount = sectionCount;
 
         if (!ENABLED || sectionCount == 0 || pose == null || frustum == null) {
@@ -397,8 +428,8 @@ public final class SectionVisibilityGraph {
                             continue;
                         }
                     } else {
-                        boolean inside = frustum.intersectsSectionAabb(
-                                worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ);
+                        boolean inside = frustum.intersectsSectionAabbPadded(
+                                worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ, 1.0);
                         visitedEpoch[nCell] = bfsEpoch;
                         visitedOutDirs[nCell] = (byte) (nState | FRUSTUM_TESTED | (inside ? FRUSTUM_INSIDE : 0));
                         if (!inside) {
@@ -419,6 +450,13 @@ public final class SectionVisibilityGraph {
             }
         }
 
+        mainCacheX = camX;
+        mainCacheY = camY;
+        mainCacheZ = camZ;
+        mainCacheCamSX = camSX;
+        mainCacheCamSY = camSY;
+        mainCacheCamSZ = camSZ;
+        mainCacheHysteresisEligible = mainCacheSlotView;
         mainVisibleCount = visible;
         mainVisibleSlotsValid = true;
         return mainVisibleBits;

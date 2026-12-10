@@ -380,7 +380,7 @@ public final class Lane1Shaders {
                 // C4 (distant cutout -> opaque program): past 96 blocks, cutout texels sit
                 // at/below mip resolution, so drawing them with the SOLID program drops the
                 // alpha-test discard and restores early_fragment_tests on the far foliage tail.
-                const float CUTOUT_DISTANT_MIN_DIST2 = 4096.0;
+                const float CUTOUT_DISTANT_MIN_DIST2 = 576.0;
                 uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u
                         : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u
                         : (dist2 < CUTOUT_DISTANT_MIN_DIST2 ? 9u : 11u));
@@ -838,23 +838,17 @@ public final class Lane1Shaders {
             // stage samples it on the built-in path any more.
             layout(set = 0, binding = 11) uniform LightLutBlock { vec4 lightLut[256]; };
             vec3 sampleLightMap(vec2 sums) {
-                // The retired fetch was textureLod(lightMap, sums / 64 + 1/32, 0)
-                // through a LINEAR / CLAMP_TO_EDGE sampler with maxLod 0. In
-                // texel units the sample position is sums / 4 (the +1/32
-                // half-texel offset and the sampler's -0.5 cancel), so the
-                // neighbourhood and weights below are that fetch exactly,
-                // edge clamping included: the sums never exceed 60, the
-                // position stays inside [0, 15], and the clamped tap reads the
-                // edge texel twice just as the sampler did.
                 vec2 p = sums * 0.25;
                 vec2 base = floor(p);
                 vec2 frac = p - base;
                 ivec2 i0 = ivec2(base);
                 ivec2 i1 = min(i0 + 1, ivec2(15));
-                vec3 c00 = lightLut[i0.y * 16 + i0.x].rgb;
-                vec3 c10 = lightLut[i1.y * 16 + i0.x].rgb;
-                vec3 c01 = lightLut[i0.y * 16 + i1.x].rgb;
-                vec3 c11 = lightLut[i1.y * 16 + i1.x].rgb;
+                int r0 = i0.y << 4;
+                int r1 = i1.y << 4;
+                vec3 c00 = lightLut[r0 + i0.x].rgb;
+                vec3 c10 = lightLut[r0 + i1.x].rgb;
+                vec3 c01 = lightLut[r1 + i0.x].rgb;
+                vec3 c11 = lightLut[r1 + i1.x].rgb;
                 return mix(mix(c00, c10, frac.x), mix(c01, c11, frac.x), frac.y);
             }
             layout(set = 0, binding = 8) uniform FogBlock {
@@ -1144,7 +1138,10 @@ public final class Lane1Shaders {
                 if (fragTiled > 0.5) {
                     // Per-block tiling: explicit gradients of UNWRAPPED local coordinate (S6 moire fix).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                    vec2 du = dFdx(fragLocalUv);
+                    vec2 dv = dFdy(fragLocalUv);
+                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 0.00390625)) + 4.0;
+                    texel = textureLod(atlas, uv, lod);
                 } else {
                     // Single cell: affine UV, implicit-derivative texture() avoids sample_d/dFdx/dFdy overhead.
                     uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
@@ -1208,7 +1205,10 @@ public final class Lane1Shaders {
                     // Merged face: per-block tiling, explicit gradients of the
                     // UNWRAPPED local coordinate (the S6 moire fix, unchanged).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                    vec2 du = dFdx(fragLocalUv);
+                    vec2 dv = dFdy(fragLocalUv);
+                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 0.00390625)) + 4.0;
+                    texel = textureLod(atlas, uv, lod);
                 } else {
                     // Single cell: fract() is the identity across the face, so the
                     // directly composed UV is the same coordinate the tiled path
@@ -1273,7 +1273,8 @@ public final class Lane1Shaders {
 
     private static String opaqueFragment(String source) {
         return source.replace("#version 450\n", "#version 450\nlayout(early_fragment_tests) in;\n")
-                .replace("    if (texel.a < fog.alphaCutoff) discard;\n", "");
+                .replace("    if (texel.a < fog.alphaCutoff) discard;\n", "")
+                .replace("outColor = vec4(rgb, texel.a * fragColor.a);", "outColor = vec4(rgb, 1.0);");
     }
 
     /**

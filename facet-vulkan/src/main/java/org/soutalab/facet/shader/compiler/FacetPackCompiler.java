@@ -363,7 +363,7 @@ public final class FacetPackCompiler {
                 ? PackCompilerCapabilities.DEFAULT_VULKAN_13
                 : capabilities;
         PackCompilerCapabilities.setActive(caps);
-        this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")
+        this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec", true)
                 ? new PackStateVariants() : null;
 
         ProgramSet programSet = pack.getProgramSet(dimensionName == null ? "overworld" : dimensionName);
@@ -566,10 +566,11 @@ public final class FacetPackCompiler {
 
                 boolean isOpaqueMainTerrain = kind == TerrainPassKind.MAIN_SOLID
                         || kind == TerrainPassKind.MAIN_CUTOUT;
+                boolean depthOnlyPrepass = kind == TerrainPassKind.MAIN_SOLID;
                 PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
                         isOpaqueMainTerrain
                                 ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(), patched.vertex(),
-                                        fragment, patched.geometry(), uniformPacker.layout())
+                                        fragment, patched.geometry(), uniformPacker.layout(), depthOnlyPrepass)
                                 : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
                                         patched.geometry(), uniformPacker.layout()),
                         caps);
@@ -577,7 +578,7 @@ public final class FacetPackCompiler {
                         isOpaqueMainTerrain
                                 ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(),
                                         patch.general().vertex(), fragment, patched.geometry(),
-                                        uniformPacker.layout())
+                                        uniformPacker.layout(), depthOnlyPrepass)
                                 : spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(),
                                         fragment, patched.geometry(), uniformPacker.layout()),
                         caps);
