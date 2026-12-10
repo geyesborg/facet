@@ -3119,6 +3119,39 @@ public final class FacetGllessHint {
     /** A raw {@code GL31.glUniformBlockBinding}: assigns a uniform block to a binding point. */
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
+    // Raw state setters (q-1187): each GLSM seat and its capture route already existed; the
+    // transformer answered these names from its no-op set, so a mod setting them straight
+    // through GL11/GL31 silently kept whichever value the last mirrored call left. The hint
+    // forwards to the same seat the mirrored path writes, so readback and rendering agree.
+
+    /** A raw {@code GL11.glDrawBuffer}: selects the colour attachment later clears and draws land in. */
+    public static void glDrawBuffer(int mode) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glDrawBuffer(mode);
+    }
+
+    /** A raw {@code GL11.glReadBuffer}: selects the attachment later pixel reads take from. */
+    public static void glReadBuffer(int mode) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glReadBuffer(mode);
+    }
+
+    /** A raw {@code GL11.glLogicOp}: the colour logic operation the blend seat carries. */
+    public static void glLogicOp(int opcode) {
+        org.soutalab.facet.glcompat.GLSMBlend.glLogicOp(opcode);
+    }
+
+    /** A raw {@code GL11.glHint}: rasterizer hints (fog/perspective correction and friends). */
+    public static void glHint(int target, int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glHint(target, mode);
+    }
+
+    /** A raw {@code GL31.glPrimitiveRestartIndex}: the index value that restarts a primitive strip. */
+    public static void glPrimitiveRestartIndex(int index) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrimitiveRestartIndex(index);
+    }
+
+    /** A raw {@code GL11.glDepthRange}: the viewport depth range the depth seat carries. */
+    public static void glDepthRange(double near, double far) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
     }
 
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */

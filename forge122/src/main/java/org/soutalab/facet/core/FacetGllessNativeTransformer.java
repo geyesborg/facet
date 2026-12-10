@@ -80,15 +80,13 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             "glIndexd", "glIndexs",
             // The rest of the raster/clear state that the table lists as a no-op on purpose (the Vulkan side mirrors
             // that state through the GlStateManager hooks, not through these raw setters).
-            "glDepthRange",             // glColorMaski and the indexed blend setters are routed to the single target's state below.
+            // glColorMaski and the indexed blend setters are routed to the single target's state below.
             // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
-                        "glHint", "glLogicOp", "glClampColor",
-            "glReadBuffer", "glDrawBuffer",
-            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex"));
-            // glDrawBuffers and the glSecondaryColor3* spellings are routed to their GLSM seats in
-            // DEFAULT_RETURN_ROUTES and therefore absent here; glAlphaFunc is likewise absent - its
-            // explicit route in emitDefaultReturn answers it, and listing it here only risked
-            // shadowing that route if the two were ever evaluated in the other order.
+            // glDepthRange/glHint/glLogicOp/glReadBuffer/glDrawBuffer/glPrimitiveRestartIndex (q-1187),
+            // glDrawBuffers/glSecondaryColor3* (e92) and glAlphaFunc are routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES and therefore absent here; the no-op set is consulted first.
+                        "glClampColor",
+            "glSampleMaski", "glProvokingVertex"));
 
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
@@ -1079,6 +1077,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d"},
             {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b"},
             {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub"},
+            // Raw state setters whose GLSM seats and capture routes already exist; only this raw
+            // route was missing, so a mod setting them straight through GL11/GL31 kept whichever
+            // value the last mirrored call left (q-1187 census).
+            {"glDrawBuffer", "(I)V", "glDrawBuffer"},
+            {"glReadBuffer", "(I)V", "glReadBuffer"},
+            {"glLogicOp", "(I)V", "glLogicOp"},
+            {"glHint", "(II)V", "glHint"},
+            {"glPrimitiveRestartIndex", "(I)V", "glPrimitiveRestartIndex"},
+            {"glDepthRange", "(DD)V", "glDepthRange"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
