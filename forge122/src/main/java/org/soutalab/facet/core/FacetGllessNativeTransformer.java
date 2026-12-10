@@ -1201,6 +1201,43 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
             {"glArrayElement", "(I)V", "glArrayElement"},
+            // Program-setup remainder (e230): location binding forwards to the existing
+            // GLSMPrograms seats; indexed output/SSBO/subroutine/non-square-matrix verbs
+            // forward to guard seats; introspection queries write empty answers. All
+            // were counted fallbacks, so the calls vanished while reading as success.
+            {"glBindAttribLocation", "(IILjava/lang/CharSequence;)V", "glBindAttribLocation"},
+            {"nglBindAttribLocation", "(IIJ)V", "glBindAttribLocationNative"},
+            {"glBindFragDataLocation", "(IILjava/lang/CharSequence;)V", "glBindFragDataLocation"},
+            {"nglBindFragDataLocation", "(IIJ)V", "glBindFragDataLocationNative"},
+            {"glBindFragDataLocationIndexed", "(IIILjava/lang/CharSequence;)V", "glBindFragDataLocationIndexed"},
+            {"nglBindFragDataLocationIndexed", "(IIIJ)V", "glBindFragDataLocationIndexedNative"},
+            {"glShaderStorageBlockBinding", "(III)V", "glShaderStorageBlockBinding"},
+            {"glUniformSubroutinesiv", "(ILjava/nio/IntBuffer;)V", "glUniformSubroutinesiv"},
+            {"nglUniformSubroutinesiv", "(IIJ)V", "glUniformSubroutinesivNative"},
+            {"glUniformMatrix2x3fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix2x3fv"},
+            {"nglUniformMatrix2x3fv", "(IIZJ)V", "glUniformMatrix2x3fvNative"},
+            {"glUniformMatrix2x4fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix2x4fv"},
+            {"nglUniformMatrix2x4fv", "(IIZJ)V", "glUniformMatrix2x4fvNative"},
+            {"glUniformMatrix3x2fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix3x2fv"},
+            {"nglUniformMatrix3x2fv", "(IIZJ)V", "glUniformMatrix3x2fvNative"},
+            {"glUniformMatrix3x4fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix3x4fv"},
+            {"nglUniformMatrix3x4fv", "(IIZJ)V", "glUniformMatrix3x4fvNative"},
+            {"glUniformMatrix4x2fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix4x2fv"},
+            {"nglUniformMatrix4x2fv", "(IIZJ)V", "glUniformMatrix4x2fvNative"},
+            {"glUniformMatrix4x3fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix4x3fv"},
+            {"nglUniformMatrix4x3fv", "(IIZJ)V", "glUniformMatrix4x3fvNative"},
+            {"glGetUniformIndices", "(I[Ljava/lang/CharSequence;Ljava/nio/IntBuffer;)V", "glGetUniformIndices"},
+            {"nglGetUniformIndices", "(IIJJ)V", "glGetUniformIndicesNative"},
+            {"glGetActiveAtomicCounterBufferiv", "(IIILjava/nio/IntBuffer;)V", "glGetActiveAtomicCounterBufferiv"},
+            {"nglGetActiveAtomicCounterBufferiv", "(IIIJ)V", "glGetActiveAtomicCounterBufferivNative"},
+            {"glGetActiveSubroutineUniformiv", "(IIIILjava/nio/IntBuffer;)V", "glGetActiveSubroutineUniformiv"},
+            {"nglGetActiveSubroutineUniformiv", "(IIIIJ)V", "glGetActiveSubroutineUniformivNative"},
+            {"glGetProgramStageiv", "(IIILjava/nio/IntBuffer;)V", "glGetProgramStageiv"},
+            {"nglGetProgramStageiv", "(IIIJ)V", "glGetProgramStageivNative"},
+            {"glGetActiveSubroutineUniformName", "(IIIILjava/nio/IntBuffer;Ljava/nio/ByteBuffer;)V", "glGetActiveSubroutineUniformName"},
+            {"nglGetActiveSubroutineUniformName", "(IIIIJJ)V", "glGetActiveSubroutineUniformNameNative"},
+            {"glGetActiveSubroutineName", "(IIIILjava/nio/IntBuffer;Ljava/nio/ByteBuffer;)V", "glGetActiveSubroutineName"},
+            {"nglGetActiveSubroutineName", "(IIIIJJ)V", "glGetActiveSubroutineNameNative"},
     };
 
 

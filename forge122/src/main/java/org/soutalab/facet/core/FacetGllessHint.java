@@ -3310,6 +3310,203 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /**
+     * Raw program-setup remainder (e230): attribute/fragment-output location
+     * binding forwards to the existing GLSMPrograms seats (only the raw route
+     * was missing); indexed output binding, shader-storage block binding,
+     * subroutine selection and non-square uniform matrices forward to guard
+     * seats that refuse by name. The introspection queries write the truthful
+     * empty answers (GL_INVALID_INDEX per uniform name, zeroed integers,
+     * empty names) instead of leaving caller buffers untouched.
+     */
+    public static void glBindAttribLocation(int program, int index, CharSequence name) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glBindAttribLocation(program, index, name);
+    }
+
+    public static void glBindAttribLocationNative(int program, int index, long name) {
+        glBindAttribLocation(program, index, name == 0L ? null : org.lwjgl.system.MemoryUtil.memUTF8(name));
+    }
+
+    public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glBindFragDataLocation(program, colorNumber, name);
+    }
+
+    public static void glBindFragDataLocationNative(int program, int colorNumber, long name) {
+        glBindFragDataLocation(program, colorNumber,
+                name == 0L ? null : org.lwjgl.system.MemoryUtil.memUTF8(name));
+    }
+
+    public static void glBindFragDataLocationIndexed(int program, int colorNumber, int index, CharSequence name) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glBindFragDataLocationIndexed(program, colorNumber, index, name);
+    }
+
+    public static void glBindFragDataLocationIndexedNative(int program, int colorNumber, int index, long name) {
+        glBindFragDataLocationIndexed(program, colorNumber, index,
+                name == 0L ? null : org.lwjgl.system.MemoryUtil.memUTF8(name));
+    }
+
+    public static void glShaderStorageBlockBinding(int program, int storageBlockIndex, int storageBlockBinding) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glShaderStorageBlockBinding(
+                program, storageBlockIndex, storageBlockBinding);
+    }
+
+    public static void glUniformSubroutinesiv(int shaderType, java.nio.IntBuffer indices) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformSubroutinesiv(shaderType, indices);
+    }
+
+    public static void glUniformSubroutinesivNative(int shaderType, int count, long indices) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformSubroutinesiv(shaderType, null);
+    }
+
+    public static void glUniformMatrix2x3fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x3fv");
+    }
+
+    public static void glUniformMatrix2x3fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x3fv");
+    }
+
+    public static void glUniformMatrix2x4fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x4fv");
+    }
+
+    public static void glUniformMatrix2x4fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x4fv");
+    }
+
+    public static void glUniformMatrix3x2fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x2fv");
+    }
+
+    public static void glUniformMatrix3x2fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x2fv");
+    }
+
+    public static void glUniformMatrix3x4fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x4fv");
+    }
+
+    public static void glUniformMatrix3x4fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x4fv");
+    }
+
+    public static void glUniformMatrix4x2fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x2fv");
+    }
+
+    public static void glUniformMatrix4x2fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x2fv");
+    }
+
+    public static void glUniformMatrix4x3fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x3fv");
+    }
+
+    public static void glUniformMatrix4x3fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x3fv");
+    }
+
+    public static void glGetUniformIndices(int program, CharSequence[] uniformNames,
+            java.nio.IntBuffer uniformIndices) {
+        if (uniformIndices == null) {
+            return;
+        }
+        int count = Math.min(uniformNames == null ? 0 : uniformNames.length, uniformIndices.remaining());
+        for (int i = 0; i < count; i++) {
+            uniformIndices.put(uniformIndices.position() + i, -1); // GL_INVALID_INDEX
+        }
+    }
+
+    public static void glGetUniformIndicesNative(int program, int uniformCount, long uniformNames,
+            long uniformIndices) {
+        if (uniformIndices == 0L || uniformCount <= 0) {
+            return;
+        }
+        int bounded = Math.min(uniformCount, 1 << 16);
+        for (int i = 0; i < bounded; i++) {
+            org.lwjgl.system.MemoryUtil.memPutInt(uniformIndices + (long) i * 4L, -1); // GL_INVALID_INDEX
+        }
+    }
+
+    public static void glGetActiveAtomicCounterBufferiv(int program, int bufferIndex, int pname,
+            java.nio.IntBuffer params) {
+        if (params != null && params.hasRemaining()) {
+            params.put(params.position(), 0);
+        }
+    }
+
+    public static void glGetActiveAtomicCounterBufferivNative(int program, int bufferIndex, int pname,
+            long params) {
+        if (params != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformiv(int program, int shaderType, int index, int pname,
+            java.nio.IntBuffer values) {
+        if (values != null && values.hasRemaining()) {
+            values.put(values.position(), 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformivNative(int program, int shaderType, int index, int pname,
+            long values) {
+        if (values != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(values, 0);
+        }
+    }
+
+    public static void glGetProgramStageiv(int program, int shaderType, int pname, java.nio.IntBuffer values) {
+        if (values != null && values.hasRemaining()) {
+            values.put(values.position(), 0);
+        }
+    }
+
+    public static void glGetProgramStageivNative(int program, int shaderType, int pname, long values) {
+        if (values != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(values, 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformName(int program, int shaderType, int index, int bufSize,
+            java.nio.IntBuffer length, java.nio.ByteBuffer name) {
+        if (length != null && length.hasRemaining()) {
+            length.put(length.position(), 0);
+        }
+        if (name != null && bufSize > 0 && name.hasRemaining()) {
+            name.put(name.position(), (byte) 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformNameNative(int program, int shaderType, int index, int bufSize,
+            long length, long name) {
+        glGetSubroutineNameEmpty(bufSize, length, name);
+    }
+
+    public static void glGetActiveSubroutineName(int program, int shaderType, int index, int bufSize,
+            java.nio.IntBuffer length, java.nio.ByteBuffer name) {
+        if (length != null && length.hasRemaining()) {
+            length.put(length.position(), 0);
+        }
+        if (name != null && bufSize > 0 && name.hasRemaining()) {
+            name.put(name.position(), (byte) 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineNameNative(int program, int shaderType, int index, int bufSize,
+            long length, long name) {
+        glGetSubroutineNameEmpty(bufSize, length, name);
+    }
+
+    private static void glGetSubroutineNameEmpty(int bufSize, long length, long name) {
+        if (length != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(length, 0);
+        }
+        if (name != 0L && bufSize > 0) {
+            org.lwjgl.system.MemoryUtil.memPutByte(name, (byte) 0);
+        }
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
