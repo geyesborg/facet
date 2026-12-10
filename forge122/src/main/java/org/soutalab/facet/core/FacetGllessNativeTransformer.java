@@ -1089,6 +1089,31 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d"},
             {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b"},
             {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub"},
+            // The remaining secondary-colour widths and every buffer spelling (e139, q-1215
+            // remainder after #996 landed the f/d/b/ub scalar forms): these fell into the counted
+            // fallback, so a mod setting the colour-sum input through them kept the last mirrored
+            // value. The buffer forms are what LWJGL's Buffer overloads call (ngl*), with the
+            // plain gl* pointer spelling routed to the same reader.
+            {"glSecondaryColor3s", "(SSS)V", "glSecondaryColor3s"},
+            {"glSecondaryColor3us", "(SSS)V", "glSecondaryColor3us"},
+            {"glSecondaryColor3i", "(III)V", "glSecondaryColor3i"},
+            {"glSecondaryColor3ui", "(III)V", "glSecondaryColor3ui"},
+            {"nglSecondaryColor3bv", "(J)V", "glSecondaryColor3bv"},
+            {"glSecondaryColor3bv", "(J)V", "glSecondaryColor3bv"},
+            {"nglSecondaryColor3sv", "(J)V", "glSecondaryColor3sv"},
+            {"glSecondaryColor3sv", "(J)V", "glSecondaryColor3sv"},
+            {"nglSecondaryColor3iv", "(J)V", "glSecondaryColor3iv"},
+            {"glSecondaryColor3iv", "(J)V", "glSecondaryColor3iv"},
+            {"nglSecondaryColor3fv", "(J)V", "glSecondaryColor3fv"},
+            {"glSecondaryColor3fv", "(J)V", "glSecondaryColor3fv"},
+            {"nglSecondaryColor3dv", "(J)V", "glSecondaryColor3dv"},
+            {"glSecondaryColor3dv", "(J)V", "glSecondaryColor3dv"},
+            {"nglSecondaryColor3ubv", "(J)V", "glSecondaryColor3ubv"},
+            {"glSecondaryColor3ubv", "(J)V", "glSecondaryColor3ubv"},
+            {"nglSecondaryColor3usv", "(J)V", "glSecondaryColor3usv"},
+            {"glSecondaryColor3usv", "(J)V", "glSecondaryColor3usv"},
+            {"nglSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
+            {"glSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
