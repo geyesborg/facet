@@ -22,7 +22,7 @@ class FramePassTimingsFinalSummaryTest {
         PrintStream previousOut = System.out;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
         try {
-            setLong("written", 0L);
+            setInt("written", 0);
             setLong("lastReportedFrames", 0L);
             System.setProperty("facet.vulkan.passSplit", "true");
             System.setProperty("facet.validation", "true");
@@ -53,7 +53,7 @@ class FramePassTimingsFinalSummaryTest {
         PrintStream previousOut = System.out;
         ByteArrayOutputStream captured = new ByteArrayOutputStream();
         try {
-            setLong("written", 0L);
+            setInt("written", 0);
             setLong("lastReportedFrames", 0L);
             System.setOut(new PrintStream(captured));
             FramePassTimings.printFinalSummary();
@@ -62,6 +62,12 @@ class FramePassTimingsFinalSummaryTest {
         } finally {
             System.setOut(previousOut);
         }
+    }
+
+    private static void setInt(String name, int value) throws Exception {
+        Field field = FramePassTimings.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.setInt(null, value);
     }
 
     private static void setLong(String name, long value) throws Exception {
