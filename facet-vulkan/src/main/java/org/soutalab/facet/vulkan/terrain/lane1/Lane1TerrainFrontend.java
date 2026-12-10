@@ -4579,7 +4579,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return captureBindingPlan(true, false);
     }
 
-    private DescriptorBindingPlan captureBindingPlan(boolean sampleCapture, boolean vertexCapture) {
+    private static DescriptorBindingPlan captureBindingPlan(boolean sampleCapture, boolean vertexCapture) {
         List<DescriptorBindingPlan.Binding> bindings = new ArrayList<>(bindingPlan().bindings());
         if (sampleCapture) {
             bindings.add(new DescriptorBindingPlan.Binding(SampledTexelCapture.CAPTURE_BINDING,

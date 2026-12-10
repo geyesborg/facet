@@ -38,7 +38,7 @@ public final class VertexLightCapture {
     public static final int CAPACITY = 1 << 18;
     public static final int ENTRY_BYTES = 16;
     public static final long BUFFER_BYTES = (long) CAPACITY * ENTRY_BYTES;
-    public static final int CAPTURE_BINDING = 11;
+    public static final int CAPTURE_BINDING = 12; // 11 is LIGHT_LUT_BINDING on current main (C3-LUT, UNIFORM_BUFFER/vertex); renumbered in q-1030 CI fix
     public static final int STREAM_AXIS = 1;
     public static final int STREAM_GENERAL = 2;
 
