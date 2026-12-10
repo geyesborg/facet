@@ -939,6 +939,12 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             java.util.regex.Pattern.compile("nglUniform([1-4])([fi])v(ARB)?");
     private static final java.util.regex.Pattern MOD_UNIFORM_MATRIX =
             java.util.regex.Pattern.compile("nglUniformMatrix([2-4])fv(ARB)?");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_SCALAR =
+            java.util.regex.Pattern.compile("glProgramUniform([1-4])([fi])");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_VECTOR =
+            java.util.regex.Pattern.compile("nglProgramUniform([1-4])([fi])v");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_MATRIX =
+            java.util.regex.Pattern.compile("nglProgramUniformMatrix([2-4])(?:x([2-4]))?fv");
 
     /**
      * A mod's own program: its sources, compilation, attachment, link and uniform values reach
@@ -1035,6 +1041,67 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             } else {
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glUniformIntv", "(IIJI)V", false);
             }
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        // DSA program-addressed uniforms (e231): the first argument names the
+        // program whose block is written, bound or not; unrouted, the whole
+        // family fell into the counted fallback.
+        java.util.regex.Matcher programScalar = MOD_PROGRAM_UNIFORM_SCALAR.matcher(name);
+        if (programScalar.matches()) {
+            int n = Integer.parseInt(programScalar.group(1));
+            boolean isFloat = "f".equals(programScalar.group(2));
+            String expected = "(II" + (isFloat ? "F" : "I").repeat(n) + ")V";
+            if (!expected.equals(descriptor)) {
+                return false;
+            }
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            for (int i = 0; i < n; i++) {
+                method.visitVarInsn(isFloat ? Opcodes.FLOAD : Opcodes.ILOAD, 2 + i);
+            }
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint,
+                    "glProgramUniform" + n + (isFloat ? "f" : "i"), expected, false);
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        java.util.regex.Matcher programVector = MOD_PROGRAM_UNIFORM_VECTOR.matcher(name);
+        if (programVector.matches() && "(IIIJ)V".equals(descriptor)) {
+            int n = Integer.parseInt(programVector.group(1));
+            boolean isFloat = "f".equals(programVector.group(2));
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.LLOAD, 3);
+            method.visitIntInsn(Opcodes.BIPUSH, n);
+            if (isFloat) {
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformFloatv",
+                        "(IIIJIZII)V", false);
+            } else {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformIntv",
+                        "(IIIJI)V", false);
+            }
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        java.util.regex.Matcher programMatrix = MOD_PROGRAM_UNIFORM_MATRIX.matcher(name);
+        if (programMatrix.matches() && "(IIIZJ)V".equals(descriptor)) {
+            int columns = Integer.parseInt(programMatrix.group(1));
+            int rows = programMatrix.group(2) == null ? columns
+                    : Integer.parseInt(programMatrix.group(2));
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.LLOAD, 4);
+            method.visitInsn(Opcodes.ICONST_0);
+            method.visitVarInsn(Opcodes.ILOAD, 3);
+            method.visitIntInsn(Opcodes.BIPUSH, columns);
+            method.visitIntInsn(Opcodes.BIPUSH, rows);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformFloatv",
+                    "(IIIJIZII)V", false);
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
@@ -2883,6 +2950,21 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(name.endsWith("glGetDoublei_v") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glZeroOut", "(JIZ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJ)V".equals(descriptor)
+                    && (name.endsWith("glGetProgramUniformfv")
+                            || name.endsWith("glGetProgramUniformiv"))) {
+                // DSA readback (e231): the named program's own block answers,
+                // not a zeroed first slot.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitInsn(name.endsWith("glGetProgramUniformfv")
+                        ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetProgramUniformPtr", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

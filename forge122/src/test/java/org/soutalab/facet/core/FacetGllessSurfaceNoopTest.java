@@ -387,4 +387,41 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);"),
                 "the hint delegates raster positions to the guard seat");
     }
+
+    /**
+     * DSA program-addressed uniforms are routed to the named program's seat,
+     * not counted away (e231): scalar, vector, matrix (incl. non-square) and
+     * the glGetProgramUniform readback all reach GLSMPrograms, which writes
+     * the named program's block whether or not it is bound.
+     */
+    @Test
+    void programUniformFamilyIsRoutedToItsSeatNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{
+                "MOD_PROGRAM_UNIFORM_SCALAR",
+                "MOD_PROGRAM_UNIFORM_VECTOR",
+                "MOD_PROGRAM_UNIFORM_MATRIX",
+                "\"glProgramUniform\" + n",
+                "name.endsWith(\"glGetProgramUniformfv\")",
+                "name.endsWith(\"glGetProgramUniformiv\")"}) {
+            assertTrue(transformer.contains(route), "route exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        for (String forward : new String[]{
+                "GLSMPrograms.glProgramUniform1f(program, location, x);",
+                "GLSMPrograms.glProgramUniform4i(program, location, x, y, z, w);",
+                "GLSMPrograms.glProgramUniformMatrix(",
+                "GLSMPrograms.glGetProgramUniformfv(",
+                "GLSMPrograms.glGetProgramUniformiv("}) {
+            assertTrue(hint.contains(forward), "the hint forwards: " + forward);
+        }
+        String store = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlProgramStore.java"));
+        assertTrue(store.contains("public void programUniform1f(int program, int location, float v0)"),
+                "the store seats program-addressed writes on the named program");
+        assertTrue(store.contains("putSamplerOrInts(this.programs.get(program), location, new int[] {v0});"),
+                "a program-addressed 1i seats sampler units on the named program");
+    }
 }
