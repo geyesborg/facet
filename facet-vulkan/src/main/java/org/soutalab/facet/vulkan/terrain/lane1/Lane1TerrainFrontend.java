@@ -1593,10 +1593,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         boolean nextGeneral = commandCount > 0 && packed[offset * 4 + 3] != 0;
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrologue");
         while (index < limit) {
-            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkScan");
             boolean general = nextGeneral;
-            int largestIndexCount = packed[index * 4];
-            vertexSum += largestIndexCount;
             int end = index + 1;
             while (end < limit) {
                 boolean endGeneral = packed[end * 4 + 3] != 0;
@@ -1604,27 +1601,36 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     nextGeneral = endGeneral;
                     break;
                 }
-                int indexCount = packed[end * 4];
-                largestIndexCount = Math.max(largestIndexCount, indexCount);
-                vertexSum += indexCount;
                 end++;
             }
-            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkScan");
-            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkBind");
-            if (shell != null) {
-                shell.bindTerrainProgram(general
-                        ? generalPrograms[kind.ordinal()] : axisPrograms[kind.ordinal()]);
-            }
-            Lane1QuadIndices indices = general ? generalIndices : axisIndices;
-            indices.ensureCapacity(largestIndexCount / 6);
-            indices.bind(cmd);
-            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkBind");
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkPrep");
             int maxDrawCount = context.maxDrawIndirectCount();
             int base = indirectCursor[slot];
             int count = useIndirect && maxDrawCount != 0
                     ? Math.min(end - index, MAX_INDIRECT_COMMANDS - base) : 0;
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrep");
+            // comp-tds: a run that stages in full (the production shape wherever
+            // multiDrawIndirect is live) no longer pays the separate scan pass
+            // over its commands. Staging is a pure host-side write into the frame
+            // slot's mapped buffer - it records nothing into the command buffer -
+            // so it can run ahead of the bind, and the staging loop itself reads
+            // every staged command's indexCount word: the run peak and the vertex
+            // sum are accumulated there, in the same pass. The recorded command
+            // stream is unchanged (program bind, index bind, indirect draws,
+            // direct draws, in that order). A run with a direct remainder keeps
+            // the original scan-then-bind order, because its peak must cover the
+            // direct commands the staging loop never touches.
+            boolean fuseScan = count == end - index;
+            int largestIndexCount = 0;
+            if (!fuseScan) {
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkScan");
+                for (int i = index; i < end; i++) {
+                    int indexCount = packed[i * 4];
+                    largestIndexCount = Math.max(largestIndexCount, indexCount);
+                    vertexSum += indexCount;
+                }
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkScan");
+            }
             if (count > 0) {
                 long mappedAddr = indirectBuffers[slot].mappedAddress();
                 MemorySegment segment = indirectSegments[slot];
@@ -1644,11 +1650,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 for (int i = 0; i < count; i++) {
                     int command = (index + i) * 4;
                     long dst = dstBase + i * 5L;
-                    segment.setAtIndex(ValueLayout.JAVA_INT, dst, packed[command]);
+                    int indexCount = packed[command];
+                    segment.setAtIndex(ValueLayout.JAVA_INT, dst, indexCount);
                     segment.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
                     segment.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, 0);
                     segment.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, packed[command + 1] * 4);
                     segment.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, packed[command + 2]);
+                    if (fuseScan) {
+                        largestIndexCount = Math.max(largestIndexCount, indexCount);
+                        vertexSum += indexCount;
+                    }
                 }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
                 if (sampleCaptureArmed) {
@@ -1657,6 +1668,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
                             general, kind, watchedBySlot);
                 }
+            }
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkBind");
+            if (shell != null) {
+                shell.bindTerrainProgram(general
+                        ? generalPrograms[kind.ordinal()] : axisPrograms[kind.ordinal()]);
+            }
+            Lane1QuadIndices indices = general ? generalIndices : axisIndices;
+            indices.ensureCapacity(largestIndexCount / 6);
+            indices.bind(cmd);
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkBind");
+            if (count > 0) {
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkIssue");
                 for (int submitted = 0; submitted < count;) {
                     int batch = indirectBatchSize(count - submitted, maxDrawCount);
