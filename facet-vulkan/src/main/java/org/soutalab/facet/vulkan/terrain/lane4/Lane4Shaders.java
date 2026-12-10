@@ -217,7 +217,29 @@ public final class Lane4Shaders {
             """;
 
     private static final String LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD = """
-                // Bayer 4x4 boundary fade over [R_near - 16m .. R_near]
+                // Bayer 4x4 boundary fade over [R_near - 16m .. R_near], gated on the
+                // overlap mask (q-facet-v040-1126): the fade assumes Lane 1 presents
+                // everything inside R_near, but presentation is exactly what the mask
+                // now measures (q-facet-v040-1105). Where the mask bit is clear the
+                // finer level does not present this sub-chunk, so fade-discarding the
+                // LOD surface opens a sky hole with nothing behind it — leg1123's
+                // bottom-center patch, whose surviving pixels sit on the Bayer zero
+                // cell. Suppression follows presentation, not distance assumption.
+                float nearFade = pc.cameraPos.w;
+                if (nearFade > 0.0 && vCamDist < nearFade
+                        && ((overlapMask >> subChunkBit) & 1u) != 0u) {
+                    float t = clamp((vCamDist - (nearFade - 16.0)) / 16.0, 0.0, 1.0);
+                    if (t < bayer4x4(ivec2(gl_FragCoord.xy))) {
+                        discard;
+                    }
+                }
+
+            """;
+
+    // Debug variant head for disableOverlapDiscard: fade stays ungated so the
+    // overlap-off A/B isolates the mask family alone (leg1080 Run3 form).
+    private static final String LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD_UNGATED = """
+                // Bayer 4x4 boundary fade over [R_near - 16m .. R_near] (ungated debug form)
                 float nearFade = pc.cameraPos.w;
                 if (nearFade > 0.0 && vCamDist < nearFade) {
                     float t = clamp((vCamDist - (nearFade - 16.0)) / 16.0, 0.0, 1.0);
@@ -326,7 +348,9 @@ public final class Lane4Shaders {
         }
         return LOD_FRAGMENT_VANILLA_BEFORE_OVERLAP
                 + (disableOverlapDiscard ? "" : LOD_FRAGMENT_VANILLA_OVERLAP_DISCARD)
-                + LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD
+                + (disableOverlapDiscard
+                        ? LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD_UNGATED
+                        : LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD)
                 + tail;
     }
 
