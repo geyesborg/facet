@@ -15591,6 +15591,17 @@ public final class ValidationClient {
      * The row sits at eye height, centred {@code placeBlockAhead} blocks along the player's horizontal look
      * direction and spread sideways, so the whole row is inside the item's own effect range. The placed
      * positions are kept: they are the target set the survival read counts after the item fires.
+     * <p>
+     * The placement itself runs on the <b>server</b> thread, in the GregTech/ProjectRed stages' form, not on
+     * {@code mc.world}: the world is server-authoritative, so a client-side {@code setBlockState} is rolled
+     * back by the next sync and the row is gone before the item fires - measured on the item-33 right-click
+     * leg (q-1050), where the target count read 0 both before and after a SUCCESS firing, leaving the
+     * disappearance and durability reads unable to judge anything. Placing on the server world makes the
+     * targets real for both sides: the server item logic sees them, and the client survival read sees them
+     * (and their removal) through the ordinary block-update sync. The block's own {@code onBlockPlacedBy}
+     * runs with the player as placer, the way an item placement would. With no integrated server (a remote
+     * world) the old client-side placement remains as a fallback and the result string says so, so a leg
+     * reading it knows its target set is not server-real.
      */
     private void facet$placeConfiguredBlocks(net.minecraft.client.Minecraft mc) {
         String id = HarnessConfig.string("placeBlock", null);
@@ -15599,7 +15610,7 @@ public final class ValidationClient {
             facet$placeBlockResult = "no world or player";
             return;
         }
-        net.minecraft.block.Block block =
+        final net.minecraft.block.Block block =
                 net.minecraft.block.Block.REGISTRY.getObject(new net.minecraft.util.ResourceLocation(id));
         if (block == null) {
             facet$placeBlockResult = "unresolved: " + id;
@@ -15607,25 +15618,74 @@ public final class ValidationClient {
         }
         facet$placedBlock = block;
         int ahead = HarnessConfig.integer("placeBlockAhead", 3);
-        int count = Math.max(1, HarnessConfig.integer("placeBlockCount", 3));
+        final int count = Math.max(1, HarnessConfig.integer("placeBlockCount", 3));
         double yawRad = Math.toRadians(mc.player.rotationYaw);
         double fx = -Math.sin(yawRad);
         double fz = Math.cos(yawRad);
         int cx = (int) Math.floor(mc.player.posX + fx * ahead);
         int cz = (int) Math.floor(mc.player.posZ + fz * ahead);
         int cy = (int) Math.floor(mc.player.posY) + 1;
-        int placed = 0;
+        final java.util.List<net.minecraft.util.math.BlockPos> positions =
+                new java.util.ArrayList<net.minecraft.util.math.BlockPos>();
         for (int i = 0; i < count; i++) {
             int offset = i - (count - 1) / 2;
             int bx = cx + (int) Math.round(-fz * offset);
             int bz = cz + (int) Math.round(fx * offset);
-            net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(bx, cy, bz);
-            if (mc.world.setBlockState(pos, block.getDefaultState(), 3)) {
-                facet$placedBlockPositions.add(pos);
+            positions.add(new net.minecraft.util.math.BlockPos(bx, cy, bz));
+        }
+        // The target set is recorded up front, before the server task runs: the positions are decided
+        // here either way, and the survival read must count the same cells the placement aimed at.
+        facet$placedBlockPositions.addAll(positions);
+        final net.minecraft.server.integrated.IntegratedServer server = mc.getIntegratedServer();
+        if (server == null) {
+            int placed = 0;
+            for (net.minecraft.util.math.BlockPos pos : positions) {
+                if (mc.world.setBlockState(pos, block.getDefaultState(), 3)) {
+                    placed++;
+                }
+            }
+            facet$placeBlockResult = "placed=" + placed + " of " + count + " id=" + id
+                    + " side=client-fallback(no integrated server)";
+            System.out.println("[Facet] FACET_PLACE_BLOCK " + facet$placeBlockResult
+                    + " at=" + facet$placedBlockPositions);
+            return;
+        }
+        final java.util.UUID playerId = mc.player.getUniqueID();
+        facet$placeBlockResult = "scheduled on server id=" + id + " count=" + count;
+        try {
+            server.addScheduledTask(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        facet$placeConfiguredBlocksOnServer(server, playerId, block, positions, count, id);
+                    } catch (Throwable error) {
+                        facet$placeBlockResult = "failed on server: " + error;
+                    }
+                }
+            });
+        } catch (Throwable error) {
+            facet$placeBlockResult = "could not schedule the placement: " + error;
+        }
+    }
+
+    /** The server-thread half of {@link #facet$placeConfiguredBlocks}: place the row and record what happened. */
+    private void facet$placeConfiguredBlocksOnServer(net.minecraft.server.MinecraftServer server,
+            java.util.UUID playerId, net.minecraft.block.Block block,
+            java.util.List<net.minecraft.util.math.BlockPos> positions, int count, String id) {
+        net.minecraft.world.WorldServer world = server.worlds[0];
+        net.minecraft.entity.player.EntityPlayerMP placer = server.getPlayerList().getPlayerByUUID(playerId);
+        int placed = 0;
+        for (net.minecraft.util.math.BlockPos pos : positions) {
+            net.minecraft.block.state.IBlockState state = block.getDefaultState();
+            if (world.setBlockState(pos, state, 3)) {
                 placed++;
+                if (placer != null) {
+                    block.onBlockPlacedBy(world, pos, state, placer, new net.minecraft.item.ItemStack(
+                            net.minecraft.item.Item.getItemFromBlock(block), 1, 0));
+                }
             }
         }
-        facet$placeBlockResult = "placed=" + placed + " of " + count + " id=" + id;
+        facet$placeBlockResult = "placed=" + placed + " of " + count + " id=" + id + " side=server";
         System.out.println("[Facet] FACET_PLACE_BLOCK " + facet$placeBlockResult
                 + " at=" + facet$placedBlockPositions);
     }
