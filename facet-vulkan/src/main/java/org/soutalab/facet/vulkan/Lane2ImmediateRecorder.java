@@ -4974,6 +4974,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " batches=" + group.batches + " tex=" + group.texture);
     }
 
+    /** Item 29(b) prepare census (q-1142): the variant the ITEM pipeline resolved to. */
+    private void facet$noteItemPrepare(boolean itemLit, VulkanImmediateItemRecordsPipeline value,
+            long descriptor, int textureId) {
+        if (ITEM_PREPARE_LINES++ >= 128) {
+            return;
+        }
+        System.out.println("[Facet] FACET_ITEM_PREPARE itemLit=" + (itemLit ? 1 : 0)
+                + " lit=" + (value.lit() ? 1 : 0) + " lmOnly=" + (value.lightmapOnly() ? 1 : 0)
+                + " desc=" + descriptor + " tex=" + textureId
+                + " fallback=" + (this.facet$lastPrepareWasFallback ? 1 : 0));
+    }
+
     public void setLightEnabled(int index, boolean enabled) {
         this.immediateState.lightEnabled(index, enabled);
         this.immediateStatistics.noteImmediateStateCalls();
@@ -16953,6 +16965,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private static int LIGHTMAP_IMAGE_LINES;
     private static int ITEM_OFFER_LINES;
     private static int ITEM_RECORD_LINES;
+    private static int ITEM_PREPARE_LINES;
 
     private long lastUploadedLightmapImageHandle;
 
@@ -17587,6 +17600,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             descriptor = facet$descriptorSet(value.lit() || value.lightmapOnly()
                     ? value.descriptorSetFor(texture, this.lightmapTexture)
                     : value.descriptorSetFor(texture), "prepare");
+            if (LightmapMirrorCensus.enabled()) {
+                facet$noteItemPrepare(itemLit, value, descriptor, textureId);
+            }
             pipeline = value;
         } else if (format == 3) {
             VulkanImmediateBlockRecordsPipeline value = (VulkanImmediateBlockRecordsPipeline)
