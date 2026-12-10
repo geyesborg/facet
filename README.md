@@ -122,6 +122,22 @@ python3 scripts/instrument-index.py --check
 
 For development setup and GPU verification procedures, see [docs/development.md](docs/development.md).
 
+## JitPack
+
+Add JitPack as a Maven repository and depend on a release tag (for example, `0.4.0`):
+
+```kotlin
+repositories {
+    maven("https://jitpack.io")
+}
+
+dependencies {
+    implementation("com.github.souta-lab.facet:forge122:0.4.0")
+}
+```
+
+JitPack builds the `forge122` subproject with JDK 25. Its Maven publication uses the artifact ID `facet-forge-mc1.12.2`.
+
 ## Performance
 
 Frame rates measured with Facet's own benchmark legs. Each table is one GPU; where a
