@@ -15697,6 +15697,19 @@ public final class ValidationClient {
         net.minecraft.entity.player.EntityPlayerMP placer = server.getPlayerList().getPlayerByUUID(playerId);
         int groundY = world.getHeight(px, pz - 8);
         int z = pz - 8;
+        // The row stands on a prepared strip, not on whatever the world generated there: the
+        // minimal instance's fresh world puts canopy and lava at the row (q-1130 attempt9,
+        // groundY=8, wire refused on every cell, camera inside leaves), so the strip is
+        // flattened to stone with two air cells above it before anything is placed. What is
+        // being discriminated is the four kinds' presentation, not the terrain's.
+        for (int x = px - 5; x <= px + 6; x++) {
+            world.setBlockState(new net.minecraft.util.math.BlockPos(x, groundY - 1, z),
+                    net.minecraft.init.Blocks.STONE.getDefaultState(), 3);
+            world.setBlockState(new net.minecraft.util.math.BlockPos(x, groundY, z),
+                    net.minecraft.init.Blocks.AIR.getDefaultState(), 3);
+            world.setBlockState(new net.minecraft.util.math.BlockPos(x, groundY + 1, z),
+                    net.minecraft.init.Blocks.AIR.getDefaultState(), 3);
+        }
         StringBuilder detail = new StringBuilder();
         // The candidate list is part of the evidence: which ProjectRed blocks this environment registered
         // at all decides what "an ordinary ProjectRed block" can mean here, and the leg reads it instead
