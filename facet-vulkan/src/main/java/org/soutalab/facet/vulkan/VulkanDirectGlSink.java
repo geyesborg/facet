@@ -1786,21 +1786,36 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .logicOpEnable(key.logicOpEnabled() && this.context.logicOpEnabled())
                     .logicOp(ext.logicOp());
             if (colorFormats.length > 0) {
-                // One blend state per colour location, each a copy of the draw's single
-                // fixed state: GL's blend enable, factors and write mask govern every
-                // draw buffer alike (the per-buffer indexed forms are not tracked), and
+                // One blend state per colour location. While no indexed blend state
+                // deviates, each entry is a copy of the draw's single fixed state and
                 // identical entries keep the pipeline legal whether or not the device
-                // exposes independent blending. A location with no attachment
-                // (VK_FORMAT_UNDEFINED in the tuple) still takes its entry - the blend
-                // array runs parallel to the rendering tuple - and never blends.
+                // exposes independent blending. When the guest did write per-buffer
+                // state (glEnablei(GL_BLEND, i) / glBlendFuncSeparatei /
+                // glBlendEquationSeparatei, carried in ext.perAttachmentBlend()), each
+                // location takes its own entry - but only where the device was created
+                // with independentBlend: differing entries without the feature are
+                // illegal, so such a device keeps the uniform form (buffer 0's state
+                // everywhere) rather than failing pipeline creation. A location with no
+                // attachment (VK_FORMAT_UNDEFINED in the tuple) still takes its entry -
+                // the blend array runs parallel to the rendering tuple - and never blends.
+                boolean independent = !ext.perAttachmentBlend().isEmpty()
+                        && this.context.independentBlendEnabled();
                 attachment = VkPipelineColorBlendAttachmentState.calloc(colorFormats.length, stack);
                 for (int i = 0; i < colorFormats.length; i++) {
+                    ExtendedFixedState.AttachmentBlend perBuffer = independent
+                            && i < ext.perAttachmentBlend().size()
+                            ? ext.perAttachmentBlend().get(i) : null;
                     attachment.get(i)
-                            .blendEnable(key.blendEnabled())
-                            .srcColorBlendFactor(ext.srcRgb()).dstColorBlendFactor(ext.dstRgb())
-                            .colorBlendOp(ext.blendEquationRgb())
-                            .srcAlphaBlendFactor(ext.srcAlpha()).dstAlphaBlendFactor(ext.dstAlpha())
-                            .alphaBlendOp(ext.blendEquationAlpha())
+                            .blendEnable(perBuffer != null
+                                    ? perBuffer.blendEnable() : key.blendEnabled())
+                            .srcColorBlendFactor(perBuffer != null ? perBuffer.srcRgb() : ext.srcRgb())
+                            .dstColorBlendFactor(perBuffer != null ? perBuffer.dstRgb() : ext.dstRgb())
+                            .colorBlendOp(perBuffer != null
+                                    ? perBuffer.equationRgb() : ext.blendEquationRgb())
+                            .srcAlphaBlendFactor(perBuffer != null ? perBuffer.srcAlpha() : ext.srcAlpha())
+                            .dstAlphaBlendFactor(perBuffer != null ? perBuffer.dstAlpha() : ext.dstAlpha())
+                            .alphaBlendOp(perBuffer != null
+                                    ? perBuffer.equationAlpha() : ext.blendEquationAlpha())
                             .colorWriteMask(key.colorWriteMask());
                 }
                 blending.pAttachments(attachment);
