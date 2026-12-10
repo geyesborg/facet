@@ -1050,6 +1050,25 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
+        // ARB spellings of the attrib binding (e171 PR #1027 unique coverage, transplanted
+        // by e177 adjudication; its gl...(IIJ) spellings duplicate the ngl routes above).
+        if (name.equals("glBindAttribLocationARB") && "(IILjava/lang/CharSequence;)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ALOAD, 2);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glBindAttribLocation",
+                    "(IILjava/lang/CharSequence;)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        if (name.equals("nglBindAttribLocationARB") && "(IIJ)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.LLOAD, 2);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glBindAttribLocationPtr", "(IIJ)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
         if (name.equals("glBindFragDataLocation") && "(IILjava/lang/CharSequence;)V".equals(descriptor)) {
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.ILOAD, 1);
