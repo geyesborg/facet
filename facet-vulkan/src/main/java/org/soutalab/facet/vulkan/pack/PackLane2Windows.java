@@ -83,13 +83,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED;
     /** The bound frame's sky and weather display policy (the pack's own directives). */
     private PackSkyWeatherDirectives skyWeatherDirectives = PackSkyWeatherDirectives.DEFAULTS;
-    /**
-     * The bound frame's raw celestial angle (0 at noon), the angle the
-     * captured celestial bracket was drawn under. The sky window's
-     * sunPathRotation composition needs it to re-enter that bracket
-     * (see {@link #celestialSunPathModelView}).
-     */
-    private float celestialAngle;
 
 
     // The uniform patch's matrix workspaces (#445): one set per window
@@ -110,13 +103,11 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private final float[] scratchInvertWorkspace = new float[16];
     private final float[] scratchWorldMatrix = new float[16];
     private final float[] scratchInvViewMatrix = new float[16];
-    // The celestial sunPathRotation composition's workspaces (item 6-kei):
-    // the bracket re-entry rotation and the composed model view, under the
-    // same fill-and-consume-inside-one-patch discipline as the scratches
-    // above. Two buffers because PackMatrixMath.multiply may alias neither
-    // input, and the captured model view itself must stay unmutated.
-    private final float[] scratchCelestialRotation = new float[16];
-    private final float[] scratchCelestialModelView = new float[16];
+    // The celestial sunPathRotation tilt's workspaces (item 6-kei), under
+    // the same fill-and-consume-inside-one-patch discipline as the scratches
+    // above.
+    private final float[] celestialScratchA = new float[16];
+    private final float[] celestialScratchB = new float[16];
     // Zero-copy read view staging (audit Step 4 finding 4): a ring-backed
     // input's captured matrices are staged here through the session's view
     // (Lane2CaptureSession.inputModelViewInto) instead of materializing the
@@ -141,6 +132,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private int shadowProjectionState = SHADOW_REBASE_PENDING;
     private boolean shadowProjectionHasInverse;
     private int shadowProjectionComputations;
+    /** The bound frame's composed celestial tilt rebase (see {@link #celestialRebase}). */
+    private final float[] celestialRebaseMatrix = new float[16];
+    private int celestialRebaseState = SHADOW_REBASE_PENDING;
+    private int celestialRebaseComputations;
 
     private static final int SHADOW_REBASE_PENDING = 0;
     private static final int SHADOW_REBASE_AVAILABLE = 1;
@@ -306,6 +301,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowEntityCullDistance = shadowEntityCullDistance;
         // One binding is one frame: the shadow rebase and shadow projection are
         // resolved once from the new frame's views on its first shadow draw.
+        this.celestialRebaseState = SHADOW_REBASE_PENDING;
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
@@ -324,7 +320,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
               boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
               boolean shadowRenderPlayer, float shadowEntityCullDistance, boolean cloudsOff,
               org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering,
-              PackSkyWeatherDirectives skyWeatherDirectives, float celestialAngle) {
+              PackSkyWeatherDirectives skyWeatherDirectives) {
         this.executor = executor;
         this.slot = slot;
         this.env = env;
@@ -336,7 +332,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.particleOrdering = particleOrdering;
         this.skyWeatherDirectives = skyWeatherDirectives == null
                 ? PackSkyWeatherDirectives.DEFAULTS : skyWeatherDirectives;
-        this.celestialAngle = celestialAngle;
+        this.celestialRebaseState = SHADOW_REBASE_PENDING;
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
@@ -349,6 +345,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     void unbind() {
         this.executor = null;
         this.env = null;
+        this.celestialRebaseState = SHADOW_REBASE_PENDING;
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
@@ -965,55 +962,118 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
-     * The captured celestial draw's model view with the pack's
-     * sunPathRotation composed into its bracket (item 6-kei,
-     * q-facet-v040-1113): the capture holds
-     * {@code view * RotY(-90°) * RotX(celestial * 2π)} and the host form is
-     * {@code view * RotY(-90°) * RotZ(sunPathRotation) * RotX(celestial * 2π)},
-     * so the replay transform is the captured one right-multiplied by the
-     * bracket re-entry {@code RotX(-celestial * 2π) * RotZ(sunPathRotation)
-     * * RotX(celestial * 2π)} - the view factor, bobbing included, cancels
-     * exactly and no camera fact is needed. The sun quad's centre direction
-     * then reads {@code RotY(-90°) * RotZ(sunPathRotation) * RotX(celestial
-     * * 2π) * (0, 1, 0)}, the feeder's sunDirectionWorld, so the quad lands
-     * on the pack's own sun direction instead of splitting from its glare.
-     * A zero rotation returns the captured matrix itself, unmutated.
-     * {@code rotationScratch} and {@code out} are caller workspaces;
-     * {@code out} may alias neither {@code captured} nor the scratch.
+     * The world-space celestial tilt {@code RotY(-90) * RotZ(sunPathRotation)
+     * * RotY(90)}, column-major. Vanilla's celestial bracket carries the sun
+     * quad by {@code RotY(-90) * RotX(celestial * 2pi)}; Iris/OptiFine insert
+     * {@code RotZ(sunPathRotation)} inside that bracket, giving
+     * {@code RotY(-90) * RotZ(sunPathRotation) * RotX(celestial * 2pi)}.
+     * Pre-multiplying a captured bracket by this tilt is the same insertion:
+     * {@code tilt * RotY(-90) * RotX(..) = RotY(-90) * RotZ(..) * RotX(..)},
+     * so the quad centre lands on the feeder's sunDirectionWorld.
+     *
+     * <p>The pre-multiply form is deliberate (q-facet-v040-1136): the
+     * bracket re-entry right-multiply it replaces assumed the captured
+     * model view still carries the bracket, and the acceptance leg refuted
+     * that premise - at noon with BSL's -40 degrees the quad moved ~39
+     * degrees in azimuth at unchanged elevation (an east tilt, the
+     * un-conjugated RotZ acting on a bracket-less capture) instead of onto
+     * the glare below it. The world-space tilt needs no bracket premise:
+     * it rotates whatever centre direction the capture presents, bracket
+     * included or not, by the pack's path tilt.
      */
-    static float[] celestialSunPathModelView(float[] captured, float celestialAngle,
-                                             float sunPathRotationDegrees,
-                                             float[] rotationScratch, float[] out) {
-        if (captured == null || sunPathRotationDegrees == 0.0f
-                || !Float.isFinite(sunPathRotationDegrees)
-                || !Float.isFinite(celestialAngle)) {
-            return captured;
+    static void celestialTilt(float sunPathRotationDegrees, float[] out,
+                              float[] scratchA, float[] scratchB) {
+        rotationY(-90.0, scratchA);
+        rotationZ(sunPathRotationDegrees, scratchB);
+        PackMatrixMath.multiply(scratchA, scratchB, out);
+        rotationY(90.0, scratchA);
+        PackMatrixMath.multiply(out, scratchA, scratchB);
+        System.arraycopy(scratchB, 0, out, 0, 16);
+    }
+
+    /** Column-major right-handed rotation about Y, degrees. */
+    private static void rotationY(double degrees, float[] out) {
+        double rad = Math.toRadians(degrees);
+        float cos = (float) Math.cos(rad);
+        float sin = (float) Math.sin(rad);
+        java.util.Arrays.fill(out, 0.0f);
+        out[0] = cos;
+        out[2] = -sin;
+        out[5] = 1.0f;
+        out[8] = sin;
+        out[10] = cos;
+        out[15] = 1.0f;
+    }
+
+    /** Column-major right-handed rotation about Z, degrees. */
+    private static void rotationZ(double degrees, float[] out) {
+        double rad = Math.toRadians(degrees);
+        float cos = (float) Math.cos(rad);
+        float sin = (float) Math.sin(rad);
+        java.util.Arrays.fill(out, 0.0f);
+        out[0] = cos;
+        out[1] = sin;
+        out[4] = -sin;
+        out[5] = cos;
+        out[10] = 1.0f;
+        out[15] = 1.0f;
+    }
+
+    /**
+     * The bound frame's celestial tilt rebase,
+     * {@code frameView * tilt * inverse(frameView)}: pre-multiplying a
+     * captured body draw by it tilts the draw in world space while leaving
+     * the camera view untouched. Composed once per frame from the frame
+     * block's own view and inverse (the shadow rebase's discipline); null
+     * when the frame block declares neither, settling the frame un-tilted
+     * rather than guessing.
+     */
+    private float[] celestialRebase(MemorySegment frame) {
+        if (celestialRebaseState == SHADOW_REBASE_PENDING) {
+            boolean readView = readMatrix(frame, "gbufferModelView", scratchFrameView);
+            boolean readInverse = readView
+                    && readMatrix(frame, "gbufferModelViewInverse", scratchFrameInverse);
+            if (readView && !readInverse) {
+                readInverse = PackMatrixMath.invert(
+                        scratchFrameView, scratchFrameInverse, scratchInvertWorkspace);
+            }
+            composeCelestialRebase(readView ? scratchFrameView : null,
+                    readInverse ? scratchFrameInverse : null,
+                    skyWeatherDirectives.sunPathRotationDegrees());
         }
-        double cel = celestialAngle * (Math.PI * 2.0);
-        double spr = Math.toRadians(sunPathRotationDegrees);
-        // R = RotX(-cel) * RotZ(spr) * RotX(cel), column-major. With
-        // c = cos(cel), s = sin(cel), u = cos(spr), v = sin(spr) the product
-        // is, by rows:
-        //   [ u,      -v*c,     v*s    ]
-        //   [ v*c,     u*c*c+s*s, (1-u)*s*c ]
-        //   [ -v*s,    (1-u)*s*c, u*s*s+c*c ]
-        double c = Math.cos(cel);
-        double s = Math.sin(cel);
-        double u = Math.cos(spr);
-        double v = Math.sin(spr);
-        java.util.Arrays.fill(rotationScratch, 0.0f);
-        rotationScratch[0] = (float) u;
-        rotationScratch[1] = (float) (v * c);
-        rotationScratch[2] = (float) (-v * s);
-        rotationScratch[4] = (float) (-v * c);
-        rotationScratch[5] = (float) (u * c * c + s * s);
-        rotationScratch[6] = (float) ((1.0 - u) * s * c);
-        rotationScratch[8] = (float) (v * s);
-        rotationScratch[9] = (float) ((1.0 - u) * s * c);
-        rotationScratch[10] = (float) (u * s * s + c * c);
-        rotationScratch[15] = 1.0f;
-        PackMatrixMath.multiply(captured, rotationScratch, out);
-        return out;
+        return celestialRebaseState == SHADOW_REBASE_AVAILABLE ? celestialRebaseMatrix : null;
+    }
+
+    /**
+     * Composes the celestial rebase from the frame's view pair into the
+     * cached matrix, or marks it unavailable for this frame. Package-private
+     * so the contract test can drive the composition and its once-per-frame
+     * caching without a device.
+     */
+    float[] composeCelestialRebase(float[] frameView, float[] frameInverse,
+                                   float sunPathRotationDegrees) {
+        if (celestialRebaseState != SHADOW_REBASE_PENDING) {
+            return celestialRebaseState == SHADOW_REBASE_AVAILABLE
+                    ? celestialRebaseMatrix : null;
+        }
+        celestialRebaseComputations++;
+        if (frameView == null || frameInverse == null
+                || sunPathRotationDegrees == 0.0f
+                || !Float.isFinite(sunPathRotationDegrees)) {
+            celestialRebaseState = SHADOW_REBASE_UNAVAILABLE;
+            return null;
+        }
+        celestialTilt(sunPathRotationDegrees, celestialScratchA,
+                celestialScratchB, scratchWorldMatrix);
+        PackMatrixMath.multiply(celestialScratchA, frameInverse, celestialScratchB);
+        PackMatrixMath.multiply(frameView, celestialScratchB, celestialRebaseMatrix);
+        celestialRebaseState = SHADOW_REBASE_AVAILABLE;
+        return celestialRebaseMatrix;
+    }
+
+    /** How many times the celestial composition actually ran (the contract test's seam). */
+    int celestialRebaseComputations() {
+        return celestialRebaseComputations;
     }
 
     // ------------------------------------------------------------------ entities
@@ -1574,9 +1634,11 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             // on the pack's sun direction; a zero rotation (undeclared, or
             // no pack window at all - this seat only runs under a pack)
             // returns the captured matrix untouched.
-            modelView = celestialSunPathModelView(modelView, celestialAngle,
-                    skyWeatherDirectives.sunPathRotationDegrees(),
-                    scratchCelestialRotation, scratchCelestialModelView);
+            float[] rebase = celestialRebase(frame);
+            if (rebase != null && modelView != null) {
+                PackMatrixMath.multiply(rebase, modelView, scratchModelView);
+                modelView = scratchModelView;
+            }
         }
         writeMatrix(record, OFF_MODEL_VIEW, modelView);
         if (resolveModelViewInverse(modelView)) {
