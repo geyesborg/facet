@@ -251,6 +251,11 @@ public final class GpuContext implements AutoCloseable {
                             if (left > 0) {
                                 System.err.println("[rustvulkan] wgpu error #" + count + " type=" + type + ": "
                                         + Wgpu.stringView(message));
+                                if (count <= 2) {
+                                    // wgpu reports the error from inside the failing
+                                    // call: the Java stack says which call that was.
+                                    new Throwable("wgpu error #" + count + " raised here").printStackTrace();
+                                }
                                 if (left == 1) {
                                     System.err.println("[rustvulkan] further wgpu errors are only counted"
                                             + " (wgpuErrors= in the probe summary)");

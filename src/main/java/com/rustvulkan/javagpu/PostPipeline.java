@@ -105,6 +105,16 @@ public final class PostPipeline implements AutoCloseable {
             return sqrt(gx * gx + gy * gy);
         }
 
+        // The unchanged frame: one texture sample per pixel. Its own entry
+        // point because fs_main's effect switch is flattened by the shader
+        // compilers (every effect's samples run for every pixel, then one
+        // result is selected): unnoticeable on a GPU, about half a second per
+        // frame on a software adapter.
+        @fragment
+        fn fs_copy(in: VsOut) -> @location(0) vec4<f32> {
+            return scene(in.uv);
+        }
+
         @fragment
         fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             var uv = in.uv;
@@ -303,6 +313,8 @@ public final class PostPipeline implements AutoCloseable {
     private final MemorySegment layout;
     private final MemorySegment pipelineLayout;
     private final MemorySegment pipeline;
+    /** The plain copy of the scene onto the target (no effect). */
+    private final MemorySegment copyPipeline;
     private final MemorySegment sampler;
     /** One parameter block per pass role. Queue writes all land before the
      * frame's command buffer runs, so passes of one frame cannot share a
@@ -350,6 +362,8 @@ public final class PostPipeline implements AutoCloseable {
                 new int[] { GpuBuild.UNIFORM, GpuBuild.TEXTURE, GpuBuild.SAMPLER, GpuBuild.TEXTURE });
         pipelineLayout = GpuBuild.pipelineLayout(device, "post pipeline layout", layout);
         pipeline = GpuBuild.pipeline(device, "post pipeline", pipelineLayout, shader, "vs_main", "fs_main",
+                surfaceFormat, GpuBuild.BLEND_NONE, GpuBuild.WRITE_ALL, false);
+        copyPipeline = GpuBuild.pipeline(device, "post copy pipeline", pipelineLayout, shader, "vs_main", "fs_copy",
                 surfaceFormat, GpuBuild.BLEND_NONE, GpuBuild.WRITE_ALL, false);
         sampler = GpuBuild.sampler(device, true, false, "post sampler");
         long usage = Wgpu.BUFFER_USAGE_UNIFORM | Wgpu.BUFFER_USAGE_COPY_DST;
@@ -438,8 +452,13 @@ public final class PostPipeline implements AutoCloseable {
     }
 
     private void fullscreen(MemorySegment encoder, MemorySegment target, MemorySegment group) {
+        fullscreen(encoder, target, group, pipeline);
+    }
+
+    private void fullscreen(MemorySegment encoder, MemorySegment target, MemorySegment group,
+            MemorySegment with) {
         MemorySegment pass = GpuBuild.colorPass(encoder, target, true);
-        WebGPU.wgpuRenderPassEncoderSetPipeline(pass, pipeline);
+        WebGPU.wgpuRenderPassEncoderSetPipeline(pass, with);
         WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, MemorySegment.NULL);
         WebGPU.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
         GpuBuild.endPass(pass);
@@ -453,7 +472,7 @@ public final class PostPipeline implements AutoCloseable {
         }
         if (effect != NAUSEA && effect != PHOSPHOR) {
             params(paramsMain, effect);
-            fullscreen(encoder, target, sceneGroup);
+            fullscreen(encoder, target, sceneGroup, effect == 0 ? copyPipeline : pipeline);
             return;
         }
         ensureAccumulators();
@@ -467,7 +486,7 @@ public final class PostPipeline implements AutoCloseable {
             source = 1 - write;
         }
         params(paramsBlit, 0);
-        fullscreen(encoder, target, blitGroup[source]);
+        fullscreen(encoder, target, blitGroup[source], copyPipeline);
         accumWrite = 1 - write;
     }
 
@@ -624,6 +643,7 @@ public final class PostPipeline implements AutoCloseable {
         WebGPU.wgpuRenderPipelineRelease(outlinePipeline);
         WebGPU.wgpuSamplerRelease(sampler);
         WebGPU.wgpuRenderPipelineRelease(pipeline);
+        WebGPU.wgpuRenderPipelineRelease(copyPipeline);
         WebGPU.wgpuPipelineLayoutRelease(pipelineLayout);
         WebGPU.wgpuBindGroupLayoutRelease(layout);
         WebGPU.wgpuShaderModuleRelease(shader);

@@ -292,29 +292,43 @@ public final class JavaTerrain {
         if (target == null || !frameOpen) {
             return;
         }
+        if (GpuSkip.is("world")) {
+            terrainBegun = false;
+            JavaClouds.beginFrame();
+            return;
+        }
         com.rustvulkan.javagpu.SkyPipeline skyTarget = sky;
-        if (skyTarget != null) {
+        if (skyTarget != null && !GpuSkip.is("sky")) {
             skyTarget.draw(pass, JavaSky.frame(), JavaSky.MVP, JavaSky.MV, JavaSky.FOG,
                     JavaTextures.viewFor(JavaSky.sunTexture), JavaTextures.viewFor(JavaSky.moonTexture));
         }
         // A sky drawn by the game itself (the End's, a mod dimension's sky
         // renderer): its meshes, behind everything.
         JavaWorldMesh.draw(pass, surfaceWidth, surfaceHeight, JavaWorldMesh.SKY);
-        if (clouds != null && JavaClouds.beforeTerrain) {
+        if (clouds != null && JavaClouds.beforeTerrain && !GpuSkip.is("clouds")) {
             clouds.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
         }
-        JavaEntities.draw(pass);
+        if (!GpuSkip.is("entities")) {
+            JavaEntities.draw(pass);
+        }
         drawPass = pass;
-        if (!target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY), BETWEEN_LAYERS)) {
-            BETWEEN_LAYERS.run();
+        if (GpuSkip.is("terrain")
+                || !target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY), BETWEEN_LAYERS)) {
+            if (!GpuSkip.is("wmesh")) {
+                BETWEEN_LAYERS.run();
+            }
         }
         drawPass = MemorySegment.NULL;
         JavaSelection.draw(pass);
         JavaDamage.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
-        JavaParticles.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
-        JavaWeather.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
+        if (!GpuSkip.is("particles")) {
+            JavaParticles.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
+        }
+        if (!GpuSkip.is("weather")) {
+            JavaWeather.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
+        }
         com.rustvulkan.javagpu.CloudPipeline cloudTarget = clouds;
-        if (cloudTarget != null && !JavaClouds.beforeTerrain) {
+        if (cloudTarget != null && !JavaClouds.beforeTerrain && !GpuSkip.is("clouds")) {
             cloudTarget.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
         }
         // World-scope draws after the entity pass (RenderWorldLast handlers).

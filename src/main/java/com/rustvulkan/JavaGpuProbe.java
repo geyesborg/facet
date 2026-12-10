@@ -104,6 +104,9 @@ public final class JavaGpuProbe {
     private long lastSummaryNanos;
 
     private int adapterRank;
+    /** {@code -Drustvulkan.gpu.timeSubmit=true}: wait for each frame's GPU work
+     * after submitting it (measurement only; it costs frame rate). */
+    private static boolean timeSubmit;
 
     private JavaGpuProbe(Window window) {
         this.window = window;
@@ -211,11 +214,20 @@ public final class JavaGpuProbe {
                     if (pinned != null && !pinned.trim().isEmpty()) {
                         System.setProperty("rustvulkan.gpu.adapter", pinned.trim());
                     }
+                    // gpu.<name>=value lines become -Drustvulkan.gpu.<name>
+                    // (present mode, timing switches) for a test run.
+                    for (String key : properties.stringPropertyNames()) {
+                        if (key.startsWith("gpu.") && System.getProperty("rustvulkan." + key) == null) {
+                            System.setProperty("rustvulkan." + key, properties.getProperty(key).trim());
+                        }
+                    }
                 } catch (IOException | IllegalArgumentException ignored) {
                     // no pin
                 }
             }
         }
+        timeSubmit = Boolean.getBoolean("rustvulkan.gpu.timeSubmit");
+        GpuSkip.enabled = timeSubmit;
         JavaGpuProbe started = null;
         StringBuilder failures = new StringBuilder();
         Throwable last = null;
@@ -450,6 +462,7 @@ public final class JavaGpuProbe {
             return;
         }
         JavaPerf.frame();
+        GpuSkip.poll();
         LoadWarmup.frame();
         long renderStart = System.nanoTime();
         if (GpuContext.deviceLost()) {
@@ -517,8 +530,21 @@ public final class JavaGpuProbe {
                 return;
             }
 
+            if (timeSubmit) {
+                // Diagnostic: the queue writes the game frame issued (texture
+                // animation, terrain uploads) run at the next submit; an empty
+                // submit plus a wait times them apart from the frame's draws.
+                long flushStart = System.nanoTime();
+                WebGPU.wgpuQueueSubmit(queue, 0, MemorySegment.NULL);
+                WebGPU.wgpuDevicePoll(device, 1, MemorySegment.NULL);
+                JavaPerf.phase(4, System.nanoTime() - flushStart);
+            }
+            long acquireStart = System.nanoTime();
             try (Arena frameArena = Arena.ofConfined();
                     GpuSurfaceFrame frame = GpuSurfaceFrame.acquire(surface, frameArena)) {
+                long recordStart = System.nanoTime();
+                JavaPerf.phase(0, recordStart - acquireStart);
+                JavaPerf.surface(gpu.width(), gpu.height());
                 int status = frame.status();
                 if (!frame.usable()) {
                     if (lastAcquireStatus != status) {
@@ -572,7 +598,7 @@ public final class JavaGpuProbe {
                     WGPURenderPassDescriptor.colorAttachmentCount(passDescriptor, 1);
                     WGPURenderPassDescriptor.colorAttachments(passDescriptor, attachment);
                     MemorySegment depthAttachment = MemorySegment.NULL;
-                    if (!depthView.equals(MemorySegment.NULL)) {
+                    if (!depthView.equals(MemorySegment.NULL) && !GpuSkip.is("depth")) {
                         depthAttachment = frameArena
                                 .allocate(com.rustvulkan.wgpu.WGPURenderPassDepthStencilAttachment.layout()).fill((byte) 0);
                         com.rustvulkan.wgpu.WGPURenderPassDepthStencilAttachment.view(depthAttachment, depthView);
@@ -659,7 +685,7 @@ public final class JavaGpuProbe {
                         require(pass, "render pass");
                     }
                     int opCount = JavaText.opCount();
-                    for (int opIndex = 0; opIndex < opCount; opIndex++) {
+                    for (int opIndex = GpuSkip.is("gui") ? opCount : 0; opIndex < opCount; opIndex++) {
                         int type = JavaText.opType(opIndex);
                         if (type == 0) {
                             textPipeline.draw(pass, textOffsets, JavaText.opStart(opIndex), JavaText.opLen(opIndex));
@@ -715,14 +741,27 @@ public final class JavaGpuProbe {
                     WebGPU.wgpuRenderPassEncoderRelease(pass);
                     pass = MemorySegment.NULL;
 
-                    postPipeline.present(encoder, frame.view(), postEffect);
+                    if (!GpuSkip.is("post")) {
+                        postPipeline.present(encoder, frame.view(), postEffect);
+                    }
 
                     commandBuffer = WebGPU.wgpuCommandEncoderFinish(encoder, MemorySegment.NULL);
                     require(commandBuffer, "command buffer");
                     MemorySegment commands = frameArena.allocate(WebGPU.C_POINTER);
                     commands.set(WebGPU.C_POINTER, 0, commandBuffer);
+                    long submitStart = System.nanoTime();
+                    JavaPerf.phase(1, submitStart - recordStart);
                     WebGPU.wgpuQueueSubmit(queue, 1, commands);
+                    if (timeSubmit) {
+                        // Diagnostic: block until the GPU has executed the
+                        // frame, so its execution time shows up as "submit"
+                        // instead of hiding in the next acquire.
+                        WebGPU.wgpuDevicePoll(device, 1, MemorySegment.NULL);
+                    }
+                    long presentStart = System.nanoTime();
+                    JavaPerf.phase(2, presentStart - submitStart);
                     presentStatus = frame.present();
+                    JavaPerf.phase(3, System.nanoTime() - presentStart);
                 } finally {
                     if (!pass.equals(MemorySegment.NULL)) {
                         WebGPU.wgpuRenderPassEncoderRelease(pass);

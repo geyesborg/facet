@@ -4554,3 +4554,49 @@ screenshots (854x480).
   ImmediateClientServices (text/gui modules) initialise fine against our GL
   stub; the Kirino engine itself is `enable=false` in `kirino_engine.cfg`
   and has not been tried together with this mod.
+
+### CPU adapter measured; where a software frame goes (2026-12-09 night)
+
+Corrects the entry above: the "1 fps" on the CPU adapter was genuine software
+rendering speed, not only the lost device.
+
+- New measurement aids (all off by default):
+  - the 10 s perf line always carries the surface size and
+    `acquire/record/submit/present ms avg` (client-thread time per phase);
+  - `-Drustvulkan.gpu.timeSubmit=true` (or `gpu.timeSubmit=true` in the dev
+    properties; any `gpu.<name>=` line there becomes
+    `-Drustvulkan.gpu.<name>`): waits for the GPU after each submit, so its
+    execution time shows as "submit" instead of hiding in the next acquire,
+    and reports "pending writes" (queue writes issued by the game frame);
+  - `GpuSkip`: with timeSubmit on, parts named in `rustvulkan-gpu-skip.txt`
+    (world, sky, clouds, entities, terrain, particles, weather, wmesh, hand,
+    gui, depth, post) are left out, re-read every second while the game runs;
+  - the first two wgpu errors print the Java stack of the call that raised
+    them.
+- **Fixed for every adapter**: the unchanged frame went through
+  `PostPipeline`'s `fs_main`, whose effect `switch` the shader compilers
+  flatten (every effect's texture samples run for every pixel). It now uses
+  its own one-sample entry point `fs_copy` / `copyPipeline`. On WARP that
+  switch alone was about half a second per frame.
+- **WARP (Microsoft Basic Render Driver), 854x480, render distance 4, 114
+  terrain sections, raining**, GPU ms per frame by leaving parts out:
+  everything 687; without the world 87; terrain about 300; particles and
+  weather about 225; sky and clouds about 80; GUI about 60; entities about
+  20; hand about 0; clear plus the final copy 42 (the copy alone about 33);
+  nothing but the clear 9. Texture animation uploads add about 80 ms per
+  presented frame ("pending writes", several client ticks per frame).
+  So 1.5 fps, and about 11 fps with no world at all. Not playable, and not
+  close.
+- The earlier out-of-memory device loss at render distance 32 did not recur
+  in these runs (render distance 4); its cause is still unknown.
+- Alternatives to WARP (web, 2026-12-09; none tried here): Mesa's Lavapipe is
+  a Vulkan 1.3-conformant CPU driver with an LLVM JIT that runs on Windows
+  (unofficial builds: pal1000/mesa-dist-win); its developers measured it 42 %
+  faster than SwiftShader in vkmark (Igalia, Vulkanised 2025), and say it is
+  tuned for few large textured quads and weak on high triangle counts, tiny
+  triangles and transparency. SwiftShader (Google) is the other Vulkan CPU
+  driver. wgpu would see either as a CPU-type Vulkan adapter, so the adapter
+  chain needs no change; whether it beats WARP on these frames is unmeasured.
+- Test side effect: `options.txt` render distance was set to 4 for the runs
+  and is back at 32 (the file has CRLF line endings; a `sed` with `$` does not
+  match its lines).

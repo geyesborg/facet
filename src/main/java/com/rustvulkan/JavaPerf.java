@@ -178,6 +178,24 @@ public final class JavaPerf {
         }
     }
 
+    /** Where a presented frame's client-thread time goes: acquiring the
+     * surface image, recording (uploads and command encoding), submitting,
+     * presenting. On a software adapter the last two are the rasterizer. */
+    private static final long[] PHASE_NANOS = new long[5];
+
+    private static int surfaceWidth;
+    private static int surfaceHeight;
+
+    /** The size frames are rendered at, for the summary line. */
+    static void surface(int width, int height) {
+        surfaceWidth = width;
+        surfaceHeight = height;
+    }
+
+    static void phase(int index, long nanos) {
+        PHASE_NANOS[index] += nanos;
+    }
+
     /** A frame was presented; {@code renderNanos} is the client-thread time
      * the renderer spent recording, submitting and presenting it. */
     static void presented(long renderNanos) {
@@ -268,8 +286,17 @@ public final class JavaPerf {
                 "heap used/committed/max %d/%d/%d MiB, client-thread alloc %s MiB/s, gc %d runs %d ms",
                 used, committed, max, allocation, windowGcCount - gcCountBefore, windowGcMillis - gcMillisBefore);
         // One line per window: a periodic summary, bounded whatever the frame rate.
+        long presented = Math.max(1, PRESENTS.samples + 1);
+        String phases = String.format(Locale.ROOT, "%dx%d, acquire/record/submit/present ms avg %.2f/%.2f/%.2f/%.2f",
+                surfaceWidth, surfaceHeight,
+                PHASE_NANOS[0] / 1e6 / presented, PHASE_NANOS[1] / 1e6 / presented,
+                PHASE_NANOS[2] / 1e6 / presented, PHASE_NANOS[3] / 1e6 / presented);
+        if (PHASE_NANOS[4] != 0) {
+            phases += String.format(Locale.ROOT, ", pending writes %.2f", PHASE_NANOS[4] / 1e6 / presented);
+        }
+        java.util.Arrays.fill(PHASE_NANOS, 0);
         System.err.println("[rustvulkan] perf " + String.format(Locale.ROOT, "%.0f", seconds) + "s: " + frames + "; "
-                + presents + "; " + memory);
+                + presents + ", " + phases + "; " + memory);
         FRAMES.reset();
         PRESENTS.reset();
         RENDER.reset();
