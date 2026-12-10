@@ -1079,6 +1079,33 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // DSA vertex-array family (e204 census): bound-VAO seats existed in
+            // GLSMVertexInput but no raw route carried the named-object spellings,
+            // so a mod configuring a VAO through GL45/ARB_direct_state_access fell
+            // into the counted fallback and bound an unconfigured VAO later.
+            {"glEnableVertexArrayAttrib", "(II)V", "glEnableVertexArrayAttrib"},
+            {"nglEnableVertexArrayAttrib", "(II)V", "glEnableVertexArrayAttrib"},
+            {"glDisableVertexArrayAttrib", "(II)V", "glDisableVertexArrayAttrib"},
+            {"nglDisableVertexArrayAttrib", "(II)V", "glDisableVertexArrayAttrib"},
+            {"glVertexArrayElementBuffer", "(II)V", "glVertexArrayElementBuffer"},
+            {"nglVertexArrayElementBuffer", "(II)V", "glVertexArrayElementBuffer"},
+            {"glVertexArrayVertexBuffer", "(IIIJI)V", "glVertexArrayVertexBuffer"},
+            {"nglVertexArrayVertexBuffer", "(IIIJI)V", "glVertexArrayVertexBuffer"},
+            {"nglVertexArrayVertexBuffers", "(IIIJJJ)V", "glVertexArrayVertexBuffersPtr"},
+            {"nglBindVertexBuffers", "(IIJJJ)V", "glBindVertexBuffersPtr"},
+            {"glVertexArrayAttribFormat", "(IIIIZI)V", "glVertexArrayAttribFormat"},
+            {"nglVertexArrayAttribFormat", "(IIIIZI)V", "glVertexArrayAttribFormat"},
+            {"glVertexArrayAttribIFormat", "(IIIII)V", "glVertexArrayAttribIFormat"},
+            {"nglVertexArrayAttribIFormat", "(IIIII)V", "glVertexArrayAttribIFormat"},
+            {"glVertexArrayAttribLFormat", "(IIIII)V", "glVertexArrayAttribLFormat"},
+            {"nglVertexArrayAttribLFormat", "(IIIII)V", "glVertexArrayAttribLFormat"},
+            {"glVertexArrayAttribBinding", "(III)V", "glVertexArrayAttribBinding"},
+            {"nglVertexArrayAttribBinding", "(III)V", "glVertexArrayAttribBinding"},
+            {"glVertexArrayBindingDivisor", "(III)V", "glVertexArrayBindingDivisor"},
+            {"nglVertexArrayBindingDivisor", "(III)V", "glVertexArrayBindingDivisor"},
+            {"nglGetVertexArrayiv", "(IIJ)V", "glGetVertexArrayiv"},
+            {"nglGetVertexArrayIndexediv", "(IIIJ)V", "glGetVertexArrayIndexediv"},
+            {"nglGetVertexArrayIndexed64iv", "(IIIJ)V", "glGetVertexArrayIndexed64iv"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).

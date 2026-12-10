@@ -3266,6 +3266,82 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** Raw DSA vertex-array family: named-object spellings of the bound-VAO seats (e204). */
+    public static void glEnableVertexArrayAttrib(int vaobj, int index) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glEnableVertexArrayAttrib(vaobj, index);
+    }
+
+    public static void glDisableVertexArrayAttrib(int vaobj, int index) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glDisableVertexArrayAttrib(vaobj, index);
+    }
+
+    public static void glVertexArrayElementBuffer(int vaobj, int buffer) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayElementBuffer(vaobj, buffer);
+    }
+
+    public static void glVertexArrayVertexBuffer(int vaobj, int bindingindex, int buffer, long offset, int stride) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayVertexBuffer(vaobj, bindingindex, buffer, offset, stride);
+    }
+
+    public static void glVertexArrayVertexBuffersPtr(int vaobj, int first, int count, long buffers, long offsets,
+            long strides) {
+        if (count <= 0 || buffers == 0L || offsets == 0L || strides == 0L) return;
+        java.nio.IntBuffer bufferIds = org.lwjgl.system.MemoryUtil.memIntBuffer(buffers, count);
+        java.nio.LongBuffer offsetValues = org.lwjgl.system.MemoryUtil.memLongBuffer(offsets, count);
+        java.nio.IntBuffer strideValues = org.lwjgl.system.MemoryUtil.memIntBuffer(strides, count);
+        for (int i = 0; i < count; i++) {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayVertexBuffer(vaobj, first + i,
+                    bufferIds.get(i), offsetValues.get(i), strideValues.get(i));
+        }
+    }
+
+    public static void glBindVertexBuffersPtr(int first, int count, long buffers, long offsets, long strides) {
+        if (count <= 0 || buffers == 0L || offsets == 0L || strides == 0L) return;
+        java.nio.IntBuffer bufferIds = org.lwjgl.system.MemoryUtil.memIntBuffer(buffers, count);
+        java.nio.LongBuffer offsetValues = org.lwjgl.system.MemoryUtil.memLongBuffer(offsets, count);
+        java.nio.IntBuffer strideValues = org.lwjgl.system.MemoryUtil.memIntBuffer(strides, count);
+        for (int i = 0; i < count; i++) {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glBindVertexBuffer(first + i,
+                    bufferIds.get(i), offsetValues.get(i), strideValues.get(i));
+        }
+    }
+
+    public static void glVertexArrayAttribFormat(int vaobj, int attribindex, int size, int type, boolean normalized,
+            int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribFormat(vaobj, attribindex, size, type,
+                normalized, relativeoffset);
+    }
+
+    public static void glVertexArrayAttribIFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribIFormat(vaobj, attribindex, size, type,
+                relativeoffset);
+    }
+
+    public static void glVertexArrayAttribLFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribLFormat(vaobj, attribindex, size, type,
+                relativeoffset);
+    }
+
+    public static void glVertexArrayAttribBinding(int vaobj, int attribindex, int bindingindex) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribBinding(vaobj, attribindex, bindingindex);
+    }
+
+    public static void glVertexArrayBindingDivisor(int vaobj, int bindingindex, int divisor) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayBindingDivisor(vaobj, bindingindex, divisor);
+    }
+
+    public static void glGetVertexArrayiv(int vaobj, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glGetVertexArrayiv(vaobj, pname, params);
+    }
+
+    public static void glGetVertexArrayIndexediv(int vaobj, int index, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glGetVertexArrayIndexediv(vaobj, index, pname, params);
+    }
+
+    public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glGetVertexArrayIndexed64iv(vaobj, index, pname, params);
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;

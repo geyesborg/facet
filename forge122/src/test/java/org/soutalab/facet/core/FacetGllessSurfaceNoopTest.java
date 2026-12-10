@@ -223,6 +223,44 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /** Raw DSA vertex-array family is routed to its seats, not counted as no-ops (e204). */
+    @Test
+    void dsaVertexArrayFamilyIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glEnableVertexArrayAttrib", "(II)V", "glEnableVertexArrayAttrib", "GLSMVertexInput.glEnableVertexArrayAttrib("},
+                {"glDisableVertexArrayAttrib", "(II)V", "glDisableVertexArrayAttrib", "GLSMVertexInput.glDisableVertexArrayAttrib("},
+                {"glVertexArrayElementBuffer", "(II)V", "glVertexArrayElementBuffer", "GLSMVertexInput.glVertexArrayElementBuffer("},
+                {"glVertexArrayVertexBuffer", "(IIIJI)V", "glVertexArrayVertexBuffer", "GLSMVertexInput.glVertexArrayVertexBuffer("},
+                {"nglVertexArrayVertexBuffers", "(IIIJJJ)V", "glVertexArrayVertexBuffersPtr", "GLSMVertexInput.glVertexArrayVertexBuffer("},
+                {"nglBindVertexBuffers", "(IIJJJ)V", "glBindVertexBuffersPtr", "GLSMVertexInput.glBindVertexBuffer("},
+                {"glVertexArrayAttribFormat", "(IIIIZI)V", "glVertexArrayAttribFormat", "GLSMVertexInput.glVertexArrayAttribFormat("},
+                {"glVertexArrayAttribIFormat", "(IIIII)V", "glVertexArrayAttribIFormat", "GLSMVertexInput.glVertexArrayAttribIFormat("},
+                {"glVertexArrayAttribLFormat", "(IIIII)V", "glVertexArrayAttribLFormat", "GLSMVertexInput.glVertexArrayAttribLFormat("},
+                {"glVertexArrayAttribBinding", "(III)V", "glVertexArrayAttribBinding", "GLSMVertexInput.glVertexArrayAttribBinding("},
+                {"glVertexArrayBindingDivisor", "(III)V", "glVertexArrayBindingDivisor", "GLSMVertexInput.glVertexArrayBindingDivisor("},
+                {"nglGetVertexArrayiv", "(IIJ)V", "glGetVertexArrayiv", "GLSMVertexInput.glGetVertexArrayiv("},
+                {"nglGetVertexArrayIndexediv", "(IIIJ)V", "glGetVertexArrayIndexediv", "GLSMVertexInput.glGetVertexArrayIndexediv("},
+                {"nglGetVertexArrayIndexed64iv", "(IIIJ)V", "glGetVertexArrayIndexed64iv", "GLSMVertexInput.glGetVertexArrayIndexed64iv("},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
