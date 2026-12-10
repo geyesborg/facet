@@ -332,6 +332,37 @@ class FacetGllessSurfaceNoopTest {
                 {"nglGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap", "GLStateManager.glGenerateTextureMipmap("},
                 {"glCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D", "GLStateManager.glCopyTextureSubImage3D("},
                 {"nglCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D", "GLStateManager.glCopyTextureSubImage3D("},
+        }
+    }
+
+    /**
+     * Raw APPLE VAO bind, EXT multi-texture bind, program validation and program parameter
+     * writes are routed to their seats, not dropped into the counted fallback. Source contract
+     * for the same classpath reason as above.
+     */
+    @Test
+    void bindValidateRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glBindVertexArrayAPPLE", "(I)V", "glBindVertexArrayAPPLE",
+                        "GLStateManager.glBindVertexArrayAPPLE(array)"},
+                {"glBindMultiTextureEXT", "(III)V", "glBindMultiTextureEXT",
+                        "GLStateManager.glBindMultiTextureEXT(texunit, target, texture)"},
+                {"glValidateProgram", "(I)V", "glValidateProgram",
+                        "GLStateManager.glValidateProgram(program)"},
+                {"glValidateProgramARB", "(I)V", "glValidateProgram",
+                        "GLStateManager.glValidateProgram(program)"},
+                {"glProgramParameteri", "(III)V", "glProgramParameteri",
+                        "GLSMPrograms.glProgramParameteri(program, pname, value)"},
+                {"glProgramParameteriARB", "(III)V", "glProgramParameteri",
+                        "GLSMPrograms.glProgramParameteri(program, pname, value)"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
