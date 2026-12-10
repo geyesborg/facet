@@ -942,6 +942,15 @@ final class BackendDiagnostics {
                 + " readbackByOrigin=" + (funnel.textureRegistry != null ? funnel.textureRegistry.readbackByOrigin() : "none")
                 + " mirrorsCreatedByAnnouncement="
                 + (funnel.textureRegistry != null ? funnel.textureRegistry.createdByAnnouncement() : 0)
+                // The announced-image LRU's eviction count and standing bytes, beside the
+                // consumption count they qualify: a menu texture announced and then evicted
+                // under the byte cap before its first draw reads exactly like one never
+                // announced, and the item 14-kei leg (q-facet-v040-1064) could not separate
+                // the two because this counter existed but reached no summary line.
+                + " announcedEvicted="
+                + (funnel.textureRegistry != null ? funnel.textureRegistry.evictedAnnouncedImages() : 0)
+                + " announcedBytes="
+                + (funnel.textureRegistry != null ? funnel.textureRegistry.announcedImageBytes() : 0)
                 + " swapchainOutOfDate=" + (funnel.swapchain != null ? (funnel.swapchain.outOfDate() ? 1 : 0) : -1)
                 + " acquireOutOfDate=" + (funnel.swapchain != null ? funnel.swapchain.acquireOutOfDate() : -1)
                 + " retiredFlushes=" + frame.submissionStatistics.retiredFlushes() + " retire=" + VulkanRetireQueue.describe()
