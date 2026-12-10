@@ -253,6 +253,25 @@ final class DirectGlStateTracker {
                     immediate.matrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW)));
             GLSMMatrices.setProjectionMatrix(new Matrix4f().set(
                     immediate.matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION)));
+            // The texture matrices cross the same bridge (item 29(b)): vanilla
+            // enableLightmap writes unit 1's matrix through raw GL11 every frame
+            // (scale 1/256, translate 8), and that write lands only in the
+            // household's per-unit stacks - the GLSM units' matrices are written
+            // by GLSM-face calls alone. Without this seed an FFP draw inside the
+            // excursion shaded under an identity lightmap matrix: the hand pin's
+            // pair (0,240) read as a raw UV outside the 16x16 lightmap, clamped
+            // to a constant texel, and Flan's gun stayed day-bright at night
+            // (FACET_FFP_LIGHTMAP read mat=1.0,1.0,0.0,0.0 on every line). The
+            // household tracks units 0 and 1 (other units clamp to 0 there);
+            // units 2/3 stay guest-owned. Value-guarded: an unchanged matrix
+            // must not bump the texture-matrix generation or trip the
+            // uncaptured-state flush on every excursion entry.
+            for (int unit = 0; unit < 2; unit++) {
+                float[] householdMatrix = immediate.peekTextureMatrix(unit);
+                if (!textureMatrixEquals(unit, householdMatrix)) {
+                    GLSMMatrices.setTextureMatrix(unit, new Matrix4f().set(householdMatrix));
+                }
+            }
             // The extended fixed state the key cannot carry (seam census C-7). The
             // raw-GL routes write these five groups to the household holders and
             // never to this tracker - blend factors and equations and the scissor
@@ -398,7 +417,32 @@ final class DirectGlStateTracker {
             Lane2ImmediateState immediate = mirror.immediate();
             writeBackIfChanged(immediate, Lane2ImmediateState.MATRIX_MODE_MODELVIEW, matrix);
             writeBackIfChanged(immediate, Lane2ImmediateState.MATRIX_MODE_PROJECTION, projection);
+            // The texture matrices' write-back sibling of the seed above: a guest
+            // that moved a unit's texture matrix through the GLSM face leaves the
+            // outcome in the household stacks Lane 2 reads, value-guarded the
+            // same way so an untouched excursion bumps no version.
+            for (int unit = 0; unit < 2; unit++) {
+                float[] householdMatrix = immediate.peekTextureMatrix(unit);
+                if (!textureMatrixEquals(unit, householdMatrix)) {
+                    float[] outcome = new float[16];
+                    GLStateManager.getTextures().getTextureUnitMatrix(unit).get(outcome);
+                    immediate.setTextureMatrix(unit, outcome);
+                }
+            }
         }
+    }
+
+    /** Whether the GLSM unit's texture matrix already holds the household's sixteen values. */
+    private static boolean textureMatrixEquals(int unit, float[] householdMatrix) {
+        org.joml.Matrix4f glsm = GLStateManager.getTextures().getTextureUnitMatrix(unit);
+        return glsm.m00() == householdMatrix[0] && glsm.m01() == householdMatrix[1]
+                && glsm.m02() == householdMatrix[2] && glsm.m03() == householdMatrix[3]
+                && glsm.m10() == householdMatrix[4] && glsm.m11() == householdMatrix[5]
+                && glsm.m12() == householdMatrix[6] && glsm.m13() == householdMatrix[7]
+                && glsm.m20() == householdMatrix[8] && glsm.m21() == householdMatrix[9]
+                && glsm.m22() == householdMatrix[10] && glsm.m23() == householdMatrix[11]
+                && glsm.m30() == householdMatrix[12] && glsm.m31() == householdMatrix[13]
+                && glsm.m32() == householdMatrix[14] && glsm.m33() == householdMatrix[15];
     }
 
     /** Writes an excursion's matrix outcome into the immediate state only where it differs. */

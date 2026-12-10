@@ -14,7 +14,6 @@
 | **現在の実装・優先順・受入（唯一の現在表）** | [plan.md](<docs/plan.md>) |
 | 製品仕様・完成条件（実行命令ではない） | [goal.md](<docs/goal.md>) |
 | build・検証・証拠・停止/後始末 | [development.md](<docs/development.md>) |
-| 計器の名前→実装（必要なキーだけ検索） | [instruments.md](<docs/instruments.md>) |
 | 検証の罠（必要な節だけ） | [verification-traps.md](<docs/verification-traps.md>) |
 | **GLStub 戦略・受入（最重要方針）** | [glstub-strategy.md](<docs/glstub-strategy.md>) |
 | README の書き方（FPS統一・modpack名明記・chart生成） | [readme-rules.md](<docs/readme-rules.md>) |
@@ -27,7 +26,7 @@
   `scripts/mc-sources.sh` / `--grep` / `--srg`。`javap`は原典が覆わないクラスの補助。
 - **観測／仮説／次の判別手段を分ける。** 「counterが0」「validation clean」「同じ平均色」は、それぞれ描画不存在・正しい絵・画像一致を証明しない。
 - 既存counter/dump/reportを先に探す。0行ならswitch・format・frame/tick下限・行数上限・出力先を調べ、陽性対照を確認する。
-  計器が有効か不明なまま、無出力を根因にしない。索引の機械抽出を意味の保証としない。
+  計器が有効か不明なまま、無出力を根因にしない。
 - 同じ仮説・コマンドが進展しなければ、追加計器を増やす前に不足する証拠と次の判別条件を短く残し、実験を変えるか利用者へ制約を報告する。
   「確定」「完全」「残り一点」「実測済み」はその範囲の証拠がある場合だけ。思考の自己評価やチェック印の反復で進捗を代用しない。
 
@@ -59,5 +58,5 @@
   途中メモはローカルか既存Issue/PRに短く残す。棄却仮説には前提と再調査が必要になる条件を添える。
 - 長いjobはID・終了状態・成果物を管理し、完了通知後に回収する。固定sleepやbusy-pollで待たない。
   終了処理は**自分が開始したprocess/jobと自分のlockだけ**。全javaや他人のowner.pidを消さない。
-- 計器索引を変える変更は再生成と検査を同じ差分に含める。軽量な手順検査は `python3 scripts/check_agent_docs.py` と
+- 軽量な手順検査は `python3 scripts/check_agent_docs.py` と
   `python3 -m unittest discover -s scripts/tests -p 'test_*.py'`。CPUテスト成功は画質・速度の受入ではない。

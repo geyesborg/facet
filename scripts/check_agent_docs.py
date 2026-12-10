@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Check maintained entry docs, not historical claims or renderer acceptance.
 
-Catch misspelled executable -D keys, broken local links, stale generated index,
-and accidental growth of the repeatedly-read instruction/state documents.
+Catch misspelled executable -D keys, broken local links, and accidental
+growth of the repeatedly-read instruction/state documents. Known property
+keys are collected by scanning Java string literals directly; there is no
+generated instrument index to keep in sync.
 """
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
 import re
 import sys
@@ -15,21 +16,31 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parent.parent
 MAINTAINED = (
     "AGENTS.md", "README.md", "docs/goal.md", "docs/plan.md",
-    "docs/development.md", "docs/verification-traps.md", "docs/instruments.md",
+    "docs/development.md", "docs/verification-traps.md",
     ".agents/skills/facet-verify/SKILL.md",
+)
+SCAN_DIRS = (
+    "facet-vulkan/src/main", "forge122/src/main", "common/src/main",
+    "facet-core/src/main", "facet-core/src/harness",
+    "validation/client",
 )
 # Byte budgets prevent returning to megabyte entrypoints; they are not token counts.
 BUDGETS = {"AGENTS.md": 10 * 1024, "docs/goal.md": 8 * 1024, "docs/plan.md": 16 * 1024}
 FLAG = re.compile(r"-D((?:facet|celeritas)\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)(?=[=\s`])")
+KEY_LITERAL = re.compile(r'"((?:facet|celeritas)\.[A-Za-z0-9._-]+)"')
 LINK = re.compile(r"\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s)]+))\)")
 LIVE_ID = re.compile(r"goal-[0-9a-f]{8}-[0-9a-f-]{27,}")
 
 
-def load_index():
-    spec = importlib.util.spec_from_file_location("instrument_index", ROOT / "scripts/instrument-index.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def known_property_keys(root=ROOT):
+    root = Path(root)
+    keys = set()
+    for base in SCAN_DIRS:
+        for path in (root / base).rglob("*.java"):
+            if {"build", ".gradle", "test"}.intersection(path.relative_to(root).parts):
+                continue
+            keys.update(KEY_LITERAL.findall(path.read_text(encoding="utf-8", errors="ignore")))
+    return keys
 
 
 def property_problems(text, keys):
@@ -51,8 +62,7 @@ def link_problems(path, text):
 
 def check(root=ROOT):
     root = Path(root)
-    index = load_index()
-    props, markers = index.collect()
+    props = known_property_keys(root)
     problems = []
     for rel in MAINTAINED:
         path = root / rel
@@ -69,10 +79,6 @@ def check(root=ROOT):
                 problems.append(f"{rel}: session Goal UUID belongs in the goal API, not the product specification")
             if re.search(r"(?m)^## (?:最終指示|聖典)", text):
                 problems.append(f"{rel}: archived execution directives leaked into the product goal")
-    generated = root / "docs/instruments.md"
-    expected = index.render(props, markers, index.load_bundles(props, markers))
-    if generated.exists() and generated.read_text(encoding="utf-8") != expected:
-        problems.append("docs/instruments.md: regenerate with python3 scripts/instrument-index.py")
     return problems
 
 
@@ -82,7 +88,7 @@ def main():
         print(f"FAIL: {problem}", file=sys.stderr)
     if problems:
         return 1
-    print("Agent docs: executable flags, local links, entrypoint budgets and index freshness OK.")
+    print("Agent docs: executable flags, local links and entrypoint budgets OK.")
     print("This does not validate historical assertions, semantics, GPU results or performance.")
     return 0
 

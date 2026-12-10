@@ -308,4 +308,3 @@ jobs:
         shell: bash
         run: |
           python3 scripts/check_agent_docs.py
-          python3 scripts/instrument-index.py --check

@@ -15840,24 +15840,35 @@ public final class ValidationClient {
                     continue;
                 }
                 net.minecraft.item.ItemStack stack = new net.minecraft.item.ItemStack(item, 1, 0);
-                net.minecraft.util.math.BlockPos first = new net.minecraft.util.math.BlockPos(px - 1, groundY, z);
                 // Side 1, not 0: newPart checks canPlaceWireOnSide against the cell on the opposite
                 // side of the given face, so a floor wire (support below, in groundY-1) is placed
                 // with side 1; side 0 checks the air cell above and is always refused (q-0849:
-                // wire=0/3 in every run).
-                Object part = newPart.invoke(item, stack, placer, world, first, Integer.valueOf(1), hit);
-                if (part == null || !"mrtjp.projectred.transmission.RedAlloyWirePart".equals(part.getClass().getName())) {
+                // wire=0/3 in every run). Every cell is probed before the item is judged: probing
+                // only the first cell reads an unsupported first cell (q-1130 attempt4: the row's
+                // left end hung off the shadow-stage platform) as "not the red alloy item" and
+                // abandons the whole run.
+                java.util.List<net.minecraft.util.math.BlockPos> cells =
+                        new java.util.ArrayList<net.minecraft.util.math.BlockPos>();
+                java.util.List<Object> parts = new java.util.ArrayList<Object>();
+                boolean redAlloy = false;
+                for (int x = -1; x <= 1; x++) {
+                    net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(px + x, groundY, z);
+                    Object part = newPart.invoke(item, stack, placer, world, pos, Integer.valueOf(1), hit);
+                    if (part != null) {
+                        cells.add(pos);
+                        parts.add(part);
+                        if ("mrtjp.projectred.transmission.RedAlloyWirePart".equals(part.getClass().getName())) {
+                            redAlloy = true;
+                        }
+                    }
+                }
+                if (!redAlloy) {
                     continue;
                 }
                 facet$projectredWireItem = item.getRegistryName() == null ? item.getClass().getName()
                         : item.getRegistryName().toString();
-                if (addPart.invoke(null, world, first, part) != null) {
-                    placed++;
-                }
-                for (int x = 0; x <= 1; x++) {
-                    net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(px + x, groundY, z);
-                    Object next = newPart.invoke(item, stack, placer, world, pos, Integer.valueOf(1), hit);
-                    if (next != null && addPart.invoke(null, world, pos, next) != null) {
+                for (int i = 0; i < cells.size(); i++) {
+                    if (addPart.invoke(null, world, cells.get(i), parts.get(i)) != null) {
                         placed++;
                     }
                 }

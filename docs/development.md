@@ -8,7 +8,7 @@
 1. 依頼の範囲、`git status --short --branch`、必要な差分を確認する。文書/ツール修正ならGPUを起動しない。
 2. 開発再開なら現在表から**一つの未完単位**を引き継ぐ。履歴全文を読む・branch/担当を毎round作る義務はない。
 3. 「観測」「仮説」「次に判別できる条件」を短く分ける。実装のproducer/consumer/寿命と原典を読む。
-   計器は [索引](<instruments.md>)から必要なキーだけ検索し、有効条件・出力先・上限をソースで確かめる。
+   計器はソースを grep して必要なキーだけ検索し、有効条件・出力先・上限をソースで確かめる。
 4. 同じ失敗の無条件再実行・同じ仮説の言い換えは進捗ではない。実験を変えるか、不足条件を明示する。
    buildの `ClosedFileSystemException` は**同じ例外を確認した時だけ1回**再試行し、反復するならログを保全して原因調査する。
 
@@ -18,7 +18,6 @@
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/cpu-contract/shared_game_slot_check.py
 python3 scripts/check_agent_docs.py
-python3 scripts/instrument-index.py --check
 scripts/cpu-contract/transformer-route-verify.sh
 bash -n scripts/gv-leg.sh
 ```

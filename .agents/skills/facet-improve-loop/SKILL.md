@@ -31,7 +31,7 @@ description: Facetの改善ループ全体（状態復元→1単位選択→観�
 ## 2. 観測・仮説・判別条件
 
 - 1行ずつ書く: 観測（数値・ログ行・画像）/ 仮説 / それを否定できる次の測定。
-- 既存の計器を先に探す: `docs/instruments.md` を grep → リンク先ソースで有効条件・上限・出力先を確認。
+- 既存の計器を先に探す: ソースを grep してキー名・出力タグから実装を見つけ、有効条件・上限・出力先を確認。
   ログは `FacetLogLimiter` でタグごと16行に制限される。足りなければ `-Dfacet.debug.logLinesPerTag=N`。
 - Minecraft/Forge/他modの挙動は推測しない: `scripts/mc-sources.sh --grep/--srg`、他modは jar を展開して
   `javap -c -p -cp <dir> <class>` で実際のGL呼び出し列を読む（Xaero の PBO/raw FBO/raw matrix はこれで特定した）。
@@ -64,7 +64,6 @@ JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 ./gradlew -p build-1122 \
   :facet-vulkan:test :forge122:packageJar :forge122:validationRemapJar --console=plain \
   '-Porg.gradle.java.installations.paths=<jdk21>,<jdk8>' > <scratch>/build.log 2>&1; echo exit=$?
 JAVA_HOME=/usr/lib/jvm/java-25-openjdk-amd64 ./gradlew -p build-1122 --stop -q   # daemonは計測の負荷になる
-python3 scripts/instrument-index.py      # 計器を変えたら同じ差分に含める
 python3 scripts/check_agent_docs.py && python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 ```
 

@@ -596,6 +596,20 @@ public final class Lane2ImmediateState {
     }
 
     /**
+     * Writes sixteen values into the named texture unit's stack top, regardless of which unit is
+     * active: the converter excursion's write-back seat for the texture matrices, mirroring
+     * {@link #textureMatrix(int)} on the read side.
+     */
+    public void setTextureMatrix(int unit, float[] values) {
+        if (this.table != null) {
+            this.table.setTextureMatrix(unit, exact16(values));
+            return;
+        }
+        System.arraycopy(values, 0, (unit == 1 ? this.textureStack1 : this.textureStack0).peek(), 0, 16);
+        noteMatrixMutation(MATRIX_MODE_TEXTURE);
+    }
+
+    /**
      * Writes sixteen values into the current top of a stack.
      * <p>
      * {@link #matrix(int)} returns a **copy**, so writing into what it returns - which two earlier changes did - silently

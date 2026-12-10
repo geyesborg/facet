@@ -11,7 +11,7 @@ description: Facetの実機検証・性能測定・画像比較で、artifactと
 
 - [作業規約](<../../../AGENTS.md>)と[現在表](<../../../docs/plan.md>)の該当範囲。
 - 実行手順・前提・exit code・出力位置は[開発・検証手順](<../../../docs/development.md>)が正典。
-- 必要なキーを[計器索引](<../../../docs/instruments.md>)で探し、リンク先のread API・ゲート・上限を読む。
+- 必要なキーはソースを grep して探し、実装のread API・ゲート・上限を読む。
   全履歴・全索引を毎回ロードしない。
 - 失敗や画像比較の時だけ[罠](<../../../docs/verification-traps.md>)の該当節。
 

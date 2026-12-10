@@ -69,5 +69,5 @@ defect 5 は 43–1,314 batch/pack。
 
 ## 参照
 
-[作業規約](<../AGENTS.md>) / [目標](<goal.md>) / [手順](<development.md>) / [計器](<instruments.md>) /
+[作業規約](<../AGENTS.md>) / [目標](<goal.md>) / [手順](<development.md>) /
 [罠](<verification-traps.md>) / [modpack 一覧](<modpacks.md>) / [README 規則](<readme-rules.md>)
