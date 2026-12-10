@@ -19,16 +19,29 @@ class SwapchainSurfaceLostRetryTest {
     @Test
     void surfaceLostRetriesOnceFromReReadHandles() {
         assertTrue(VulkanSwapchain.creationRetriesAfterSurfaceLoss(true, false, 0));
-        assertFalse(VulkanSwapchain.creationRetriesAfterSurfaceLoss(true, false, 1),
-                "a second SURFACE_LOST stands as a wait for the next present, not an in-present spin");
+        assertTrue(VulkanSwapchain.creationRetriesAfterSurfaceLoss(true, false, 1),
+                "the second retry asks SDL for the surface: re-reading the unchanged wl_surface recreates the dead one");
+        assertFalse(VulkanSwapchain.creationRetriesAfterSurfaceLoss(true, false, 2),
+                "a third identical answer stands as a wait for the next present, not an in-present spin");
     }
 
     @Test
     void presentUnsupportedRetriesOnceThenStandsAsTheBh19Refusal() {
         assertTrue(VulkanSwapchain.creationRetriesAfterSurfaceLoss(false, true, 0),
                 "supported=0 on a rebuilt surface is the dead-surface state read through the support query");
-        assertFalse(VulkanSwapchain.creationRetriesAfterSurfaceLoss(false, true, 1),
-                "a repeated supported=0 is the BH-19 refusal the escalation exists to catch");
+        assertTrue(VulkanSwapchain.creationRetriesAfterSurfaceLoss(false, true, 1),
+                "supported=0 after the re-read still earns the SDL-owned surface attempt");
+        assertFalse(VulkanSwapchain.creationRetriesAfterSurfaceLoss(false, true, 2),
+                "supported=0 on SDL's own surface too is the BH-19 refusal the escalation exists to catch");
+    }
+
+    @Test
+    void supportedZeroAfterALossWaitsInsteadOfRefusing() {
+        assertTrue(VulkanSwapchain.creationWaitsAfterSurfaceLoss(true, true),
+                "issue #950 retest: 1 SURFACE_LOST then supported=0 forever; that terminal state is the wait");
+        assertFalse(VulkanSwapchain.creationWaitsAfterSurfaceLoss(false, true),
+                "supported=0 with no loss in this creation stays the BH-19 refusal");
+        assertFalse(VulkanSwapchain.creationWaitsAfterSurfaceLoss(true, false));
     }
 
     @Test

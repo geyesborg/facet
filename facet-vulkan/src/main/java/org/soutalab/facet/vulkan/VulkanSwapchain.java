@@ -1071,7 +1071,23 @@ public final class VulkanSwapchain {
      * escalation exists to catch, not a state to spin on inside one present.
      */
     static boolean creationRetriesAfterSurfaceLoss(boolean surfaceLost, boolean presentUnsupported, int attempt) {
-        return attempt == 0 && (surfaceLost || presentUnsupported);
+        // Two retries, each a different surface source: attempt 1 re-reads the native handles after a
+        // pump, attempt 2 asks SDL itself (SDL_Vulkan_CreateSurface). The reporter's retest of the
+        // one-retry form (issue #950, 2026-12-10) showed the wl_surface pointer never changes on
+        // Cleanroom 0.7.17, so re-reading recreates the same dead surface; SDL owns the window and is
+        // the only source that can hand back a live one. A third identical answer stands.
+        return attempt <= 1 && (surfaceLost || presentUnsupported);
+    }
+
+    /**
+     * {@return whether a terminal supported=0 is the post-loss wait rather than the BH-19 refusal}:
+     * when this same creation already met SURFACE_LOST, the support query is reading the compositor's
+     * surface replacement, not the queue family's capability (issue #950's retest: 1 SURFACE_LOST then
+     * 19 supported=0, and the wait branch never fired because it keyed on SURFACE_LOST alone). A
+     * supported=0 with no loss in this creation stays the refusal the escalation exists to catch.
+     */
+    static boolean creationWaitsAfterSurfaceLoss(boolean sawSurfaceLost, boolean presentUnsupported) {
+        return sawSurfaceLost && presentUnsupported;
     }
 
     /**
@@ -1138,9 +1154,16 @@ public final class VulkanSwapchain {
             // be re-initialised against.
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
+        boolean sawSurfaceLost = false;
         for (int attemptIndex = 0; ; attemptIndex++) {
-            SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
+            // Attempt 2 is the SDL-owned surface: only reached when the raw wl_surface path has
+            // answered dead twice, so the SDL-dispatch risk that keeps SDL out of the normal Wayland
+            // path is traded against a window that is otherwise frozen at presented=0 for certain.
+            SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome, attemptIndex == 2);
             if (attempt == null) {
+                if (sawSurfaceLost) {
+                    outcome.surfaceLost = true;
+                }
                 return null;
             }
             VulkanSwapchain built = buildForSurface(context, window, attempt.surface, attempt.platform,
@@ -1154,7 +1177,11 @@ public final class VulkanSwapchain {
             // pump SDL's event queue so its stored window state catches up with the compositor,
             // then re-read the native handles and recreate surface and swapchain from the live
             // ones. A second identical answer stands as the refusal it is.
+            sawSurfaceLost |= outcome.surfaceLost;
             if (!creationRetriesAfterSurfaceLoss(outcome.surfaceLost, outcome.presentUnsupported, attemptIndex)) {
+                if (creationWaitsAfterSurfaceLoss(sawSurfaceLost, outcome.presentUnsupported)) {
+                    outcome.surfaceLost = true;
+                }
                 return null;
             }
             System.out.println("[Facet] FACET_SWAPCHAIN_SURFACE_LOST_RETRY surfaceLost=" + outcome.surfaceLost
@@ -1185,7 +1212,8 @@ public final class VulkanSwapchain {
      * reason appended when no surface could be created; the caller owns a returned surface.
      */
     private static SurfaceAttempt createSurfaceAttempt(VulkanContext context, long window,
-                                                       List<String> reasons, CreationOutcome outcome) {
+                                                       List<String> reasons, CreationOutcome outcome,
+                                                       boolean viaSdlCreateSurface) {
         if (FacetWindow.sdl()) {
             String compositor = FacetWindow.sdlCompositor();
             String where = compositor == null ? "sdl" : compositor.toLowerCase(java.util.Locale.ROOT);
@@ -1314,7 +1342,11 @@ public final class VulkanSwapchain {
                             + " window=0x" + Long.toHexString(sdlWindow));
                     waylandSurface = chosen;
                 }
-                if (waylandDisplay != 0L && waylandSurface != 0L
+                if (viaSdlCreateSurface && waylandDisplay != 0L) {
+                    System.out.println("[Facet] FACET_SURFACE_WAYLAND_SDL_FALLBACK raw surface answered dead;"
+                            + " asking SDL_Vulkan_CreateSurface for the live surface (issue #950)");
+                }
+                if (!viaSdlCreateSurface && waylandDisplay != 0L && waylandSurface != 0L
                         && context.hasInstanceExtension("VK_KHR_wayland_surface")) {
                     VkWaylandSurfaceCreateInfoKHR create = VkWaylandSurfaceCreateInfoKHR.calloc(stack).sType$Default()
                             .display(waylandDisplay).surface(waylandSurface);
@@ -1576,7 +1608,7 @@ public final class VulkanSwapchain {
      * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended to {@code reasons}
      */
     static long createProbeSurface(VulkanContext context, long window, List<String> reasons) {
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, new CreationOutcome());
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, new CreationOutcome(), false);
         return attempt == null ? VK_NULL_HANDLE : attempt.surface;
     }
 
