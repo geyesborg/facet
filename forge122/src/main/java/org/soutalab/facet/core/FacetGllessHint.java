@@ -1502,6 +1502,38 @@ public final class FacetGllessHint {
         }
     }
 
+    /** {@code nglGetTexGeniv}: the int read-back (mode is one value), through the out pointer. */
+    public static void glGetTexGenInt(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memIntBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetTexGenfv}: mode (one float) or object/eye plane (four floats). */
+    public static void glGetTexGenFloats(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memFloatBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetTexGendv}: mode (one double) or object/eye plane (four doubles). */
+    public static void glGetTexGenDoubles(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetClipPlane}: the eye-space plane equation, four doubles through the out pointer. */
+    public static void glGetClipPlanePtr(int plane, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMRasterizer.glGetClipPlane(plane,
+                    org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4));
+        }
+    }
+
     /**
      * Calls of each native the transformer rewrote, when {@code -Dfacet.glless.census=true} made it count them.
      *
@@ -3363,6 +3395,65 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
+    /**
+     * Raw transform-feedback / program-pipeline verbs (e205 census): forwarded
+     * to the GLSMDraws guard seats so a mod using them raw is told by name
+     * instead of having the capture or pipeline draw silently counted away.
+     */
+    public static void glBindTransformFeedback(int target, int id) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBindTransformFeedback(target, id);
+    }
+
+    public static void glBeginTransformFeedback(int primitiveMode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBeginTransformFeedback(primitiveMode);
+    }
+
+    public static void glEndTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glEndTransformFeedback();
+    }
+
+    public static void glPauseTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPauseTransformFeedback();
+    }
+
+    public static void glResumeTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glResumeTransformFeedback();
+    }
+
+    public static void glDrawTransformFeedback(int mode, int id) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedback(mode, id);
+    }
+
+    public static void glDrawTransformFeedbackStream(int mode, int id, int stream) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackStream(mode, id, stream);
+    }
+
+    public static void glDrawTransformFeedbackInstanced(int mode, int id, int instanceCount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackInstanced(mode, id, instanceCount);
+    }
+
+    public static void glDrawTransformFeedbackStreamInstanced(int mode, int id, int stream,
+            int instanceCount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackStreamInstanced(mode, id, stream,
+                instanceCount);
+    }
+
+    public static void glBindProgramPipeline(int pipeline) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBindProgramPipeline(pipeline);
+    }
+
+    public static void glUseProgramStages(int pipeline, int stages, int program) {
+        org.soutalab.facet.glcompat.GLSMDraws.glUseProgramStages(pipeline, stages, program);
+    }
+
+    public static void glActiveShaderProgram(int pipeline, int program) {
+        org.soutalab.facet.glcompat.GLSMDraws.glActiveShaderProgram(pipeline, program);
+    }
+
+    public static void glValidateProgramPipeline(int pipeline) {
+        org.soutalab.facet.glcompat.GLSMDraws.glValidateProgramPipeline(pipeline);
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
@@ -3566,6 +3657,329 @@ public final class FacetGllessHint {
     /** A raw {@code GL11.glFinish}: the synchronisation point mods wait on before reading back. */
     public static void glFinish() {
         org.soutalab.facet.glcompat.GLSMDraws.glFinish();
+    /** A raw {@code GL11.glMap1d} (buffer form): evaluator guard seat. */
+    public static void glMap1d(int target, double u1, double u2, int stride, int order,
+            java.nio.DoubleBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1d(target, u1, u2, stride, order, points);
+    }
+
+    /** A raw {@code GL11.nglMap1d} (pointer form): evaluator guard seat. */
+    public static void glMap1dPtr(int target, double u1, double u2, int stride, int order, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1d(target, u1, u2, stride, order, null);
+    }
+
+    /** A raw {@code GL11.glMap1f} (buffer form): evaluator guard seat. */
+    public static void glMap1f(int target, float u1, float u2, int stride, int order,
+            java.nio.FloatBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1f(target, u1, u2, stride, order, points);
+    }
+
+    /** A raw {@code GL11.nglMap1f} (pointer form): evaluator guard seat. */
+    public static void glMap1fPtr(int target, float u1, float u2, int stride, int order, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1f(target, u1, u2, stride, order, null);
+    }
+
+    /** A raw {@code GL11.glMap2d} (buffer form): evaluator guard seat. */
+    public static void glMap2d(int target, double u1, double u2, int ustride, int uorder,
+            double v1, double v2, int vstride, int vorder, java.nio.DoubleBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2d(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, points);
+    }
+
+    /** A raw {@code GL11.nglMap2d} (pointer form): evaluator guard seat. */
+    public static void glMap2dPtr(int target, double u1, double u2, int ustride, int uorder,
+            double v1, double v2, int vstride, int vorder, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2d(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, null);
+    }
+
+    /** A raw {@code GL11.glMap2f} (buffer form): evaluator guard seat. */
+    public static void glMap2f(int target, float u1, float u2, int ustride, int uorder,
+            float v1, float v2, int vstride, int vorder, java.nio.FloatBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2f(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, points);
+    }
+
+    /** A raw {@code GL11.nglMap2f} (pointer form): evaluator guard seat. */
+    public static void glMap2fPtr(int target, float u1, float u2, int ustride, int uorder,
+            float v1, float v2, int vstride, int vorder, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2f(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, null);
+    }
+
+    /** A raw {@code GL11.glMapGrid1d}: evaluator guard seat. */
+    public static void glMapGrid1d(int un, double u1, double u2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid1d(un, u1, u2);
+    }
+
+    /** A raw {@code GL11.glMapGrid1f}: evaluator guard seat. */
+    public static void glMapGrid1f(int un, float u1, float u2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid1f(un, u1, u2);
+    }
+
+    /** A raw {@code GL11.glMapGrid2d}: evaluator guard seat. */
+    public static void glMapGrid2d(int un, double u1, double u2, int vn, double v1, double v2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid2d(un, u1, u2, vn, v1, v2);
+    }
+
+    /** A raw {@code GL11.glMapGrid2f}: evaluator guard seat. */
+    public static void glMapGrid2f(int un, float u1, float u2, int vn, float v1, float v2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid2f(un, u1, u2, vn, v1, v2);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1d}: evaluator guard seat. */
+    public static void glEvalCoord1d(double u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(u);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1f}: evaluator guard seat. */
+    public static void glEvalCoord1f(float u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(u);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1dv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord1dv(java.nio.DoubleBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(u == null ? 0.0 : u.get(u.position()));
+    }
+
+    /** A raw {@code GL11.nglEvalCoord1dv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord1dvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(0.0);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1fv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord1fv(java.nio.FloatBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(u == null ? 0.0f : u.get(u.position()));
+    }
+
+    /** A raw {@code GL11.nglEvalCoord1fv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord1fvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(0.0f);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2d}: evaluator guard seat. */
+    public static void glEvalCoord2d(double u, double v) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(u, v);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2f}: evaluator guard seat. */
+    public static void glEvalCoord2f(float u, float v) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(u, v);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2dv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord2dv(java.nio.DoubleBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(0.0, 0.0);
+    }
+
+    /** A raw {@code GL11.nglEvalCoord2dv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord2dvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(0.0, 0.0);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2fv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord2fv(java.nio.FloatBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(0.0f, 0.0f);
+    }
+
+    /** A raw {@code GL11.nglEvalCoord2fv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord2fvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(0.0f, 0.0f);
+    }
+
+    /** A raw {@code GL11.glEvalMesh1}: evaluator guard seat. */
+    public static void glEvalMesh1(int mode, int i1, int i2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalMesh1(mode, i1, i2);
+    }
+
+    /** A raw {@code GL11.glEvalMesh2}: evaluator guard seat. */
+    public static void glEvalMesh2(int mode, int i1, int i2, int j1, int j2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalMesh2(mode, i1, i2, j1, j2);
+    }
+
+    /** A raw {@code GL11.glEvalPoint1}: evaluator guard seat. */
+    public static void glEvalPoint1(int i) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalPoint1(i);
+    }
+
+    /** A raw {@code GL11.glEvalPoint2}: evaluator guard seat. */
+    public static void glEvalPoint2(int i, int j) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalPoint2(i, j);
+    }
+
+    /** A raw {@code GL11.glPrioritizeTextures} (buffer form): advisory, explicit no-op seat. */
+    public static void glPrioritizeTextures(java.nio.IntBuffer textures,
+            java.nio.FloatBuffer priorities) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrioritizeTextures(textures, priorities);
+    }
+
+    /** A raw {@code GL11.nglPrioritizeTextures} (pointer form): advisory, explicit no-op seat. */
+    public static void glPrioritizeTexturesPtr(int n, long textures, long priorities) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrioritizeTextures(null, null);
+    }
+
+    /** A raw {@code GL11.glAreTexturesResident} (buffer form): all resident by construction. */
+    public static boolean glAreTexturesResident(java.nio.IntBuffer textures,
+            java.nio.ByteBuffer residences) {
+        return org.soutalab.facet.glcompat.GLSMDraws.glAreTexturesResident(textures, residences);
+    }
+
+    /** A raw {@code GL11.nglAreTexturesResident} (pointer form): all resident by construction. */
+    public static boolean glAreTexturesResidentPtr(int n, long textures, long residences) {
+        if (residences != 0L) {
+            for (int i = 0; i < n; i++) {
+                org.lwjgl.system.MemoryUtil.memPutByte(residences + i, (byte) 1);
+            }
+        }
+        return true;
+    }
+
+    // Raw KHR_debug / GL43 debug family (e185 census): the GLSMDraws seats existed
+    // (explicit no-ops in the executor, like the invalidate family), but the transformer
+    // had no raw route, so a mod labelling objects or pushing debug groups straight
+    // through GL43/KHRDebug/ARBDebugOutput fell into the counted fallback and was
+    // reported as unmapped instead of reaching its seat.
+
+    /** A raw {@code GL43.glObjectLabel} CharSequence form. */
+    public static void glObjectLabel(int identifier, int name, CharSequence label) {
+        org.soutalab.facet.glcompat.GLSMDraws.glObjectLabel(identifier, name, label);
+    }
+
+    /** A raw {@code GL43.glObjectLabel} buffer form; the label is UTF-8 in the buffer. */
+    public static void glObjectLabel(int identifier, int name, java.nio.ByteBuffer label) {
+        glObjectLabel(identifier, name,
+                label == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(label));
+    }
+
+    /** A raw {@code GL43.nglObjectLabel} pointer form; a negative length is NUL-terminated. */
+    public static void glObjectLabelPtr(int identifier, int name, int length, long label) {
+        glObjectLabel(identifier, name, label == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(label)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(label, length));
+    }
+
+    /** A raw {@code GL43.glPushDebugGroup} CharSequence form. */
+    public static void glPushDebugGroup(int source, int id, CharSequence message) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPushDebugGroup(source, id, message);
+    }
+
+    /** A raw {@code GL43.glPushDebugGroup} buffer form; the message is UTF-8 in the buffer. */
+    public static void glPushDebugGroup(int source, int id, java.nio.ByteBuffer message) {
+        glPushDebugGroup(source, id,
+                message == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(message));
+    }
+
+    /** A raw {@code GL43.nglPushDebugGroup} pointer form; a negative length is NUL-terminated. */
+    public static void glPushDebugGroupPtr(int source, int id, int length, long message) {
+        glPushDebugGroup(source, id, message == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(message)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(message, length));
+    }
+
+    /** A raw {@code GL43.glPopDebugGroup}. */
+    public static void glPopDebugGroup() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPopDebugGroup();
+    }
+
+    /** A raw {@code GL43.glDebugMessageInsert} CharSequence form (ARB spelling shares it). */
+    public static void glDebugMessageInsert(int source, int type, int id, int severity,
+            CharSequence buf) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDebugMessageInsert(source, type, id, severity, buf);
+    }
+
+    /** A raw {@code GL43.glDebugMessageInsert} buffer form; the message is UTF-8 in the buffer. */
+    public static void glDebugMessageInsert(int source, int type, int id, int severity,
+            java.nio.ByteBuffer buf) {
+        glDebugMessageInsert(source, type, id, severity,
+                buf == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(buf));
+    }
+
+    /** A raw {@code GL43.nglDebugMessageInsert} pointer form; a negative length is NUL-terminated. */
+    public static void glDebugMessageInsertPtr(int source, int type, int id, int severity,
+            int length, long buf) {
+        glDebugMessageInsert(source, type, id, severity, buf == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(buf)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(buf, length));
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} buffer form (ARB spelling shares it). */
+    public static void glDebugMessageControl(int source, int type, int severity,
+            java.nio.IntBuffer ids, boolean enabled) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDebugMessageControl(
+                source, type, severity, ids, enabled);
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} count form: no id list is supplied. */
+    public static void glDebugMessageControl(int source, int type, int severity, int count,
+            boolean enabled) {
+        glDebugMessageControl(source, type, severity, (java.nio.IntBuffer) null, enabled);
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} array form. */
+    public static void glDebugMessageControl(int source, int type, int severity, int[] ids,
+            boolean enabled) {
+        glDebugMessageControl(source, type, severity,
+                ids == null ? null : java.nio.IntBuffer.wrap(ids), enabled);
+    }
+
+    /** A raw {@code GL43.nglDebugMessageControl} pointer form. */
+    public static void glDebugMessageControlPtr(int source, int type, int severity, int count,
+            long ids, boolean enabled) {
+        glDebugMessageControl(source, type, severity,
+                ids == 0L || count <= 0 ? null
+                        : org.lwjgl.system.MemoryUtil.memIntBuffer(ids, count),
+                enabled);
+    }
+
+    /** A raw {@code GL11.glClearAccum}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glClearAccum(float red, float green, float blue, float alpha) {
+        org.soutalab.facet.glcompat.GLSMDraws.glClearAccum(red, green, blue, alpha);
+    }
+
+    /** A raw {@code GL11.glPixelZoom}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelZoom(float xfactor, float yfactor) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelZoom(xfactor, yfactor);
+    }
+
+    /** A raw {@code GL11.glPixelMapfv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapfv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapfv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glPixelMapuiv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapuiv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapuiv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glPixelMapusv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapusv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapusv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glCopyPixels}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glCopyPixels(int x, int y, int width, int height, int type) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyPixels(x, y, width, height, type);
+    }
+
+    /** A raw {@code GL11.glDrawPixels}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glDrawPixels(int width, int height, int format, int type, long pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    /** A raw {@code GL11.glBitmap}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glBitmap(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, long bitmap) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+    }
+
+    /** A raw {@code EXTCompiledVertexArray.glLockArraysEXT}: routed to the guard seat. */
+    public static void glLockArraysEXT(int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glLockArraysEXT(first, count);
+    }
+
+    /** A raw {@code EXTCompiledVertexArray.glUnlockArraysEXT}: routed to the guard seat. */
+    public static void glUnlockArraysEXT() {
+        org.soutalab.facet.glcompat.GLSMDraws.glUnlockArraysEXT();
     }
 
     // Raw state setters (q-1187): each GLSM seat and its capture route already existed; the
