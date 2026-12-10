@@ -223,6 +223,56 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * Raw KHR_debug / GL43 debug family (e185 census): object labels, debug groups and
+     * debug messages are routed to their GLSMDraws seats, not counted as no-ops.
+     * Source contract, same classpath reason as the compile route above.
+     */
+    @Test
+    void debugFamilyIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glObjectLabel", "(IILjava/lang/CharSequence;)V", "glObjectLabel",
+                        "GLSMDraws.glObjectLabel(identifier, name, label)"},
+                {"glObjectLabel", "(IILjava/nio/ByteBuffer;)V", "glObjectLabel",
+                        "GLSMDraws.glObjectLabel(identifier, name, label)"},
+                {"nglObjectLabel", "(IIIJ)V", "glObjectLabelPtr",
+                        "GLSMDraws.glObjectLabel(identifier, name, label)"},
+                {"glPushDebugGroup", "(IILjava/lang/CharSequence;)V", "glPushDebugGroup",
+                        "GLSMDraws.glPushDebugGroup(source, id, message)"},
+                {"nglPushDebugGroup", "(IIIJ)V", "glPushDebugGroupPtr",
+                        "GLSMDraws.glPushDebugGroup(source, id, message)"},
+                {"glPopDebugGroup", "()V", "glPopDebugGroup",
+                        "GLSMDraws.glPopDebugGroup()"},
+                {"glDebugMessageInsert", "(IIIILjava/lang/CharSequence;)V", "glDebugMessageInsert",
+                        "GLSMDraws.glDebugMessageInsert(source, type, id, severity, buf)"},
+                {"nglDebugMessageInsertARB", "(IIIIIJ)V", "glDebugMessageInsertPtr",
+                        "GLSMDraws.glDebugMessageInsert(source, type, id, severity, buf)"},
+                {"glDebugMessageControl", "(IIILjava/nio/IntBuffer;Z)V", "glDebugMessageControl",
+                        "GLSMDraws.glDebugMessageControl("},
+                {"glDebugMessageControl", "(III[IZ)V", "glDebugMessageControl",
+                        "GLSMDraws.glDebugMessageControl("},
+                {"nglDebugMessageControlARB", "(IIIIJZ)V", "glDebugMessageControlPtr",
+                        "GLSMDraws.glDebugMessageControl("},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("{\"" + route[0] + "\", \"" + route[1]
+                            + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is routed in the default-return table");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

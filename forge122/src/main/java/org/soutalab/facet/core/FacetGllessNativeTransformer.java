@@ -1080,6 +1080,30 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Raw KHR_debug / GL43 debug family (e185 census): GLSMDraws seats existed
+            // (explicit executor no-ops) but no raw route, so labelling / debug-group /
+            // message calls through GL43/KHRDebug/ARBDebugOutput were counted as unmapped.
+            {"glObjectLabel", "(IILjava/lang/CharSequence;)V", "glObjectLabel"},
+            {"glObjectLabel", "(IILjava/nio/ByteBuffer;)V", "glObjectLabel"},
+            {"nglObjectLabel", "(IIIJ)V", "glObjectLabelPtr"},
+            {"glPushDebugGroup", "(IILjava/lang/CharSequence;)V", "glPushDebugGroup"},
+            {"glPushDebugGroup", "(IILjava/nio/ByteBuffer;)V", "glPushDebugGroup"},
+            {"nglPushDebugGroup", "(IIIJ)V", "glPushDebugGroupPtr"},
+            {"glPopDebugGroup", "()V", "glPopDebugGroup"},
+            {"glDebugMessageInsert", "(IIIILjava/lang/CharSequence;)V", "glDebugMessageInsert"},
+            {"glDebugMessageInsert", "(IIIILjava/nio/ByteBuffer;)V", "glDebugMessageInsert"},
+            {"nglDebugMessageInsert", "(IIIIIJ)V", "glDebugMessageInsertPtr"},
+            {"glDebugMessageInsertARB", "(IIIILjava/lang/CharSequence;)V", "glDebugMessageInsert"},
+            {"glDebugMessageInsertARB", "(IIIILjava/nio/ByteBuffer;)V", "glDebugMessageInsert"},
+            {"nglDebugMessageInsertARB", "(IIIIIJ)V", "glDebugMessageInsertPtr"},
+            {"glDebugMessageControl", "(IIILjava/nio/IntBuffer;Z)V", "glDebugMessageControl"},
+            {"glDebugMessageControl", "(IIIIZ)V", "glDebugMessageControl"},
+            {"glDebugMessageControl", "(III[IZ)V", "glDebugMessageControl"},
+            {"nglDebugMessageControl", "(IIIIJZ)V", "glDebugMessageControlPtr"},
+            {"glDebugMessageControlARB", "(IIILjava/nio/IntBuffer;Z)V", "glDebugMessageControl"},
+            {"glDebugMessageControlARB", "(IIIIZ)V", "glDebugMessageControl"},
+            {"glDebugMessageControlARB", "(III[IZ)V", "glDebugMessageControl"},
+            {"nglDebugMessageControlARB", "(IIIIJZ)V", "glDebugMessageControlPtr"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).
