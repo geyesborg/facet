@@ -13136,6 +13136,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             VulkanGlTexture texture = this.textureRegistry != null
                     ? this.textureRegistry.existing(boundTexture) : null;
+            if (texture == null && samplesTexture && this.textureRegistry != null
+                    && facet$supplyMirror(boundTexture, null)) {
+                // q-facet-v040-1076 (item 6-kei, resplit ITEM6KEI-RESPLIT): a
+                // sampling draw whose bound texture has no mirror yet must not
+                // be recorded with view 0. existing() only ever returns a
+                // mirror some other seat created, and a texture drawn solely
+                // inside the capture zone - the sun and moon, whose only draws
+                // are renderSky's celestial quads - never gets one: in an
+                // exclusive frame the fixed path returns before any supply
+                // seat runs for the batch. The window seat reads view 0 as
+                // "no captured texture" and resolves the material to the
+                // frame's own atlas, so the sun quad's (0,0)-(1,1) UVs
+                // presented the whole block atlas at the zenith. Supply the
+                // mirror here, at the capture seat, through the same lazy
+                // supply the model seat uses (serial-gated, once per content
+                // change), and record the supplied view. The condition is on
+                // sampling alone, not on the input kind, so any other
+                // capture-only texture (the cloud texture among them) is
+                // covered by the same form.
+                texture = this.textureRegistry.existing(boundTexture);
+            }
             if (texture != null) {
                 textureView = texture.view();
                 textureSampler = texture.sampler();
