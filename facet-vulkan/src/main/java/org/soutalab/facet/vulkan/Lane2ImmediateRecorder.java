@@ -8506,7 +8506,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     // drawing path. Every group closed inside the gui bracket is classified by the cache's own
     // gate (HudGroupClass, the same rules the census counts) and the finished frame's group count
     // becomes the next frame's scheduler hint, because a frame's group sequence is only known
-    // once it has been drawn. The runtime line prints at most once per 300 frames, and only while
+    // once it has been drawn. The runtime line prints at most once per 60 frames, and only while
     // the cache is enabled, so an OFF session pays two field reads per closed gui group.
     long hudCacheFrameId = -1L;
     int hudCacheFrameGroups;
@@ -8651,7 +8651,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (this.hudCacheFrameId >= 0L) {
                 org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiFrameGroups(this.hudCacheFrameGroups);
                 this.hudCacheLineFrames++;
-                if (this.hudCacheLineFrames % 300L == 0L
+                if (this.hudCacheLineFrames % 60L == 0L
                         && org.soutalab.facet.vulkan.hud.HudCacheRuntime.snapshot().enabled()) {
                     System.out.println("[Facet] "
                             + org.soutalab.facet.vulkan.hud.HudCacheRuntime.hudCacheLine());
