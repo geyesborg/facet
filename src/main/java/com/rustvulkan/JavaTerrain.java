@@ -348,6 +348,13 @@ public final class JavaTerrain {
             JavaEntities.draw(pass);
         }
         drawPass = pass;
+        // "scissor" in the skip file (measurement aid): terrain runs its
+        // vertex work but shades one pixel, which separates the two costs.
+        TerrainPipeline.solidShader = !GpuSkip.is("solidfs");
+        boolean pinhole = GpuSkip.is("scissor");
+        if (pinhole) {
+            com.rustvulkan.wgpu.WebGPU.wgpuRenderPassEncoderSetScissorRect(pass, 0, 0, 1, 1);
+        }
         if (GpuSkip.is("terrain")
                 || !target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY), BETWEEN_LAYERS)) {
             if (!GpuSkip.is("wmesh")) {
@@ -355,6 +362,9 @@ public final class JavaTerrain {
             }
         }
         drawPass = MemorySegment.NULL;
+        if (pinhole) {
+            com.rustvulkan.wgpu.WebGPU.wgpuRenderPassEncoderSetScissorRect(pass, 0, 0, surfaceWidth, surfaceHeight);
+        }
         JavaSelection.draw(pass);
         JavaDamage.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
         if (!GpuSkip.is("particles")) {

@@ -4809,3 +4809,43 @@ on the RTX 4080.
   plus a mask image. Agent shell: shell variables are unreliable here (a
   variable for the instance path expanded to nothing and a file went to the
   WSL root); cd to the directory or spell the path out.
+
+### Integrated GPU: vertex-bound; SOLID layer shader (2026-12-09 night)
+
+- Measurement aid: the word `scissor` in `rustvulkan-gpu-skip.txt` (with
+  `gpu.timeSubmit=true`) draws terrain through a 1x1 scissor: vertex work
+  stays, pixel work goes. `solidfs` draws the SOLID layer through the cutout
+  shader again.
+- Integrated AMD Radeon, forest view from (-110,120,301), render distance 32,
+  facing culling on, GPU ms per frame:
+
+  | | 854x480 | 1920x1080 |
+  |---|---|---|
+  | whole frame | 19.7-20.2 | 27.9-28.2 |
+  | terrain through a 1x1 scissor (vertex work only) | 16.9 | 20.4 |
+  | without terrain | 1.0 | 3.1 |
+  | without the world | - | 2.0 |
+
+  So terrain is 85 % vertex-side at 480p and still about 70 % at 1080p: about
+  2 million quads (4 million triangles), most of them far away and smaller
+  than a pixel. Pixel work is about 7.5 ms at 1080p. Fewer triangles is the
+  only large lever left on this GPU; nothing was done about that this round.
+- **SOLID layer shader** (`fs_solid`, `solidPipeline`): vanilla draws SOLID
+  without the alpha test, so its shader has no `discard` (the GPU may reject
+  hidden pixels on depth before shading) and takes one atlas sample instead of
+  two. Draws are now sorted solid / cutout layers / translucent, then page.
+  Integrated GPU at 1080p, toggled live twice: 27.8-28.4 -> 26.7-26.9 ms, about
+  4-5 %. Image diff on/off (threshold 12): 0.00-0.02 % in the terrain bands;
+  0.21 % in the bottom band (hand and hotbar) and the usual clouds/title on
+  top. Not measured on the RTX 4080.
+- CORRECTION to what Matthew was told earlier ("terrain occlusion culling
+  exists only on the Rust side"): `native/src/occlusion.rs` is CPU portal
+  connectivity between sections, the same idea as vanilla's own visibility
+  graph, and vanilla's graph IS active in Java mode
+  (`RenderGlobalMixin.openVisibility` only opens it when vanilla terrain is
+  off). Nothing was lost. Depth-based occlusion culling (hide sections behind
+  hills) would be new work in either renderer: a depth pyramid from the
+  previous frame, a compute pass over the section boxes, and a frame split so
+  the pyramid is built before the hand clears depth. Its gain is unmeasured.
+- Test side effect: `options.txt` `overrideWidth/overrideHeight` were set to
+  1920x1080 for the runs and are back at 0.

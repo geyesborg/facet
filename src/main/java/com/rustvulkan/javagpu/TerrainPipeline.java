@@ -141,6 +141,33 @@ public final class TerrainPipeline implements AutoCloseable {
             }
             return vec4<f32>(rgb, c.a);
         }
+
+        // The SOLID layer: vanilla draws it without the alpha test, so nothing
+        // is discarded and the GPU can reject hidden pixels on depth before
+        // shading them. (A shader that can discard, like fs above, has to be
+        // run for every covered pixel first.) One atlas sample: SOLID always
+        // uses the mip chain.
+        @fragment
+        fn fs_solid(input: VOut) -> @location(0) vec4<f32> {
+            let t = textureSample(atlas, atlas_sam, input.uv);
+            let l = textureSample(light, light_sam, input.luv);
+            let c = t * input.color;
+            var rgb = c.rgb * l.rgb;
+            let mode = u32(cam.fog.w);
+            if (mode != 0u) {
+                var f = 1.0;
+                if (mode == 1u) {
+                    f = (cam.fog.y - input.fog_dist) / max(cam.fog.y - cam.fog.x, 0.0001);
+                } else if (mode == 2u) {
+                    f = exp(-cam.fog.z * input.fog_dist);
+                } else {
+                    let k = cam.fog.z * input.fog_dist;
+                    f = exp(-k * k);
+                }
+                rgb = mix(cam.fog_color.rgb, rgb, clamp(f, 0.0, 1.0));
+            }
+            return vec4<f32>(rgb, c.a);
+        }
         """;
 
     private final MemorySegment device;
@@ -163,6 +190,10 @@ public final class TerrainPipeline implements AutoCloseable {
     private final MemorySegment layout1;
     private final MemorySegment pipeline;
     private final MemorySegment translucentPipeline;
+    /** SOLID layer: no discard, one atlas sample. */
+    private final MemorySegment solidPipeline;
+    /** Measurement switch: false draws SOLID through the cutout shader. */
+    public static boolean solidShader = true;
     private final MemorySegment atlasSampler;
     private final MemorySegment lightSampler;
     private final MemorySegment drawStaging;
@@ -278,6 +309,10 @@ public final class TerrainPipeline implements AutoCloseable {
         WGPURenderPipelineDescriptor.fragment(descriptor, fragment);
         WGPURenderPipelineDescriptor.depthStencil(descriptor,
                 Wgpu.depthOn(arena, WebGPU.WGPUCompareFunction_LessEqual(), true));
+        WGPUFragmentState.entryPoint(fragment, Wgpu.stringView(arena, "fs_solid"));
+        solidPipeline = Wgpu.require(WebGPU.wgpuDeviceCreateRenderPipeline(device, descriptor),
+                "terrain solid pipeline");
+        WGPUFragmentState.entryPoint(fragment, Wgpu.stringView(arena, "fs"));
         pipeline = Wgpu.require(WebGPU.wgpuDeviceCreateRenderPipeline(device, descriptor), "terrain pipeline");
         // TRANSLUCENT: vanilla blends SRC_ALPHA/ONE_MINUS_SRC_ALPHA and keeps depth writes on.
         MemorySegment blend = arena.allocate(com.rustvulkan.wgpu.WGPUBlendState.layout()).fill((byte) 0);
@@ -802,8 +837,8 @@ public final class TerrainPipeline implements AutoCloseable {
         // Word index of the run's first vertex: 7 words per vertex.
         drawInts[at + 3] = (int) (offset(entry) / 4) + firstQuad * 28;
         drawInts[at + 4] = layer;
-        // Sort key: opaque before translucent, then page.
-        drawPage[drawCount] = (layer == 3 ? MAX_PAGES : 0) + page(entry);
+        // Sort key: solid, then the cutout layers, then translucent; then page.
+        drawPage[drawCount] = (layer == 0 ? 0 : layer == 3 ? 2 * MAX_PAGES : MAX_PAGES) + page(entry);
         maxQuads = Math.max(maxQuads, quads);
         frameQuads += quads;
         drawVerts[drawCount++] = quads * 6;
@@ -925,7 +960,7 @@ public final class TerrainPipeline implements AutoCloseable {
         // Group the frame's draws by page (counting sort; with one page this is a
         // straight copy) so each page is one bind group and one multi-draw.
         int pageCount = pages.size();
-        int keys = MAX_PAGES * 2;
+        int keys = MAX_PAGES * 3;
         int[] starts = new int[keys + 1];
         for (int i = 0; i < drawCount; i++) {
             starts[drawPage[i] + 1]++;
@@ -959,7 +994,7 @@ public final class TerrainPipeline implements AutoCloseable {
         WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 1, group1, 0, MemorySegment.NULL);
         MemorySegment boundPipeline = MemorySegment.NULL;
         for (int k = 0; k < keys; k++) {
-            if (k == MAX_PAGES && betweenLayers != null) {
+            if (k == 2 * MAX_PAGES && betweenLayers != null) {
                 betweenLayers.run();
                 WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 1, group1, 0, MemorySegment.NULL);
                 boundPipeline = MemorySegment.NULL;
@@ -969,7 +1004,8 @@ public final class TerrainPipeline implements AutoCloseable {
             if (count == 0) {
                 continue;
             }
-            MemorySegment wanted = k < MAX_PAGES ? pipeline : translucentPipeline;
+            MemorySegment wanted = k < MAX_PAGES ? (solidShader ? solidPipeline : pipeline)
+                    : k < 2 * MAX_PAGES ? pipeline : translucentPipeline;
             if (!wanted.equals(boundPipeline)) {
                 WebGPU.wgpuRenderPassEncoderSetPipeline(pass, wanted);
                 WebGPU.wgpuRenderPassEncoderSetIndexBuffer(pass, indexBuffer, WebGPU.WGPUIndexFormat_Uint32(), 0,
@@ -1029,6 +1065,7 @@ public final class TerrainPipeline implements AutoCloseable {
         }
         WebGPU.wgpuRenderPipelineRelease(pipeline);
         WebGPU.wgpuRenderPipelineRelease(translucentPipeline);
+        WebGPU.wgpuRenderPipelineRelease(solidPipeline);
         WebGPU.wgpuSamplerRelease(atlasSampler);
         WebGPU.wgpuSamplerRelease(lightSampler);
         pages.add(drawBuffer);
