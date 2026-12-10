@@ -885,6 +885,9 @@ public final class Lane1Shaders {
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out float fragFogFactor;
             layout(location = 5) out vec2 fragLocalUv;
+            // 1.0 when the packed extents span more than one cell (a greedy-merged
+            // face that tiles through fract()); consumed only by the CUTOUT stage.
+            layout(location = 6) flat out float fragTiled;
             // Indexed 4-vertex form: the shared 6-index pattern fixes the (slot1,slot2)
             // diagonal, so the AO diagonal choice below is an equal-winding corner rotation
             // instead of a second corner list.
@@ -928,6 +931,7 @@ public final class Lane1Shaders {
                 }
                 uint extentU = (q.y & 63u) + 1u;
                 uint extentV = ((q.y >> 6) & 63u) + 1u;
+                fragTiled = (extentU > 1u || extentV > 1u) ? 1.0 : 0.0;
                 uint textureIndex = q.y >> 12;
                 vec3 local = minCorner;
                 if (axis == 0u) { local.z += corner.x * float(extentU); local.y += corner.y * float(extentV); }
@@ -1111,6 +1115,72 @@ public final class Lane1Shaders {
             """;
 
     /**
+     * The axis CUTOUT stage (kind == 1): separates single-cell quads from the
+     * greedy-merged tiling path of {@link #TERRAIN_FRAGMENT}. A merged face
+     * (fragTiled == 1.0, from the packed extents) keeps the fract() tiling fetch
+     * with explicit gradients of the unwrapped local coordinate - the grass-moire
+     * fix (NEON-SEAT-BUNDLE S6) is load-bearing there, because the implicit
+     * derivatives of fract() spike by a whole atlas cell at every wrap boundary.
+     * A single-cell quad never wraps: its local UV spans exactly one sprite cell,
+     * so the composed UV is affine across the face and the fetch takes the
+     * implicit-derivative form (the general stream's form) - no fract(), no
+     * dFdx/dFdy pair, no textureGrad operand traffic. Cutout faces stay
+     * single-cell whenever any merge-key field (texture, or one corner's light
+     * sum / AO step) differs from the neighbour's, which is the common case in
+     * foliage, so most cutout fragments take the cheap path while merged leaf
+     * walls keep the exact old one. The branch is on a flat per-primitive flag,
+     * so every fragment of a quad takes the same side; a 2x2 helper quad that
+     * straddles a tiled/single boundary can at worst pick the other side's mip
+     * level for its edge fragments - both sides sample the same cell, so the
+     * bounded worst case is a one-pixel LOD discrepancy on that shared edge,
+     * never a wrong-cell texel. Edge sampling matches the general stream's
+     * composed-UV form (UV 1.0 at the far edge is the sprite's own boundary).
+     */
+    public static final String TERRAIN_FRAGMENT_CUTOUT = "#version 450\n" + """
+            layout(set = 0, binding = 6) uniform sampler2D atlas;
+            layout(set = 0, binding = 7) uniform sampler2D lightMap;
+            layout(set = 0, binding = 8) uniform FogBlock {
+                vec4 fogColor;
+                int fogShape;
+                float invFogRange;
+                int fogPad1;
+                float fogStart;
+                float fogEnd;
+                float fogDensity;
+                int fogMode;
+                float alphaCutoff;
+                vec2 atlasCells;
+                vec2 invAtlasCells;
+            } fog;
+            layout(location = 0) flat in vec2 fragCellUv;
+            layout(location = 5) in vec2 fragLocalUv;
+            layout(location = 6) flat in float fragTiled;
+            layout(location = 1) in vec4 fragColor;
+            layout(location = 2) in float fragFogFactor;
+            layout(location = 0) out vec4 outColor;
+            void main() {
+                vec2 uv;
+                vec4 texel;
+                if (fragTiled > 0.5) {
+                    // Merged face: per-block tiling, explicit gradients of the
+                    // UNWRAPPED local coordinate (the S6 moire fix, unchanged).
+                    uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
+                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                } else {
+                    // Single cell: fract() is the identity across the face, so the
+                    // directly composed UV is the same coordinate the tiled path
+                    // builds - fetched with implicit derivatives, GENERAL-style.
+                    uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
+                    texel = texture(atlas, uv);
+                }
+                if (texel.a < fog.alphaCutoff) discard;
+                vec3 rgb = texel.rgb * fragColor.rgb;
+                rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
+                outColor = vec4(rgb, texel.a * fragColor.a);
+            }
+            """;
+
+    /**
      * The general stream's fragment stage: identical to {@link #TERRAIN_FRAGMENT} except the
      * atlas UV arrives fully composed from the vertex stage (per-corner sprite-local UVs
      * restored through the sprite rectangle table), so there is no cell arithmetic and no
@@ -1174,6 +1244,10 @@ public final class Lane1Shaders {
      */
     public static final String TERRAIN_FRAGMENT_CAPTURE = sampledFragment(
             TERRAIN_FRAGMENT, "uv", "vec2 cell = floor(fragCellUv * fog.atlasCells + 0.5);", SampledTexelCapture.STREAM_AXIS);
+
+    /** R-125 axis capture for the CUTOUT stage, generated from {@link #TERRAIN_FRAGMENT_CUTOUT} itself. */
+    public static final String TERRAIN_FRAGMENT_CUTOUT_CAPTURE = sampledFragment(
+            TERRAIN_FRAGMENT_CUTOUT, "uv", "vec2 cell = floor(fragCellUv * fog.atlasCells + 0.5);", SampledTexelCapture.STREAM_AXIS);
 
     /** R-125 general capture recovers the cell from the composed atlas UV. */
     public static final String GENERAL_FRAGMENT_CAPTURE = sampledFragment(
