@@ -5583,6 +5583,31 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMTextures.glCopyTexSubImage1D(target, level, xoffset, x, y, width);
     }
 
+    /**
+     * The compressed payload as the seat's ByteBuffer: a client pointer, or an offset into
+     * the bound pixel-unpack buffer - the same resolution the capture entry's uploadPixels
+     * performs for its own surface. (Restored: definition dropped in train6 union, call
+     * sites in glCompressedTexSubImage2D/3DPtr remained - train10-cleanup-1211.)
+     */
+    private static java.nio.ByteBuffer compressedPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = org.soutalab.facet.vulkan.PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            java.nio.ByteBuffer storage =
+                    org.soutalab.facet.vulkan.PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            java.nio.ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
+    }
+
     public static void glCompressedTexSubImage2DPtr(int target, int level, int xoffset, int yoffset,
             int width, int height, int format, int imageSize, long data) {
         org.soutalab.facet.glcompat.GLStateManager.glCompressedTexSubImage2D(
