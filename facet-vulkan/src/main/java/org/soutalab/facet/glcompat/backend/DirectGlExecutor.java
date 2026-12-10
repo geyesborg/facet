@@ -535,6 +535,10 @@ public final class DirectGlExecutor {
         this.runtime.framebufferController.renderbufferStorageMultisample(target, samples, internalformat, width, height);
     }
 
+    public void namedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        this.runtime.framebufferController.namedRenderbufferStorage(renderbuffer, internalformat, width, height);
+    }
+
     public void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {
         this.runtime.framebufferController.framebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
     }
