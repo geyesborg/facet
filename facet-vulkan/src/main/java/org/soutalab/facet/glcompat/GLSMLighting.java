@@ -36,6 +36,38 @@ public final class GLSMLighting {
 
     private GLSMLighting() {}
 
+    /** Components a glLightfv/glLightiv pname carries; 0 for a pname GL does not define. */
+    public static int lightParamComponents(int pname) {
+        return switch (pname) {
+            case GL11.GL_AMBIENT, GL11.GL_DIFFUSE, GL11.GL_SPECULAR, GL11.GL_POSITION -> 4;
+            case GL11.GL_SPOT_DIRECTION -> 3;
+            case GL11.GL_SPOT_EXPONENT, GL11.GL_SPOT_CUTOFF, GL11.GL_CONSTANT_ATTENUATION,
+                    GL11.GL_LINEAR_ATTENUATION, GL11.GL_QUADRATIC_ATTENUATION -> 1;
+            default -> 0;
+        };
+    }
+
+    /** Components a glMaterialfv/glMaterialiv pname carries; 0 for a pname GL does not define. */
+    public static int materialParamComponents(int pname) {
+        return switch (pname) {
+            case GL11.GL_AMBIENT, GL11.GL_DIFFUSE, GL11.GL_SPECULAR, GL11.GL_EMISSION,
+                    GL11.GL_AMBIENT_AND_DIFFUSE -> 4;
+            case GL11.GL_COLOR_INDEXES -> 3;
+            case GL11.GL_SHININESS -> 1;
+            default -> 0;
+        };
+    }
+
+    /** Components a glLightModelfv/glLightModeliv pname carries; 0 for a pname GL does not define. */
+    public static int lightModelParamComponents(int pname) {
+        return switch (pname) {
+            case GL11.GL_LIGHT_MODEL_AMBIENT -> 4;
+            case GL11.GL_LIGHT_MODEL_LOCAL_VIEWER, GL11.GL_LIGHT_MODEL_TWO_SIDE,
+                    GL12.GL_LIGHT_MODEL_COLOR_CONTROL -> 1;
+            default -> 0;
+        };
+    }
+
     public static void glGetMaterial(int face, int pname, FloatBuffer params) {
         rejectExitCapture();
         final MaterialStateStack state;
