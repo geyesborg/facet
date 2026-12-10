@@ -1093,6 +1093,13 @@ public final class DisplayListManager {
         // playback (B2). FACET_DLREC_EMPTY covers only the stored-nothing case and
         // FACET_DLREC_FORMAT only the accumulated-draw formats, so neither gives the
         // compiled buffer's own draw-command count for the recorded case.
+        // The drawCmds total must span every geometry-draw command the buffer can
+        // store - DRAW_RANGE, DRAW_RANGE_RESTORE and DRAW_ARRAYS (q-facet-v040-0958).
+        // DRAW_RANGE_RESTORE is a real VBO-range draw (it restores GL current state
+        // after itself), so a list whose draws were all stored in RESTORE form would
+        // otherwise read drawCmds=0 here and falsely convict the record side (B1)
+        // for what is a playback-side fact. DRAW_BUFFER/DRAW_BUFFERS only select
+        // draw buffers and are not geometry draws, so they stay out of the total.
         if (dlrecCalls > 0 && dlrecDrawCmdsPrints < DLREC_DRAWCMDS_PRINT_LIMIT) {
             dlrecDrawCmdsPrints++;
             final Int2IntMap counts = compiled.getCommandCounts();
@@ -1103,7 +1110,11 @@ public final class DisplayListManager {
                 + " addressAttribs=" + (ImmediateModeRecorder.dlrecAddressAttribsRead() - dlrecBaselineAddress)
                 + " draws=" + (accumulatedDraws == null ? 0 : accumulatedDraws.size())
                 + " drawRange=" + counts.get(GLCommand.DRAW_RANGE)
+                + " drawRangeRestore=" + counts.get(GLCommand.DRAW_RANGE_RESTORE)
                 + " drawArrays=" + counts.get(GLCommand.DRAW_ARRAYS)
+                + " drawCmds=" + (counts.get(GLCommand.DRAW_RANGE)
+                    + counts.get(GLCommand.DRAW_RANGE_RESTORE)
+                    + counts.get(GLCommand.DRAW_ARRAYS))
                 + " indexedBatches=" + compiled.getIndexedBatches().size());
         }
 
