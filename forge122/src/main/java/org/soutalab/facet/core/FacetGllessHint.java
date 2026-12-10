@@ -3521,13 +3521,6 @@ public final class FacetGllessHint {
     // copies, a sync wait that never waits, a mapped-range flush that never lands, and a
     // compressed sub-image update that never reaches the texture.
 
-    /** A raw {@code GL30.glBlitFramebuffer}: copies between the read and draw framebuffers. */
-    public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1,
-            int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
-        org.soutalab.facet.glcompat.GLSMFramebuffer.glBlitFramebuffer(
-                srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
-    }
-
     /** A raw {@code GL32.glWaitSync}: the server-side wait on a fence sync object. */
     public static void glWaitSync(long sync, int flags, long timeout) {
         org.soutalab.facet.glcompat.GLSMBuffers.glWaitSync(sync, flags, timeout);
