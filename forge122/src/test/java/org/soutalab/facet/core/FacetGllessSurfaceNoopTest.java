@@ -295,6 +295,38 @@ class FacetGllessSurfaceNoopTest {
                 "whole-buffer form derives its byte count from the storage record");
     }
 
+    /**
+     * DSA named-buffer remainder (e198 census): glFlushMappedNamedBufferRange had neither a
+     * seat nor a raw route, so a mod publishing a mapped range by name was counted away and
+     * the writes never reached the sink until unmap; glGetNamedBufferPointerv fell into the
+     * counted fallback instead of the zero pointer answer its bound spelling gives. Source
+     * contract for the same classpath reason as the compile route above.
+     */
+    @Test
+    void namedBufferFlushAndPointerQueryAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(!noopSet.contains("\"glFlushMappedNamedBufferRange\""),
+                "glFlushMappedNamedBufferRange has a route and must not be listed in the no-op set");
+        assertTrue(transformer.contains(
+                        "{\"glFlushMappedNamedBufferRange\", \"(IJJ)V\", \"glFlushMappedNamedBufferRange\"}"),
+                "glFlushMappedNamedBufferRange is in the table-driven route set");
+        assertTrue(hint.contains("GLSMBuffers.glFlushMappedNamedBufferRange(buffer, offset, length)"),
+                "the hint forwards glFlushMappedNamedBufferRange to its GLSM seat");
+        assertTrue(transformer.contains("name.endsWith(\"glGetNamedBufferPointerv\")"),
+                "glGetNamedBufferPointerv shares the zero pointer answer");
+        String store = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlResourceStore.java"));
+        assertTrue(store.contains("flushMappedRange(liveBuffer(buffer), offset, length)"),
+                "the named flush resolves through the live-buffer lookup, not a binding point");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

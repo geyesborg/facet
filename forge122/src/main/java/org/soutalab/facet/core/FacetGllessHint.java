@@ -703,6 +703,11 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.namedBufferSubDataRoute(name, offset, size, data);
     }
 
+    /** A raw {@code GL45.glFlushMappedNamedBufferRange}: publishes a named mapped range's writes. */
+    public static void glFlushMappedNamedBufferRange(int buffer, long offset, long length) {
+        org.soutalab.facet.glcompat.GLSMBuffers.glFlushMappedNamedBufferRange(buffer, offset, length);
+    }
+
     public static void glBindVertexArray(int array) {
         // Attribute state belongs to the VAO: binding swaps which per-attribute array is live.
         org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(array);
