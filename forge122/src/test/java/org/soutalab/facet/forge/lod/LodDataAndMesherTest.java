@@ -153,4 +153,100 @@ class LodDataAndMesherTest {
         assertTrue(caveDark, "cave pocket side face present");
         assertTrue(topLit, "top faces present");
     }
+
+    @Test
+    void mesherLightsEnclosedPocketAndUndersideFaces() {
+        // Item 3 black residual after the first side-face fix (near-black 0.022 vs
+        // light-forced-white 0.004): enclosed pocket faces (under canopy, overhang
+        // notch) and overhang undersides kept span sky 0. They must take propagated
+        // sky approximations, while deep cave walls/ceilings stay dark.
+        LodPalette palette = new LodPalette();
+        int stoneId = palette.registerSynthetic(0x808080, LodQuad.MAX_ALPHA_6, 0, LodQuad.MATERIAL_SAND_STONE, false);
+        int leafId = palette.registerSynthetic(0x2E7D32, LodQuad.MAX_ALPHA_6,
+                ColumnarSpan.FLAG_LEAF, LodQuad.MATERIAL_SAND_STONE, false);
+
+        int w = 32;
+        int h = 64;
+        int[] mats = new int[w * h * w];
+        int[] sky = new int[w * h * w];
+        for (int z = 0; z < w; z++) {
+            for (int x = 0; x < w; x++) {
+                int top = 40;
+                if (x >= 20 && x <= 23) top = 50;      // cliff block for the overhang notch
+                if (x >= 24) top = 60;                  // solid block for the deep cave
+                if (x >= 4 && x <= 7 && z >= 4 && z <= 11) top = 44; // step under canopy
+                for (int y = 0; y <= top; y++) {
+                    int idx = (y * w + z) * w + x;
+                    mats[idx] = stoneId;
+                    sky[idx] = y == top ? 15 : 0;
+                }
+                if (x >= 4 && x <= 11 && z >= 4 && z <= 11) {
+                    for (int y = 48; y <= 50; y++) {    // leaf canopy, 3 layers
+                        int idx = (y * w + z) * w + x;
+                        mats[idx] = leafId;
+                        sky[idx] = 15;
+                    }
+                }
+                if (x >= 4 && x <= 11 && z >= 20 && z <= 27) {
+                    for (int y = 50; y <= 52; y++) {    // floating slab (overhang underside)
+                        int idx = (y * w + z) * w + x;
+                        mats[idx] = stoneId;
+                        sky[idx] = y == 52 ? 15 : 0;
+                    }
+                }
+            }
+        }
+        // Overhang notch carved into the cliff base at x=20, y=41..44, z=16.
+        for (int y = 41; y <= 44; y++) {
+            mats[(y * w + 16) * w + 20] = 0;
+        }
+        // Deep cave pocket inside the solid block.
+        mats[(30 * w + 16) * w + 27] = 0;
+
+        ColumnarSpan.ColumnGrid grid = LodColumnIngester.ingestDenseGrid(w, h, mats, sky, null, null, palette);
+        LodTileMesher.MeshedTile meshed = LodTileMesher.mesh(grid, palette, new LodTileMesher.Scratch());
+
+        boolean canopyStepLit = false;
+        boolean notchLit = false;
+        boolean caveWallDark = false;
+        boolean caveCeilingDark = false;
+        boolean slabEdgeUndersideLit = false;
+        boolean slabInnerUndersideDark = false;
+        for (int i = 0; i < meshed.opaqueQuadCount(); i++) {
+            LodQuad q = new LodQuad(meshed.opaqueWords()[i * 3],
+                    meshed.opaqueWords()[i * 3 + 1], meshed.opaqueWords()[i * 3 + 2]);
+            if (q.axis() == LodQuad.AXIS_X && q.x() == 7 && !q.negFace() && q.y() == 41 && q.z() == 4) {
+                // Step face under 3-layer canopy: leaf cover attenuates 15 -> 12.
+                assertEquals(12, q.skyLight(), "under-canopy pocket face takes leaf-attenuated sky");
+                canopyStepLit = true;
+            }
+            if (q.axis() == LodQuad.AXIS_X && q.x() == 21 && q.negFace() && q.y() == 41 && q.z() == 16) {
+                // Notch wall: sky-open column one step from the pocket -> 14.
+                assertEquals(14, q.skyLight(), "overhang notch face takes propagated sky");
+                notchLit = true;
+            }
+            if (q.axis() == LodQuad.AXIS_X && q.x() == 26 && !q.negFace() && q.y() == 30 && q.z() == 16) {
+                assertEquals(0, q.skyLight(), "deep cave wall keeps span light");
+                caveWallDark = true;
+            }
+            if (q.axis() == LodQuad.AXIS_Y && q.negFace() && q.x() == 27 && q.y() == 31 && q.z() == 16) {
+                assertEquals(0, q.skyLight(), "cave ceiling keeps span light");
+                caveCeilingDark = true;
+            }
+            if (q.axis() == LodQuad.AXIS_Y && q.negFace() && q.y() == 50 && q.z() == 24 && q.x() == 4) {
+                assertEquals(12, q.skyLight(), "overhang underside edge takes propagated sky");
+                slabEdgeUndersideLit = true;
+            }
+            if (q.axis() == LodQuad.AXIS_Y && q.negFace() && q.y() == 50 && q.z() == 24 && q.x() == 8) {
+                assertEquals(0, q.skyLight(), "slab interior underside has no sky-open neighbour");
+                slabInnerUndersideDark = true;
+            }
+        }
+        assertTrue(canopyStepLit, "under-canopy step face present");
+        assertTrue(notchLit, "overhang notch face present");
+        assertTrue(caveWallDark, "deep cave wall present");
+        assertTrue(caveCeilingDark, "cave ceiling present");
+        assertTrue(slabEdgeUndersideLit, "slab edge underside present");
+        assertTrue(slabInnerUndersideDark, "slab interior underside present");
+    }
 }

@@ -223,8 +223,18 @@ public final class LodTileMesher {
                         long span = findSpanAt(grid, x, z, y, false);
                         if (span != 0L) {
                             int ao = computeHorizontalAo(scratch.opaqueBits, x, adjY, z);
+                            int sky = ColumnarSpan.skyLight(span);
+                            if (negFace) {
+                                // Underside (-Y): span light is the column interior (sky 0 for
+                                // rock), so an overhang underside baked with it is pure black
+                                // (item 3 black residual). The cell below the face collects
+                                // propagated sky light from beside the overhang; approximate
+                                // it from sky-open neighbouring columns. Cave ceilings have
+                                // no sky-open neighbour and keep the span light.
+                                sky = Math.max(sky, undersideSkyLight(scratch, x, z, y));
+                            }
                             scratch.sliceKey[z * TILE_WIDTH + x] = buildMergeKey(span, palette, shade, ao, 0, x, z,
-                                    ColumnarSpan.skyLight(span), ColumnarSpan.blockLight(span));
+                                    sky, ColumnarSpan.blockLight(span));
                         }
                     }
                 }
@@ -510,6 +520,16 @@ public final class LodTileMesher {
      * boundary have no neighbouring column in this grid and are treated as sky-open:
      * the wall is an artifact of tiling, and when the adjacent tile abuts it the wall is
      * depth-hidden inside that tile's terrain anyway.
+     * <p>
+     * Enclosed faces (neighbour top at or above the face, so the neighbouring cell is an
+     * air pocket under something) still collect propagated sky light in vanilla unless
+     * the pocket is deep cave: under a leaf canopy the pocket sky is ~12-14, and beside
+     * an overhang or cave mouth it decays by one per column from the sky-open column.
+     * Baking span sky 0 there left the item 3 black residual (near-black rate 0.022 vs
+     * the light-forced-white 0.004 after the first side-face fix): black spots under
+     * every canopy and black pocket walls. {@link #pocketSkyLight} approximates the
+     * propagated value; deep cave pockets have neither leaf cover nor a sky-open column
+     * within two columns and keep the span light.
      */
     private static int sideFaceLight(ColumnarSpan.ColumnGrid grid, Scratch scratch,
                                      int nx, int nz, int y, long span) {
@@ -528,8 +548,72 @@ public final class LodTileMesher {
         }
         if (scratch.colTopOpaqueY[nz * TILE_WIDTH + nx] < y) {
             sky = 15;
+        } else {
+            sky = Math.max(sky, pocketSkyLight(grid, scratch, nx, nz, y));
         }
         return sky | (block << 4);
+    }
+
+    /**
+     * Propagated sky light approximation for an enclosed pocket cell at {@code (nx, y, nz)}:
+     * leaf cover directly above the pocket attenuates by roughly one per leaf layer
+     * (clamped), and a sky-open column one/two columns away contributes 14/13 (vanilla
+     * propagation decay). Returns 0 when neither applies (deep cave).
+     */
+    private static int pocketSkyLight(ColumnarSpan.ColumnGrid grid, Scratch scratch,
+                                      int nx, int nz, int y) {
+        int best = 0;
+        int colIdx = nz * TILE_WIDTH + nx;
+        int off = grid.offsets[colIdx];
+        int len = grid.lengths[colIdx];
+        for (int i = 0; i < len; i++) {
+            long s = grid.spans[off + i];
+            if (ColumnarSpan.yMin(s) > y) {
+                boolean trans = ColumnarSpan.isTranslucent(s) || ColumnarSpan.isWater(s);
+                if (!trans && ColumnarSpan.isLeaf(s)) {
+                    int thickness = ColumnarSpan.yMax(s) - ColumnarSpan.yMin(s) + 1;
+                    best = Math.max(best, 15 - Math.min(4, Math.max(1, thickness)));
+                }
+                break;
+            }
+        }
+        if (skyOpenNear(scratch, nx, nz, y, 1)) {
+            best = Math.max(best, 14);
+        } else if (skyOpenNear(scratch, nx, nz, y, 2)) {
+            best = Math.max(best, 13);
+        }
+        return best;
+    }
+
+    /**
+     * Sky light approximation for an underside (-Y) face at {@code (x, y, z)}: the cell
+     * below the face collects propagated light from beside the overhang, so a sky-open
+     * column one/two columns away contributes 12/11 (the 0.5 underside shade is baked
+     * separately). Returns 0 with no sky-open neighbour (cave ceiling).
+     */
+    private static int undersideSkyLight(Scratch scratch, int x, int z, int y) {
+        if (skyOpenNear(scratch, x, z, y - 1, 1)) {
+            return 12;
+        }
+        if (skyOpenNear(scratch, x, z, y - 1, 2)) {
+            return 11;
+        }
+        return 0;
+    }
+
+    /** Whether any orthogonal column {@code dist} away from {@code (x, z)} is sky-open at {@code y}. */
+    private static boolean skyOpenNear(Scratch scratch, int x, int z, int y, int dist) {
+        return columnSkyOpen(scratch, x - dist, z, y)
+                || columnSkyOpen(scratch, x + dist, z, y)
+                || columnSkyOpen(scratch, x, z - dist, y)
+                || columnSkyOpen(scratch, x, z + dist, y);
+    }
+
+    private static boolean columnSkyOpen(Scratch scratch, int x, int z, int y) {
+        if (x < 0 || x >= TILE_WIDTH || z < 0 || z >= TILE_WIDTH) {
+            return false;
+        }
+        return scratch.colTopOpaqueY[z * TILE_WIDTH + x] < y;
     }
 
     private static long buildMergeKey(long span, LodPalette palette, float faceShade,
