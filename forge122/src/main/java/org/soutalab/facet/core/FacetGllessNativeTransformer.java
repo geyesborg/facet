@@ -1174,6 +1174,16 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // both exist, but the raw setter was answered by the no-op set, so a mod setting its dashed-line
             // pattern straight through GL11 kept whichever pattern the last GlStateManager call left.
             {"glLineStipple", "(IS)V", "glLineStipple"},
+            // Rasterizer fixed-function setters whose GLSM seats already exist; only the raw
+            // routes were missing, so a mod calling them straight through GL11/GL14 fell into
+            // the counted fallback and the seat kept the last mirrored value (e131 census:
+            // none of the three names appeared in this transformer at all).
+            {"glPolygonMode", "(II)V", "glPolygonMode"},
+            {"glPointParameterf", "(IF)V", "glPointParameterf"},
+            {"glPointParameteri", "(II)V", "glPointParameteri"},
+            {"glPointParameterfv", "(ILjava/nio/FloatBuffer;)V", "glPointParameterfv"},
+            {"glPointParameteriv", "(ILjava/nio/IntBuffer;)V", "glPointParameteriv"},
+            {"glClipPlane", "(ILjava/nio/DoubleBuffer;)V", "glClipPlane"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
             // Current-attribute setters with no vertex-format consumer: routed to their GLSM seats so
