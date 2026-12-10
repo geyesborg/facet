@@ -14,5 +14,5 @@ layout(push_constant) uniform Push {
 } facet;
 
 void main() {
-    vec4 t = texture(DiffuseSampler, texCoord) * facet.ColorModulate; o_Color = vec4(t.g, t.r, t.b, t.a); // instr1256
+    o_Color = texture(DiffuseSampler, texCoord) * facet.ColorModulate;
 }
