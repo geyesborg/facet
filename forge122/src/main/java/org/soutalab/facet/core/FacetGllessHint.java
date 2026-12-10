@@ -3138,6 +3138,50 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** A raw {@code GL11.glRenderMode}: the return value reports hits/feedback size, so it must reach the seat. */
+    public static int glRenderMode(int mode) {
+        return org.soutalab.facet.glcompat.GLSMDraws.glRenderMode(mode);
+    }
+
+    /** A raw {@code GL11.glPassThrough}: writes a marker token into the feedback buffer. */
+    public static void glPassThrough(float token) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPassThrough(token);
+    }
+
+    /** A raw {@code GL11.glSelectBuffer}: routed to the seat, which warns selection is not emulated. */
+    public static void glSelectBuffer(int size, long buffer) {
+        if (size <= 0 || buffer == 0L) return;
+        org.soutalab.facet.glcompat.GLSMDraws.glSelectBuffer(
+                org.lwjgl.system.MemoryUtil.memIntBuffer(buffer, size));
+    }
+
+    /** A raw {@code GL11.glFeedbackBuffer}: hands the feedback buffer to the seat. */
+    public static void glFeedbackBuffer(int size, int type, long buffer) {
+        if (size <= 0 || buffer == 0L) return;
+        org.soutalab.facet.glcompat.GLSMDraws.glFeedbackBuffer(type,
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(buffer, size));
+    }
+
+    /** A raw {@code GL11.glInitNames}: name-stack stub seat (deliberate, selection not emulated). */
+    public static void glInitNames() {
+        org.soutalab.facet.glcompat.GLSMDraws.glInitNames();
+    }
+
+    /** A raw {@code GL11.glPushName}: name-stack stub seat. */
+    public static void glPushName(int name) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPushName(name);
+    }
+
+    /** A raw {@code GL11.glPopName}: name-stack stub seat. */
+    public static void glPopName() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPopName();
+    }
+
+    /** A raw {@code GL11.glLoadName}: name-stack stub seat. */
+    public static void glLoadName(int name) {
+        org.soutalab.facet.glcompat.GLSMDraws.glLoadName(name);
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
