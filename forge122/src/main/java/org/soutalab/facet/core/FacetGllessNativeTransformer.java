@@ -1198,6 +1198,24 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
             {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
             {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // Texture-view/multisample/APPLE-range/LPointer remainder (e232 census): no seat
+            // and no route, so raw calls vanished into the counted fallback. Routed to the
+            // GLSMDraws guard seats and the written-answer getter seats in the hint.
+            {"glTextureView", "(IIIIIIII)V", "glTextureView"},
+            {"glTexImage2DMultisample", "(IIIIIZ)V", "glTexImage2DMultisample"},
+            {"nglGetTexLevelParameterfv", "(IIIJ)V", "glGetTexLevelParameterfv"},
+            {"nglGetTextureLevelParameterfv", "(IIIJ)V", "glGetTextureLevelParameterfv"},
+            {"nglVertexArrayRangeAPPLE", "(IJ)V", "glVertexArrayRangeAPPLE"},
+            {"nglVertexArrayRangeEXT", "(IJ)V", "glVertexArrayRangeEXT"},
+            {"nglFlushVertexArrayRangeAPPLE", "(IJ)V", "glFlushVertexArrayRangeAPPLE"},
+            {"nglFlushVertexArrayRangeEXT", "(IJ)V", "glFlushVertexArrayRangeEXT"},
+            {"glClientStorageAPPLE", "(I)V", "glClientStorageAPPLE"},
+            {"glDrawElementArrayAPPLE", "(III)V", "glDrawElementArrayAPPLE"},
+            {"glDrawRangeElementArrayAPPLE", "(IIIII)V", "glDrawRangeElementArrayAPPLE"},
+            {"nglMultiDrawElementArrayAPPLE", "(IJJI)V", "glMultiDrawElementArrayAPPLE"},
+            {"nglMultiDrawRangeElementArrayAPPLE", "(IIJJJI)V", "glMultiDrawRangeElementArrayAPPLE"},
+            {"nglVertexAttribLPointer", "(IIIZIJ)V", "glVertexAttribLPointer"},
+            {"nglGetVertexAttribLdv", "(IIJ)V", "glGetVertexAttribLdv"},
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
             {"glArrayElement", "(I)V", "glArrayElement"},

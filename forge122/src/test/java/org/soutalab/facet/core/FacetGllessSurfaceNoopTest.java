@@ -351,6 +351,38 @@ class FacetGllessSurfaceNoopTest {
                 "the seat emits through the recorder's client-array reader");
     }
 
+    /** Raw texture-view/multisample/APPLE-range/LPointer verbs route to their seats (e232). */
+    @Test
+    void textureAppleAndLPointerRemainderAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{"{\"glTextureView\", \"(IIIIIIII)V\", \"glTextureView\"}",
+                "{\"glTexImage2DMultisample\", \"(IIIIIZ)V\", \"glTexImage2DMultisample\"}",
+                "{\"nglGetTexLevelParameterfv\", \"(IIIJ)V\", \"glGetTexLevelParameterfv\"}",
+                "{\"nglGetTextureLevelParameterfv\", \"(IIIJ)V\", \"glGetTextureLevelParameterfv\"}",
+                "{\"nglVertexArrayRangeAPPLE\", \"(IJ)V\", \"glVertexArrayRangeAPPLE\"}",
+                "{\"nglVertexArrayRangeEXT\", \"(IJ)V\", \"glVertexArrayRangeEXT\"}",
+                "{\"nglFlushVertexArrayRangeAPPLE\", \"(IJ)V\", \"glFlushVertexArrayRangeAPPLE\"}",
+                "{\"nglFlushVertexArrayRangeEXT\", \"(IJ)V\", \"glFlushVertexArrayRangeEXT\"}",
+                "{\"glClientStorageAPPLE\", \"(I)V\", \"glClientStorageAPPLE\"}",
+                "{\"glDrawElementArrayAPPLE\", \"(III)V\", \"glDrawElementArrayAPPLE\"}",
+                "{\"glDrawRangeElementArrayAPPLE\", \"(IIIII)V\", \"glDrawRangeElementArrayAPPLE\"}",
+                "{\"nglMultiDrawElementArrayAPPLE\", \"(IJJI)V\", \"glMultiDrawElementArrayAPPLE\"}",
+                "{\"nglMultiDrawRangeElementArrayAPPLE\", \"(IIJJJI)V\", \"glMultiDrawRangeElementArrayAPPLE\"}",
+                "{\"nglVertexAttribLPointer\", \"(IIIZIJ)V\", \"glVertexAttribLPointer\"}",
+                "{\"nglGetVertexAttribLdv\", \"(IIJ)V\", \"glGetVertexAttribLdv\"}"}) {
+            assertTrue(transformer.contains(route), "route row exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glTextureView(texture, target,"),
+                "the hint delegates texture views to the guard seat");
+        assertTrue(hint.contains("org.lwjgl.system.MemoryUtil.memPutFloat(params, (float) value);"),
+                "the fv level getter writes the measured answer as float");
+        assertTrue(hint.contains("org.lwjgl.system.MemoryUtil.memPutDouble(params, 0.0d);"),
+                "the Ldv getter writes its zero answer");
+    }
+
     @Test
     void indexFogCoordAndRasterPosAreRoutedNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
