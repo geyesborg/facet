@@ -424,6 +424,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      *  reset that fires. */
     private long sinkFrameId = Long.MIN_VALUE;
     private final VulkanHostBuffer[] fogBuffers = new VulkanHostBuffer[KIND_COUNT];
+    /**
+     * FogBlock tuple gate (VANILLA-CPU-SUPPLY-DESIGN-2026-12-10 section 3, unit 1):
+     * the shared tuple last written into every kind's FogBlock, as raw bits
+     * (colour x4, shape, start, end, density, mode, atlasCellsU/V = 11 words).
+     * alphaCutoff is a pure function of kind, so it is not part of the tuple;
+     * it rides along on the writes a tuple change triggers. {@code fogTupleValid}
+     * is false until the first write and is cleared wherever the fog buffers are
+     * (re)allocated, because a fresh buffer's contents are undefined.
+     */
+    private final int[] lastFogTuple = new int[11];
+    private boolean fogTupleValid;
 
     private final long setLayout;
     private final long pipelineLayout;
@@ -714,6 +725,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             this.fogBuffers[kind] = new VulkanHostBuffer(context, FOG_BYTES,
                     VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         }
+        // Freshly allocated fog buffers hold undefined contents: the tuple gate
+        // must not skip the first write into them.
+        this.fogTupleValid = false;
         this.setLayout = createSetLayout(false);
         this.pipelineLayout = createPipelineLayout(setLayout);
         this.descriptorPool = createDescriptorPool(false);
@@ -1294,25 +1308,58 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // applied end of the fog chain beside the feed/latch census.
         org.soutalab.facet.vulkan.ImmediateFogState.current().noteApplied(
                 fogMode, fogStart, fogEnd, fogDensity, fogColorRgba[0], fogColorRgba[1], fogColorRgba[2]);
-        for (int kind = 0; kind < KIND_COUNT; kind++) {
-            MemorySegment fog = mapped(fogBuffers[kind], FOG_BYTES);
-            fog.set(ValueLayout.JAVA_FLOAT, 0L, fogColorRgba[0]);
-            fog.set(ValueLayout.JAVA_FLOAT, 4L, fogColorRgba[1]);
-            fog.set(ValueLayout.JAVA_FLOAT, 8L, fogColorRgba[2]);
-            fog.set(ValueLayout.JAVA_FLOAT, 12L, fogColorRgba[3]);
-            fog.set(ValueLayout.JAVA_INT, 16L, fogShape);
-            fog.set(ValueLayout.JAVA_FLOAT, 20L, 1.0f / Math.max(fogEnd - fogStart, 0.001f));
-            fog.set(ValueLayout.JAVA_INT, 24L, 0);
-            fog.set(ValueLayout.JAVA_FLOAT, 28L, fogStart);
-            fog.set(ValueLayout.JAVA_FLOAT, 32L, fogEnd);
-            fog.set(ValueLayout.JAVA_FLOAT, 36L, fogDensity);
-            fog.set(ValueLayout.JAVA_INT, 40L, fogMode);
-            fog.set(ValueLayout.JAVA_FLOAT, 44L, alphaCutoff(kind));
-            fog.set(ValueLayout.JAVA_FLOAT, 48L, atlasCellsU);
-            fog.set(ValueLayout.JAVA_FLOAT, 52L, atlasCellsV);
-            fog.set(ValueLayout.JAVA_FLOAT, 56L, 1.0f / Math.max(atlasCellsU, 1.0f));
-            fog.set(ValueLayout.JAVA_FLOAT, 60L, 1.0f / Math.max(atlasCellsV, 1.0f));
+        // FogBlock tuple gate: the tuple is identical for every kind (only
+        // alphaCutoff differs, and it is a pure function of kind), so when the
+        // whole tuple is bitwise unchanged since the last write, every kind's
+        // buffer already holds exactly these values and the writes are skipped.
+        // atlasCells still carries the previous frame's values here (recordPass
+        // updates it after prepareFrame), exactly as the ungated writes did; a
+        // change is picked up by the comparison on the following frame.
+        int[] fogTuple = fogTupleBits(fogColorRgba[0], fogColorRgba[1], fogColorRgba[2],
+                fogColorRgba[3], fogShape, fogStart, fogEnd, fogDensity, fogMode,
+                atlasCellsU, atlasCellsV);
+        if (!fogTupleValid || !java.util.Arrays.equals(fogTuple, lastFogTuple)) {
+            for (int kind = 0; kind < KIND_COUNT; kind++) {
+                MemorySegment fog = mapped(fogBuffers[kind], FOG_BYTES);
+                fog.set(ValueLayout.JAVA_FLOAT, 0L, fogColorRgba[0]);
+                fog.set(ValueLayout.JAVA_FLOAT, 4L, fogColorRgba[1]);
+                fog.set(ValueLayout.JAVA_FLOAT, 8L, fogColorRgba[2]);
+                fog.set(ValueLayout.JAVA_FLOAT, 12L, fogColorRgba[3]);
+                fog.set(ValueLayout.JAVA_INT, 16L, fogShape);
+                fog.set(ValueLayout.JAVA_FLOAT, 20L, 1.0f / Math.max(fogEnd - fogStart, 0.001f));
+                fog.set(ValueLayout.JAVA_INT, 24L, 0);
+                fog.set(ValueLayout.JAVA_FLOAT, 28L, fogStart);
+                fog.set(ValueLayout.JAVA_FLOAT, 32L, fogEnd);
+                fog.set(ValueLayout.JAVA_FLOAT, 36L, fogDensity);
+                fog.set(ValueLayout.JAVA_INT, 40L, fogMode);
+                fog.set(ValueLayout.JAVA_FLOAT, 44L, alphaCutoff(kind));
+                fog.set(ValueLayout.JAVA_FLOAT, 48L, atlasCellsU);
+                fog.set(ValueLayout.JAVA_FLOAT, 52L, atlasCellsV);
+                fog.set(ValueLayout.JAVA_FLOAT, 56L, 1.0f / Math.max(atlasCellsU, 1.0f));
+                fog.set(ValueLayout.JAVA_FLOAT, 60L, 1.0f / Math.max(atlasCellsV, 1.0f));
+            }
+            System.arraycopy(fogTuple, 0, lastFogTuple, 0, fogTuple.length);
+            fogTupleValid = true;
         }
+    }
+
+    /**
+     * The shared FogBlock tuple as raw bits, in write order: fog colour RGBA,
+     * fogShape, fogStart, fogEnd, fogDensity, fogMode, atlasCellsU, atlasCellsV.
+     * Bitwise (not numeric) comparison is the gate's equality: -0.0f and NaN
+     * payloads must not be treated as equal to a different bit pattern that was
+     * actually written last frame.
+     */
+    static int[] fogTupleBits(float r, float g, float b, float a, int fogShape,
+                              float fogStart, float fogEnd, float fogDensity, int fogMode,
+                              float cellsU, float cellsV) {
+        return new int[]{
+                Float.floatToRawIntBits(r), Float.floatToRawIntBits(g),
+                Float.floatToRawIntBits(b), Float.floatToRawIntBits(a),
+                fogShape,
+                Float.floatToRawIntBits(fogStart), Float.floatToRawIntBits(fogEnd),
+                Float.floatToRawIntBits(fogDensity), fogMode,
+                Float.floatToRawIntBits(cellsU), Float.floatToRawIntBits(cellsV)};
     }
 
     private static float alphaCutoff(int kindOrdinal) {
