@@ -232,6 +232,7 @@ public final class GLSMQueries {
             case GL32.GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY -> getBoundTextureForTargetForServerState(GL32.GL_TEXTURE_2D_MULTISAMPLE_ARRAY);
             case GL40.GL_TEXTURE_BINDING_CUBE_MAP_ARRAY -> getBoundTextureForTargetForServerState(GL40.GL_TEXTURE_CUBE_MAP_ARRAY);
             case GL13.GL_SAMPLE_COVERAGE_INVERT -> ctx().sampleCoverageInvert ? 1 : 0;
+            case 0x8E72 -> ctx().patchVertices; // GL_PATCH_VERTICES (e192)
             case GL13.GL_ACTIVE_TEXTURE -> GL13.GL_TEXTURE0 + getActiveTextureUnitForServerState();
             case GL11.GL_COLOR_MATERIAL_FACE -> ctx().colorMaterialFace.getValue();
             case GL11.GL_COLOR_MATERIAL_PARAMETER -> ctx().colorMaterialParameter.getValue();
@@ -606,6 +607,7 @@ public final class GLSMQueries {
             // must not disagree, and the device publication carries no line granularity.
             case GL11.GL_LINE_WIDTH_GRANULARITY -> 1.0f;
             case GL13.GL_SAMPLE_COVERAGE_VALUE -> ctx().sampleCoverageValue;
+            case 0x8C37 -> ctx().minSampleShadingValue; // GL_MIN_SAMPLE_SHADING_VALUE (e192)
             case GL11.GL_MAX_CLIP_PLANES -> MAX_CLIP_PLANES;
             case GL11.GL_POINT_SIZE -> ctx().pointState.getSize();
             case GL14.GL_POINT_SIZE_MIN -> ctx().pointState.getMinSize();

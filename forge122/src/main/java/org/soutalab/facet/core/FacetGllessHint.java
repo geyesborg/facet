@@ -795,6 +795,34 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.NativeRasterState.glSampleCoverage(value, invert);
     }
 
+    /** Raw {@code GL40.glPatchParameteri}: recorded in the GLSM patch seat (e192). */
+    public static void glPatchParameteri(int pname, int value) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPatchParameteri(pname, value);
+    }
+
+    /** Raw {@code GL40.glPatchParameterfv} (pointer form): default tessellation levels (e192). */
+    public static void glPatchParameterfvPtr(int pname, long values) {
+        if (values == 0L) return;
+        final int count = pname == 0x8E75 ? 2 : 4;
+        final float[] read = new float[count];
+        for (int i = 0; i < count; i++) {
+            read[i] = org.lwjgl.system.MemoryUtil.memGetFloat(values + 4L * i);
+        }
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPatchParameterfv(pname, read);
+    }
+
+    /** Raw {@code GL40.glMinSampleShading}: recorded in the GLSM sample-shading seat (e192). */
+    public static void glMinSampleShading(float value) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glMinSampleShading(value);
+    }
+
+    /** Raw {@code glPrimitiveBoundingBox}: recorded in the GLSM bounding-box seat (e192). */
+    public static void glPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+            float maxX, float maxY, float maxZ, float maxW) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,
+                maxX, maxY, maxZ, maxW);
+    }
+
     /** Raw {@code glLineWidth}: recorded so the narrowing report knows what the caller asked for. */
     public static void glLineWidth(float width) {
         org.soutalab.facet.vulkan.GlsmImmediateState.current().lineWidth(width);
