@@ -445,6 +445,34 @@ final class DirectGlExecutorTest {
     }
 
     @Test
+    void partialColorMaskRidesTheClearSpecAndAllOffDropsTheColourClear() {
+        // q-facet-v040-1150: the buffer writemasks affect glClear and
+        // glClearBuffer* alike, so an alpha-only glColorMask must reach the sink
+        // as channel bits - dropping it made the sink erase the RGB GL said to
+        // keep. All-off still drops the colour aspect entirely.
+        FakeSink sink = new FakeSink();
+        DirectGlExecutor executor = executorWith(sink);
+        int fbo = framebufferWithColor(executor);
+        executor.bindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        executor.colorMask(false, false, false, true);
+        executor.clearColor(0, 0, 0, 0);
+        executor.clear(GL_COLOR_BUFFER_BIT);
+        executor.clearBufferfv(0x1800, 0, FloatBuffer.wrap(new float[] {0, 0, 0, 0}));
+        executor.colorMask(false, false, false, false);
+        executor.clear(GL_COLOR_BUFFER_BIT);
+        executor.colorMask(true, true, true, true);
+        executor.clear(GL_COLOR_BUFFER_BIT);
+
+        assertEquals(List.of(
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0b1000)),
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0, 0b1000)),
+                new FakeSink.Clear(300, new ClearSpec(DirectGlVulkanSink.COLOR_ASPECT,
+                        0, 0, 0, 0, 1, 0, false, 0, 0, 0, 0, 0xF))), sink.clears);
+    }
+
+    @Test
     void boundAndNamedBlitsKeepTheirEndpointsAndUseSinkFramebufferIds() {
         FakeSink sink = new FakeSink();
         DirectGlExecutor executor = executorWith(sink);

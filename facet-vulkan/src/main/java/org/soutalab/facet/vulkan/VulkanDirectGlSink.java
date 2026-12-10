@@ -229,6 +229,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private ExtendedFixedState extendedState = ExtendedFixedState.DEFAULT;
     /** V-1 ledger of the dynamic state last recorded into the current command buffer. */
     private final DynamicStateLedger dynamicStateLedger = new DynamicStateLedger();
+    /** The masked form of a partial-{@code glColorMask} clear, created on first use. */
+    private MaskedClearDraw maskedClearDraw;
 
     public VulkanDirectGlSink(VulkanContext context, VulkanTextureRegistry textures,
                               TransientAttachmentSlab attachmentSlab) {
@@ -2892,9 +2894,24 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         int depthStencil = targets.depthAttachment() == null ? 0
                 : vkAspects(spec.clearMask()) & (VK10.VK_IMAGE_ASPECT_DEPTH_BIT
                         | (stencil ? VK10.VK_IMAGE_ASPECT_STENCIL_BIT : 0));
-        int colorCount = (spec.clearMask() & COLOR_ASPECT) == 0 ? 0 : targets.colorAttachments().size();
+        // A partial glColorMask cannot ride vkCmdClearAttachments - it erases every
+        // channel, including the ones GL masked off (an alpha-only mask clear used
+        // to blacken the RGB it was told to keep, q-facet-v040-1150). The colour
+        // half takes the masked draw form; depth/stencil stay native beside it.
+        // Past the masked shader's attachment width the colour clear is dropped
+        // rather than erased unmasked - GL's draw-buffer count keeps real guests
+        // inside that width.
+        boolean maskedColor = (spec.clearMask() & COLOR_ASPECT) != 0
+                && MaskedClearDraw.requiresMaskedForm(spec.colorWriteMask())
+                && !targets.colorAttachments().isEmpty()
+                && targets.colorAttachments().size() <= MaskedClearDraw.MAX_ATTACHMENTS;
+        boolean dropColor = (spec.clearMask() & COLOR_ASPECT) != 0
+                && MaskedClearDraw.requiresMaskedForm(spec.colorWriteMask()) && !maskedColor
+                && !targets.colorAttachments().isEmpty();
+        int colorCount = (spec.clearMask() & COLOR_ASPECT) == 0 || maskedColor || dropColor
+                ? 0 : targets.colorAttachments().size();
         int count = colorCount + (depthStencil == 0 ? 0 : 1);
-        if (count == 0) {
+        if (count == 0 && !maskedColor) {
             return;
         }
 
@@ -2943,7 +2960,26 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 ensureMainRendering(cmd, stack, main);
             }
             try {
-                VK10.vkCmdClearAttachments(cmd, attachments, rectangles);
+                if (maskedColor) {
+                    if (this.maskedClearDraw == null) {
+                        this.maskedClearDraw = new MaskedClearDraw(this.context);
+                    }
+                    int[] colorFormats = targets.colorAttachments().stream()
+                            .mapToInt(ActiveRenderTargets.RenderTargetView::format).toArray();
+                    int depthFormat = targets.depthAttachment() == null
+                            ? VK10.VK_FORMAT_UNDEFINED : targets.depthAttachment().format();
+                    this.maskedClearDraw.recordInPassDynamicFormats(cmd, stack, colorFormats,
+                            depthFormat, stencil ? depthFormat : VK10.VK_FORMAT_UNDEFINED,
+                            spec.colorWriteMask(),
+                            new float[] {spec.r(), spec.g(), spec.b(), spec.a()},
+                            x0, y0, x1 - x0, y1 - y0);
+                    // The masked draw overwrote the viewport/scissor the ledger
+                    // believes are recorded; the next draw must re-issue both.
+                    this.dynamicStateLedger.invalidate();
+                }
+                if (count > 0) {
+                    VK10.vkCmdClearAttachments(cmd, attachments, rectangles);
+                }
             } finally {
                 if (fbo != null) {
                     finishSideRendering(cmd, stack, fbo);

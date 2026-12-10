@@ -92,7 +92,18 @@ final class DirectGlFramebufferController {
         if (this.shell.stateTracker.stencilWriteMask == 0) {
             aspects &= ~DirectGlVulkanSink.STENCIL_ASPECT;
         }
-        if (!this.shell.stateTracker.colorMask[0] && !this.shell.stateTracker.colorMask[1] && !this.shell.stateTracker.colorMask[2] && !this.shell.stateTracker.colorMask[3]) {
+        // The buffer writemasks affect glClear and glClearBuffer* alike. Depth and
+        // stencil fold into the aspect mask here; colour cannot, because a partial
+        // glColorMask (alpha-only is the named case) still clears the writable
+        // channels - the channel mask rides the ClearSpec to the sink, whose
+        // masked form preserves the masked-off channels (q-facet-v040-1150).
+        int colorWriteMask = 0;
+        for (int channel = 0; channel < 4; channel++) {
+            if (this.shell.stateTracker.colorMask[channel]) {
+                colorWriteMask |= 1 << channel;
+            }
+        }
+        if (colorWriteMask == 0) {
             aspects &= ~DirectGlVulkanSink.COLOR_ASPECT;
         }
         if (this.shell.sink() == null || aspects == 0) {
@@ -104,7 +115,8 @@ final class DirectGlFramebufferController {
         if (isMain || target != 0L) {
             this.shell.sink().framebufferOps().clearFramebuffer(target, new ClearSpec(aspects, r, g, b, a,
                     Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.stateTracker.enabledCaps.contains(GL_SCISSOR_TEST),
-                    this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3]));
+                    this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3],
+                    colorWriteMask));
         }
     }
 
