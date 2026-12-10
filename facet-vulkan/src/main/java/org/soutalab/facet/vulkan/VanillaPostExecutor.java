@@ -183,6 +183,7 @@ final class VanillaPostExecutor {
             if (image == 0 || offTarget.chainPairColorView(id) == 0 || layout == VK_IMAGE_LAYOUT_UNDEFINED) {
                 throw new Unsupported("unsupplied group input " + id);
             }
+            offTarget.markChainPairDirty(id);
             supplied.put(first.groupMainFbId(), new Target(image, offTarget.chainPairColorView(id),
                     first.groupMainW(), first.groupMainH(), chainFormat, layout));
         }

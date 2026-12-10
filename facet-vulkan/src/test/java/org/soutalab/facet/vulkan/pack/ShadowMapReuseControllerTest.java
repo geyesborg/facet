@@ -262,14 +262,14 @@ final class ShadowMapReuseControllerTest {
         cFly.recordShadowRendered(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
         fly.cameraPosition.add(1.0, 0.0, 0.0);
         assertTrue(cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true).reuse());
-        fly.cameraPosition.add(2.1, 0.0, 0.0); // cumulative 3.1 > 3.0
+        fly.cameraPosition.add(5.1, 0.0, 0.0); // cumulative 6.1 > 6.0
         Decision budget = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
         assertFalse(budget.reuse());
         assertEquals(InvalidationReason.CAMERA_MOVED, budget.reason());
 
         // Fly teleport (> 4.0 blocks) -> immediate CAMERA_MOVED
         cFly.recordShadowRendered(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
-        fly.cameraPosition.add(5.0, 0.0, 0.0);
+        fly.cameraPosition.add(7.0, 0.0, 0.0);
         Decision tp = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
         assertFalse(tp.reuse());
         assertEquals(InvalidationReason.CAMERA_MOVED, tp.reason());
@@ -556,16 +556,16 @@ final class ShadowMapReuseControllerTest {
         // Shipped default is 2 since 2026-12-10 (NEON-ROAD-TO-2X, q-facet-v040-0992):
         // unset / blank / unparseable fall back to the default, while an explicit
         // value still clamps to [1, MAX] so =1 keeps the strict A/B form reachable.
-        assertEquals(8, ShadowMapReuseController.parseInterval(null));
-        assertEquals(8, ShadowMapReuseController.parseInterval(""));
+        assertEquals(12, ShadowMapReuseController.parseInterval(null));
+        assertEquals(12, ShadowMapReuseController.parseInterval(""));
         assertEquals(1, ShadowMapReuseController.parseInterval("1"));
         assertEquals(2, ShadowMapReuseController.parseInterval("2"));
         assertEquals(5, ShadowMapReuseController.parseInterval("5"));
         // #429 section 9 ceiling: staleness (interval - 1) must never exceed maxStaleFrames = 4.
-        assertEquals(8, ShadowMapReuseController.parseInterval("9"));
+        assertEquals(24, ShadowMapReuseController.parseInterval("30"));
         assertEquals(1, ShadowMapReuseController.parseInterval("0"));
         assertEquals(1, ShadowMapReuseController.parseInterval("-3"));
-        assertEquals(8, ShadowMapReuseController.parseInterval("abc"));
+        assertEquals(12, ShadowMapReuseController.parseInterval("abc"));
 
         String prevProp = System.getProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
         String prevProbes = System.getProperty(FacetDebugFlags.PROBES_PROPERTY);
@@ -574,7 +574,7 @@ final class ShadowMapReuseControllerTest {
             System.setProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY, "3");
             assertEquals(3, ShadowMapReuseController.updateInterval());
             System.clearProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
-            assertEquals(8, ShadowMapReuseController.updateInterval());
+            assertEquals(12, ShadowMapReuseController.updateInterval());
         } finally {
             if (prevProp == null) {
                 System.clearProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);

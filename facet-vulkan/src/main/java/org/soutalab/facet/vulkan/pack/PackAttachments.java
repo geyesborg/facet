@@ -2180,9 +2180,14 @@ final class PackAttachments implements AutoCloseable {
      * {@code format} for output index {@code slotIndex} of a half-res fullscreen pass.
      */
     HalfResScratch acquireHalfResScratch(int format, int slotIndex) {
-        int halfW = Math.max(1, viewWidth / 2);
-        int halfH = Math.max(1, viewHeight / 2);
-        long key = (((long) format) << 8) | (slotIndex & 0xFFL);
+        return acquireScaledScratch(format, slotIndex, 0.5f);
+    }
+
+    HalfResScratch acquireScaledScratch(int format, int slotIndex, float scale) {
+        int halfW = Math.max(1, Math.round(viewWidth * scale));
+        int halfH = Math.max(1, Math.round(viewHeight * scale));
+        int scalePct = Math.round(scale * 100.0f);
+        long key = (((long) format) << 16) | (((long) (scalePct & 0xFF)) << 8) | (slotIndex & 0xFFL);
         HalfResScratch existing = halfResPool.get(key);
         if (existing != null && existing.width == halfW && existing.height == halfH && existing.image != 0L) {
             return existing;

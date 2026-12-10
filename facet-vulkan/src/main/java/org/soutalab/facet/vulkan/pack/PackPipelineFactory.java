@@ -89,7 +89,32 @@ final class PackPipelineFactory implements AutoCloseable {
             boolean fullscreenPass,
             boolean depthBoundsTest,
             float minDepthBounds,
-            float maxDepthBounds) {
+            float maxDepthBounds,
+            boolean dynamicFragmentShadingRate) {
+
+        GraphicsRequest(
+                String cacheKey,
+                int[] vertexWords,
+                int[] fragmentWords,
+                int[] geometryWords,
+                long pipelineLayout,
+                List<Integer> colorFormats,
+                int depthFormat,
+                BlendStateSpec blendSpec,
+                boolean depthTest,
+                boolean depthWrite,
+                boolean cullBack,
+                int topology,
+                DepthCompareOp depthCompareOp,
+                boolean fullscreenPass,
+                boolean depthBoundsTest,
+                float minDepthBounds,
+                float maxDepthBounds) {
+            this(cacheKey, vertexWords, fragmentWords, geometryWords, pipelineLayout,
+                    colorFormats, depthFormat, blendSpec, depthTest, depthWrite, cullBack,
+                    topology, depthCompareOp, fullscreenPass, depthBoundsTest,
+                    minDepthBounds, maxDepthBounds, false);
+        }
 
         GraphicsRequest(
                 String cacheKey,
@@ -107,7 +132,7 @@ final class PackPipelineFactory implements AutoCloseable {
                 DepthCompareOp depthCompareOp) {
             this(cacheKey, vertexWords, fragmentWords, geometryWords, pipelineLayout,
                     colorFormats, depthFormat, blendSpec, depthTest, depthWrite, cullBack,
-                    topology, depthCompareOp, false, false, 0.0f, 1.0f);
+                    topology, depthCompareOp, false, false, 0.0f, 1.0f, false);
         }
     }
 
@@ -610,10 +635,16 @@ final class PackPipelineFactory implements AutoCloseable {
                     .logicOpEnable(false)
                     .pAttachments(blendAttachments);
 
+            boolean useDynamicVrs = request.dynamicFragmentShadingRate()
+                    && context.pipelineFragmentShadingRateSupported();
             VkPipelineDynamicStateCreateInfo dynamicState = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
-                    .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                            VK_DYNAMIC_STATE_FRONT_FACE));
+                    .pDynamicStates(useDynamicVrs
+                            ? stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                    VK_DYNAMIC_STATE_FRONT_FACE,
+                                    org.lwjgl.vulkan.KHRFragmentShadingRate.VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR)
+                            : stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                    VK_DYNAMIC_STATE_FRONT_FACE));
 
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO)

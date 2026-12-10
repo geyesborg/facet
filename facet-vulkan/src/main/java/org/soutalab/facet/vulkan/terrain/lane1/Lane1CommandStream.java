@@ -25,6 +25,23 @@ public final class Lane1CommandStream implements VulkanCommandStream {
     private final int clearStencil;
     private final long frameId;
     private final int frameSlot;
+    private int coarseShadingRateLevel = 1;
+
+    public void setCoarseShadingRateLevel(int level) {
+        this.coarseShadingRateLevel = level;
+    }
+
+    public int coarseShadingRateLevel() {
+        return this.coarseShadingRateLevel;
+    }
+
+    public void setCoarseShadingRateAllowed(boolean allowed) {
+        this.coarseShadingRateLevel = allowed ? 1 : 0;
+    }
+
+    public boolean isCoarseShadingRateAllowed() {
+        return this.coarseShadingRateLevel > 0;
+    }
 
     public Lane1CommandStream(VulkanContext context, long nativeCommandBuffer,
                               Consumer<TerrainStageProgram> pipelineBinder,

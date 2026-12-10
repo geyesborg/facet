@@ -1574,6 +1574,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * into the existing arrays and only grows them, so a rebuild allocates
      * nothing once the buffers have reached the working size.
      */
+    private final int[] ftbBucketCounts = new int[32];
+    private int[] ftbScratchEntries = new int[0];
+    private byte[] ftbScratchBuckets = new byte[0];
+
     private void buildOpaquePlanLayer(int li, CameraPose pose, boolean shadowPass) {
         opaquePlanFaceBucketCulling[li] = faceBucketCulling;
         boolean faceCullActive = pose != null && (shadowPass || faceBucketCulling);
@@ -1581,6 +1585,38 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
         int emissionCount = cacheLayerEmissionCount[li];
         int[] entries = cacheLayerEmission[li];
+        // Wave 3J: O(N) 32-bucket front-to-back sort for main opaque layers (Early-Z on CPU-emitted GPUs).
+        if (!shadowPass && pose != null && emissionCount > 1) {
+            if (ftbScratchEntries.length < emissionCount) {
+                ftbScratchEntries = new int[Math.max(emissionCount, ftbScratchEntries.length * 2)];
+                ftbScratchBuckets = new byte[ftbScratchEntries.length];
+            }
+            java.util.Arrays.fill(ftbBucketCounts, 0);
+            int camXi = (int) Math.floor(pose.x());
+            int camYi = (int) Math.floor(pose.y());
+            int camZi = (int) Math.floor(pose.z());
+            for (int e = 0; e < emissionCount; e++) {
+                SectionDesc d = cacheDescs[entries[e]];
+                int dx = (d.sectionX() << 4) + 8 - camXi;
+                int dy = (d.sectionY() << 4) + 8 - camYi;
+                int dz = (d.sectionZ() << 4) + 8 - camZi;
+                int b = (dx * dx + dy * dy + dz * dz) >>> 11;
+                if (b > 31) b = 31;
+                ftbScratchBuckets[e] = (byte) b;
+                ftbBucketCounts[b]++;
+            }
+            int acc = 0;
+            for (int b = 0; b < 32; b++) {
+                int c = ftbBucketCounts[b];
+                ftbBucketCounts[b] = acc;
+                acc += c;
+            }
+            for (int e = 0; e < emissionCount; e++) {
+                int b = ftbScratchBuckets[e];
+                ftbScratchEntries[ftbBucketCounts[b]++] = entries[e];
+            }
+            System.arraycopy(ftbScratchEntries, 0, entries, 0, emissionCount);
+        }
         int[] axisStart = opaquePlanEntryAxisStart[li];
         if (axisStart == null || axisStart.length < emissionCount + 1) {
             axisStart = new int[Math.max(emissionCount + 1,

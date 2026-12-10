@@ -18352,6 +18352,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     passColorFormat = offTarget.chainPairFormatClass(chainIdentityValue).vkFormat();
                     passColorCount = windowColorCount;
                     passDepthView = offTarget.chainPairDepthView(chainIdentityValue);
+                    offTarget.markChainPairDirty(chainIdentityValue);
                     for (int slot = 0; slot < passColorCount; slot++) {
                         passColorViews.put(slot, offTarget.chainPairColorViewAt(chainIdentityValue, slot));
                     }
@@ -24557,7 +24558,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("grpPrep");
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcViewport");
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("grpDraw");
-                    batchCaptured = facet$tryCaptureBatchGroup(group, mesh, prepared, push);
+                    boolean skyVrsActive = skyGroup && this.context.pipelineFragmentShadingRateSupported()
+                            && prepared.pipeline instanceof VulkanImmediateColourRecordsPipeline;
+                    batchCaptured = !skyVrsActive && facet$tryCaptureBatchGroup(group, mesh, prepared, push);
                     boolean fallbackDrawn = false;
                     if (!batchCaptured) {
                         if (facet$flushBatchSegment()) {
@@ -24580,11 +24583,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             if (group.drawMode >= 0 && group.drawMode < this.nonQuadOfferedByMode.length) {
                                 this.nonQuadOfferedByMode[group.drawMode]++;
                             }
+                            if (skyVrsActive) {
+                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 2, 2);
+                            }
                             fallbackDrawn = facet$emitNonQuadGroup(group, mesh, prepared, push);
+                            if (skyVrsActive) {
+                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 1, 1);
+                            }
                         } else {
                             // The generalized one-group direct twin draw (Stage 5 stage 6): every
                             // family's fallback since the per-group forms were deleted.
+                            if (skyVrsActive) {
+                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 2, 2);
+                            }
                             fallbackDrawn = facet$drawGroupDirect(group, mesh, prepared, push);
+                            if (skyVrsActive) {
+                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 1, 1);
+                            }
                         }
                     }
                     if (this.selectionMatrixDump != null && fallbackDrawn

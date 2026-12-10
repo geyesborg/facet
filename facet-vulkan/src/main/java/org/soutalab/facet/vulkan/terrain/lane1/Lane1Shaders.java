@@ -1144,7 +1144,10 @@ public final class Lane1Shaders {
                 if (fragTiled > 0.5) {
                     // Per-block tiling: explicit gradients of UNWRAPPED local coordinate (S6 moire fix).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                    vec2 du = dFdx(fragLocalUv) * 16.0;
+                    vec2 dv = dFdy(fragLocalUv) * 16.0;
+                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 1.0));
+                    texel = textureLod(atlas, uv, lod);
                 } else {
                     // Single cell: affine UV, implicit-derivative texture() avoids sample_d/dFdx/dFdy overhead.
                     uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
@@ -1208,7 +1211,10 @@ public final class Lane1Shaders {
                     // Merged face: per-block tiling, explicit gradients of the
                     // UNWRAPPED local coordinate (the S6 moire fix, unchanged).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                    vec2 du = dFdx(fragLocalUv) * 16.0;
+                    vec2 dv = dFdy(fragLocalUv) * 16.0;
+                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 1.0));
+                    texel = textureLod(atlas, uv, lod);
                 } else {
                     // Single cell: fract() is the identity across the face, so the
                     // directly composed UV is the same coordinate the tiled path
