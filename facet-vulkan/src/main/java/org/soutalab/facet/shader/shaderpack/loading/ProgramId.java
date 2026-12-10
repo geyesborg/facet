@@ -23,7 +23,16 @@ public enum ProgramId {
 	Textured(ProgramGroup.Gbuffers, "textured", Basic),
 	TexturedLit(ProgramGroup.Gbuffers, "textured_lit", Textured),
 	SkyBasic(ProgramGroup.Gbuffers, "skybasic", Basic),
-	SkyTextured(ProgramGroup.Gbuffers, "skytextured", Textured),
+	// The celestial quads' canonical state is vanilla RenderGlobal.renderSky's
+	// bracket: tryBlendFuncSeparate(SRC_ALPHA, ONE, ONE, ZERO), additive. The
+	// sun and moon textures carry no alpha at all (sun.png / moon_phases.png
+	// are RGB with a near-black ground), so the ground disappears only under
+	// additive blending; under the classic alpha blend it overwrites the sky
+	// as a dark plate around the sun (item 6-継, q-facet-v040-1095). Packs
+	// such as BSL declare no blend for gbuffers_skytextured and rely on the
+	// game's state flowing through, as with the glint and spider eyes below.
+	SkyTextured(ProgramGroup.Gbuffers, "skytextured", Textured,
+		new BlendModeOverride(new GlBlendState(GL11.GL_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ONE, GL11.GL_ZERO))),
 	Clouds(ProgramGroup.Gbuffers, "clouds", Textured),
 
 	Terrain(ProgramGroup.Gbuffers, "terrain", TexturedLit),
