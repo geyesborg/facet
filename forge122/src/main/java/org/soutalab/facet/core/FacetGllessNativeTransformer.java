@@ -1184,6 +1184,20 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // Selection/feedback family: every GLSMDraws seat already existed, but these raw
+            // names had no route, so a mod calling them straight through GL11 fell into the
+            // counted fallback - glRenderMode in particular returns the hit/feedback count,
+            // so dropping it silently breaks the caller's mode switch (e169 census).
+            {"glRenderMode", "(I)I", "glRenderMode"},
+            {"glPassThrough", "(F)V", "glPassThrough"},
+            {"glSelectBuffer", "(IJ)V", "glSelectBuffer"},
+            {"nglSelectBuffer", "(IJ)V", "glSelectBuffer"},
+            {"glFeedbackBuffer", "(IIJ)V", "glFeedbackBuffer"},
+            {"nglFeedbackBuffer", "(IIJ)V", "glFeedbackBuffer"},
+            {"glInitNames", "()V", "glInitNames"},
+            {"glPushName", "(I)V", "glPushName"},
+            {"glPopName", "()V", "glPopName"},
+            {"glLoadName", "(I)V", "glLoadName"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
             // Current-attribute setters with no vertex-format consumer: routed to their GLSM seats so
