@@ -15757,6 +15757,18 @@ public final class ValidationClient {
                             .append(state.getBlock().getRegistryName());
                     net.minecraft.tileentity.TileEntity te = mc.world.getTileEntity(pos);
                     out.append(" te=").append(te == null ? "null" : te.getClass().getName());
+                    try {
+                        net.minecraft.server.integrated.IntegratedServer server =
+                                mc.getIntegratedServer();
+                        net.minecraft.world.WorldServer serverWorld =
+                                server == null ? null : server.getWorld(0);
+                        net.minecraft.tileentity.TileEntity serverTe =
+                                serverWorld == null ? null : serverWorld.getTileEntity(pos);
+                        out.append(" serverTe=").append(serverTe == null ? "null"
+                                : serverTe.getClass().getName());
+                    } catch (Throwable error) {
+                        out.append(" serverTeErr=").append(error);
+                    }
                     if (te != null) {
                         out.append(" pass0=").append(te.shouldRenderInPass(0))
                                 .append(" pass1=").append(te.shouldRenderInPass(1));
