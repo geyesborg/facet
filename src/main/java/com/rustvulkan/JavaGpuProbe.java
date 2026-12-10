@@ -103,24 +103,31 @@ public final class JavaGpuProbe {
     private long skippedPresents;
     private long lastSummaryNanos;
 
+    private int adapterRank;
+
     private JavaGpuProbe(Window window) {
         this.window = window;
     }
 
+    /** The Java renderer is the default. {@code -Drustvulkan.javagpu=false},
+     * or {@code javagpu=false} in {@code rustvulkan-dev.properties}, selects
+     * the older Rust renderer instead (kept for comparison until it is
+     * removed). The system property wins over the file. */
     public static boolean enabled() {
-        if (Boolean.getBoolean(ENABLE_PROPERTY)) {
-            return true;
+        String property = System.getProperty(ENABLE_PROPERTY);
+        if (property != null) {
+            return Boolean.parseBoolean(property);
         }
         File file = new File("rustvulkan-dev.properties");
         if (!file.isFile()) {
-            return false;
+            return true;
         }
         Properties properties = new Properties();
         try (FileInputStream in = new FileInputStream(file)) {
             properties.load(in);
-            return Boolean.parseBoolean(properties.getProperty("javagpu", "false"));
+            return Boolean.parseBoolean(properties.getProperty("javagpu", "true"));
         } catch (IOException | IllegalArgumentException ignored) {
-            return false;
+            return true;
         }
     }
 
@@ -178,14 +185,73 @@ public final class JavaGpuProbe {
         if (!enabled() || fallback == null || window == null) {
             return null;
         }
-        JavaGpuProbe probe = new JavaGpuProbe(window);
-        try {
-            probe.initialize();
-        } catch (Throwable t) {
-            probe.close();
-            System.err.println("[rustvulkan] Java wgpu probe initialization failed: " + t);
-            t.printStackTrace();
+        NativeWindow target = window.nativeWindow();
+        if (target == null || target.compositor() != Compositor.WIN32) {
+            // Not a failure: this renderer only knows Win32 surfaces so far.
+            System.err.println("[rustvulkan] Java renderer not available on this window system ("
+                    + (target == null ? "unknown" : target.compositor()) + "); using the Rust renderer");
             return null;
+        }
+        // Adapters are tried best first: the discrete GPU, an integrated one,
+        // then a software (CPU) adapter. One that fails to bring the renderer
+        // up is logged with its reason and the next is tried, so a bad driver
+        // degrades to a slower adapter and never to a different renderer. Only
+        // when every adapter has failed does the game stop, with every reason
+        // in the crash report: a silent step aside would hide the bug.
+        // gpuAdapter=integrated|cpu|discrete|<name part> in the dev properties
+        // pins the adapter like -Drustvulkan.gpu.adapter does (testing an
+        // integrated GPU or the software adapter on a machine with both).
+        if (System.getProperty("rustvulkan.gpu.adapter") == null) {
+            File dev = new File("rustvulkan-dev.properties");
+            if (dev.isFile()) {
+                Properties properties = new Properties();
+                try (FileInputStream in = new FileInputStream(dev)) {
+                    properties.load(in);
+                    String pinned = properties.getProperty("gpuAdapter");
+                    if (pinned != null && !pinned.trim().isEmpty()) {
+                        System.setProperty("rustvulkan.gpu.adapter", pinned.trim());
+                    }
+                } catch (IOException | IllegalArgumentException ignored) {
+                    // no pin
+                }
+            }
+        }
+        JavaGpuProbe started = null;
+        StringBuilder failures = new StringBuilder();
+        Throwable last = null;
+        for (int rank = 0; ; rank++) {
+            JavaGpuProbe attempt = new JavaGpuProbe(window);
+            attempt.adapterRank = rank;
+            try {
+                attempt.initialize();
+                started = attempt;
+                break;
+            } catch (com.rustvulkan.javagpu.GpuContext.NoAdapterException none) {
+                attempt.close();
+                if (last == null) {
+                    last = none;
+                    failures.append(none.getMessage());
+                }
+                break;
+            } catch (Throwable t) {
+                String name = attempt.gpu == null ? "adapter " + (rank + 1) : attempt.gpu.adapterName();
+                attempt.close();
+                last = t;
+                failures.append(failures.length() == 0 ? "" : "; ").append(name).append(": ").append(t);
+                System.err.println("[rustvulkan] renderer failed to start on " + name + ": " + t
+                        + " - trying the next adapter");
+                t.printStackTrace();
+            }
+        }
+        if (started == null) {
+            throw new IllegalStateException("Rust Vulkan: the renderer could not start on any graphics adapter ("
+                    + failures + "). To play without it, create an empty file named rustvulkan-disable in the"
+                    + " game folder.", last);
+        }
+        JavaGpuProbe probe = started;
+        if (failures.length() > 0) {
+            System.err.println("[rustvulkan] renderer running on a fallback adapter: " + probe.gpu.adapterName()
+                    + " (earlier failures: " + failures + ")");
         }
         probeActive = true;
         activeProbe = probe;
@@ -229,7 +295,7 @@ public final class JavaGpuProbe {
             throw new IllegalStateException("unsupported or unknown native window " + nativeWindow);
         }
 
-        gpu = GpuContext.create(nativeWindow.handle(), System.getProperty(LIB_PROPERTY));
+        gpu = GpuContext.create(nativeWindow.handle(), System.getProperty(LIB_PROPERTY), adapterRank);
         surface = gpu.surface();
         device = gpu.device();
         queue = gpu.queue();

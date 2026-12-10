@@ -156,6 +156,8 @@ public final class JavaSplash {
     private static int fontH;
     private static boolean fontTried;
     private static long lastFrameNanos;
+    /** Client-thread time the last splash frame took. */
+    private static long frameCostNanos;
     private static boolean failed;
     private static boolean loggedFirst;
 
@@ -174,7 +176,11 @@ public final class JavaSplash {
             return;
         }
         long now = System.nanoTime();
-        if (now - lastFrameNanos < frameNanos()) {
+        // One frame per refresh, and never more than a quarter of the client
+        // thread: on a software (CPU) adapter one splash frame takes tens of
+        // milliseconds, and drawing one per refresh made loading several
+        // times slower than the loading itself.
+        if (now - lastFrameNanos < Math.max(frameNanos(), frameCostNanos * 4)) {
             return;
         }
         lastFrameNanos = now;
@@ -184,6 +190,7 @@ public final class JavaSplash {
             }
             try {
                 render(probe);
+                frameCostNanos = System.nanoTime() - now;
             } catch (Throwable t) {
                 failed = true;
                 System.err.println("[rustvulkan] java splash disabled after render failure: " + t);

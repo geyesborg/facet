@@ -4509,3 +4509,48 @@ screenshots (854x480).
     when the Java probe cannot start, the fallback is the Rust window; the
     cargo tests, `entityBridgeCheck` and the feed/protocol contracts in
     AGENTS.md all belong to the Rust renderer.
+
+### Java renderer is the default; adapter fallback chain; iGPU and CPU runs (2026-12-09 evening)
+
+- **Cleanroom**: issue #762 and PR #763 opened on CleanroomMC/Cleanroom for
+  the taskbar debounce regression (branch `fix/taskbar-progress-debounce` on
+  geyesborg/Cleanroom, commit b6e415a6, authored as Matthew, `compileJava`
+  passes after `git submodule update --init module/kirino` in `cleanroom-fix`).
+  Both were OPEN when created; later state not checked.
+- **Default**: `JavaGpuProbe.enabled()` is true unless
+  `-Drustvulkan.javagpu=false` or `javagpu=false` in the dev properties (the
+  system property wins). The Rust renderer is now the opt-out, kept until it
+  is removed. On a non-Win32 window system the Java renderer steps aside for
+  the Rust one (not a failure).
+- **Adapter chain** (`GpuContext.chooseAdapter`, `JavaGpuProbe.wrap`): every
+  adapter that can present is a candidate, best first: discrete, integrated,
+  other, CPU (software); Vulkan before DX12 within each. If the whole renderer
+  fails to come up on one, the reason is logged and the next is tried. Only
+  when all fail does the game stop, with every reason in the crash report
+  and the `rustvulkan-disable` hint. Matthew's direction: fall back to the
+  CPU, never to OpenGL, and support integrated GPUs. The chain itself (a
+  failing adapter followed by a working one) has NOT been exercised: no
+  adapter failed at start-up in any run.
+- Pinning for tests: `-Drustvulkan.gpu.adapter=integrated|cpu|discrete|<name>`
+  or `gpuAdapter=` in the dev properties.
+- **Integrated GPU** (AMD Radeon(TM) Graphics, Vulkan), entity platform, render
+  distance 32, 854x480: renders correctly, 28 fps (frame p50 36 ms). The RTX
+  4080 does ~550 fps on the same scene. No tuning done for integrated GPUs.
+- **CPU adapter** (Microsoft Basic Render Driver = WARP, DX12): starts, draws
+  the splash and the world, but:
+  - loading took over 4.5 minutes: each splash frame is software-rendered on
+    the client thread. `JavaSplash` now spends at most a quarter of the
+    client thread on frames (interval >= 4x the last frame's cost). Not
+    re-measured.
+  - in the world at render distance 32: frame p50 about 110-160 ms with only
+    133 sections resident, then `wgpuQueueWriteTexture: Not enough memory
+    left` and the device is lost (40+ validation errors, then nothing valid
+    is drawn; the title showed 1 fps). So the CPU path is NOT usable yet.
+    Open: why WARP runs out of memory (256 MiB terrain arena, 128 MiB ring
+    caps, scene + mask targets are the suspects), device-loss recovery, and a
+    software profile (short render distance, reduced internal resolution, no
+    post pass). No measurement exists of what that profile would reach.
+- Kirino (Matthew asked): on the 0.8.0 instance Kirino's pre-splash and its
+  ImmediateClientServices (text/gui modules) initialise fine against our GL
+  stub; the Kirino engine itself is `enable=false` in `kirino_engine.cfg`
+  and has not been tried together with this mod.

@@ -50,8 +50,12 @@ public final class GpuContext implements AutoCloseable {
     private GpuContext() {
     }
 
-    public static GpuContext create(long hwnd, String libraryOverride) throws IOException, InterruptedException {
+    /** {@code rank} 0 is the best adapter that can present to the window, 1
+     * the next best, and so on; {@link NoAdapterException} past the last. */
+    public static GpuContext create(long hwnd, String libraryOverride, int rank)
+            throws IOException, InterruptedException {
         GpuContext context = new GpuContext();
+        context.rank = rank;
         try {
             context.initialize(hwnd, libraryOverride);
             return context;
@@ -110,8 +114,10 @@ public final class GpuContext implements AutoCloseable {
         long count = WebGPU.wgpuInstanceEnumerateAdapters(instance, MemorySegment.NULL, MemorySegment.NULL);
         MemorySegment list = arena.allocate(ValueLayout.ADDRESS, Math.max(1, count));
         count = WebGPU.wgpuInstanceEnumerateAdapters(instance, MemorySegment.NULL, list);
-        MemorySegment best = MemorySegment.NULL;
-        int bestScore = -1;
+        String want = System.getProperty("rustvulkan.gpu.adapter", "").toLowerCase(java.util.Locale.ROOT);
+        java.util.List<MemorySegment> handles = new java.util.ArrayList<>();
+        java.util.List<Integer> scores = new java.util.ArrayList<>();
+        java.util.List<String> names = new java.util.ArrayList<>();
         for (long i = 0; i < count; i++) {
             MemorySegment candidate = list.getAtIndex(ValueLayout.ADDRESS, i);
             MemorySegment info = arena.allocate(WGPUAdapterInfo.layout()).fill((byte) 0);
@@ -126,32 +132,68 @@ public final class GpuContext implements AutoCloseable {
             WebGPU.wgpuSurfaceCapabilitiesFreeMembers(caps);
             boolean vulkan = backend == WebGPU.WGPUBackendType_Vulkan();
             boolean dx12 = backend == WebGPU.WGPUBackendType_D3D12();
+            boolean discrete = type == WebGPU.WGPUAdapterType_DiscreteGPU();
+            boolean integrated = type == WebGPU.WGPUAdapterType_IntegratedGPU();
+            String kind = discrete ? "discrete" : integrated ? "integrated"
+                    : type == WebGPU.WGPUAdapterType_CPU() ? "cpu" : "other";
             boolean allowed = switch (pin) {
                 case "vulkan" -> vulkan;
                 case "dx12", "d3d12" -> dx12;
                 default -> true;
-            };
+            } && (want.isEmpty() || want.equals(kind) || name.toLowerCase(java.util.Locale.ROOT).contains(want));
+            // Best first: a discrete GPU, then an integrated one, then anything
+            // else, then a software (CPU) adapter; Vulkan before DX12 within
+            // each. Every one that can present is a candidate, so a failure on
+            // one falls through to the next, down to the CPU.
             int score = formats == 0 || !allowed ? -1
                     : (vulkan ? 20 : dx12 ? 10 : 0)
-                            + (type == WebGPU.WGPUAdapterType_DiscreteGPU() ? 200
-                                    : type == WebGPU.WGPUAdapterType_IntegratedGPU() ? 100 : 0);
-            System.err.println("[rustvulkan] wgpu adapter " + name + " backend=" + backend + " type=" + type
-                    + " surfaceFormats=" + formats + (allowed ? "" : " (excluded by rustvulkan.gpu.backend)")
+                            + (discrete ? 300 : integrated ? 200 : kind.equals("cpu") ? 0 : 100);
+            System.err.println("[rustvulkan] wgpu adapter " + name + " (" + kind + ") backend=" + backend
+                    + " surfaceFormats=" + formats + (allowed ? "" : " (excluded by rustvulkan.gpu.backend/adapter)")
                     + " score=" + score);
-            if (score > bestScore) {
-                if (!best.equals(MemorySegment.NULL)) {
-                    WebGPU.wgpuAdapterRelease(best);
-                }
-                best = candidate;
-                bestScore = score;
-            } else {
+            if (score < 0) {
                 WebGPU.wgpuAdapterRelease(candidate);
+                continue;
+            }
+            int at = 0;
+            while (at < scores.size() && scores.get(at) >= score) {
+                at++;
+            }
+            handles.add(at, candidate);
+            scores.add(at, score);
+            names.add(at, name + " (" + kind + (vulkan ? ", Vulkan" : dx12 ? ", DX12" : "") + ")");
+        }
+        MemorySegment chosen = MemorySegment.NULL;
+        for (int i = 0; i < handles.size(); i++) {
+            if (i == rank) {
+                chosen = handles.get(i);
+                adapterName = names.get(i);
+            } else {
+                WebGPU.wgpuAdapterRelease(handles.get(i));
             }
         }
-        if (best.equals(MemorySegment.NULL)) {
-            throw new IllegalStateException("no wgpu adapter can present to this window (backend=" + pin + ")");
+        if (chosen.equals(MemorySegment.NULL)) {
+            throw new NoAdapterException(handles.isEmpty()
+                    ? "no wgpu adapter can present to this window (backend=" + pin + ", adapter=" + want + ")"
+                    : "no further adapter to try (" + handles.size() + " tried)");
         }
-        return best;
+        System.err.println("[rustvulkan] using adapter " + (rank + 1) + " of " + handles.size() + ": " + adapterName);
+        return chosen;
+    }
+
+    /** There is no adapter at the requested rank: the fallback chain ended. */
+    public static final class NoAdapterException extends IllegalStateException {
+        NoAdapterException(String message) {
+            super(message);
+        }
+    }
+
+    private int rank;
+    private String adapterName = "";
+
+    /** The chosen adapter, for messages. */
+    public String adapterName() {
+        return adapterName;
     }
 
     /** wgpu-native's own log (warnings and errors), bounded: the first 200 lines,
