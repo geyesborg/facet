@@ -16101,9 +16101,20 @@ public final class ValidationClient {
                         }
                         materialCandidates.append(name).append('/').append(i);
                     }
-                    if (material < 0 && ((String) name).contains("stone")) {
+                    // Prefer a plain vanilla material: the first stone-named entry
+                    // (minecraft:stone[variant=granite]/1) has no client mapping -
+                    // the desc packet dies in TMicroOcclusionClient.recalcBounds
+                    // with getBounds() null and aborts the compressed tile-desc
+                    // packet, so the wire cells after it never load client-side
+                    // (q-1149 arm4). Cobblestone/planks are registered on both
+                    // sides under their plain names.
+                    String candidate = (String) name;
+                    if (candidate.equals("minecraft:cobblestone")
+                            || (material < 0 && candidate.equals("minecraft:planks[variant=oak]"))
+                            || (material < 0 && candidate.contains("stone")
+                                    && !candidate.contains("variant"))) {
                         material = i;
-                        materialName = (String) name;
+                        materialName = candidate;
                     }
                 }
             }
