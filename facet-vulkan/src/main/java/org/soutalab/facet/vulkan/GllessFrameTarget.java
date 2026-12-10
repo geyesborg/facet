@@ -4524,7 +4524,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
                         .levelCount(1).layerCount(1);
                 VkClearDepthStencilValue depth = VkClearDepthStencilValue.calloc(stack);
-                depth.depth((float) depthValue).stencil(stencilValue);
+                depth.depth((float) depthValue)
+                        .stencil(FramebufferClearState.current().stencil());
                 range.aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
                 vkCmdClearDepthStencilImage(command, this.depthImage, DEPTH_TRANSFER_LAYOUT, depth, range);
             }
