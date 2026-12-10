@@ -146,7 +146,7 @@ class FacetGllessSurfaceNoopTest {
      * the same classpath reason as the compile route above.
      */
     @Test
-    void rawSamplerSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+    void rawSamplerAndStateSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -162,6 +162,12 @@ class FacetGllessSurfaceNoopTest {
                 {"glGenerateMipmap", "(I)V", "GLSMTextures.glGenerateMipmap(target)"},
                 {"glBindTextureUnit", "(II)V", "GLSMTextures.glBindTextureUnit(unit, texture)"},
                 {"glUniformBlockBinding", "(III)V", "GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding)"},
+                {"glDrawBuffer", "(I)V", "GLSMFramebuffer.glDrawBuffer(mode)"},
+                {"glReadBuffer", "(I)V", "GLSMFramebuffer.glReadBuffer(mode)"},
+                {"glLogicOp", "(I)V", "GLSMBlend.glLogicOp(opcode)"},
+                {"glHint", "(II)V", "GLSMRasterizer.glHint(target, mode)"},
+                {"glPrimitiveRestartIndex", "(I)V", "GLSMDraws.glPrimitiveRestartIndex(index)"},
+                {"glDepthRange", "(DD)V", "GLSMDepthStencilAlpha.glDepthRange(near, far)"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),

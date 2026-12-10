@@ -76,21 +76,14 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             "glNormal3d",
             "glEdgeFlag", // glIndex*/glFogCoord* are routed to GLSMCurrentAttribs in DEFAULT_RETURN_ROUTES (e106).
             "glTexCoord3f", "glTexCoord4f", "glMultiTexCoord2d", "glMultiTexCoord3f",
-            "glMultiTexCoord4f", "glNormal3i", // glRasterPos* is routed to the GLSMDraws guard (e106).
-            // The rest of the raster/clear state that the table lists as a no-op on purpose (the Vulkan side mirrors
-            // that state through the GlStateManager hooks, not through these raw setters).
-            // glDepthRange/glDepthRangef are routed to GLSMDepthStencilAlpha below (e113); glColorMaski and the
-            // indexed blend setters are routed to the single target's state below.
-            // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
-                        "glHint", "glLogicOp", "glClampColor",
-            "glReadBuffer", "glDrawBuffer",
-            "glPrimitiveRestartIndex", "glProvokingVertex"));
-            // glDrawBuffers and the glSecondaryColor3* spellings are routed to their GLSM seats in
-            // DEFAULT_RETURN_ROUTES and therefore absent here; glAlphaFunc is likewise absent - its
-            // explicit route in emitDefaultReturn answers it, and listing it here only risked
-            // shadowing that route if the two were ever evaluated in the other order.
-            // glSampleMaski is absent too: routed to the indexed raster record (q-1182).
-
+            "glMultiTexCoord4f", "glNormal3i" // glRasterPos* is routed to the GLSMDraws guard (e106).
+            // glDepthRange/glDepthRangef (e113), glHint/glLogicOp/glReadBuffer/glDrawBuffer/
+            // glPrimitiveRestartIndex (q-1187), glSampleMaski (q-1182) and glClampColor/
+            // glProvokingVertex (q-1185) are all routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES and therefore absent here; the no-op set is consulted
+            // first, so listing a routed name would shadow its route. glColorMaski, the
+            // indexed blend setters and glClearBufferfv/iv/fi are likewise routed below.
+            ));
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
         if (basicClass == null) {
@@ -1115,6 +1108,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSecondaryColor3usv", "(J)V", "glSecondaryColor3usv"},
             {"nglSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
             {"glSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
+            // Raw state setters whose GLSM seats and capture routes already exist; only this raw
+            // route was missing, so a mod setting them straight through GL11/GL31 kept whichever
+            // value the last mirrored call left (q-1187 census).
+            {"glDrawBuffer", "(I)V", "glDrawBuffer"},
+            {"glReadBuffer", "(I)V", "glReadBuffer"},
+            {"glLogicOp", "(I)V", "glLogicOp"},
+            {"glHint", "(II)V", "glHint"},
+            {"glPrimitiveRestartIndex", "(I)V", "glPrimitiveRestartIndex"},
+            {"glDepthRange", "(DD)V", "glDepthRange"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
