@@ -1352,6 +1352,7 @@ public final class FramePassTimings {
         lastReportedFrames = written;
         reportWindows++;
         System.out.println("[Facet] FACET_FRAME_PASS_SPLIT " + summary());
+        System.out.println("[Facet] FACET_FRAME_PASS_SPLIT_INSIDE " + insideSummary());
         System.out.println("[Facet] FACET_FRAME_PASS_SPLIT_TICK " + tickSplitSummary());
         // Item 695 (E2): the gl-draw window census rides the same cadence, on the same terms.
         GlDrawWindowCensus.reportWindow(windowFrames);
@@ -1612,6 +1613,24 @@ public final class FramePassTimings {
         text.append(" residual[p50=").append(ms(percentile(residuals, n, 0.50)))
                 .append(" p95=").append(ms(percentile(residuals, n, 0.95)))
                 .append(" worst=").append(ms(worst(residuals, n))).append(']');
+        return text.toString();
+    }
+
+    /**
+     * {@return the inside-worldPass brackets of the split}, printed on their own line
+     * ({@code FACET_FRAME_PASS_SPLIT_INSIDE}) since W2-08: on the single combined line the
+     * log's per-line cap cut the tail, and the brackets that sit late in the table - the
+     * worldPass seams wpCamera / wpChunks / wpFog / wpAdapter among them - never reached
+     * the evidence (the G4 rx-vanilla1 line was cut at 978 chars). The two lines read the
+     * same window and the same rings; {@link #summary()} keeps the frame head, the
+     * top-level brackets and the residual, this method keeps every inside bracket.
+     */
+    public static String insideSummary() {
+        if (written == 0) return "frames=0 (the instrument did not measure; enabled=" + enabled() + ")";
+        int n = Math.min(written, CAPACITY);
+        StringBuilder text = new StringBuilder("clock=").append(CPU_CLOCK && THREAD_CPU_SUPPORTED ? "cpu" : "wall")
+                .append(" unit=").append(unit())
+                .append(" frames=").append(n);
         for (int i = 0; i < INSIDE.length; i++) {
             text.append(' ').append(INSIDE[i]).append("(inside world)[p50=")
                     .append(ms(percentile(inside[i], n, 0.50)))

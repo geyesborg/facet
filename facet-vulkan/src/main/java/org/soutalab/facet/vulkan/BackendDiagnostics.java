@@ -479,7 +479,7 @@ final class BackendDiagnostics {
                 // Which textures and formats each identity carried: the stage census the HUD question needs, because an
                 // identity's first group says nothing about the families that arrive later in the frame.
                 + " targetStages=[" + funnel.facet$targetStagesSummary() + "]"
-                + " framePassSplit=[" + FramePassTimings.summary() + "]"
+                + " framePassSplit=[" + FramePassTimings.summary() + " " + FramePassTimings.insideSummary() + "]"
                 + " terrainDrawCallMillis=" + (0L / 1_000_000L)
                 + " terrainBindMillis=" + (funnel.terrainBindNanos / 1_000_000L)
                 + " terrainPacketMillis=" + (0L / 1_000_000L)
