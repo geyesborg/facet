@@ -357,6 +357,37 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates the depth range to its GLSM seat");
     }
 
+
+    /**
+     * Raw ARB_imaging family (e229 census): color-table, convolution, histogram and
+     * minmax verbs had no seat and no route, so they fell into the counted fallback.
+     * They are routed to GLSMDraws guard seats (parameter queries answer 0), not
+     * counted as no-ops. Source contract, same classpath reason as the routes above.
+     */
+    @Test
+    void rawImagingFamilyIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String seat = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        for (String name : new String[] {"glColorTable", "glColorSubTable", "glCopyColorTable", "glCopyColorSubTable", "glGetColorTable", "glGetColorTableParameteriv", "glGetColorTableParameterfv", "glConvolutionFilter1D", "glConvolutionFilter2D", "glConvolutionParameterf", "glConvolutionParameteri", "glConvolutionParameterfv", "glConvolutionParameteriv", "glCopyConvolutionFilter1D", "glCopyConvolutionFilter2D", "glGetConvolutionFilter", "glGetConvolutionParameterfv", "glGetConvolutionParameteriv", "glSeparableFilter2D", "glGetSeparableFilter", "glHistogram", "glResetHistogram", "glGetHistogram", "glGetHistogramParameterfv", "glGetHistogramParameteriv", "glMinmax", "glResetMinmax", "glGetMinmax", "glGetMinmaxParameterfv", "glGetMinmaxParameteriv"}) {
+            assertTrue(!noopSet.contains("\"" + name + "\""),
+                    name + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("\"" + name + "\", \""),
+                    name + " raw route is in the route table");
+            assertTrue(hint.contains("GLSMDraws." + name + "("),
+                    "the hint forwards " + name + " to its GLSMDraws guard seat");
+            assertTrue(seat.contains("guardUnsupportedFFP(\"" + name + "\", IMAGING_MSG)"),
+                    name + " seat is an explicit guard, not a silent no-op");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

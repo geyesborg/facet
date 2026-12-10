@@ -3538,6 +3538,263 @@ public final class FacetGllessHint {
         }
     }
 
+    /** A raw {@code glColorTable}: ARB_imaging guard seat (e229). */
+    public static void glColorTable(int target, int internalformat, int width, int format, int type, java.nio.ByteBuffer data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorTable(target, internalformat, width, format, type, data);
+    }
+
+    /** A raw {@code nColorTable} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glColorTablePtr(int target, int internalformat, int width, int format, int type, long data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorTable(target, internalformat, width, format, type, null);
+    }
+
+    /** A raw {@code glColorSubTable}: ARB_imaging guard seat (e229). */
+    public static void glColorSubTable(int target, int start, int count, int format, int type, java.nio.ByteBuffer data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorSubTable(target, start, count, format, type, data);
+    }
+
+    /** A raw {@code nColorSubTable} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glColorSubTablePtr(int target, int start, int count, int format, int type, long data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorSubTable(target, start, count, format, type, null);
+    }
+
+    /** A raw {@code glCopyColorTable}: ARB_imaging guard seat (e229). */
+    public static void glCopyColorTable(int target, int internalformat, int x, int y, int width) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyColorTable(target, internalformat, x, y, width);
+    }
+
+    /** A raw {@code glCopyColorSubTable}: ARB_imaging guard seat (e229). */
+    public static void glCopyColorSubTable(int target, int start, int x, int y, int width) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyColorSubTable(target, start, x, y, width);
+    }
+
+    /** A raw {@code glGetColorTable}: ARB_imaging guard seat (e229). */
+    public static void glGetColorTable(int target, int format, int type, java.nio.ByteBuffer data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTable(target, format, type, data);
+    }
+
+    /** A raw {@code nGetColorTable} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetColorTablePtr(int target, int format, int type, long data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTable(target, format, type, null);
+    }
+
+    /** A raw {@code glGetColorTableParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetColorTableParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
+
+    /** A raw {@code glGetColorTableParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetColorTableParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glConvolutionFilter1D}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter1D(int target, int internalformat, int width, int format, int type, java.nio.ByteBuffer image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter1D(target, internalformat, width, format, type, image);
+    }
+
+    /** A raw {@code nConvolutionFilter1D} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter1DPtr(int target, int internalformat, int width, int format, int type, long image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter1D(target, internalformat, width, format, type, null);
+    }
+
+    /** A raw {@code glConvolutionFilter2D}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter2D(int target, int internalformat, int width, int height, int format, int type, java.nio.ByteBuffer image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter2D(target, internalformat, width, height, format, type, image);
+    }
+
+    /** A raw {@code nConvolutionFilter2D} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter2DPtr(int target, int internalformat, int width, int height, int format, int type, long image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter2D(target, internalformat, width, height, format, type, null);
+    }
+
+    /** A raw {@code glConvolutionParameterf}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterf(int target, int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameterf(target, pname, param);
+    }
+
+    /** A raw {@code glConvolutionParameteri}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameteri(int target, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameteri(target, pname, param);
+    }
+
+    /** A raw {@code glConvolutionParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nConvolutionParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameterfv(target, pname, null);
+    }
+
+    /** A raw {@code glConvolutionParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nConvolutionParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameteriv(target, pname, null);
+    }
+
+    /** A raw {@code glCopyConvolutionFilter1D}: ARB_imaging guard seat (e229). */
+    public static void glCopyConvolutionFilter1D(int target, int internalformat, int x, int y, int width) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyConvolutionFilter1D(target, internalformat, x, y, width);
+    }
+
+    /** A raw {@code glCopyConvolutionFilter2D}: ARB_imaging guard seat (e229). */
+    public static void glCopyConvolutionFilter2D(int target, int internalformat, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyConvolutionFilter2D(target, internalformat, x, y, width, height);
+    }
+
+    /** A raw {@code glGetConvolutionFilter}: ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionFilter(int target, int format, int type, java.nio.ByteBuffer image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionFilter(target, format, type, image);
+    }
+
+    /** A raw {@code nGetConvolutionFilter} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionFilterPtr(int target, int format, int type, long image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionFilter(target, format, type, null);
+    }
+
+    /** A raw {@code glGetConvolutionParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetConvolutionParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glGetConvolutionParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetConvolutionParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
+
+    /** A raw {@code glSeparableFilter2D}: ARB_imaging guard seat (e229). */
+    public static void glSeparableFilter2D(int target, int internalformat, int width, int height, int format, int type, java.nio.ByteBuffer row, java.nio.ByteBuffer column) {
+        org.soutalab.facet.glcompat.GLSMDraws.glSeparableFilter2D(target, internalformat, width, height, format, type, row, column);
+    }
+
+    /** A raw {@code nSeparableFilter2D} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glSeparableFilter2DPtr(int target, int internalformat, int width, int height, int format, int type, long row, long column) {
+        org.soutalab.facet.glcompat.GLSMDraws.glSeparableFilter2D(target, internalformat, width, height, format, type, null, null);
+    }
+
+    /** A raw {@code glGetSeparableFilter}: ARB_imaging guard seat (e229). */
+    public static void glGetSeparableFilter(int target, int format, int type, java.nio.ByteBuffer row, java.nio.ByteBuffer column, java.nio.ByteBuffer span) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetSeparableFilter(target, format, type, row, column, span);
+    }
+
+    /** A raw {@code nGetSeparableFilter} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetSeparableFilterPtr(int target, int format, int type, long row, long column, long span) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetSeparableFilter(target, format, type, null, null, null);
+    }
+
+    /** A raw {@code glHistogram}: ARB_imaging guard seat (e229). */
+    public static void glHistogram(int target, int width, int internalformat, boolean sink) {
+        org.soutalab.facet.glcompat.GLSMDraws.glHistogram(target, width, internalformat, sink);
+    }
+
+    /** A raw {@code glResetHistogram}: ARB_imaging guard seat (e229). */
+    public static void glResetHistogram(int target) {
+        org.soutalab.facet.glcompat.GLSMDraws.glResetHistogram(target);
+    }
+
+    /** A raw {@code glGetHistogram}: ARB_imaging guard seat (e229). */
+    public static void glGetHistogram(int target, boolean reset, int format, int type, java.nio.ByteBuffer values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogram(target, reset, format, type, values);
+    }
+
+    /** A raw {@code nGetHistogram} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetHistogramPtr(int target, boolean reset, int format, int type, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogram(target, reset, format, type, null);
+    }
+
+    /** A raw {@code glGetHistogramParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetHistogramParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glGetHistogramParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetHistogramParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
+
+    /** A raw {@code glMinmax}: ARB_imaging guard seat (e229). */
+    public static void glMinmax(int target, int internalformat, boolean sink) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMinmax(target, internalformat, sink);
+    }
+
+    /** A raw {@code glResetMinmax}: ARB_imaging guard seat (e229). */
+    public static void glResetMinmax(int target) {
+        org.soutalab.facet.glcompat.GLSMDraws.glResetMinmax(target);
+    }
+
+    /** A raw {@code glGetMinmax}: ARB_imaging guard seat (e229). */
+    public static void glGetMinmax(int target, boolean reset, int format, int type, java.nio.ByteBuffer values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmax(target, reset, format, type, values);
+    }
+
+    /** A raw {@code nGetMinmax} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxPtr(int target, boolean reset, int format, int type, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmax(target, reset, format, type, null);
+    }
+
+    /** A raw {@code glGetMinmaxParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetMinmaxParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glGetMinmaxParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetMinmaxParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
