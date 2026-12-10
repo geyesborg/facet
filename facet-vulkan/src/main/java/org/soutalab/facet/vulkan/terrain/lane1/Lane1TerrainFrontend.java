@@ -446,6 +446,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private final int[] lastFogTuple = new int[11];
     private boolean fogTupleValid;
+    /**
+     * Scratch for the per-frame tuple build: prepareFrame fills this instead
+     * of allocating a fresh {@code int[11]} on every call (the gate runs on
+     * every prepared frame, and in steady state the tuple build is the only
+     * FogBlock-seat work left). Guarded by this frontend's monitor, like
+     * {@link #lastFogTuple}: every prepareFrame caller holds it, and the
+     * scratch is consumed (compared / copied) before the call returns.
+     */
+    private final int[] fogTupleScratch = new int[11];
 
     private final long setLayout;
     private final long pipelineLayout;
@@ -1327,8 +1336,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // atlasCells still carries the previous frame's values here (recordPass
         // updates it after prepareFrame), exactly as the ungated writes did; a
         // change is picked up by the comparison on the following frame.
-        int[] fogTuple = fogTupleBits(fogColorRgba[0], fogColorRgba[1], fogColorRgba[2],
-                fogColorRgba[3], fogShape, fogStart, fogEnd, fogDensity, fogMode,
+        int[] fogTuple = fillFogTupleBits(fogTupleScratch, fogColorRgba[0], fogColorRgba[1],
+                fogColorRgba[2], fogColorRgba[3], fogShape, fogStart, fogEnd, fogDensity, fogMode,
                 atlasCellsU, atlasCellsV);
         if (!fogTupleValid || !java.util.Arrays.equals(fogTuple, lastFogTuple)) {
             for (int kind = 0; kind < KIND_COUNT; kind++) {
@@ -1365,13 +1374,32 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     static int[] fogTupleBits(float r, float g, float b, float a, int fogShape,
                               float fogStart, float fogEnd, float fogDensity, int fogMode,
                               float cellsU, float cellsV) {
-        return new int[]{
-                Float.floatToRawIntBits(r), Float.floatToRawIntBits(g),
-                Float.floatToRawIntBits(b), Float.floatToRawIntBits(a),
-                fogShape,
-                Float.floatToRawIntBits(fogStart), Float.floatToRawIntBits(fogEnd),
-                Float.floatToRawIntBits(fogDensity), fogMode,
-                Float.floatToRawIntBits(cellsU), Float.floatToRawIntBits(cellsV)};
+        return fillFogTupleBits(new int[11], r, g, b, a, fogShape,
+                fogStart, fogEnd, fogDensity, fogMode, cellsU, cellsV);
+    }
+
+    /**
+     * The same encoding as {@link #fogTupleBits}, written into {@code out}
+     * (length 11) instead of a fresh array: the per-frame gate path reuses
+     * one scratch array so the comparison itself allocates nothing.
+     *
+     * @return {@code out}
+     */
+    static int[] fillFogTupleBits(int[] out, float r, float g, float b, float a, int fogShape,
+                                  float fogStart, float fogEnd, float fogDensity, int fogMode,
+                                  float cellsU, float cellsV) {
+        out[0] = Float.floatToRawIntBits(r);
+        out[1] = Float.floatToRawIntBits(g);
+        out[2] = Float.floatToRawIntBits(b);
+        out[3] = Float.floatToRawIntBits(a);
+        out[4] = fogShape;
+        out[5] = Float.floatToRawIntBits(fogStart);
+        out[6] = Float.floatToRawIntBits(fogEnd);
+        out[7] = Float.floatToRawIntBits(fogDensity);
+        out[8] = fogMode;
+        out[9] = Float.floatToRawIntBits(cellsU);
+        out[10] = Float.floatToRawIntBits(cellsV);
+        return out;
     }
 
     private static float alphaCutoff(int kindOrdinal) {

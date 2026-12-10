@@ -72,6 +72,20 @@ class Lane1FogBlockTupleGateContractTest {
     }
 
     @Test
+    void fillFogTupleBitsMatchesAllocatingFormAndReusesTheArray() {
+        int[] scratch = new int[11];
+        int[] filled = Lane1TerrainFrontend.fillFogTupleBits(scratch,
+                0.5f, 0.6f, 0.7f, 1.0f, 0, 144.0f, 192.0f, 0.0f, 0, 64.0f, 64.0f);
+        assertTrue(filled == scratch, "the fill form must write into and return the caller's array");
+        assertArrayEquals(baseTuple(), scratch);
+        // A second fill with different inputs fully overwrites the scratch.
+        Lane1TerrainFrontend.fillFogTupleBits(scratch,
+                0.25f, 0.6f, 0.7f, 1.0f, 1, 145.0f, 192.0f, 0.5f, 2, 128.0f, 64.0f);
+        assertArrayEquals(Lane1TerrainFrontend.fogTupleBits(
+                0.25f, 0.6f, 0.7f, 1.0f, 1, 145.0f, 192.0f, 0.5f, 2, 128.0f, 64.0f), scratch);
+    }
+
+    @Test
     void everyTupleFieldChangeIsDetected() {
         int[] base = baseTuple();
         // One changed field at a time: colour, shape, start, end, density,
