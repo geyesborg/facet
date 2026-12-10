@@ -3657,6 +3657,8 @@ public final class FacetGllessHint {
     /** A raw {@code GL11.glFinish}: the synchronisation point mods wait on before reading back. */
     public static void glFinish() {
         org.soutalab.facet.glcompat.GLSMDraws.glFinish();
+    }
+
     /** A raw {@code GL11.glMap1d} (buffer form): evaluator guard seat. */
     public static void glMap1d(int target, double u1, double u2, int stride, int order,
             java.nio.DoubleBuffer points) {
