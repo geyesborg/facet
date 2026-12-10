@@ -179,6 +179,18 @@ class FacetLodDriverClipmapAndDiskTest {
     @Test
     void innerCoverageMaskMatchesActualL1RingCoverageAtDistance128(@TempDir Path tmp) throws Exception {
         FacetLodDriver.configure(true, 128, 96);
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        LodDiskStore writer = new LodDiskStore(tmp);
+        // Seed chunk data so the covering L1 tiles actually schedule (q-1126: the
+        // mask follows inner-tile residency, not ring geometry alone). One chunk
+        // per L1 tile: (6..8, 0..1) for the positive band, (-8..-7, 0..1) negative.
+        for (int tx : new int[] {6, 7, 8, -8, -7}) {
+            for (int tz : new int[] {0, 1}) {
+                writer.writeChunk(0, tx * 4, tz * 4, chunkGrid(palette, stone), palette);
+            }
+        }
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
             driver.updateClipmapRing(0, 1, 0.0, 0.0, new StubBackend());
             // L1 ring: center tile (0,0), radius 8 tiles of 64 blocks => coverage [-512, 576).
@@ -196,12 +208,26 @@ class FacetLodDriverClipmapAndDiskTest {
                     "negative side: tile [-640, -512) only touches the coverage edge");
             assertEquals(0, driver.computeInnerCoverageMask16(1, 0, 0),
                     "L1 has no inner LOD level to be covered by");
+            assertEquals(0, driver.computeInnerCoverageMask16(2, 3, 2),
+                    "inside the ring rectangle but covering L1 tiles (6..7, 4..5) were "
+                            + "never scheduled (no chunk data): ring geometry alone must "
+                            + "not suppress the coarse surface (q-facet-v040-1126)");
         }
     }
 
     @Test
     void innerCoverageMaskForL3UsesL2RingCoverage(@TempDir Path tmp) throws Exception {
         FacetLodDriver.configure(true, 128, 96);
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        LodDiskStore writer = new LodDiskStore(tmp);
+        // Seed the covering L2 tiles (6..8, 0..1) so they schedule (q-1126).
+        for (int tx : new int[] {6, 7, 8}) {
+            for (int tz : new int[] {0, 1}) {
+                writer.writeChunk(0, tx * 8, tz * 8, chunkGrid(palette, stone), palette);
+            }
+        }
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
             driver.updateClipmapRing(0, 2, 0.0, 0.0, new StubBackend());
             // L2 ring: center tile (0,0), radius 8 tiles of 128 blocks => coverage [-1024, 1152).
@@ -223,6 +249,12 @@ class FacetLodDriverClipmapAndDiskTest {
         LodDiskStore writer = new LodDiskStore(tmp);
         // L2 tile (3,0) covers chunks x 24..31.
         writer.writeChunk(0, 24, 0, chunkGrid(palette, stone), palette);
+        // Seed the covering L1 tiles (6..7, 0..1) so they schedule (q-1126).
+        for (int tx : new int[] {6, 7}) {
+            for (int tz : new int[] {0, 1}) {
+                writer.writeChunk(0, tx * 4, tz * 4, chunkGrid(palette, stone), palette);
+            }
+        }
 
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
             MaskRecordingBackend backend = new MaskRecordingBackend();

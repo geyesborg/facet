@@ -152,6 +152,11 @@ public final class FramePassTimings {
             // `gui` bracket is 0.4 ms of the frame, and without these two names "the HUD costs 0.4 ms" cannot be split
             // into the game's own HUD work and ours - measured, ours is 0.1 of it.
             "guiBatch", "guiFlush",
+            // Item 18 (q-1134): the HUD cache composite runs at the gui bracket's tail, outside
+            // it, so its whole CPU price (its own window, barriers and submission) sat in the
+            // split's residual - measured residual p50 0.1 -> 1.0 ms with the cache ON, exactly
+            // cancelling the gui saving. This name says what the composite itself costs.
+            "hudComposite",
             // The screen's share of the same two paths, measured while the `screen` bracket is open:
             // an open inventory or container screen is the HUD-heavy case (a screenful of item icons,
             // tooltips and status effects), and before this bracket existed its batches and flushes

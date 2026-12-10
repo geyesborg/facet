@@ -45,8 +45,40 @@ class SwapchainSurfaceLostRetryTest {
     }
 
     @Test
+    void supportedZeroWaitsForTheWholeSurfaceLossEpisode() {
+        // Issue #950, #957 retest: the loss landed in one creation (the wait fired once), the next
+        // nineteen creations read supported=0 with no loss of their own and refused. The episode
+        // classification is what keeps those nineteen in the wait.
+        assertTrue(VulkanSwapchain.creationWaitsInSurfaceLossEpisode(true, 0L),
+                "the creation right after the loss waits");
+        assertTrue(VulkanSwapchain.creationWaitsInSurfaceLossEpisode(true, 21_000L),
+                "still waiting where the reporter's session was torn down");
+        assertTrue(VulkanSwapchain.creationWaitsInSurfaceLossEpisode(true,
+                VulkanSwapchain.SURFACE_LOSS_EPISODE_WAIT_MILLIS));
+        assertFalse(VulkanSwapchain.creationWaitsInSurfaceLossEpisode(true,
+                VulkanSwapchain.SURFACE_LOSS_EPISODE_WAIT_MILLIS + 1L),
+                "past the bound the BH-19 refusal resumes");
+        assertFalse(VulkanSwapchain.creationWaitsInSurfaceLossEpisode(true, -1L),
+                "no open episode: supported=0 stays the refusal");
+        assertFalse(VulkanSwapchain.creationWaitsInSurfaceLossEpisode(false, 0L),
+                "other failures do not wait on the episode");
+    }
+
+    @Test
     void otherFailuresDoNotRetry() {
         assertFalse(VulkanSwapchain.creationRetriesAfterSurfaceLoss(false, false, 0));
+    }
+
+    @Test
+    void waylandCompositorNamesAreMatchedCaseInsensitively() {
+        // The SDL-owned-surface-first gate (issue #950 root cause: GL/EGL window on the NVIDIA
+        // Wayland WSI) keys off this name; the loader reports it upper-case ("WAYLAND").
+        assertTrue(VulkanSwapchain.isWaylandCompositor("WAYLAND"));
+        assertTrue(VulkanSwapchain.isWaylandCompositor("wayland"));
+        assertFalse(VulkanSwapchain.isWaylandCompositor("X11"));
+        assertFalse(VulkanSwapchain.isWaylandCompositor("WIN32"));
+        assertFalse(VulkanSwapchain.isWaylandCompositor(null),
+                "GLFW line: no SDL compositor name, no SDL-owned attempt");
     }
 
     @Test

@@ -273,6 +273,20 @@ public final class AtlasSpriteIndex {
      * declared sprite does not match the UVs they carry.
      */
     public synchronized TextureAtlasSprite spriteContaining(float u, float v) {
+        return spriteContainingRect(u, v, u, v);
+    }
+
+    /**
+     * The registered sprite whose atlas rectangle contains the whole rectangle
+     * {@code (minU, minV) - (maxU, maxV)}, or null when none does; smallest wins, as in
+     * {@link #spriteContaining}. The face table's correction asks this first (Neeyo N2,
+     * q-facet-v040-1075): a quad re-based on a sprite that contains only its centroid has
+     * its outlying corners clamped to that sprite's edge by the Q1.15 local-UV packing,
+     * which is the garbled-texture form custom-renderer mods (Chisel/CTM, BoP, AE2) showed.
+     * A sprite containing every corner re-bases losslessly.
+     */
+    public synchronized TextureAtlasSprite spriteContainingRect(float minU, float minV,
+                                                                float maxU, float maxV) {
         TextureAtlasSprite best = null;
         float bestArea = Float.POSITIVE_INFINITY;
         for (TextureAtlasSprite sprite : indices.keySet()) {
@@ -281,8 +295,8 @@ public final class AtlasSpriteIndex {
             if (du <= 0.0f || dv <= 0.0f) {
                 continue;
             }
-            if (u < sprite.getMinU() || u > sprite.getMaxU()
-                    || v < sprite.getMinV() || v > sprite.getMaxV()) {
+            if (minU < sprite.getMinU() || maxU > sprite.getMaxU()
+                    || minV < sprite.getMinV() || maxV > sprite.getMaxV()) {
                 continue;
             }
             float area = du * dv;

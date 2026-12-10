@@ -1071,11 +1071,12 @@ public final class VulkanSwapchain {
      * escalation exists to catch, not a state to spin on inside one present.
      */
     static boolean creationRetriesAfterSurfaceLoss(boolean surfaceLost, boolean presentUnsupported, int attempt) {
-        // Two retries, each a different surface source: attempt 1 re-reads the native handles after a
-        // pump, attempt 2 asks SDL itself (SDL_Vulkan_CreateSurface). The reporter's retest of the
-        // one-retry form (issue #950, 2026-12-10) showed the wl_surface pointer never changes on
-        // Cleanroom 0.7.17, so re-reading recreates the same dead surface; SDL owns the window and is
-        // the only source that can hand back a live one. A third identical answer stands.
+        // Two retries: attempt 0 is the SDL-owned surface on Wayland (the raw pointer beside it is dead
+        // on the NVIDIA WSI), attempt 1 re-reads the hand-built pointers after a pump, and attempt 2
+        // re-reads them once more in case the compositor finished the transition in between. The
+        // reporter's retest of the one-retry form (issue #950, 2026-12-10) showed the wl_surface
+        // pointer never changes on Cleanroom 0.7.17, which is why the SDL surface has to come first
+        // rather than last. A third identical answer stands.
         return attempt <= 1 && (surfaceLost || presentUnsupported);
     }
 
@@ -1091,6 +1092,59 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * How long a surface-loss episode keeps terminal supported=0 in the wait branch, in
+     * milliseconds from the creation that met the loss. Bounded so a family that genuinely cannot
+     * present still reaches the BH-19 escalation eventually; generous because the episode it covers
+     * is a compositor replacing the window's wl_surface, and the reporter's session was torn down
+     * by the escalation about 21 s in (issue #950 retest, 2026-12-10).
+     */
+    static final long SURFACE_LOSS_EPISODE_WAIT_MILLIS = 120_000L;
+
+    /**
+     * {@return whether a terminal supported=0 waits because a surface-loss episode is still open}:
+     * the sticky form of {@link #creationWaitsAfterSurfaceLoss}. That classification keys on the
+     * loss and the supported=0 landing in the same creation, but the reporter's #957 retest showed
+     * the loss lands in exactly one creation - the next nineteen creations start with no loss of
+     * their own and read supported=0 on every attempt (raw, re-read, SDL), so the refusal and the
+     * escalation came straight back. The episode therefore lives on the presenter, not in one
+     * creation: once a creation has waited on a loss, supported=0 keeps waiting until a creation
+     * lands or the episode ages out. A negative age means no episode is open.
+     */
+    static boolean creationWaitsInSurfaceLossEpisode(boolean presentUnsupported, long episodeAgeMillis) {
+        return presentUnsupported && episodeAgeMillis >= 0L
+                && episodeAgeMillis <= SURFACE_LOSS_EPISODE_WAIT_MILLIS;
+    }
+
+    /**
+     * {@return every queue family's present support for {@code surface}, as {@code [1,0,...]}}: the
+     * census that separates the two readings of a terminal supported=0. All families at 0 is a dead
+     * surface (issue #950: raw, re-read and SDL surfaces all answered 0 on the chosen family, and
+     * nothing in the log said whether any other family could present); some other family at 1 is a
+     * family-selection problem the BH-19 refusal exists to name. Diagnostic only - the refusal
+     * itself is unchanged.
+     */
+    private static String presentSupportCensus(VulkanContext context, long surface) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer count = stack.mallocInt(1);
+            vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice(), count, null);
+            int families = count.get(0);
+            StringBuilder census = new StringBuilder("[");
+            IntBuffer supported = stack.mallocInt(1);
+            for (int family = 0; family < families; family++) {
+                int result = vkGetPhysicalDeviceSurfaceSupportKHR(context.physicalDevice(), family,
+                        surface, supported);
+                if (family > 0) {
+                    census.append(',');
+                }
+                census.append(result == VK_SUCCESS ? supported.get(0) : -1);
+            }
+            return census.append(']').toString();
+        } catch (RuntimeException | LinkageError failed) {
+            return "[census failed: " + failed.getClass().getSimpleName() + "]";
+        }
+    }
+
+    /**
      * {@return the wl_surface to build on}: the loader wrapper's current native handle when it
      * disagrees with SDL's window property. The property is read after an event pump, but SDL can
      * still report the pre-replacement wl_surface while the wrapper already names the live one
@@ -1099,6 +1153,11 @@ public final class VulkanSwapchain {
      */
     static long chooseWaylandSurface(long propertySurface, long nativeHandle) {
         return nativeHandle != 0L && nativeHandle != propertySurface ? nativeHandle : propertySurface;
+    }
+
+    /** {@return whether {@code compositor}, as SDL names it, is Wayland} */
+    static boolean isWaylandCompositor(String compositor) {
+        return compositor != null && compositor.toLowerCase(java.util.Locale.ROOT).contains("wayland");
     }
 
     /**
@@ -1155,12 +1214,29 @@ public final class VulkanSwapchain {
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
         boolean sawSurfaceLost = false;
+        // Issue #950's seat, reproduced outside the game (a 30-line SDL3 + Vulkan probe, 2026-12-10):
+        // Cleanroom's window carries a GL/EGL context, and on the NVIDIA Wayland WSI a VkSurfaceKHR
+        // built by hand from that window's wl_surface is dead on arrival - present support reports 1,
+        // then vkCreateSwapchainKHR answers VK_ERROR_SURFACE_LOST_KHR and every later query on the same
+        // wl_surface reads supported=0. SDL_Vulkan_CreateSurface on the very same window presents
+        // normally, but only when it is asked first: after the raw attempt has failed, the wl_surface
+        // is dead for SDL too, which is why the #957 third-attempt fallback could not recover. So on
+        // NVIDIA Wayland the SDL-owned surface is attempt zero and the hand-built one is the fallback.
+        // The gate stays NVIDIA-only: the raw path is proven on the Intel/AMD Wayland stacks this
+        // renderer runs on daily, and SDL_Vulkan_CreateSurface was measured to die inside SDL's
+        // dispatch on one of those stacks, so the order only flips where the raw surface is proven
+        // dead. Widen the gate when another vendor's WSI is measured dead the same way.
+        boolean sdlOwnedFirst = context.isNvidiaGpu() && FacetWindow.sdl()
+                && isWaylandCompositor(FacetWindow.sdlCompositor());
         for (int attemptIndex = 0; ; attemptIndex++) {
-            // Attempt 2 is the SDL-owned surface: only reached when the raw wl_surface path has
-            // answered dead twice, so the SDL-dispatch risk that keeps SDL out of the normal Wayland
-            // path is traded against a window that is otherwise frozen at presented=0 for certain.
-            SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome, attemptIndex == 2);
+            SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome,
+                    sdlOwnedFirst && attemptIndex == 0);
             if (attempt == null) {
+                if (sdlOwnedFirst && attemptIndex == 0) {
+                    // SDL could not build a surface for this window at all: the raw pointers are still
+                    // worth one attempt, because the two sources fail for different reasons.
+                    continue;
+                }
                 if (sawSurfaceLost) {
                     outcome.surfaceLost = true;
                 }
@@ -1343,8 +1419,11 @@ public final class VulkanSwapchain {
                     waylandSurface = chosen;
                 }
                 if (viaSdlCreateSurface && waylandDisplay != 0L) {
-                    System.out.println("[Facet] FACET_SURFACE_WAYLAND_SDL_FALLBACK raw surface answered dead;"
-                            + " asking SDL_Vulkan_CreateSurface for the live surface (issue #950)");
+                    // #957 asked SDL only after the raw surface had already answered dead, and that is
+                    // too late: the failed creation leaves the window's wl_surface dead for SDL as well.
+                    // This attempt therefore runs first and the raw path is the fallback.
+                    System.out.println("[Facet] FACET_SURFACE_WAYLAND_SDL_OWNED"
+                            + " asking SDL_Vulkan_CreateSurface first for the live surface (issue #950)");
                 }
                 if (!viaSdlCreateSurface && waylandDisplay != 0L && waylandSurface != 0L
                         && context.hasInstanceExtension("VK_KHR_wayland_surface")) {
@@ -1678,7 +1757,8 @@ public final class VulkanSwapchain {
                 reasons.add("queue family " + context.queueFamilyIndex() + " cannot present to the surface"
                         + " (VkResult " + result + ", supported=" + (result == VK_SUCCESS ? supported.get(0) : -1)
                         + (forcedUnsupported ? ", forced by -Dfacet.vulkan.assumeNoPresentSupport=true (BH-19 contract"
-                                + " test; not a device result)" : "") + ")");
+                                + " test; not a device result)"
+                                : ", familySupport=" + presentSupportCensus(context, surface)) + ")");
                 // BH-20: this is the one refusal that happens *after* the surface exists and *before* a swapchain
                 // object owns it. Returning null here left the surface - and with it the platform connection - alive
                 // for a caller that has nothing to delete it with, on exactly the configuration the audit names

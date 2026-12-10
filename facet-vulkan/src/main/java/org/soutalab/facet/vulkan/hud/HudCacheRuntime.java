@@ -97,6 +97,8 @@ public final class HudCacheRuntime {
     private static long passesCompleted;
     private static long framesHeaded;
     private static long compositesRecorded;
+    private static long compositesDisplayOrder;
+    private static long compositesGlOrder;
     private static long redirectTransitions;
     private static final Map<Invalidation, Long> INVALIDATIONS = new EnumMap<>(Invalidation.class);
 
@@ -411,6 +413,15 @@ public final class HudCacheRuntime {
         return compositesRecorded;
     }
 
+    /** Row-order census of recorded composites (item 18, q-1134): display = borrowed destination. */
+    public static synchronized void noteCompositeRowOrder(boolean displayOrder) {
+        if (displayOrder) {
+            compositesDisplayOrder++;
+        } else {
+            compositesGlOrder++;
+        }
+    }
+
     public static synchronized long redirectTransitions() {
         return redirectTransitions;
     }
@@ -507,6 +518,8 @@ public final class HudCacheRuntime {
                 + " postAllCaptured=" + postAllCaptured
                 + " framesHeaded=" + s.framesHeaded()
                 + " composites=" + compositesRecorded
+                + " compositesDisplay=" + compositesDisplayOrder
+                + " compositesGl=" + compositesGlOrder
                 + " presentable=" + presentable()
                 + " compositeWired=" + compositeWired();
     }
@@ -526,6 +539,8 @@ public final class HudCacheRuntime {
         passesCompleted = 0L;
         framesHeaded = 0L;
         compositesRecorded = 0L;
+        compositesDisplayOrder = 0L;
+        compositesGlOrder = 0L;
         redirectTransitions = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;

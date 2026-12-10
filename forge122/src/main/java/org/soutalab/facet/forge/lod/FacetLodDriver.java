@@ -653,6 +653,15 @@ public final class FacetLodDriver implements AutoCloseable {
      * tiles, exactly like the L1 mask) and the fragment discards covered sub-chunks.
      * Sub-chunk boundaries always align with inner-tile boundaries (an inner tile is
      * exactly 2×2 coarse sub-chunks), so the mask is exact, never partial.
+     *
+     * <p>Ring geometry alone overclaims coverage (q-facet-v040-1126): an inner tile
+     * inside the ring rectangle is only scheduled when chunk data exists for it, so
+     * at the data extent (leg1123: L2 tile (0,384) with L1 tiles present at z=384
+     * but absent at z=448) the rectangle form suppressed the coarse surface behind
+     * an inner surface that was never built — the same residency-vs-presentation
+     * overclaim q-facet-v040-1105 fixed for the L1 mask, one level up. A bit is
+     * therefore set only when the covering inner tile is actually resident or
+     * queued; where it is absent the coarse tile fills instead of leaving sky.
      */
     int computeInnerCoverageMask16(int level, int tileX, int tileZ) {
         if (level < 2 || !ringInitialized[level - 1]) {
@@ -676,7 +685,10 @@ public final class FacetLodDriver implements AutoCloseable {
                 int x0 = originX + subX * subBlocks;
                 int z0 = originZ + subZ * subBlocks;
                 if (x0 >= innerMinX && x0 + subBlocks <= innerMaxX
-                        && z0 >= innerMinZ && z0 + subBlocks <= innerMaxZ) {
+                        && z0 >= innerMinZ && z0 + subBlocks <= innerMaxZ
+                        && isTileResidentOrQueued(innerLevel,
+                                Math.floorDiv(x0, innerWidthBlocks),
+                                Math.floorDiv(z0, innerWidthBlocks))) {
                     mask |= 1 << (subZ * 4 + subX);
                 }
             }

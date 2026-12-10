@@ -73,7 +73,8 @@ final class HudCacheCompositePass {
      * into {@code dstColorView}.
      */
     boolean record(VkCommandBuffer cmd, MemoryStack stack, HudCacheTarget hudTarget, int frontFace,
-                   long dstColorView, int dstColorFormat, int width, int height) {
+                   long dstColorView, int dstColorFormat, int width, int height,
+                   boolean dstDisplayOrder) {
         if (hudTarget == null || !hudTarget.allocated() || dstColorView == 0L || width <= 0 || height <= 0) {
             return false;
         }
@@ -114,7 +115,7 @@ final class HudCacheCompositePass {
         rendering.renderArea().extent().set(width, height);
 
         ByteBuffer push = stack.malloc(4, PUSH_BYTES);
-        writeIdentityPush(push.asFloatBuffer());
+        writeIdentityPush(push.asFloatBuffer(), dstDisplayOrder);
 
         BackendCallCounters.noteFboSwitch();
         vkCmdBeginRendering(cmd, rendering);
@@ -134,13 +135,20 @@ final class HudCacheCompositePass {
      * {@code post_blit.vert} emits {@code pos} in {@code [0,1]x[0,1]} with {@code texCoord = (pos.x, 1 - pos.y)}.
      * Mapping {@code x_ndc = 2*pos.x - 1} and {@code y_ndc = 1 - 2*pos.y} aligns {@code texCoord=(0,0)}
      * with Vulkan NDC {@code (-1,-1)} (row 0, left) and {@code texCoord=(1,1)} with {@code (+1,+1)}.
+     * The front face is owned and always GL order (row 0 = picture bottom), so that mapping is
+     * the identity exactly when the destination is also GL order. A borrowed present image is
+     * display order (row 0 = picture top, P21): the same push lands the picture mirrored -
+     * measured as the hotbar upside down at the screen top on item 18 (q-1134), while elements
+     * drawn live through the DirectGl sink stayed correct. For a display-order destination the
+     * Y mapping flips to {@code y_ndc = 2*pos.y - 1}, so its top row samples
+     * {@code texCoord.y = 1} (the front face's picture top).
      */
-    static void writeIdentityPush(FloatBuffer out) {
+    static void writeIdentityPush(FloatBuffer out, boolean dstDisplayOrder) {
         // ProjMat (column-major mat4, 16 floats @0..63)
         out.put(0, 2.0f);  out.put(1, 0.0f);  out.put(2, 0.0f); out.put(3, 0.0f);
-        out.put(4, 0.0f);  out.put(5, -2.0f); out.put(6, 0.0f); out.put(7, 0.0f);
+        out.put(4, 0.0f);  out.put(5, dstDisplayOrder ? 2.0f : -2.0f); out.put(6, 0.0f); out.put(7, 0.0f);
         out.put(8, 0.0f);  out.put(9, 0.0f);  out.put(10, 1.0f); out.put(11, 0.0f);
-        out.put(12, -1.0f); out.put(13, 1.0f); out.put(14, 0.0f); out.put(15, 1.0f);
+        out.put(12, -1.0f); out.put(13, dstDisplayOrder ? -1.0f : 1.0f); out.put(14, 0.0f); out.put(15, 1.0f);
         // InSize @64, OutSize @72, Time @80, padding @84..95
         out.put(16, 1.0f); out.put(17, 1.0f);
         out.put(18, 1.0f); out.put(19, 1.0f);
