@@ -3746,6 +3746,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glGetObjectParameterivARB": case "glGetObjectParameteriARB":
                 GLSMPrograms.glGetObjectParameterARB(obj, pname, MemoryUtil.memIntBuffer(out, 1));
                 return;
+            case "glGetFramebufferParameteriv":
+                MemoryUtil.memPutInt(out, GLSMFramebuffer.glGetFramebufferParameteri(obj, pname));
+                return;
+            case "glGetNamedFramebufferParameteriv":
+                MemoryUtil.memPutInt(out, GLSMFramebuffer.glGetNamedFramebufferParameteri(obj, pname));
+                return;
             case "glGetBufferParameteriv": case "glGetBufferParameterivARB":
                 MemoryUtil.memPutInt(out, bufferParameterAnswer(obj, pname));
                 return;
@@ -4945,6 +4951,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         for (String name : new String[] {"glGenerateMipmap", "glGenerateMipmapEXT", "glGenerateMipmapARB"}) {
             routes.put(name, c -> GLSMTextures.glGenerateMipmap((int) c[0]));
         }
+        // Framebuffer default parameters (ARB_framebuffer_no_attachments): both spellings
+        // were counted refusals / unregistered, so a no-attachments FBO never recorded its
+        // default shape and read back zeros / incomplete (e104).
+        routes.put("glFramebufferParameteri",
+                c -> GLSMFramebuffer.glFramebufferParameteri((int) c[0], (int) c[1], (int) c[2]));
+        routes.put("glNamedFramebufferParameteri",
+                c -> GLSMFramebuffer.glNamedFramebufferParameteri((int) c[0], (int) c[1], (int) c[2]));
         return java.util.Collections.unmodifiableMap(routes);
     }
 

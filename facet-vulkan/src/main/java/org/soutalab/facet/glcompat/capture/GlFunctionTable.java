@@ -511,5 +511,11 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetRenderbufferParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        // Appended last (e104): the DSA spellings of the framebuffer default-parameter
+        // setter/query. The bound setter is a no-op row above carrying a direct route;
+        // these two were unregistered entirely, so a DSA caller fell into the
+        // unknown-symbol record and its default shape never landed.
+        DirectGlCaptureEntry.fn("glNamedFramebufferParameteri", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glGetNamedFramebufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
     }
 }
