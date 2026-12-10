@@ -1080,6 +1080,13 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Raw GL43 vertex-binding family and GL42 image-unit binding: seats in
+            // GLSMVertexInput/GLSMTextures, raw route absent (e166 census).
+            {"glBindVertexBuffer", "(IIJI)V", "glBindVertexBuffer"},
+            {"glVertexAttribBinding", "(II)V", "glVertexAttribBinding"},
+            {"glVertexAttribFormat", "(IIIZI)V", "glVertexAttribFormat"},
+            {"glVertexAttribIFormat", "(IIII)V", "glVertexAttribIFormat"},
+            {"glBindImageTexture", "(IIIZIII)V", "glBindImageTexture"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).
