@@ -3148,6 +3148,86 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue);
     }
 
+    /** A raw {@code GL14.glSecondaryColor3s}: the signed-short spelling of the same seat. */
+    public static void glSecondaryColor3s(short red, short green, short blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3s(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3us}: the unsigned-short spelling of the same seat. */
+    public static void glSecondaryColor3us(short red, short green, short blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3us(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3i}: the signed-int spelling of the same seat. */
+    public static void glSecondaryColor3i(int red, int green, int blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3i(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3ui}: the unsigned-int spelling of the same seat. */
+    public static void glSecondaryColor3ui(int red, int green, int blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3ui(red, green, blue);
+    }
+
+    // The buffer spellings LWJGL's Buffer overloads call: each reads its own width at the
+    // pointer and funnels into the scalar form above, so one scale rule covers the family.
+    // A null pointer is GL's no-value and leaves the seat untouched, as the colour readers do.
+
+    public static void glSecondaryColor3bv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3b(org.lwjgl.system.MemoryUtil.memGetByte(address),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 1L),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 2L));
+    }
+
+    public static void glSecondaryColor3sv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3s(org.lwjgl.system.MemoryUtil.memGetShort(address),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 2L),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 4L));
+    }
+
+    public static void glSecondaryColor3iv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3i(org.lwjgl.system.MemoryUtil.memGetInt(address),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 8L));
+    }
+
+    public static void glSecondaryColor3fv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3f(org.lwjgl.system.MemoryUtil.memGetFloat(address),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L));
+    }
+
+    public static void glSecondaryColor3dv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3d(org.lwjgl.system.MemoryUtil.memGetDouble(address),
+                org.lwjgl.system.MemoryUtil.memGetDouble(address + 8L),
+                org.lwjgl.system.MemoryUtil.memGetDouble(address + 16L));
+    }
+
+    public static void glSecondaryColor3ubv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3ub(org.lwjgl.system.MemoryUtil.memGetByte(address),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 1L),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 2L));
+    }
+
+    public static void glSecondaryColor3usv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3us(org.lwjgl.system.MemoryUtil.memGetShort(address),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 2L),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 4L));
+    }
+
+    public static void glSecondaryColor3uiv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3ui(org.lwjgl.system.MemoryUtil.memGetInt(address),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 8L));
+    }
+
     /** Maps the bound buffer's storage, as {@code glMapBuffer}/{@code glMapBufferRange} do; 0 is GL's NULL. */
     public static long glMapBuffer(int target, boolean range, long offset, long length, int access) {
         return org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mapBufferRoute(target, range, offset, length, access);
