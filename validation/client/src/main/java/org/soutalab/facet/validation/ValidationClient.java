@@ -3879,7 +3879,8 @@ public final class ValidationClient {
                 facet$projectredStageBuilt = true;
                 facet$buildProjectRedStage(mc);
             }
-            if (facet$projectredStageBuilt && worldTicks == 80 && facet$scene == Scene.PROJECTRED) {
+            if (facet$projectredStageBuilt && (worldTicks == 80 || worldTicks == 150)
+                    && facet$scene == Scene.PROJECTRED) {
                 facet$projectredClientProbe(mc);
             }
             if (facet$projectredStageBuilt && worldTicks == 70) {
@@ -15757,13 +15758,32 @@ public final class ValidationClient {
                     net.minecraft.tileentity.TileEntity te = mc.world.getTileEntity(pos);
                     out.append(" te=").append(te == null ? "null" : te.getClass().getName());
                     if (te != null) {
+                        out.append(" pass0=").append(te.shouldRenderInPass(0))
+                                .append(" pass1=").append(te.shouldRenderInPass(1));
+                        Object renderer = net.minecraft.client.renderer.tileentity
+                                .TileEntityRendererDispatcher.instance.getRenderer(te);
+                        out.append(" renderer=").append(renderer == null ? "null"
+                                : renderer.getClass().getName());
                         for (java.lang.reflect.Method m : te.getClass().getMethods()) {
                             String n = m.getName().toLowerCase(java.util.Locale.ROOT);
                             if (n.contains("part") && m.getParameterCount() == 0
                                     && java.util.Collection.class.isAssignableFrom(m.getReturnType())) {
                                 try {
-                                    out.append(' ').append(m.getName()).append('=')
-                                            .append(((java.util.Collection<?>) m.invoke(te)).size());
+                                    java.util.Collection<?> parts =
+                                            (java.util.Collection<?>) m.invoke(te);
+                                    out.append(' ').append(m.getName()).append('=').append(parts.size());
+                                    for (Object part : parts) {
+                                        out.append(" <").append(part.getClass().getName());
+                                        try {
+                                            java.lang.reflect.Method can = part.getClass()
+                                                    .getMethod("canRenderFast", int.class);
+                                            out.append(" canFast0=").append(can.invoke(part, 0))
+                                                    .append(" canFast1=").append(can.invoke(part, 1));
+                                        } catch (Throwable ignored) {
+                                            out.append(" canFast=none");
+                                        }
+                                        out.append('>');
+                                    }
                                 } catch (Throwable ignored) {
                                     out.append(' ').append(m.getName()).append("=err");
                                 }
