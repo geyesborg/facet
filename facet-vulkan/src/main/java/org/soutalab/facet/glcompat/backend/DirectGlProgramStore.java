@@ -1404,8 +1404,15 @@ final class DirectGlProgramStore {
     }
 
     private void putMatrix(int location, int dimension, boolean transpose, FloatBuffer matrices) {
+        // The classic glUniformMatrix*fv entry carries its count only in the buffer
+        // length (the capture route sizes it count * dimension^2); deriving 1 here
+        // dropped every matrix past the first of a matrix-array uniform. The member
+        // cap in the writer below keeps a single-matrix member at one matrix even
+        // when the caller's buffer happens to hold more.
+        int count = matrices == null ? 0
+                : Math.max(1, matrices.remaining() / (dimension * dimension));
         putMatrix(this.programs.get(this.currentProgram), location, dimension, dimension,
-                transpose, matrices, 1);
+                transpose, matrices, count);
     }
 
     private void putMatrix(DirectGlRecords.Program rec, int location, int columns, int rows,
@@ -1418,6 +1425,7 @@ final class DirectGlProgramStore {
         FloatBuffer view = matrices.duplicate();
         int count = columns * rows;
         int matricesToWrite = Math.min(matrixCount, view.remaining() / count);
+        matricesToWrite = Math.min(matricesToWrite, Math.max(1, member.arrayLength()));
         if (matricesToWrite <= 0) {
             return;
         }
