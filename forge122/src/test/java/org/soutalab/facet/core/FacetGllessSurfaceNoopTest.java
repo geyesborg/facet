@@ -246,6 +246,28 @@ class FacetGllessSurfaceNoopTest {
      * value dropped, so the matching query kept answering the initial value, and a raw raster position
      * vanished instead of receiving the refusal the mirrored path gives.
      */
+    /**
+     * glArrayElement is routed to the GLSMDraws seat, which emits the vertex from the enabled
+     * client arrays through ImmediateModeRecorder.arrayElement (e200): unrouted, the raw call
+     * was a counted fallback and every vertex a mod emitted this way vanished. Source contract
+     * for the same classpath reason as the routes above.
+     */
+    @Test
+    void arrayElementIsRoutedToItsSeatNotCountedAsNoop() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        assertTrue(transformer.contains("{\"glArrayElement\", \"(I)V\", \"glArrayElement\"}"),
+                "route row exists");
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glArrayElement(index);"),
+                "the hint forwards glArrayElement to its GLSM seat");
+        String seat = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        assertTrue(seat.contains("ImmediateModeRecorder.arrayElement(index);"),
+                "the seat emits through the recorder's client-array reader");
+    }
+
     @Test
     void indexFogCoordAndRasterPosAreRoutedNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
