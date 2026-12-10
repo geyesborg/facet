@@ -1077,6 +1077,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
             {"nglSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
+            // DSA named-buffer flush (e198 census): no seat and no raw route existed, so a mod
+            // publishing a mapped range by name fell into the counted fallback and the writes
+            // never reached the sink until unmap.
+            {"glFlushMappedNamedBufferRange", "(IJJ)V", "glFlushMappedNamedBufferRange"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
@@ -2509,7 +2513,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(IIJ)V".equals(descriptor) && name.endsWith("glGetBufferPointerv")) {
+            // The DSA spelling answers the same way: the mapped memory is the shadow, whose
+            // address is never exposed, so the pointer answer is zero either way (e198).
+            if ("(IIJ)V".equals(descriptor)
+                    && (name.endsWith("glGetBufferPointerv") || name.endsWith("glGetNamedBufferPointerv"))) {
                 method.visitVarInsn(Opcodes.LLOAD, 2);
                 method.visitInsn(Opcodes.ICONST_1);
                 method.visitInsn(Opcodes.ICONST_1);

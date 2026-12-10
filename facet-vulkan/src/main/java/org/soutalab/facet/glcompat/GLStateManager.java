@@ -3784,6 +3784,8 @@ public class GLStateManager {
 
     public static void glFlushMappedBufferRange(int target, long offset, long length) { GLSMBuffers.glFlushMappedBufferRange(target, offset, length); }
 
+    public static void glFlushMappedNamedBufferRange(int buffer, long offset, long length) { GLSMBuffers.glFlushMappedNamedBufferRange(buffer, offset, length); }
+
     public static void glClearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) { GLSMBuffers.glClearBufferData(target, internalformat, format, type, data); }
 
             public static void glSpecializeShader(int shader, CharSequence entryPoint, IntBuffer constantIndex, IntBuffer constantValue) { GLSMPrograms.glSpecializeShader(shader, entryPoint, constantIndex, constantValue); }
