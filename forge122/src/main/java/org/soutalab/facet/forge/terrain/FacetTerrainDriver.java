@@ -1299,7 +1299,11 @@ public final class FacetTerrainDriver {
         // nothing grew this is a size comparison only.
         pushTextureCellTableIfGrown();
         scheduleBuilds(cameraX, cameraY, cameraZ);
-        visibleSectionCount = resident.size();
+        // True visGraph selection, not resident.size(): census visible= vs resident=
+        // is the S4 discriminator for q-facet-v040-0768; -1 when no backend is running.
+        FacetBackend visibleBackend = FacetBackends.current();
+        visibleSectionCount = visibleBackend == null ? -1
+                : visibleBackend.facet$lane1MainVisibleCount();
         if (statsActive) {
             setupStats.noteFrame(tick, frameSnapshots, frameUploads, frameRefusals,
                     dirty.size(), pending.size());

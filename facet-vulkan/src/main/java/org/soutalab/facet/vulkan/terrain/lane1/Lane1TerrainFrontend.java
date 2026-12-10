@@ -1112,6 +1112,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return store.sectionCount();
     }
 
+    /** Sections the visibility graph selected for the last main query; -1 before the draw stage exists. */
+    public int mainVisibleCount() {
+        return drawStage == null ? -1 : drawStage.visibilityGraph().lastMainVisibleCount();
+    }
+
     public void collectCompleted(long completedSubmitWatermark) {
         store.collectCompleted(completedSubmitWatermark);
         if (stagingPool != null) {
