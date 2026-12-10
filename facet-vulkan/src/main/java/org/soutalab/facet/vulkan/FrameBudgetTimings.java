@@ -380,6 +380,15 @@ public final class FrameBudgetTimings {
             // ever named them; they were only printed as memo fields. They are disjoint from every
             // bucket above (neither nests inside worldPass), so they join as their own bucket.
             {"lightmap", "mouseOver"},
+            // OTHER-SEAT-CENSUS C4/C5 (2026-12-10): the wp* seams are WORLD_PASS_MEMBERS, so
+            // worldRest already subtracts them, but no bucket above named them - their time fell
+            // straight into unexplained even though the brackets measured it. They join as their
+            // own bucket (appended last, so the historical bucket order and the returned indices
+            // 0-14 do not move; the new bucket is returned at index 15). wpAdapter's span can
+            // contain a pending-group flush, so - like the batch containment documented on
+            // otherSplit - this bucket can bias unexplained low by that overlap, never high.
+            {"wpCamera", "wpChunks", "wpFog", "wpAdapter", "wpRenderLast", "wpDestroyProgress",
+                    "wpWorldBorder"},
     };
 
     /** Bracket indices of {@link #OTHER_BUCKETS}' members, resolved lazily from the shared name table. */
@@ -835,7 +844,8 @@ public final class FrameBudgetTimings {
         }
         return new long[] {outsideMean, buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5],
                 buckets[6], flushNet, worldRest, passResidualMean, otherMean - explained,
-                buckets.length > 7 ? buckets[7] : 0L, buckets.length > 8 ? buckets[8] : 0L, worldOuter};
+                buckets.length > 7 ? buckets[7] : 0L, buckets.length > 8 ? buckets[8] : 0L, worldOuter,
+                buckets.length > 9 ? buckets[9] : 0L};
     }
 
     /** {@return the mean of a ring's window in nanoseconds}, read through the ring's own write cursor. */
@@ -894,6 +904,7 @@ public final class FrameBudgetTimings {
                 + " screen=" + ms(split[12])
                 + " passHead=" + ms(split[13])
                 + " worldOuter=" + ms(split[14])
+                + " wpSeams=" + ms(split[15])
                 + " flushNet=" + ms(split[8])
                 + " worldRest=" + ms(split[9])
                 + " passResidual=" + ms(split[10])
