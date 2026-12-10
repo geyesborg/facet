@@ -41,10 +41,22 @@ class TerrainFogSharedCurveTest {
 
     @Test
     void lodEnabledExpDensityMatchesLane4() {
+        // Horizon EXP (density 0.001, wall 3000) is past the far edge and
+        // passes through identically on both lanes.
         LodFogCurve.Effective lane1 = VulkanBackendAdapter.terrainFogForFrame(
-                true, 128, 12, 2, 0.0f, 0.0f, 0.05f);
-        LodFogCurve.Effective lane4 = LodFogCurve.extend(2, 0.0f, 0.0f, 0.05f, 2048.0f);
+                true, 128, 12, 2, 0.0f, 0.0f, 0.001f);
+        LodFogCurve.Effective lane4 = LodFogCurve.extend(2, 0.0f, 0.0f, 0.001f, 2048.0f);
         assertEquals(lane4.density(), lane1.density(), 0.000001f);
+    }
+
+    @Test
+    void lodEnabledMediumExpFogPassesThroughUnstretched() {
+        // Item 28 seat D1 (q-facet-v040-1121): underwater density 0.1 (wall
+        // 30) is medium fog; neither lane may stretch it toward the LOD far
+        // edge, or the underwater fog disappears.
+        LodFogCurve.Effective lane1 = VulkanBackendAdapter.terrainFogForFrame(
+                true, 128, 12, 2, 0.0f, 0.0f, 0.1f);
+        assertEquals(0.1f, lane1.density(), 0.000001f);
     }
 
     @Test

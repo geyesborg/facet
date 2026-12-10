@@ -61,6 +61,33 @@ class LodFogCurveTest {
     }
 
     @Test
+    void mediumExpFogIsNotStretchedToLodFar() {
+        // Item 28 seat D1 (q-facet-v040-1121): underwater EXP density 0.1 has
+        // its wall at 30 blocks. Stretching it to a 128-chunk LOD far edge
+        // thinned it to 0.00146 and erased the underwater fog.
+        LodFogCurve.Effective eff = LodFogCurve.extend(2, 0.0f, 0.0f, 0.1f, 2048.0f);
+        assertEquals(2, eff.mode());
+        assertEquals(0.1f, eff.density(), 0.0000001f);
+    }
+
+    @Test
+    void mediumExp2FogIsNotStretchedToLodFar() {
+        // EXP2 density 0.05: wall at sqrt(3)/0.05 ~= 35 blocks, medium fog.
+        LodFogCurve.Effective eff = LodFogCurve.extend(3, 0.0f, 0.0f, 0.05f, 2048.0f);
+        assertEquals(3, eff.mode());
+        assertEquals(0.05f, eff.density(), 0.0000001f);
+    }
+
+    @Test
+    void expWallAtMediumBoundaryStillStretches() {
+        // Wall exactly at the 256-block medium/horizon boundary is horizon
+        // fog and keeps the stretch (density 3/256 -> 3/2048).
+        float density = (float) (3.0 / 256.0);
+        LodFogCurve.Effective eff = LodFogCurve.extend(2, 0.0f, 0.0f, density, 2048.0f);
+        assertEquals((float) (3.0 / 2048.0), eff.density(), 0.0000001f);
+    }
+
+    @Test
     void noFogSynthesizesLinearHorizonBlend() {
         LodFogCurve.Effective eff = LodFogCurve.extend(0, 0.0f, 0.0f, 0.0f, 512.0f);
         assertEquals(1, eff.mode());
