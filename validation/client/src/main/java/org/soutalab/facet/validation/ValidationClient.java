@@ -574,7 +574,20 @@ public final class ValidationClient {
          * {@code entityEffectPair} only) has been measured and its numbers written into
          * {@link #facet$entityGate()}; see that method for the margin rule the floors will follow.
          */
-        ENTITY("entities", false, false);
+        ENTITY("entities", false, false),
+        /**
+         * The door scene (items 8 and 27, q-facet-v040-0847): the fixture's own flat world at the terrain
+         * pose, with one oak door the stage places ten blocks ahead of the player and the harness knob
+         * {@code doorStone} (0, 1 or 2) stacking that many stone blocks in the cell the door's wide face
+         * looks into. It exists because the two reports it discriminates - a door's face going uniformly
+         * black where a block stands against it (item 27) and a door staying dark on its own (item 8) -
+         * are pictures of one placed door under controlled neighbours, which no generated-world scene
+         * guarantees. The stage follows the entity scene's precedent of placing real blocks with
+         * {@code setBlockState} at spawn time (see {@link #facet$buildDoorStage}). Uncalibrated until a
+         * reference run of this scene at this pose has been measured: no other scene's floors describe a
+         * picture whose content is one door and up to two stone blocks.
+         */
+        DOOR("door", false, false);
 
         final String name;
         /** Whether this scene drives a GUI screen and takes a second capture with it open. */
@@ -1407,6 +1420,15 @@ public final class ValidationClient {
             // the plants, the water, the item frames and the command-block contraption are all in view at once.
             return new CameraPose(217.5D, 48.0D, 217.5D, 180.0F, 10.0F);
         }
+        if (scene == Scene.DOOR) {
+            // The terrain pose itself: the door stage places the door ten blocks ahead at the ground the
+            // real-surface scan finds there, and pitch 20 down from the eye at y~13.6 puts a two-block door
+            // standing on the flat world's surface (top block y~4, door at y 5..6) about 39 degrees below
+            // horizontal - inside the 70-degree vertical field of view, the same arithmetic the entity
+            // scene's eight-to-twelve-blocks-ahead spawns use. A pose of its own would need its own
+            // reference anyway, and this scene is uncalibrated until one is measured at this pose.
+            return new CameraPose(0.5D, 12.0D, 0.5D, 180.0F, 20.0F);
+        }
         if (scene == Scene.GREGTECH) {
             // Standing two blocks above the clean flat world's grass (surface y=3, blocks at y=4) and looking down 15
             // degrees at the showcase rows the stage builds at z=-6..-10: the front row (cables and pipes) is 6.5
@@ -1488,6 +1510,7 @@ public final class ValidationClient {
                 return facet$entityGate();
             case END:
             case OTHER_DIMENSION:
+            case DOOR:
                 return facet$uncalibratedGate(scene);
             case TERRAIN:
             default:
@@ -1890,7 +1913,18 @@ public final class ValidationClient {
         if (HarnessConfig.bool("gvcA4Probe", false)) key.append(" gvcA4Probe=true");
         if (!HarnessConfig.string("entityType", "").isEmpty())
             key.append(" entityType=").append(HarnessConfig.string("entityType", null));
+        if (scene == Scene.DOOR) key.append(" doorStone=").append(facet$doorStone());
         return key.toString();
+    }
+
+    /**
+     * The door scene's stone count: the harness knob {@code doorStone}, clamped to the three arms the
+     * scene defines (0 = the door alone, 1 = one stone block at the lower half's height in the cell the
+     * wide face looks into, 2 = two stacked). A value outside the arms is not a fourth arm, so it is
+     * clamped rather than honoured, and the report carries the clamped value the picture was taken with.
+     */
+    private static int facet$doorStone() {
+        return Math.max(0, Math.min(2, HarnessConfig.integer("doorStone", 0)));
     }
 
     /**
@@ -3792,6 +3826,18 @@ public final class ValidationClient {
             if (worldTicks >= 60 && !facet$gregtechStageBuilt && facet$scene == Scene.GREGTECH) {
                 facet$gregtechStageBuilt = true;
                 facet$buildGregtechStage(mc);
+            }
+            if (worldTicks >= 60 && !facet$doorStageBuilt && facet$scene == Scene.DOOR) {
+                facet$doorStageBuilt = true;
+                facet$buildDoorStage(mc);
+            }
+            if (facet$doorStageBuilt && worldTicks == 70) {
+                // The stage is placed on this thread at tick 60 and its counters are read here, on the same
+                // tick the gregtech stage reads its own, so the report is written by one thread. A run that
+                // never reaches tick 70 still says the stage was requested via doorStageBuilt's absence.
+                report.addProperty("doorStage", facet$doorStageResult);
+                report.addProperty("doorStagePlaced", Integer.valueOf(facet$doorPlaced));
+                report.addProperty("doorStone", Integer.valueOf(facet$doorStone()));
             }
             if (facet$gregtechStageBuilt && worldTicks == 70) {
                 // The stage is placed on the server thread; its counters are read here, on the client tick, so the
@@ -15297,6 +15343,9 @@ public final class ValidationClient {
 
     /** Whether the GTCEu showcase stage has been requested; the placement itself runs on the server thread. */
     private boolean facet$gregtechStageBuilt;
+    private boolean facet$doorStageBuilt;
+    private String facet$doorStageResult = "not built";
+    private int facet$doorPlaced;
     /** What the server-side placement did, read by the client tick and written into the report. */
     private String facet$gregtechStageResult = "not built";
     private int facet$gregtechPlaced;
@@ -15360,6 +15409,64 @@ public final class ValidationClient {
     private int facet$machineGuiAttempts;
     /** The screen class the verdict requires at the capture: GTCEu's ModularUI screen. */
     private static final String facet$MACHINE_GUI_CLASS = "gregtech.api.gui.impl.ModularUIGui";
+
+    /**
+     * Builds the door scene's stage: one oak door standing on the flat world ten blocks ahead of the
+     * player, and the {@code doorStone} knob's stone blocks in the cell its wide face looks into.
+     * <p>
+     * The placement follows the entity scene's precedent - real blocks placed with
+     * {@code mc.world.setBlockState} on the client tick - rather than the gregtech stage's server-thread
+     * placement: a door and a stone carry their whole identity in their block states, no tile entity
+     * names anything here, and the entity scene's chest, sign and stone have been placed this way since
+     * that scene was built. The lower half is placed before the upper half, the order a door's own
+     * placement takes, so the upper half's support check sees the lower half already there.
+     * <p>
+     * The door faces south ({@code EnumFacing.SOUTH}): its panel spans the X axis and its wide faces look
+     * along +/-Z, so the face the camera sees is the +Z one and the cell that face looks into - the cell
+     * whose stored light the item-27 seat is about - is one block nearer the camera at {@code doorZ + 1}.
+     * The stone arms stack from the door's ground level: one block stands against the lower half, two
+     * against both halves, which is the report's shape (stone at the lower half blackens the lower half;
+     * two high blackens the full height).
+     * <p>
+     * Nothing is asserted about the result: the report carries the placed count, the door's position and
+     * the stone count, and the picture is read by eye against the other arms of the same scene.
+     */
+    private void facet$buildDoorStage(net.minecraft.client.Minecraft mc) {
+        if (mc.world == null || mc.player == null) {
+            facet$doorStageResult = "no world or player";
+            return;
+        }
+        int px = (int) Math.floor(mc.player.posX);
+        int pz = (int) Math.floor(mc.player.posZ);
+        int doorZ = pz - 10;
+        int groundY = facet$realSurfaceY(mc, px, doorZ);
+        net.minecraft.block.state.IBlockState lower = net.minecraft.init.Blocks.WOODEN_DOOR.getDefaultState()
+                .withProperty(net.minecraft.block.BlockDoor.FACING, net.minecraft.util.EnumFacing.SOUTH)
+                .withProperty(net.minecraft.block.BlockDoor.HALF,
+                        net.minecraft.block.BlockDoor.EnumDoorHalf.LOWER);
+        net.minecraft.block.state.IBlockState upper = net.minecraft.init.Blocks.WOODEN_DOOR.getDefaultState()
+                .withProperty(net.minecraft.block.BlockDoor.FACING, net.minecraft.util.EnumFacing.SOUTH)
+                .withProperty(net.minecraft.block.BlockDoor.HALF,
+                        net.minecraft.block.BlockDoor.EnumDoorHalf.UPPER);
+        int placed = 0;
+        if (mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px, groundY, doorZ), lower, 3)) {
+            placed++;
+        }
+        if (mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px, groundY + 1, doorZ), upper, 3)) {
+            placed++;
+        }
+        int stone = facet$doorStone();
+        for (int i = 0; i < stone; i++) {
+            if (mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px, groundY + i, doorZ + 1),
+                    net.minecraft.init.Blocks.STONE.getDefaultState(), 3)) {
+                placed++;
+            }
+        }
+        facet$doorPlaced = placed;
+        facet$doorStageResult = "placed=" + placed + " doorAt=" + px + "," + groundY + "," + doorZ
+                + " facing=SOUTH stone=" + stone + " stoneCell=" + px + "," + groundY + "," + (doorZ + 1);
+        System.out.println("[Facet] FACET_DOOR_STAGE " + facet$doorStageResult);
+    }
 
     /**
      * Builds the GTCEu showcase: the blocks a GregTech pack draws through paths the flat scene never reaches.
