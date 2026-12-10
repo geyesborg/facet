@@ -3493,12 +3493,11 @@ public final class FacetGllessHint {
     }
 
     public static void glClearColor(float red, float green, float blue, float alpha) {
-        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
+        org.soutalab.facet.glcompat.GLSMBlend.glClearColor(red, green, blue, alpha);
     }
 
     public static void glClearDepth(double depth) {
-        org.soutalab.facet.vulkan.FramebufferClearState.current()
-                .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glClearDepth(depth);
     }
 
     public static void glClearStencil(int s) {
