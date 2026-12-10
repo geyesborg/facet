@@ -338,15 +338,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // the CUTOUT rings after that block: axis mid (region 8 at stride
     // 4 * RUNS + 3), axis far (region 9 at 5 * RUNS + 3) and general far
     // (region 10 at 6 * RUNS + 3) - seven strides more, main block only.
+    // C4 appends CUTOUT distant rings past C1's block: axis distant (region 11 at
+    // stride 6 * RUNS + 4 = 22) and general distant (region 12 at stride 7 * RUNS + 4 = 25),
+    // totalling 7 * RUNS + 5 = 26 strides and 13 counters (main block only).
     private static final long CULL_COMMAND_BYTES =
-            (6L * MAX_AXIS_RUNS_PER_SECTION + 4L) * MAX_SECTIONS * COMMAND_STRIDE;
+            (7L * MAX_AXIS_RUNS_PER_SECTION + 5L) * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long SHADOW_CULL_COMMAND_BYTES =
             (2L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
-    // 12 counters: the main cull's draw counters live at 0-5 and 7-10 (6 is
+    // 13 counters: the main cull's draw counters live at 0-5 and 7-12 (6 is
     // its surviving-section census); the shadow cull uses the first 8 only
     // (there 7 is its emitted-quad census). Both counter buffers share this
     // size; the shadow shader simply never touches the tail.
-    private static final long COUNTER_BYTES = 12L * Integer.BYTES;
+    private static final long COUNTER_BYTES = 13L * Integer.BYTES;
     private static final long HIZ_PARAMS_BYTES = 112L;
     private static final long SECTION_BITS_BYTES = (MAX_SECTIONS / 32L) * Integer.BYTES;
     private static final int MAX_HIZ_LEVELS = 31;
@@ -3276,8 +3279,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             (streamIndex == 0 ? axisIndices : generalIndices).bind(cmd);
             int ringCount = (!kind.isShadow() && region == 0) ? 3
                     : (!kind.isShadow() && region == 1) ? 2
-                    : (!kind.isShadow() && region == 2) ? 3
-                    : (!kind.isShadow() && region == 3) ? 2 : 1;
+                    : (!kind.isShadow() && region == 2) ? 4
+                    : (!kind.isShadow() && region == 3) ? 3 : 1;
             for (int ring = 0; ring < ringCount; ring++) {
                 int drawRegion;
                 int drawBase;
@@ -3290,19 +3293,32 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             ? (2 * MAX_AXIS_RUNS_PER_SECTION + 2)
                             : (3 * MAX_AXIS_RUNS_PER_SECTION + 2);
                 } else if (region == 2) {
-                    // comp-c1-rings: CUTOUT axis mid/far rings, appended
-                    // after the SOLID ring block.
-                    drawRegion = ring == 1 ? 8 : 9;
+                    // comp-c1-rings + C4: CUTOUT axis mid (8), far (9), and distant opaque (11).
+                    drawRegion = ring == 1 ? 8 : (ring == 2 ? 9 : 11);
                     drawBase = ring == 1
                             ? (4 * MAX_AXIS_RUNS_PER_SECTION + 3)
-                            : (5 * MAX_AXIS_RUNS_PER_SECTION + 3);
+                            : (ring == 2
+                                    ? (5 * MAX_AXIS_RUNS_PER_SECTION + 3)
+                                    : (6 * MAX_AXIS_RUNS_PER_SECTION + 4));
                 } else if (region == 3) {
-                    // comp-c1-rings: CUTOUT general far ring.
-                    drawRegion = 10;
-                    drawBase = 6 * MAX_AXIS_RUNS_PER_SECTION + 3;
+                    // comp-c1-rings + C4: CUTOUT general far (10) and distant opaque (12).
+                    drawRegion = ring == 1 ? 10 : 12;
+                    drawBase = ring == 1
+                            ? (6 * MAX_AXIS_RUNS_PER_SECTION + 3)
+                            : (7 * MAX_AXIS_RUNS_PER_SECTION + 4);
                 } else {
                     drawRegion = 7;
                     drawBase = 4 * MAX_AXIS_RUNS_PER_SECTION + 2;
+                }
+                // C4: distant CUTOUT sections (>= 96 blocks) render through the SOLID
+                // programs on the built-in vanilla path (no alpha-test discard, early-Z
+                // restored). Under a shader pack (shell == null) the pack program stays
+                // bound so pack cutout semantics are preserved. Keeps the single
+                // vkCmdDrawIndexedIndirectCount call site required by Lane1SinkTraceWiringTest.
+                if (shell != null && (drawRegion == 11 || drawRegion == 12)) {
+                    shell.bindTerrainProgram(streamIndex == 0
+                            ? axisPrograms[kind.ordinal() - 1]
+                            : generalPrograms[kind.ordinal() - 1]);
                 }
                 VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                         (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
