@@ -201,6 +201,13 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.colorMask(red, green, blue, alpha);
     }
 
+    /** Indexed colour mask: index 0 is the single target; higher indices must not clobber it. */
+    public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index == 0) {
+            this.runtime.stateTracker.colorMask(red, green, blue, alpha);
+        }
+    }
+
     public void cullFace(int mode) {
         this.runtime.stateTracker.cullFace(mode);
     }
@@ -582,6 +589,22 @@ public final class DirectGlExecutor {
         return this.runtime.framebufferController.checkFramebufferStatus(target);
     }
 
+    public void framebufferParameteri(int target, int pname, int param) {
+        this.runtime.framebufferController.framebufferParameteri(target, pname, param);
+    }
+
+    public void namedFramebufferParameteri(int framebuffer, int pname, int param) {
+        this.runtime.framebufferController.namedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    public int getFramebufferParameteri(int target, int pname) {
+        return this.runtime.framebufferController.getFramebufferParameteri(target, pname);
+    }
+
+    public int getNamedFramebufferParameteri(int framebuffer, int pname) {
+        return this.runtime.framebufferController.getNamedFramebufferParameteri(framebuffer, pname);
+    }
+
     public void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
         this.runtime.framebufferController.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
     }
@@ -803,6 +826,54 @@ public final class DirectGlExecutor {
 
     public void uniform4i(int location, int v0, int v1, int v2, int v3) {
         this.runtime.programStore.uniform4i(location, v0, v1, v2, v3);
+    }
+
+    public void programUniform1f(int program, int location, float v0) {
+        this.runtime.programStore.programUniform1f(program, location, v0);
+    }
+
+    public void programUniform2f(int program, int location, float v0, float v1) {
+        this.runtime.programStore.programUniform2f(program, location, v0, v1);
+    }
+
+    public void programUniform3f(int program, int location, float v0, float v1, float v2) {
+        this.runtime.programStore.programUniform3f(program, location, v0, v1, v2);
+    }
+
+    public void programUniform4f(int program, int location, float v0, float v1, float v2, float v3) {
+        this.runtime.programStore.programUniform4f(program, location, v0, v1, v2, v3);
+    }
+
+    public void programUniform1i(int program, int location, int v0) {
+        this.runtime.programStore.programUniform1i(program, location, v0);
+    }
+
+    public void programUniform2i(int program, int location, int v0, int v1) {
+        this.runtime.programStore.programUniform2i(program, location, v0, v1);
+    }
+
+    public void programUniform3i(int program, int location, int v0, int v1, int v2) {
+        this.runtime.programStore.programUniform3i(program, location, v0, v1, v2);
+    }
+
+    public void programUniform4i(int program, int location, int v0, int v1, int v2, int v3) {
+        this.runtime.programStore.programUniform4i(program, location, v0, v1, v2, v3);
+    }
+
+    public void programUniformFloatv(int program, int location, int count, int components,
+                                     FloatBuffer values) {
+        this.runtime.programStore.programUniformFloatv(program, location, count, components, values);
+    }
+
+    public void programUniformIntv(int program, int location, int count, int components,
+                                   IntBuffer values) {
+        this.runtime.programStore.programUniformIntv(program, location, count, components, values);
+    }
+
+    public void programUniformMatrix(int program, int location, int columns, int rows,
+                                     boolean transpose, FloatBuffer matrices, int count) {
+        this.runtime.programStore.programUniformMatrix(program, location, columns, rows, transpose,
+                matrices, count);
     }
 
     public void uniform3(int location, FloatBuffer value) {
@@ -1522,6 +1593,8 @@ public final class DirectGlExecutor {
     }
 
     public void provokingVertex(int provokeMode) {}
+
+    public void clampColor(int target, int mode) {}
 
     public void pushDebugGroup(int source, int id, CharSequence message) {}
 

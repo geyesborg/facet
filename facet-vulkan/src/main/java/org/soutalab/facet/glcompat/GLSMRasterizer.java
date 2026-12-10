@@ -447,6 +447,36 @@ public final class GLSMRasterizer {
             box[4] = maxX; box[5] = maxY; box[6] = maxZ; box[7] = maxW;
         }
 
+    public static void glProvokingVertex(int mode) {
+            if (DisplayListManager.isRecording()) {
+                throw new UnsupportedOperationException("glProvokingVertex in display lists not yet implemented - if you see this, please report!");
+            }
+            beforeUncapturedStateChange();
+            // Only the two convention tokens are state; anything else is GL_INVALID_ENUM
+            // and must not overwrite the recorded mode. The sink still renders with
+            // Vulkan's FIRST convention (quad rotation compensates, see QuadConverter);
+            // pipeline consumption via VK_EXT_provoking_vertex is the successor seat.
+            if (mode == 0x8E4D || mode == 0x8E4E) {
+                ctx().provokingVertexMode = mode;
+                EXECUTOR.provokingVertex(mode);
+            }
+        }
+
+    public static void glClampColor(int target, int mode) {
+            if (DisplayListManager.isRecording()) {
+                throw new UnsupportedOperationException("glClampColor in display lists not yet implemented - if you see this, please report!");
+            }
+            beforeUncapturedStateChange();
+            final GLContextState glCtx = ctx();
+            switch (target) {
+                case 0x891A -> glCtx.clampVertexColor = mode;   // GL_CLAMP_VERTEX_COLOR
+                case 0x891B -> glCtx.clampFragmentColor = mode; // GL_CLAMP_FRAGMENT_COLOR
+                case 0x891C -> glCtx.clampReadColor = mode;     // GL_CLAMP_READ_COLOR
+                default -> { return; }
+            }
+            EXECUTOR.clampColor(target, mode);
+        }
+
     public static void glPolygonStipple(ByteBuffer pattern) {
             guardUnsupportedFFP("glPolygonStipple", "glPolygonStipple is not available in GL 3.3 core profile.");
         }

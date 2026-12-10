@@ -220,6 +220,15 @@ public class GLContextState {
     public final float[] patchDefaultInnerLevel = {1.0f, 1.0f};
     public float minSampleShadingValue;
     public final float[] primitiveBoundingBox = {-1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    // glProvokingVertex / glClampColor seats (q-1185): both were dropped on every
+    // route (transformer VOID_NOOPS, capture no-op rows, executor empty sink), so
+    // GL_PROVOKING_VERTEX and the clamp queries had no state to answer from.
+    // GL initial values: provoking = GL_LAST_VERTEX_CONVENTION (0x8E4E),
+    // clamp vertex/fragment = GL_TRUE, clamp read = GL_FIXED_ONLY (0x891D).
+    public int provokingVertexMode = 0x8E4E;
+    public int clampVertexColor = 1;
+    public int clampFragmentColor = 1;
+    public int clampReadColor = 0x891D;
     public final BooleanStateStack colorLogicOpState = track(new BooleanStateStack(GL11.GL_COLOR_LOGIC_OP));
     public final BooleanStateStack indexLogicOpState = track(new BooleanStateStack(GL11.GL_INDEX_LOGIC_OP));
     public final BooleanStateStack polygonOffsetPointState = track(new BooleanStateStack(GL11.GL_POLYGON_OFFSET_POINT));
