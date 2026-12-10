@@ -4620,6 +4620,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private static DescriptorBindingPlan captureBindingPlan(boolean sampleCapture, boolean vertexCapture) {
+        return captureBindingPlan(sampleCapture, vertexCapture, false);
+    }
+
+    private static DescriptorBindingPlan captureBindingPlan(boolean sampleCapture, boolean vertexCapture,
+                                                              boolean fragmentCapture) {
         List<DescriptorBindingPlan.Binding> bindings = new ArrayList<>(bindingPlan().bindings());
         if (sampleCapture) {
             bindings.add(new DescriptorBindingPlan.Binding(SampledTexelCapture.CAPTURE_BINDING,
@@ -4629,7 +4634,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             bindings.add(new DescriptorBindingPlan.Binding(VertexLightCapture.CAPTURE_BINDING,
                     DescriptorBindingPlan.Kind.STORAGE_BUFFER, EnumSet.of(ShaderStage.VERTEX), 1));
         }
-        if (fragmentCaptureArmed) {
+        if (fragmentCapture) {
             bindings.add(new DescriptorBindingPlan.Binding(FragmentLightCapture.CAPTURE_BINDING,
                     DescriptorBindingPlan.Kind.STORAGE_BUFFER, EnumSet.of(ShaderStage.FRAGMENT), 1));
         }
