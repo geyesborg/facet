@@ -251,7 +251,8 @@ public final class ShaderManager {
         // shaded full-bright at night. Sync the gate's unit-1 enable from the bracket
         // flag at variant selection, the last seat before the key packs it.
         GLStateManager.getTextures().getTextureUnitStates(1).setEnabled(
-                org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().lightmapUnitEnabled());
+                org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().lightmapUnitEnabled()
+                        || org.soutalab.facet.vulkan.FramePassTimings.handSectionActive());
         final int fkLen = FragmentKey.packFromState(currentFKScratch);
         final int fragUnitMask = FragmentKey.unitMaskFromPacked(currentFKScratch, fkLen);
         final long vkPacked = VertexKey.packFromState(hasColor, hasNormal, hasTexCoord, hasLightmap, fragUnitMask);
