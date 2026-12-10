@@ -4206,6 +4206,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // when off, the production sources compile exactly as before.
         int[] fragmentWords = words(ModShaderCompiler.compile(sampleCaptureArmed
                 ? Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE : Lane1Shaders.TERRAIN_FRAGMENT, false));
+        int[] cutoutFragmentWords = words(ModShaderCompiler.compile(sampleCaptureArmed
+                ? Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_CAPTURE : Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT, false));
         int[] generalFragmentWords = words(ModShaderCompiler.compile(sampleCaptureArmed
                 ? Lane1Shaders.GENERAL_FRAGMENT_CAPTURE : Lane1Shaders.GENERAL_FRAGMENT, false));
         // SOLID (kind == 0) has alphaCutoff == 0.0: bind dedicated no-discard Early-Z variants
@@ -4222,6 +4224,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         for (int kind = 0; kind < KIND_COUNT; kind++) {
             TerrainPassKind passKind = TerrainPassKind.values()[kind];
             boolean solid = kind == 0;
+            boolean cutout = kind == 1;
             boolean translucent = kind == 2;
             BlendStateSpec blend = BlendStateSpec.uniform(
                     translucent ? AttachmentBlendSpec.alphaBlend() : AttachmentBlendSpec.opaque(), 1);
@@ -4236,7 +4239,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // TRANSLUCENT general draws keep culling off so underwater views of the
             // single-sided top water surface remain visible.
             axisPrograms[kind] = new TerrainStageProgram(passKind,
-                    SpirvModuleBundle.of(axisWords, solid ? solidFragmentWords : fragmentWords), formats, blend,
+                    SpirvModuleBundle.of(axisWords,
+                            solid ? solidFragmentWords : cutout ? cutoutFragmentWords : fragmentWords),
+                    formats, blend,
                     alphaCutoff(kind), !translucent, true, plan);
             generalPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(generalWords, solid ? solidGeneralFragmentWords : generalFragmentWords), formats, blend,
