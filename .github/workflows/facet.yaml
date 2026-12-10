@@ -233,7 +233,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: facet-validation-client-1122
-          path: forge122/build/libs/facet-validation-client-*.jar
+          path: |
+            forge122/build/libs/facet-validation-client-*.jar
+            !forge122/build/libs/*-dev.jar
           if-no-files-found: error
       # The executed-test counts live here: the jar artifact above proves what shipped, this one proves
       # what ran. Each module's Test task prints a FACET TEST SUMMARY line when its suite physically
