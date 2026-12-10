@@ -954,11 +954,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 recordClear((int) c[0]);
                 return 0L;
             case SEM_CLEAR_COLOR:
-                FramebufferClearState.current().clearColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
+                GLSMBlend.glClearColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
                 return 0L;
             case SEM_CLEAR_DEPTH:
                 double depth = "glClearDepth".equals(fn.name) ? d(c[0]) : (double) f(c[0]);
-                FramebufferClearState.current().clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
+                GLSMDepthStencilAlpha.glClearDepth(depth);
                 return 0L;
             case SEM_CLEAR_STENCIL:
                 GLSMDepthStencilAlpha.glClearStencil((int) c[0]);

@@ -86,6 +86,8 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        org.soutalab.facet.vulkan.FramebufferClearState.current()
+                .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
         if (isCachingEnabled()) mod(ctx().depthState).setClearValue(depth);
         EXECUTOR.clearDepth(depth);
     }

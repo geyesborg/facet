@@ -32,6 +32,7 @@ import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.FramebufferClearState;
 import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 
 /**
@@ -387,6 +388,26 @@ final class DirectGlExecutorTest {
         executor.texStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 64, 32);
         executor.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
         assertEquals(GL_FRAMEBUFFER_COMPLETE, executor.checkFramebufferStatus(GL_FRAMEBUFFER));
+    }
+
+    @Test
+    void clearColourAndDepthMirrorIntoTheLane2LatchLedger() {
+        // q-1162: one GL clear state, two ledgers. The executor setters (GLSM
+        // route, attrib restore) must keep FramebufferClearState in step with
+        // the tracker, as glClearStencil already did; the raw capture and
+        // transformer routes now enter through the same GLSM setters.
+        DirectGlExecutor executor = executorWith(new FakeSink());
+        executor.clearColor(0.1f, 0.2f, 0.3f, 0.4f);
+        executor.clearDepth(0.25);
+        FramebufferClearState latch = FramebufferClearState.current();
+        assertEquals(0.1f, latch.red());
+        assertEquals(0.2f, latch.green());
+        assertEquals(0.3f, latch.blue());
+        assertEquals(0.4f, latch.alpha());
+        assertEquals(0.25, latch.depth());
+        // Depth is clamped into the latch exactly as the raw route clamped it.
+        executor.clearDepth(1.5);
+        assertEquals(1.0, latch.depth());
     }
 
     @Test
