@@ -43,7 +43,12 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("uint sectionCount;   // byte 108"));
         assertTrue(shader.contains("vec3 cameraFrac;     // byte 112"));
         assertTrue(shader.contains("uint regionStride;   // byte 124"));
-        assertTrue(shader.contains("uint counts[8];"));
+        assertTrue(shader.contains("uint counts[12];"));
+        // comp-c1-rings: CUTOUT distance rings (axis 2/8/9, general 3/10)
+        // extend the main cull's region layout past the SOLID ring block.
+        assertTrue(shader.contains("uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u"));
+        assertTrue(shader.contains("region == 8u ? 15u * pc.regionStride"));
+        assertTrue(shader.contains("region == 10u ? 21u * pc.regionStride"));
         assertTrue(shader.contains("binding = 3) uniform sampler2D hiZ;"));
         assertFalse(shader.contains("texture(hiZ"));
         assertTrue(shader.contains("binding = 4) readonly buffer Ranges"));

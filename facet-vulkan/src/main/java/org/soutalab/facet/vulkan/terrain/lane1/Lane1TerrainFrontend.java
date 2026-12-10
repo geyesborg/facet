@@ -323,12 +323,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // general); the block is 2 * RUNS + 2 strides in both culls, laid out
     // identically by the shaders' emitCommand, drawPass and the census capture.
     // Main cull adds front-to-back distance rings for SOLID axis (region 4 at 8, region 5 at 11)
-    // and SOLID general far ring (region 7 at stride 14).
+    // and SOLID general far ring (region 7 at stride 14). comp-c1-rings appends
+    // the CUTOUT rings after that block: axis mid (region 8 at stride
+    // 4 * RUNS + 3), axis far (region 9 at 5 * RUNS + 3) and general far
+    // (region 10 at 6 * RUNS + 3) - seven strides more, main block only.
     private static final long CULL_COMMAND_BYTES =
-            (4L * MAX_AXIS_RUNS_PER_SECTION + 3L) * MAX_SECTIONS * COMMAND_STRIDE;
+            (6L * MAX_AXIS_RUNS_PER_SECTION + 4L) * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long SHADOW_CULL_COMMAND_BYTES =
             (2L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
-    private static final long COUNTER_BYTES = 8L * Integer.BYTES;
+    // 12 counters: the main cull's draw counters live at 0-5 and 7-10 (6 is
+    // its surviving-section census); the shadow cull uses the first 8 only
+    // (there 7 is its emitted-quad census). Both counter buffers share this
+    // size; the shadow shader simply never touches the tail.
+    private static final long COUNTER_BYTES = 12L * Integer.BYTES;
     private static final long HIZ_PARAMS_BYTES = 112L;
     private static final long SECTION_BITS_BYTES = (MAX_SECTIONS / 32L) * Integer.BYTES;
     private static final int MAX_HIZ_LEVELS = 31;
@@ -3058,19 +3065,28 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // The A-9/q-0193 layout: the axis regions (0 = SOLID, 2 = CUTOUT) hold
         // up to MAX_AXIS_RUNS_PER_SECTION runs per section; region bases in
         // MAX_SECTIONS strides are 0, 3, 4, 7, exactly as the shader's
-        // emitCommand and drawPass lay them out.
-        for (int region = 0; region < 4; region++) {
+        // emitCommand and drawPass lay them out. comp-c1-rings: the CUTOUT
+        // distance rings (8 = axis mid, 9 = axis far, 10 = general far) sit
+        // at strides 4 * RUNS + 3, 5 * RUNS + 3 and 6 * RUNS + 3 and are
+        // scanned as layer 1 (CUTOUT) commands like the near CUTOUT regions.
+        for (int region : new int[] {0, 1, 2, 3, 8, 9, 10}) {
             int count = counters.get(ValueLayout.JAVA_INT, (long) region * Integer.BYTES);
-            int countLimit = region % 2 == 0
-                    ? MAX_AXIS_RUNS_PER_SECTION * MAX_SECTIONS : MAX_SECTIONS;
+            boolean generalRegion = region == 1 || region == 3 || region == 10;
+            int countLimit = generalRegion
+                    ? MAX_SECTIONS : MAX_AXIS_RUNS_PER_SECTION * MAX_SECTIONS;
             if (count < 0 || count > countLimit) {
                 continue;
             }
             long regionBase = (long) (region == 0 ? 0
                     : region == 1 ? MAX_AXIS_RUNS_PER_SECTION
                     : region == 2 ? MAX_AXIS_RUNS_PER_SECTION + 1
-                    : 2 * MAX_AXIS_RUNS_PER_SECTION + 1)
+                    : region == 3 ? 2 * MAX_AXIS_RUNS_PER_SECTION + 1
+                    : region == 8 ? 4 * MAX_AXIS_RUNS_PER_SECTION + 3
+                    : region == 9 ? 5 * MAX_AXIS_RUNS_PER_SECTION + 3
+                    : 6 * MAX_AXIS_RUNS_PER_SECTION + 3)
                     * MAX_SECTIONS * COMMAND_STRIDE;
+            int censusLayer = region <= 1 ? 0 : 1;
+            int censusStream = generalRegion ? 1 : 0;
             for (int i = 0; i < count; i++) {
                 long base = regionBase + (long) i * COMMAND_STRIDE;
                 int firstInstance = commands.get(ValueLayout.JAVA_INT, base + VkDrawIndexedIndirectCommand.FIRSTINSTANCE);
@@ -3082,7 +3098,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 int vertexOffset = commands.get(ValueLayout.JAVA_INT, base + VkDrawIndexedIndirectCommand.VERTEXOFFSET);
                 org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
                         desc.sectionX(), desc.sectionY(), desc.sectionZ(),
-                        region / 2, region % 2, vertexOffset / 4, indexCount / 6,
+                        censusLayer, censusStream, vertexOffset / 4, indexCount / 6,
                         firstInstance, true);
             }
         }
@@ -3164,7 +3180,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             (streamIndex == 0 ? axisIndices : generalIndices).bind(cmd);
             int ringCount = (!kind.isShadow() && region == 0) ? 3
-                    : (!kind.isShadow() && region == 1) ? 2 : 1;
+                    : (!kind.isShadow() && region == 1) ? 2
+                    : (!kind.isShadow() && region == 2) ? 3
+                    : (!kind.isShadow() && region == 3) ? 2 : 1;
             for (int ring = 0; ring < ringCount; ring++) {
                 int drawRegion;
                 int drawBase;
@@ -3176,6 +3194,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     drawBase = ring == 1
                             ? (2 * MAX_AXIS_RUNS_PER_SECTION + 2)
                             : (3 * MAX_AXIS_RUNS_PER_SECTION + 2);
+                } else if (region == 2) {
+                    // comp-c1-rings: CUTOUT axis mid/far rings, appended
+                    // after the SOLID ring block.
+                    drawRegion = ring == 1 ? 8 : 9;
+                    drawBase = ring == 1
+                            ? (4 * MAX_AXIS_RUNS_PER_SECTION + 3)
+                            : (5 * MAX_AXIS_RUNS_PER_SECTION + 3);
+                } else if (region == 3) {
+                    // comp-c1-rings: CUTOUT general far ring.
+                    drawRegion = 10;
+                    drawBase = 6 * MAX_AXIS_RUNS_PER_SECTION + 3;
                 } else {
                     drawRegion = 7;
                     drawBase = 4 * MAX_AXIS_RUNS_PER_SECTION + 2;
