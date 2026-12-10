@@ -20,6 +20,8 @@ class Lane2PerDrawReductionContractTest {
 
     private static final String WINDOWS =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackLane2Windows.java";
+    private static final String SESSION =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/Lane2CaptureSession.java";
     private static final String EXECUTOR =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java";
 
@@ -120,5 +122,29 @@ class Lane2PerDrawReductionContractTest {
                 "resolutionStamp must fold frame-cached envTextureStamp");
         assertFalse(body.contains("foldEnvTexture("),
                 "resolutionStamp must not issue 4 per-bind env.texture() lookups directly");
+    }
+
+    @Test
+    @DisplayName("tryDraw resolves session facts once, reuses constants, memoizes pipelineHandle")
+    void tryDrawResolvesFactsOnceAndMemoizesPipeline() throws IOException {
+        String body = methodBody(readSource(WINDOWS), "private Lane2CaptureLedger.SkipReason tryDraw(");
+        assertEquals(1, body.split("session.resolveInputFacts(input.id(), drawFacts)", -1).length - 1,
+                "tryDraw must resolve the session store exactly once per draw");
+        assertFalse(body.contains("session.inputConstants("),
+                "tryDraw must not re-acquire inputConstants; srcConstants is reused");
+        assertFalse(body.contains("session.inputPresent(")
+                        || body.contains("session.inputTextureView(")
+                        || body.contains("session.inputRenderedItemId("),
+                "tryDraw scalar facts must come from the resolved drawFacts snapshot");
+        assertTrue(body.contains("lastPipelineTarget == target")
+                        && body.contains("lastPipelineProgram == programName"),
+                "pipelineHandle must be memoized by (target, program) identity");
+        String windows = readSource(WINDOWS);
+        String reset = methodBody(windows, "private void resetBindDiff()");
+        assertTrue(reset.contains("lastPipelineValid = false"),
+                "pipeline memo must be cleared at every window entry (handle maps swap)");
+        String session = readSource(SESSION);
+        assertTrue(session.contains("public void resolveInputFacts(long id, InputFacts facts)"),
+                "session must offer the one-shot facts resolution");
     }
 }
