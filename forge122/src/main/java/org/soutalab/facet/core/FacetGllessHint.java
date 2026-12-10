@@ -3125,6 +3125,31 @@ public final class FacetGllessHint {
         }
     }
 
+    /** Indexed viewport (glViewportIndexedf, q-1182): index 0 also takes the scalar seat. */
+    public static void glViewportIndexed(int index, float x, float y, float width, float height) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.viewportIndexed(index, x, y, width, height);
+    }
+
+    /** Indexed scissor box (glScissorIndexed, q-1182): index 0 also takes the scalar seat. */
+    public static void glScissorIndexed(int index, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.scissorIndexed(index, x, y, width, height);
+    }
+
+    /** Indexed depth range (glDepthRangeIndexed, q-1182): index 0 also takes the scalar seat. */
+    public static void glDepthRangeIndexed(int index, double near, double far) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.depthRangeIndexed(index, near, far);
+    }
+
+    /** Indexed sample mask word (glSampleMaski, q-1182). */
+    public static void glSampleMaski(int index, int mask) {
+        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().sampleMaski(index, mask);
+    }
+
+    /** Minimum sample shading fraction (glMinSampleShading, q-1182). */
+    public static void glMinSampleShading(float value) {
+        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value);
+    }
+
     /** Raw uniform-block introspection: zeroed integer and empty-name answers. */
     public static void glGetActiveUniformInt(int program, int index, int pname, long out) {
         if (out != 0L) {

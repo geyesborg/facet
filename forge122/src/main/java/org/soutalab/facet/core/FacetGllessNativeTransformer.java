@@ -84,7 +84,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
                         "glHint", "glLogicOp", "glClampColor",
             "glReadBuffer", "glDrawBuffer", "glDrawBuffers",
-            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex",
+            "glPrimitiveRestartIndex", "glProvokingVertex", // glSampleMaski routed to the indexed raster record below (q-1182).
                         "glAlphaFunc", "glSecondaryColor3f"));
 
     @Override
@@ -2391,6 +2391,47 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.FLOAD, 0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glLineWidth", "(F)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // Indexed raster state (q-1182): these had no route and no seat, so the
+            // calls vanished; index 0 takes the scalar seat at the hint door.
+            if ("(IFFFF)V".equals(descriptor) && name.endsWith("glViewportIndexedf")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                for (int slot = 1; slot < 5; slot++) method.visitVarInsn(Opcodes.FLOAD, slot);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glViewportIndexed", "(IFFFF)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIIII)V".equals(descriptor) && name.endsWith("glScissorIndexed")) {
+                for (int slot = 0; slot < 5; slot++) method.visitVarInsn(Opcodes.ILOAD, slot);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glScissorIndexed", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IDD)V".equals(descriptor) && name.endsWith("glDepthRangeIndexed")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.DLOAD, 1);
+                method.visitVarInsn(Opcodes.DLOAD, 3);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glDepthRangeIndexed", "(IDD)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && name.endsWith("glSampleMaski")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glSampleMaski", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(F)V".equals(descriptor) && name.endsWith("glMinSampleShading")) {
+                method.visitVarInsn(Opcodes.FLOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMinSampleShading", "(F)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
