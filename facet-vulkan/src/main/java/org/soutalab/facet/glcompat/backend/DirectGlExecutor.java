@@ -181,6 +181,10 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.blendEquationSeparate(modeRGB, modeAlpha);
     }
 
+    public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
+        this.runtime.stateTracker.blendEquationSeparatei(buf, modeRGB, modeAlpha);
+    }
+
     public void blendColor(float red, float green, float blue, float alpha) {
         this.runtime.stateTracker.blendColor(red, green, blue, alpha);
     }

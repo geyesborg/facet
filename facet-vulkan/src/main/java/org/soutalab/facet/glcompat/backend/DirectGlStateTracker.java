@@ -86,6 +86,9 @@ final class DirectGlStateTracker {
     // (and answerable) instead of being silently dropped the way blendFuncSeparatei used
     // to drop every buf != 0.
     final Map<Integer, int[]> blendFuncPerBuffer = new HashMap<>();
+    // Same record for the per-buffer blend equations (glBlendEquationi family): without it
+    // the indexed equation calls had nowhere to land and vanished even as records.
+    final Map<Integer, int[]> blendEquationPerBuffer = new HashMap<>();
     final int[] viewport = {0, 0, 0, 0};
     final int[] scissor = {0, 0, 0, 0};
     final double[] depthRange = {0.0, 1.0};
@@ -698,6 +701,26 @@ final class DirectGlStateTracker {
     public void blendEquationSeparate(int modeRGB, int modeAlpha) {
         this.blendEquationRgb = modeRGB;
         this.blendEquationAlpha = modeAlpha;
+    }
+
+    public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
+        if (buf == 0) {
+            blendEquationSeparate(modeRGB, modeAlpha);
+        } else if (buf > 0) {
+            // Recorded, not dropped, for the same reason as blendFuncSeparatei above.
+            this.blendEquationPerBuffer.put(buf, new int[]{modeRGB, modeAlpha});
+        }
+    }
+
+    /** {@return the tracked blend equations for one draw buffer} - buffer 0's live pair,
+     * a recorded per-buffer pair, or buffer 0's pair where none was recorded. */
+    int[] blendEquationForBuffer(int buf) {
+        if (buf == 0) {
+            return new int[]{this.blendEquationRgb, this.blendEquationAlpha};
+        }
+        int[] recorded = this.blendEquationPerBuffer.get(buf);
+        return recorded != null ? recorded.clone()
+                : new int[]{this.blendEquationRgb, this.blendEquationAlpha};
     }
 
     public void blendColor(float red, float green, float blue, float alpha) {

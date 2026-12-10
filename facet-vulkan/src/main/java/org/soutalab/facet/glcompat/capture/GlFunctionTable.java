@@ -320,6 +320,16 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glBlendFuncSeparate", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_SEPARATE, A_INT, A_INT, A_INT, A_INT);
         DirectGlCaptureEntry.fn("glBlendEquation", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION, A_INT);
         DirectGlCaptureEntry.fn("glBlendEquationSeparate", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_SEPARATE, A_INT, A_INT);
+        // Indexed forms (q-1163): buffer 0 is the attachment this renderer has, so these
+        // must land like their unindexed forms instead of the no-op table they sat in.
+        DirectGlCaptureEntry.fn("glBlendFunci", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendFuncSeparatei", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_SEPARATE_I, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationi", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_I, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationSeparatei", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_SEPARATE_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendFuncIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendFuncSeparateIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_SEPARATE_I, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_I, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendEquationSeparateIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_SEPARATE_I, A_INT, A_INT, A_INT);
         // BH-10: the Fancy-cloud depth-only pass reaches this through GlStateManager.colorMask, which is itself
         // cached and calls GL11.glColorMask only when the mask changes - so the stub is the one place that sees the
         // change that matters (false,false,false,false at RenderGlobal:1655).
@@ -390,7 +400,6 @@ public final class GlFunctionTable {
         String[] noops = {
                 "glBindRenderbuffer",
                 "glBindSampler", "glBindBufferBase", "glBindBufferRange",
-                "glBlendFuncSeparatei", "glBlendEquationi", "glBlendEquationSeparatei",
                 "glBlendColor", "glColorMaski", "glDepthMask", "glDepthFunc", "glDepthRange",
                 "glClearBufferfv", "glClearBufferiv",
                 "glClearBufferuiv", "glStencilFunc", "glStencilFuncSeparate", "glStencilOp", "glStencilOpSeparate",

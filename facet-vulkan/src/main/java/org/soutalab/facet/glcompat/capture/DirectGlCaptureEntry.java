@@ -183,6 +183,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_LIST_BASE = 75;      // (base) -> the offset glCallLists adds to every name
     public static final int SEM_CALL_LISTS = 76;     // (count, type, address) -> execute a run of display lists
     public static final int SEM_BIND_IMAGE_TEXTURE = 77; // full GL image-unit tuple -> native ledger
+    public static final int SEM_BLEND_FUNC_SEPARATE_I = 85; // (buf,srcRgb,dstRgb,srcAlpha,dstAlpha) -> indexed blend factors
+    public static final int SEM_BLEND_EQUATION_I = 86;  // (buf,mode) -> indexed blend equations
+    public static final int SEM_BLEND_EQUATION_SEPARATE_I = 87; // (buf,rgbMode,alphaMode) -> indexed blend equations
+    public static final int SEM_BLEND_FUNC_I = 88;      // (buf,src,dst) -> indexed blend factors, as glBlendFunci does
 
     /** Shared by every unresolved name: the dispatch path must not allocate an empty array per unknown symbol. */
     private static final byte[] EMPTY_ARGS = new byte[0];
@@ -1126,6 +1130,44 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_BLEND_EQUATION_SEPARATE:
                 GLSMBlend.glBlendEquationSeparate((int) c[0], (int) c[1]);
                 NativeRasterState.current().blendEquation((int) c[0], (int) c[1]);
+                return 0L;
+            // Indexed blend state (q-1163): these sat in the no-op table, so even buf=0 -
+            // the one attachment this renderer has - silently kept the previous factors,
+            // while the transformer route applied index 0 to the native raster seat.
+            // Buffer 0 is the unindexed call (both seats, as above); buffers beyond 0 are
+            // recorded in the tracker (blendFuncForBuffer/blendEquationForBuffer) instead
+            // of vanishing, matching blendFuncSeparatei's existing record contract.
+            case SEM_BLEND_FUNC_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendFunc((int) c[1], (int) c[2]);
+                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                } else if ((int) c[0] > 0) {
+                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                }
+                return 0L;
+            case SEM_BLEND_FUNC_SEPARATE_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendFuncSeparate((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                } else if ((int) c[0] > 0) {
+                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                }
+                return 0L;
+            case SEM_BLEND_EQUATION_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendEquation((int) c[1]);
+                    NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
+                } else if ((int) c[0] > 0) {
+                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
+                }
+                return 0L;
+            case SEM_BLEND_EQUATION_SEPARATE_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendEquationSeparate((int) c[1], (int) c[2]);
+                    NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
+                } else if ((int) c[0] > 0) {
+                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
+                }
                 return 0L;
             case SEM_BEGIN:
                 GLSMDraws.glBegin((int) c[0]);
