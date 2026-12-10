@@ -1197,6 +1197,66 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nGetMinmaxParameterfv", "(IIJ)V", "glGetMinmaxParameterfvPtr"},
             {"glGetMinmaxParameteriv", "(IILjava/nio/IntBuffer;)V", "glGetMinmaxParameteriv"},
             {"nGetMinmaxParameteriv", "(IIJ)V", "glGetMinmaxParameterivPtr"},
+            // Evaluator + texture-residency family (e194 census): no seat and no route
+            // existed, so raw GL11 calls fell into the counted fallback. Evaluators get
+            // guard seats (geometry would otherwise vanish silently); prioritisation
+            // is advisory and residency is always true, so those seats are exact.
+            {"glMap1d", "(IDDIILjava/nio/DoubleBuffer;)V", "glMap1d"},
+            {"nglMap1d", "(IDDIIJ)V", "glMap1dPtr"},
+            {"glMap1f", "(IFFIILjava/nio/FloatBuffer;)V", "glMap1f"},
+            {"nglMap1f", "(IFFIIJ)V", "glMap1fPtr"},
+            {"glMap2d", "(IDDIIDDIILjava/nio/DoubleBuffer;)V", "glMap2d"},
+            {"nglMap2d", "(IDDIIDDIIJ)V", "glMap2dPtr"},
+            {"glMap2f", "(IFFIIFFIILjava/nio/FloatBuffer;)V", "glMap2f"},
+            {"nglMap2f", "(IFFIIFFIIJ)V", "glMap2fPtr"},
+            {"glMapGrid1d", "(IDD)V", "glMapGrid1d"},
+            {"glMapGrid1f", "(IFF)V", "glMapGrid1f"},
+            {"glMapGrid2d", "(IDDIDD)V", "glMapGrid2d"},
+            {"glMapGrid2f", "(IFFIFF)V", "glMapGrid2f"},
+            {"glEvalCoord1d", "(D)V", "glEvalCoord1d"},
+            {"glEvalCoord1f", "(F)V", "glEvalCoord1f"},
+            {"glEvalCoord1dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord1dv"},
+            {"nglEvalCoord1dv", "(J)V", "glEvalCoord1dvPtr"},
+            {"glEvalCoord1fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord1fv"},
+            {"nglEvalCoord1fv", "(J)V", "glEvalCoord1fvPtr"},
+            {"glEvalCoord2d", "(DD)V", "glEvalCoord2d"},
+            {"glEvalCoord2f", "(FF)V", "glEvalCoord2f"},
+            {"glEvalCoord2dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord2dv"},
+            {"nglEvalCoord2dv", "(J)V", "glEvalCoord2dvPtr"},
+            {"glEvalCoord2fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord2fv"},
+            {"nglEvalCoord2fv", "(J)V", "glEvalCoord2fvPtr"},
+            {"glEvalMesh1", "(III)V", "glEvalMesh1"},
+            {"glEvalMesh2", "(IIIII)V", "glEvalMesh2"},
+            {"glEvalPoint1", "(I)V", "glEvalPoint1"},
+            {"glEvalPoint2", "(II)V", "glEvalPoint2"},
+            {"glPrioritizeTextures", "(Ljava/nio/IntBuffer;Ljava/nio/FloatBuffer;)V", "glPrioritizeTextures"},
+            {"nglPrioritizeTextures", "(IJJ)V", "glPrioritizeTexturesPtr"},
+            {"glAreTexturesResident", "(Ljava/nio/IntBuffer;Ljava/nio/ByteBuffer;)Z", "glAreTexturesResident"},
+            {"nglAreTexturesResident", "(IJJ)Z", "glAreTexturesResidentPtr"},
+            // Raw KHR_debug / GL43 debug family (e185 census): GLSMDraws seats existed
+            // (explicit executor no-ops) but no raw route, so labelling / debug-group /
+            // message calls through GL43/KHRDebug/ARBDebugOutput were counted as unmapped.
+            {"glObjectLabel", "(IILjava/lang/CharSequence;)V", "glObjectLabel"},
+            {"glObjectLabel", "(IILjava/nio/ByteBuffer;)V", "glObjectLabel"},
+            {"nglObjectLabel", "(IIIJ)V", "glObjectLabelPtr"},
+            {"glPushDebugGroup", "(IILjava/lang/CharSequence;)V", "glPushDebugGroup"},
+            {"glPushDebugGroup", "(IILjava/nio/ByteBuffer;)V", "glPushDebugGroup"},
+            {"nglPushDebugGroup", "(IIIJ)V", "glPushDebugGroupPtr"},
+            {"glPopDebugGroup", "()V", "glPopDebugGroup"},
+            {"glDebugMessageInsert", "(IIIILjava/lang/CharSequence;)V", "glDebugMessageInsert"},
+            {"glDebugMessageInsert", "(IIIILjava/nio/ByteBuffer;)V", "glDebugMessageInsert"},
+            {"nglDebugMessageInsert", "(IIIIIJ)V", "glDebugMessageInsertPtr"},
+            {"glDebugMessageInsertARB", "(IIIILjava/lang/CharSequence;)V", "glDebugMessageInsert"},
+            {"glDebugMessageInsertARB", "(IIIILjava/nio/ByteBuffer;)V", "glDebugMessageInsert"},
+            {"nglDebugMessageInsertARB", "(IIIIIJ)V", "glDebugMessageInsertPtr"},
+            {"glDebugMessageControl", "(IIILjava/nio/IntBuffer;Z)V", "glDebugMessageControl"},
+            {"glDebugMessageControl", "(IIIIZ)V", "glDebugMessageControl"},
+            {"glDebugMessageControl", "(III[IZ)V", "glDebugMessageControl"},
+            {"nglDebugMessageControl", "(IIIIJZ)V", "glDebugMessageControlPtr"},
+            {"glDebugMessageControlARB", "(IIILjava/nio/IntBuffer;Z)V", "glDebugMessageControl"},
+            {"glDebugMessageControlARB", "(IIIIZ)V", "glDebugMessageControl"},
+            {"glDebugMessageControlARB", "(III[IZ)V", "glDebugMessageControl"},
+            {"nglDebugMessageControlARB", "(IIIIJZ)V", "glDebugMessageControlPtr"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).
@@ -1386,6 +1446,37 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // The tex-gen / clip-plane query remainder (e190 census): the GLSMTexEnvGen and
+            // GLSMRasterizer seats existed but no raw route reached them, so a mod reading its
+            // own tex-gen mode/planes or clip plane straight through GL11 fell into the counted
+            // fallback and read whatever its buffer already held. Fixed-width writes (mode is one
+            // value, planes are four), so the pointer forms are safe to answer from the seats.
+            {"glGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+            {"nglGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+            {"glGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+            {"nglGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+            {"glGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+            {"nglGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+            {"glGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
+            {"nglGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
+            // Pixel/accumulation remainder and compiled-vertex-array lock: no seat and no route
+            // existed, so raw GL11 calls fell into the counted fallback and vanished silently,
+            // unlike glAccum/glPixelTransfer whose guard seats at least warn once (e173 census).
+            {"glClearAccum", "(FFFF)V", "glClearAccum"},
+            {"glPixelZoom", "(FF)V", "glPixelZoom"},
+            {"glPixelMapfv", "(IIJ)V", "glPixelMapfv"},
+            {"nglPixelMapfv", "(IIJ)V", "glPixelMapfv"},
+            {"glPixelMapuiv", "(IIJ)V", "glPixelMapuiv"},
+            {"nglPixelMapuiv", "(IIJ)V", "glPixelMapuiv"},
+            {"glPixelMapusv", "(IIJ)V", "glPixelMapusv"},
+            {"nglPixelMapusv", "(IIJ)V", "glPixelMapusv"},
+            {"glCopyPixels", "(IIIII)V", "glCopyPixels"},
+            {"glDrawPixels", "(IIIIJ)V", "glDrawPixels"},
+            {"nglDrawPixels", "(IIIIJ)V", "glDrawPixels"},
+            {"glBitmap", "(IIFFFFJ)V", "glBitmap"},
+            {"nglBitmap", "(IIFFFFJ)V", "glBitmap"},
+            {"glLockArraysEXT", "(II)V", "glLockArraysEXT"},
+            {"glUnlockArraysEXT", "()V", "glUnlockArraysEXT"},
             // Indexed array/vector spellings (q-1209): scalar indexed seats landed with
             // q-1182, but the v/Arrayv forms had no route and vanished into the fallback.
             {"glViewportIndexedv", "(ILjava/nio/FloatBuffer;)V", "glViewportIndexedv"},
@@ -1426,6 +1517,23 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
             {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
             {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // Transform-feedback / program-pipeline verbs (e205 census): gen/create/delete/is
+            // had generic routes, but the verbs themselves had no seat and no route, so a raw
+            // call vanished into the counted fallback. Routed to the GLSMDraws guard seats
+            // (bind calls record the bound name); capture/pipeline execution is refused by name.
+            {"glBindTransformFeedback", "(II)V", "glBindTransformFeedback"},
+            {"glBeginTransformFeedback", "(I)V", "glBeginTransformFeedback"},
+            {"glEndTransformFeedback", "()V", "glEndTransformFeedback"},
+            {"glPauseTransformFeedback", "()V", "glPauseTransformFeedback"},
+            {"glResumeTransformFeedback", "()V", "glResumeTransformFeedback"},
+            {"glDrawTransformFeedback", "(II)V", "glDrawTransformFeedback"},
+            {"glDrawTransformFeedbackStream", "(III)V", "glDrawTransformFeedbackStream"},
+            {"glDrawTransformFeedbackInstanced", "(III)V", "glDrawTransformFeedbackInstanced"},
+            {"glDrawTransformFeedbackStreamInstanced", "(IIII)V", "glDrawTransformFeedbackStreamInstanced"},
+            {"glBindProgramPipeline", "(I)V", "glBindProgramPipeline"},
+            {"glUseProgramStages", "(III)V", "glUseProgramStages"},
+            {"glActiveShaderProgram", "(II)V", "glActiveShaderProgram"},
+            {"glValidateProgramPipeline", "(I)V", "glValidateProgramPipeline"},
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
             {"glArrayElement", "(I)V", "glArrayElement"},
