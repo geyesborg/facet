@@ -873,6 +873,16 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.NativeRasterState.glSampleCoverage(value, invert);
     }
 
+    /** Raw {@code glProvokingVertex}: recorded in the GLSM provoking-vertex seat (q-1185). */
+    public static void glProvokingVertex(int mode) {
+        org.soutalab.facet.vulkan.NativeRasterState.glProvokingVertex(mode);
+    }
+
+    /** Raw {@code glClampColor}: recorded in the GLSM clamp-color seat (q-1185). */
+    public static void glClampColor(int target, int mode) {
+        org.soutalab.facet.vulkan.NativeRasterState.glClampColor(target, mode);
+    }
+
     /** Raw {@code glLineWidth}: recorded so the narrowing report knows what the caller asked for. */
     public static void glLineWidth(float width) {
         org.soutalab.facet.vulkan.GlsmImmediateState.current().lineWidth(width);
@@ -915,10 +925,9 @@ public final class FacetGllessHint {
     }
 
     public static void glColorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
-        if (index == 0) {
-            org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
-                    (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
-        }
+        // q-1169: write both seats (executor tracker + native raster), as the unindexed
+        // setter does; writing only the raster seat left Lane3 clears/draws unmasked.
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.colorMaskIndexed(index, red, green, blue, alpha);
     }
 
     /** Indexed enables: index 0 takes the scalar seats; higher indices keep their own record (q-1164). */
@@ -1032,6 +1041,65 @@ public final class FacetGllessHint {
                     org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
                     org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L));
         }
+    }
+
+    // Raw lighting scalar setters + shade model (e99): each GLSM seat and its capture route
+    // already existed; the transformer answered these names from its no-op set, so a mod
+    // setting them straight through GL11 silently kept the last mirrored value. The hint
+    // forwards to the same seat the mirrored path writes. Guards mirror GL's error cases:
+    // the seats index lightDataStates[light - GL_LIGHT0] unchecked and throw on a bad face.
+
+    /** A raw {@code GL11.glLightf}: spot exponent/cutoff and attenuation terms. */
+    public static void glLightf(int light, int pname, float param) {
+        if (light >= 0x4000 && light < 0x4008) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLightf(light, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glLighti}: the integer spelling of {@link #glLightf}. */
+    public static void glLighti(int light, int pname, int param) {
+        if (light >= 0x4000 && light < 0x4008) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLighti(light, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glLightModelf}: local-viewer / two-side lighting switches. */
+    public static void glLightModelf(int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModelf(pname, param);
+    }
+
+    /** A raw {@code GL11.glLightModeli}: colour control / local-viewer / two-side. */
+    public static void glLightModeli(int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModeli(pname, param);
+    }
+
+    /** A raw {@code GL11.glColorMaterial}: which material term the vertex colour replaces. */
+    public static void glColorMaterial(int face, int mode) {
+        org.soutalab.facet.glcompat.GLSMLighting.glColorMaterial(face, mode);
+    }
+
+    /** A raw {@code GL11.glMaterialf}: shininess, the one scalar material term. */
+    public static void glMaterialf(int face, int pname, float param) {
+        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMaterialf(face, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glMateriali}: the integer spelling of {@link #glMaterialf}. */
+    public static void glMateriali(int face, int pname, int param) {
+        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMateriali(face, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glShadeModel}: flat vs smooth interpolation (2.0e4 calls measured). */
+    public static void glShadeModel(int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glShadeModel(mode);
+    }
+
+    /** A raw {@code GL11.glLineStipple}: the stipple factor/pattern the rasterizer seat carries (e103). */
+    public static void glLineStipple(int factor, short pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glLineStipple(factor, pattern);
     }
 
     /**
@@ -3400,6 +3468,25 @@ public final class FacetGllessHint {
     }
 
         /** A raw {@code GL11.glDepthMask}, for the same reason as {@link #glColor4f}: canopies and overlays set it raw. */
+    /** A raw {@code glFramebufferParameteri}: the no-attachments FBO default-shape ledger. */
+    public static void glFramebufferParameteri(int target, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferParameteri(target, pname, param);
+    }
+
+    /** A raw {@code glNamedFramebufferParameteri}: the DSA spelling of the same ledger. */
+    public static void glNamedFramebufferParameteri(int framebuffer, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    /** Raw {@code glGetFramebufferParameteriv}/{@code glGetNamedFramebufferParameteriv} readback. */
+    public static void glGetFramebufferParameter(int targetOrFramebuffer, int pname, long params, boolean named) {
+        if (params == 0L) return;
+        int value = named
+                ? org.soutalab.facet.glcompat.GLSMFramebuffer.glGetNamedFramebufferParameteri(targetOrFramebuffer, pname)
+                : org.soutalab.facet.glcompat.GLSMFramebuffer.glGetFramebufferParameteri(targetOrFramebuffer, pname);
+        org.lwjgl.system.MemoryUtil.memPutInt(params, value);
+    }
+
     public static void glDepthMask(boolean mask) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setDepthMask(mask);
@@ -3463,6 +3550,36 @@ public final class FacetGllessHint {
     /** A raw {@code GL31.glUniformBlockBinding}: assigns a uniform block to a binding point. */
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
+    }
+
+    // Raw state setters (q-1187): each GLSM seat and its capture route already existed; the
+    // transformer answered these names from its no-op set, so a mod setting them straight
+    // through GL11/GL31 silently kept whichever value the last mirrored call left. The hint
+    // forwards to the same seat the mirrored path writes, so readback and rendering agree.
+
+    /** A raw {@code GL11.glDrawBuffer}: selects the colour attachment later clears and draws land in. */
+    public static void glDrawBuffer(int mode) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glDrawBuffer(mode);
+    }
+
+    /** A raw {@code GL11.glReadBuffer}: selects the attachment later pixel reads take from. */
+    public static void glReadBuffer(int mode) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glReadBuffer(mode);
+    }
+
+    /** A raw {@code GL11.glLogicOp}: the colour logic operation the blend seat carries. */
+    public static void glLogicOp(int opcode) {
+        org.soutalab.facet.glcompat.GLSMBlend.glLogicOp(opcode);
+    }
+
+    /** A raw {@code GL11.glHint}: rasterizer hints (fog/perspective correction and friends). */
+    public static void glHint(int target, int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glHint(target, mode);
+    }
+
+    /** A raw {@code GL31.glPrimitiveRestartIndex}: the index value that restarts a primitive strip. */
+    public static void glPrimitiveRestartIndex(int index) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrimitiveRestartIndex(index);
     }
 
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
@@ -3760,6 +3877,128 @@ public final class FacetGllessHint {
 
     public static void glDepthRangef(float near, float far) {
         org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
+    }
+
+    /** Indexed viewport (glViewportIndexedf, q-1182): index 0 also takes the scalar seat. */
+    public static void glViewportIndexed(int index, float x, float y, float width, float height) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.viewportIndexed(index, x, y, width, height);
+    }
+
+    /** Indexed scissor box (glScissorIndexed, q-1182): index 0 also takes the scalar seat. */
+    public static void glScissorIndexed(int index, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.scissorIndexed(index, x, y, width, height);
+    }
+
+    /** Indexed depth range (glDepthRangeIndexed, q-1182): index 0 also takes the scalar seat. */
+    public static void glDepthRangeIndexed(int index, double near, double far) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.depthRangeIndexed(index, near, far);
+    }
+
+    /** Indexed sample mask word (glSampleMaski, q-1182). */
+    public static void glSampleMaski(int index, int mask) {
+        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().sampleMaski(index, mask);
+    }
+
+    /** Minimum sample shading fraction (glMinSampleShading, q-1182). */
+    public static void glMinSampleShading(float value) {
+        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value);
+    }
+
+    // Indexed array/vector spellings (q-1209): the scalar indexed seats above existed
+    // (q-1182) but the v/Arrayv forms had no raw route, so a mod writing viewports,
+    // scissor boxes or depth ranges through GL41 fell into the counted fallback.
+    // Each element forwards to the same scalar indexed seat, index 0 included.
+
+    /** A raw {@code GL41.nglViewportIndexedv}: one viewport from a float pointer. */
+    public static void glViewportIndexedvPtr(int index, long v) {
+        if (v == 0L) return;
+        glViewportIndexed(index,
+                org.lwjgl.system.MemoryUtil.memGetFloat(v),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 4L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 8L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 12L));
+    }
+
+    /** A raw {@code GL41.glViewportIndexedv}: one viewport from a FloatBuffer. */
+    public static void glViewportIndexedv(int index, java.nio.FloatBuffer v) {
+        if (v == null || v.remaining() < 4) return;
+        int p = v.position();
+        glViewportIndexed(index, v.get(p), v.get(p + 1), v.get(p + 2), v.get(p + 3));
+    }
+
+    /** A raw {@code GL41.nglViewportArrayv}: count viewports from a float pointer. */
+    public static void glViewportArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glViewportIndexedvPtr(first + i, v + 16L * i);
+        }
+    }
+
+    /** A raw {@code GL41.glViewportArrayv}: viewports from a FloatBuffer. */
+    public static void glViewportArrayv(int first, java.nio.FloatBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 4;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glViewportIndexed(first + i, v.get(p + 4 * i), v.get(p + 4 * i + 1),
+                    v.get(p + 4 * i + 2), v.get(p + 4 * i + 3));
+        }
+    }
+
+    /** A raw {@code GL41.nglScissorIndexedv}: one scissor box from an int pointer. */
+    public static void glScissorIndexedvPtr(int index, long v) {
+        if (v == 0L) return;
+        glScissorIndexed(index,
+                org.lwjgl.system.MemoryUtil.memGetInt(v),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 4L),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 8L),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 12L));
+    }
+
+    /** A raw {@code GL41.glScissorIndexedv}: one scissor box from an IntBuffer. */
+    public static void glScissorIndexedv(int index, java.nio.IntBuffer v) {
+        if (v == null || v.remaining() < 4) return;
+        int p = v.position();
+        glScissorIndexed(index, v.get(p), v.get(p + 1), v.get(p + 2), v.get(p + 3));
+    }
+
+    /** A raw {@code GL41.nglScissorArrayv}: count scissor boxes from an int pointer. */
+    public static void glScissorArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glScissorIndexedvPtr(first + i, v + 16L * i);
+        }
+    }
+
+    /** A raw {@code GL41.glScissorArrayv}: scissor boxes from an IntBuffer. */
+    public static void glScissorArrayv(int first, java.nio.IntBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 4;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glScissorIndexed(first + i, v.get(p + 4 * i), v.get(p + 4 * i + 1),
+                    v.get(p + 4 * i + 2), v.get(p + 4 * i + 3));
+        }
+    }
+
+    /** A raw {@code GL41.nglDepthRangeArrayv}: count depth ranges from a double pointer. */
+    public static void glDepthRangeArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glDepthRangeIndexed(first + i,
+                    org.lwjgl.system.MemoryUtil.memGetDouble(v + 16L * i),
+                    org.lwjgl.system.MemoryUtil.memGetDouble(v + 16L * i + 8L));
+        }
+    }
+
+    /** A raw {@code GL41.glDepthRangeArrayv}: depth ranges from a DoubleBuffer. */
+    public static void glDepthRangeArrayv(int first, java.nio.DoubleBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 2;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glDepthRangeIndexed(first + i, v.get(p + 2 * i), v.get(p + 2 * i + 1));
+        }
     }
 
     /** Raw uniform-block introspection: zeroed integer and empty-name answers. */

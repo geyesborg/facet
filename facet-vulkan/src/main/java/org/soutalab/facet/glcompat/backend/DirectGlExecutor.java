@@ -201,6 +201,13 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.colorMask(red, green, blue, alpha);
     }
 
+    /** Indexed colour mask: index 0 is the single target; higher indices must not clobber it. */
+    public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index == 0) {
+            this.runtime.stateTracker.colorMask(red, green, blue, alpha);
+        }
+    }
+
     public void cullFace(int mode) {
         this.runtime.stateTracker.cullFace(mode);
     }
@@ -580,6 +587,22 @@ public final class DirectGlExecutor {
 
     public int checkFramebufferStatus(int target) {
         return this.runtime.framebufferController.checkFramebufferStatus(target);
+    }
+
+    public void framebufferParameteri(int target, int pname, int param) {
+        this.runtime.framebufferController.framebufferParameteri(target, pname, param);
+    }
+
+    public void namedFramebufferParameteri(int framebuffer, int pname, int param) {
+        this.runtime.framebufferController.namedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    public int getFramebufferParameteri(int target, int pname) {
+        return this.runtime.framebufferController.getFramebufferParameteri(target, pname);
+    }
+
+    public int getNamedFramebufferParameteri(int framebuffer, int pname) {
+        return this.runtime.framebufferController.getNamedFramebufferParameteri(framebuffer, pname);
     }
 
     public void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
@@ -1570,6 +1593,8 @@ public final class DirectGlExecutor {
     }
 
     public void provokingVertex(int provokeMode) {}
+
+    public void clampColor(int target, int mode) {}
 
     public void pushDebugGroup(int source, int id, CharSequence message) {}
 
