@@ -52,8 +52,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // like the answer came from the set and would shadow the route outright if the two were ever evaluated in
             // the other order. glLightfv/glLightModelfv and the whole unconditional colour family are routed above,
             // and are therefore absent.
-            "glLightf", "glLighti", "glLightiv", "glLightModelf", "glLightModeli",
-            "glLightModeliv", "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glShadeModel",
+            // The lighting scalar setters and glShadeModel are routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES (e99) and therefore absent; the vector forms stay listed
+            // until their buffer routes land.
+            "glLightiv", "glLightModeliv", "glMaterialfv",
                         "glNormal3f", "glNormal3b", "glNormal3fv",
             // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
             // so an entry here never answers them (the listing is kept for the names that have no route).
@@ -63,7 +65,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // last: it stayed listed here on the old premise that a mod's GL program is a stub whose uniforms
             // nothing reads, and a shader whose compile was counted away kept its record's compiled flag down, so
             // the status query honestly answered 0 for a program the machine could have run.
-            "glVertex2i", "glLineStipple",
+            "glVertex2i", // glLineStipple is routed to GLSMRasterizer in DEFAULT_RETURN_ROUTES (e103).
             // Spellings whose only route belongs to the legacy capture, which runs above this set. The route is
             // consulted first, so the listing cannot shadow it. The unconditional routes are
             // the different case the note at the top of this set names: those names must not be listed at all.
@@ -76,20 +78,14 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             "glNormal3d",
             "glEdgeFlag", // glIndex*/glFogCoord* are routed to GLSMCurrentAttribs in DEFAULT_RETURN_ROUTES (e106).
             "glTexCoord3f", "glTexCoord4f", "glMultiTexCoord2d", "glMultiTexCoord3f",
-            "glMultiTexCoord4f", "glNormal3i", // glRasterPos* is routed to the GLSMDraws guard (e106).
-            // The rest of the raster/clear state that the table lists as a no-op on purpose (the Vulkan side mirrors
-            // that state through the GlStateManager hooks, not through these raw setters).
-            // glDepthRange/glDepthRangef are routed to GLSMDepthStencilAlpha below (e113); glColorMaski and the
-            // indexed blend setters are routed to the single target's state below.
-            // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
-                        "glHint", "glLogicOp", "glClampColor",
-            "glReadBuffer", "glDrawBuffer",
-            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex"));
-            // glDrawBuffers and the glSecondaryColor3* spellings are routed to their GLSM seats in
-            // DEFAULT_RETURN_ROUTES and therefore absent here; glAlphaFunc is likewise absent - its
-            // explicit route in emitDefaultReturn answers it, and listing it here only risked
-            // shadowing that route if the two were ever evaluated in the other order.
-
+            "glMultiTexCoord4f", "glNormal3i" // glRasterPos* is routed to the GLSMDraws guard (e106).
+            // glDepthRange/glDepthRangef (e113), glHint/glLogicOp/glReadBuffer/glDrawBuffer/
+            // glPrimitiveRestartIndex (q-1187), glSampleMaski (q-1182) and glClampColor/
+            // glProvokingVertex (q-1185) are all routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES and therefore absent here; the no-op set is consulted
+            // first, so listing a routed name would shadow its route. glColorMaski, the
+            // indexed blend setters and glClearBufferfv/iv/fi are likewise routed below.
+            ));
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
         if (basicClass == null) {
@@ -939,6 +935,12 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             java.util.regex.Pattern.compile("nglUniform([1-4])([fi])v(ARB)?");
     private static final java.util.regex.Pattern MOD_UNIFORM_MATRIX =
             java.util.regex.Pattern.compile("nglUniformMatrix([2-4])fv(ARB)?");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_SCALAR =
+            java.util.regex.Pattern.compile("glProgramUniform([1-4])([fi])");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_VECTOR =
+            java.util.regex.Pattern.compile("nglProgramUniform([1-4])([fi])v");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_MATRIX =
+            java.util.regex.Pattern.compile("nglProgramUniformMatrix([2-4])(?:x([2-4]))?fv");
 
     /**
      * A mod's own program: its sources, compilation, attachment, link and uniform values reach
@@ -1035,6 +1037,67 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             } else {
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glUniformIntv", "(IIJI)V", false);
             }
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        // DSA program-addressed uniforms (e231): the first argument names the
+        // program whose block is written, bound or not; unrouted, the whole
+        // family fell into the counted fallback.
+        java.util.regex.Matcher programScalar = MOD_PROGRAM_UNIFORM_SCALAR.matcher(name);
+        if (programScalar.matches()) {
+            int n = Integer.parseInt(programScalar.group(1));
+            boolean isFloat = "f".equals(programScalar.group(2));
+            String expected = "(II" + (isFloat ? "F" : "I").repeat(n) + ")V";
+            if (!expected.equals(descriptor)) {
+                return false;
+            }
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            for (int i = 0; i < n; i++) {
+                method.visitVarInsn(isFloat ? Opcodes.FLOAD : Opcodes.ILOAD, 2 + i);
+            }
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint,
+                    "glProgramUniform" + n + (isFloat ? "f" : "i"), expected, false);
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        java.util.regex.Matcher programVector = MOD_PROGRAM_UNIFORM_VECTOR.matcher(name);
+        if (programVector.matches() && "(IIIJ)V".equals(descriptor)) {
+            int n = Integer.parseInt(programVector.group(1));
+            boolean isFloat = "f".equals(programVector.group(2));
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.LLOAD, 3);
+            method.visitIntInsn(Opcodes.BIPUSH, n);
+            if (isFloat) {
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformFloatv",
+                        "(IIIJIZII)V", false);
+            } else {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformIntv",
+                        "(IIIJI)V", false);
+            }
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        java.util.regex.Matcher programMatrix = MOD_PROGRAM_UNIFORM_MATRIX.matcher(name);
+        if (programMatrix.matches() && "(IIIZJ)V".equals(descriptor)) {
+            int columns = Integer.parseInt(programMatrix.group(1));
+            int rows = programMatrix.group(2) == null ? columns
+                    : Integer.parseInt(programMatrix.group(2));
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.LLOAD, 4);
+            method.visitInsn(Opcodes.ICONST_0);
+            method.visitVarInsn(Opcodes.ILOAD, 3);
+            method.visitIntInsn(Opcodes.BIPUSH, columns);
+            method.visitIntInsn(Opcodes.BIPUSH, rows);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformFloatv",
+                    "(IIIJIZII)V", false);
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
@@ -1140,6 +1203,33 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glVertexAttrib4f", "(IFFFF)V", "glVertexAttrib4f"},
             {"glVertexAttrib4d", "(IDDDD)V", "glVertexAttrib4d"},
             {"glVertexAttrib4Nub", "(IBBBB)V", "glVertexAttrib4Nub"},
+            // Raw state setters whose GLSM seats and capture routes already exist; only this raw
+            // route was missing, so a mod setting them straight through GL11/GL31 kept whichever
+            // value the last mirrored call left (q-1187 census).
+            {"glDrawBuffer", "(I)V", "glDrawBuffer"},
+            {"glReadBuffer", "(I)V", "glReadBuffer"},
+            {"glLogicOp", "(I)V", "glLogicOp"},
+            {"glHint", "(II)V", "glHint"},
+            {"glPrimitiveRestartIndex", "(I)V", "glPrimitiveRestartIndex"},
+            // Raw lighting scalar setters + shade model (e99): GLSM seats and capture routes
+            // exist; only this raw route was missing, so a mod setting them straight through
+            // GL11 kept whichever value the last mirrored call left.
+            {"glLightf", "(IIF)V", "glLightf"},
+            {"glLighti", "(III)V", "glLighti"},
+            {"glLightModelf", "(IF)V", "glLightModelf"},
+            {"glLightModeli", "(II)V", "glLightModeli"},
+            {"glColorMaterial", "(II)V", "glColorMaterial"},
+            {"glMaterialf", "(IIF)V", "glMaterialf"},
+            {"glMateriali", "(III)V", "glMateriali"},
+            {"glShadeModel", "(I)V", "glShadeModel"},
+            {"glLineStipple", "(IS)V", "glLineStipple"},
+            // Framebuffer default parameters: the GLSM ledger seat exists (e104), but the
+            // raw names had no route, so a mod setting a no-attachments FBO's default shape
+            // straight through GL43/GL45 silently kept zeros and an incomplete status.
+            {"nglFramebufferParameteri", "(III)V", "glFramebufferParameteri"},
+            {"glFramebufferParameteri", "(III)V", "glFramebufferParameteri"},
+            {"nglNamedFramebufferParameteri", "(III)V", "glNamedFramebufferParameteri"},
+            {"glNamedFramebufferParameteri", "(III)V", "glNamedFramebufferParameteri"},
             // Raw generic vertex attributes, vector and integer spellings (e222, q-1226;
             // scalar float spellings are #1019): seat in GLSMCurrentAttribs, raw route absent.
             {"nglVertexAttrib1sv", "(IJ)V", "glVertexAttrib1sv"},
@@ -1294,6 +1384,18 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glQueryCounter", "(II)V", "glQueryCounter"},
             {"glFlush", "()V", "glFlush"},
             {"glFinish", "()V", "glFinish"},
+            // Indexed array/vector spellings (q-1209): scalar indexed seats landed with
+            // q-1182, but the v/Arrayv forms had no route and vanished into the fallback.
+            {"glViewportIndexedv", "(ILjava/nio/FloatBuffer;)V", "glViewportIndexedv"},
+            {"nglViewportIndexedv", "(IJ)V", "glViewportIndexedvPtr"},
+            {"glViewportArrayv", "(ILjava/nio/FloatBuffer;)V", "glViewportArrayv"},
+            {"nglViewportArrayv", "(IIJ)V", "glViewportArrayvPtr"},
+            {"glScissorIndexedv", "(ILjava/nio/IntBuffer;)V", "glScissorIndexedv"},
+            {"nglScissorIndexedv", "(IJ)V", "glScissorIndexedvPtr"},
+            {"glScissorArrayv", "(ILjava/nio/IntBuffer;)V", "glScissorArrayv"},
+            {"nglScissorArrayv", "(IIJ)V", "glScissorArrayvPtr"},
+            {"glDepthRangeArrayv", "(ILjava/nio/DoubleBuffer;)V", "glDepthRangeArrayv"},
+            {"nglDepthRangeArrayv", "(IIJ)V", "glDepthRangeArrayvPtr"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
             // Current-attribute setters with no vertex-format consumer: routed to their GLSM seats so
@@ -1873,12 +1975,16 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(IIJ)V".equals(descriptor) && name.endsWith("glGetNamedFramebufferParameteriv")) {
+            if ("(IIJ)V".equals(descriptor) && (name.endsWith("glGetNamedFramebufferParameteriv")
+                    || name.endsWith("glGetFramebufferParameteriv"))) {
+                // Answered from the default-parameter ledger (e104), not zeroed: the named
+                // form used to get a hard zero here even after glNamedFramebufferParameteri.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitVarInsn(Opcodes.LLOAD, 2);
-                method.visitInsn(Opcodes.ICONST_1);
-                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(name.contains("Named") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glZeroOut", "(JIZ)V", false);
+                        "glGetFramebufferParameter", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
@@ -2622,10 +2728,66 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            if ("(I)V".equals(descriptor) && name.endsWith("glProvokingVertex")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glProvokingVertex", "(I)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && name.endsWith("glClampColor")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glClampColor", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(F)V".equals(descriptor) && name.endsWith("glLineWidth")) {
                 method.visitVarInsn(Opcodes.FLOAD, 0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glLineWidth", "(F)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // Indexed raster state (q-1182): these had no route and no seat, so the
+            // calls vanished; index 0 takes the scalar seat at the hint door.
+            if ("(IFFFF)V".equals(descriptor) && name.endsWith("glViewportIndexedf")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                for (int slot = 1; slot < 5; slot++) method.visitVarInsn(Opcodes.FLOAD, slot);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glViewportIndexed", "(IFFFF)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIIII)V".equals(descriptor) && name.endsWith("glScissorIndexed")) {
+                for (int slot = 0; slot < 5; slot++) method.visitVarInsn(Opcodes.ILOAD, slot);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glScissorIndexed", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IDD)V".equals(descriptor) && name.endsWith("glDepthRangeIndexed")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.DLOAD, 1);
+                method.visitVarInsn(Opcodes.DLOAD, 3);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glDepthRangeIndexed", "(IDD)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && name.endsWith("glSampleMaski")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glSampleMaski", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(F)V".equals(descriptor) && name.endsWith("glMinSampleShading")) {
+                method.visitVarInsn(Opcodes.FLOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMinSampleShading", "(F)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
@@ -3012,6 +3174,21 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(name.endsWith("glGetDoublei_v") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glZeroOut", "(JIZ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJ)V".equals(descriptor)
+                    && (name.endsWith("glGetProgramUniformfv")
+                            || name.endsWith("glGetProgramUniformiv"))) {
+                // DSA readback (e231): the named program's own block answers,
+                // not a zeroed first slot.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitInsn(name.endsWith("glGetProgramUniformfv")
+                        ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetProgramUniformPtr", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
