@@ -353,6 +353,20 @@ public final class ForgeSectionScanner {
     }
 
     /**
+     * The neighbourhood walk's column order: the centre column - the build's
+     * own section's column - first, the surrounding ring after. The walk
+     * abandons the capture at the first section whose palette declines, and
+     * the section a build was issued for is the one whose palette is new or
+     * changed; visiting its column first means a capture doomed by its own
+     * section is discovered after one column instead of five, and the
+     * remaining columns' captures (and their installs) are not paid inside
+     * this frame's stAsync span at all. Every write the walk makes is
+     * position-indexed, so the order is invisible downstream.
+     */
+    private static final int[] CAPTURE_COLUMN_ORDER_CX = {1, 0, 0, 0, 1, 1, 2, 2, 2};
+    private static final int[] CAPTURE_COLUMN_ORDER_CZ = {1, 0, 1, 2, 0, 2, 0, 1, 2};
+
+    /**
      * The shared-cache neighbourhood capture: for each of the 9 columns and 27
      * sections, take the slice the cache holds or clone just that one piece from the
      * live world and install it, then point the neighbourhood's leaf arrays at the
@@ -361,6 +375,7 @@ public final class ForgeSectionScanner {
      * the same fields it always did. Returns {@code false} on the first section whose
      * palette needs live-world access - that section is not installed, and the caller
      * releases the holds taken so far before falling back to the synchronous fill.
+     * The columns are visited in {@link #CAPTURE_COLUMN_ORDER_CX} order.
      */
     private static boolean captureNeighbourhoodCached(RawSectionCache cache, RawSectionNeighborhood raw,
             net.minecraft.world.World realWorld, ForgeBlockFaceData table, long epoch,
@@ -369,8 +384,10 @@ public final class ForgeSectionScanner {
             raw.heldSlices = new ClonedSectionSlice[27];
             raw.heldColumns = new ClonedColumnSlice[9];
         }
-        for (int cx = 0; cx < 3; cx++) {
-            for (int cz = 0; cz < 3; cz++) {
+        for (int ci = 0; ci < 9; ci++) {
+            int cx = CAPTURE_COLUMN_ORDER_CX[ci];
+            int cz = CAPTURE_COLUMN_ORDER_CZ[ci];
+            {
                 int worldCx = sectionX + cx - 1;
                 int worldCz = sectionZ + cz - 1;
                 Chunk chunk = realWorld.getChunk(worldCx, worldCz);
@@ -463,26 +480,12 @@ public final class ForgeSectionScanner {
             return true;
         }
         slice.storagePresent = true;
-        net.minecraft.world.chunk.NibbleArray sky = storage.getSkyLight();
-        byte[] skySrc = sky == null ? null : sky.getData();
-        if (skySrc != null && skySrc.length >= 2048) {
-            byte[] dst = new byte[2048];
-            System.arraycopy(skySrc, 0, dst, 0, 2048);
-            slice.skyLight = dst;
-        } else {
-            slice.skyLight = null;
-        }
-        net.minecraft.world.chunk.NibbleArray blk = storage.getBlockLight();
-        byte[] blkSrc = blk == null ? null : blk.getData();
-        if (blkSrc != null && blkSrc.length >= 2048) {
-            byte[] dst = new byte[2048];
-            System.arraycopy(blkSrc, 0, dst, 0, 2048);
-            slice.blockLight = dst;
-        } else {
-            slice.blockLight = null;
-        }
-
         if (storage.isEmpty()) {
+            // The light arrays are cloned even for an empty section: the
+            // neighbourhood's consumers read border light out of them whatever
+            // the section itself holds. The palette is never touched here -
+            // an empty section's container is not read.
+            cloneLightArrays(slice, storage);
             slice.storageNonEmpty = false;
             return true;
         }
@@ -566,6 +569,14 @@ public final class ForgeSectionScanner {
                 paletteScan = 1;
             }
         }
+        // The palette proved capturable; only now are the arrays cloned. A
+        // section that declines (the returns above) pays the palette scan
+        // alone: the light clones (2x2048B, freshly allocated) and the
+        // backing clone used to run before validation, so a declined slice
+        // paid them and threw them away - and because a declined section is
+        // never installed, every rebuild of it paid them again before the
+        // caller fell back to the synchronous fill.
+        cloneLightArrays(slice, storage);
         slice.paletteLength = paletteScan;
         slice.bitsPerEntry = bits;
         long[] srcLongs = bitArray.getBackingLongArray();
@@ -573,6 +584,29 @@ public final class ForgeSectionScanner {
         System.arraycopy(srcLongs, 0, dstLongs, 0, srcLongs.length);
         slice.storageNonEmpty = true;
         return true;
+    }
+
+    /** Clones a section's sky/block light arrays into the slice (fresh arrays: the live ones keep mutating). */
+    private static void cloneLightArrays(ClonedSectionSlice slice,
+            net.minecraft.world.chunk.storage.ExtendedBlockStorage storage) {
+        net.minecraft.world.chunk.NibbleArray sky = storage.getSkyLight();
+        byte[] skySrc = sky == null ? null : sky.getData();
+        if (skySrc != null && skySrc.length >= 2048) {
+            byte[] dst = new byte[2048];
+            System.arraycopy(skySrc, 0, dst, 0, 2048);
+            slice.skyLight = dst;
+        } else {
+            slice.skyLight = null;
+        }
+        net.minecraft.world.chunk.NibbleArray blk = storage.getBlockLight();
+        byte[] blkSrc = blk == null ? null : blk.getData();
+        if (blkSrc != null && blkSrc.length >= 2048) {
+            byte[] dst = new byte[2048];
+            System.arraycopy(blkSrc, 0, dst, 0, 2048);
+            slice.blockLight = dst;
+        } else {
+            slice.blockLight = null;
+        }
     }
 
     /**
