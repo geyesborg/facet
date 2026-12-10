@@ -1177,8 +1177,20 @@ public final class SectionMesher {
             // form read the facing cell even for inset quads, so an opaque
             // cube placed against a door (stored light 0 in its cell)
             // rendered the whole facing side pitch black. Layer-facing
-            // quads keep the unconditional form above (the belt pin).
+            // quads keep the unconditional form above (the belt pin) - with
+            // one exception (items 8/27 re-report, q-facet-v040-0847): a
+            // model that opts out of AO is rendered by vanilla through the
+            // FLAT lighter, whose half-cell shift is exactly the inset test
+            // above, whatever list the quad came from. The door panel's
+            // broad faces carry no cullface (they sit in the null list with
+            // only a layer facing), so the cull-derived-only form let them
+            // read the facing cell unconditionally - the stone placed
+            // against the door (stored light 0) blackened the whole broad
+            // face again. AO-on layer quads keep the belt form: the smooth
+            // lighter interpolates its 3x3x3 matrix at the shifted position,
+            // so their light does lean into the facing cell.
             boolean cullDerived = cullFace >= 0 && cullFace < TerrainDirs.COUNT;
+            boolean flatModel = !data.modelAmbientOcclusion(state);
             int faceDir = cullDerived ? cullFace
                     : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
                             ? quadView.layerFace : -1;
@@ -1188,7 +1200,7 @@ public final class SectionMesher {
                 texture = tile.texture();
             }
             int lightIndex = i;
-            if (faceDir >= 0 && (!cullDerived
+            if (faceDir >= 0 && ((!cullDerived && !flatModel)
                     || quadReachesFacingBoundary(quadView.positions, faceDir))) {
                 lightIndex = i + WorldSectionSnapshot.offset(faceDir);
             }
@@ -1208,7 +1220,7 @@ public final class SectionMesher {
             }
             generalCornerFields(snapshot, data, lightIndex, faceDir,
                     data.lightValue(state), generalPositions, x - 1, y - 1, z - 1,
-                    !data.modelAmbientOcclusion(state));
+                    flatModel);
             // mc_midTexCoord (Q8): the average of the quad's four corner atlas
             // UVs - the corners' sprite-local UVs composed with the sprite's
             // atlas rectangle, the same composition the vertex stage applies.
