@@ -1523,6 +1523,8 @@ public final class DirectGlExecutor {
 
     public void provokingVertex(int provokeMode) {}
 
+    public void clampColor(int target, int mode) {}
+
     public void pushDebugGroup(int source, int id, CharSequence message) {}
 
     public void queryCounter(int id, int target) {

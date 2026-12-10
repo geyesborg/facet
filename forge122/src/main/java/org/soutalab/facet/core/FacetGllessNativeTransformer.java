@@ -82,13 +82,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // that state through the GlStateManager hooks, not through these raw setters).
             "glDepthRange",             // glColorMaski and the indexed blend setters are routed to the single target's state below.
             // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
-                        "glHint", "glLogicOp", "glClampColor",
+                        "glHint", "glLogicOp",
             "glReadBuffer", "glDrawBuffer",
-            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex"));
+            "glPrimitiveRestartIndex", "glSampleMaski"));
             // glDrawBuffers and the glSecondaryColor3* spellings are routed to their GLSM seats in
             // DEFAULT_RETURN_ROUTES and therefore absent here; glAlphaFunc is likewise absent - its
             // explicit route in emitDefaultReturn answers it, and listing it here only risked
             // shadowing that route if the two were ever evaluated in the other order.
+            // glProvokingVertex/glClampColor are likewise absent: their explicit routes below
+            // answer them into the GLSM rasterizer seats (q-1185).
 
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
@@ -2413,6 +2415,21 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glSampleCoverage", "(FZ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(I)V".equals(descriptor) && name.endsWith("glProvokingVertex")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glProvokingVertex", "(I)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && name.endsWith("glClampColor")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glClampColor", "(II)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

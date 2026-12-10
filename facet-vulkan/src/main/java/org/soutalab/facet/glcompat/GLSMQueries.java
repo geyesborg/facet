@@ -232,6 +232,10 @@ public final class GLSMQueries {
             case GL32.GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY -> getBoundTextureForTargetForServerState(GL32.GL_TEXTURE_2D_MULTISAMPLE_ARRAY);
             case GL40.GL_TEXTURE_BINDING_CUBE_MAP_ARRAY -> getBoundTextureForTargetForServerState(GL40.GL_TEXTURE_CUBE_MAP_ARRAY);
             case GL13.GL_SAMPLE_COVERAGE_INVERT -> ctx().sampleCoverageInvert ? 1 : 0;
+            case 0x8E4F -> ctx().provokingVertexMode; // GL_PROVOKING_VERTEX (q-1185)
+            case 0x891A -> ctx().clampVertexColor;    // GL_CLAMP_VERTEX_COLOR
+            case 0x891B -> ctx().clampFragmentColor;  // GL_CLAMP_FRAGMENT_COLOR
+            case GL30.GL_CLAMP_READ_COLOR -> ctx().clampReadColor;
             case GL13.GL_ACTIVE_TEXTURE -> GL13.GL_TEXTURE0 + getActiveTextureUnitForServerState();
             case GL11.GL_COLOR_MATERIAL_FACE -> ctx().colorMaterialFace.getValue();
             case GL11.GL_COLOR_MATERIAL_PARAMETER -> ctx().colorMaterialParameter.getValue();

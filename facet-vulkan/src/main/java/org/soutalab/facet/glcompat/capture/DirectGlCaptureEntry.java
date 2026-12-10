@@ -4102,6 +4102,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x883D: return raster.blendEquationAlpha();
             case 0x0B45: return raster.cullFace();
             case 0x0B46: return raster.frontFace();
+            case 0x8E4F: return GLStateManager.ctx().provokingVertexMode; // GL_PROVOKING_VERTEX (q-1185)
+            case 0x891A: return GLStateManager.ctx().clampVertexColor;    // GL_CLAMP_VERTEX_COLOR
+            case 0x891B: return GLStateManager.ctx().clampFragmentColor;  // GL_CLAMP_FRAGMENT_COLOR
+            case 0x891C: return GLStateManager.ctx().clampReadColor;      // GL_CLAMP_READ_COLOR
 
             case 0x8068: // GL_TEXTURE_BINDING_1D
                 return textureBindingOrZero(0x0DE0);
@@ -5018,6 +5022,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 c -> GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT));
         routes.put("glClipControl",
                 c -> GLStateManager.glClipControl((int) c[0], (int) c[1]));
+        // q-1185: int-argument state setters whose no-op rows dropped the value.
+        // Direct routes keep them off the SEM numbering entirely (92-96 is the
+        // in-flight #989/#990/#991 collision band).
+        routes.put("glProvokingVertex",
+                c -> GLSMRasterizer.glProvokingVertex((int) c[0]));
+        routes.put("glClampColor",
+                c -> GLSMRasterizer.glClampColor((int) c[0], (int) c[1]));
         // The framebuffer attach family: the destinations are the name switch's own, verbatim.
         for (String name : new String[] {"glBindRenderbuffer", "glBindRenderbufferEXT", "glBindRenderbufferARB"}) {
             routes.put(name, c -> GLSMFramebuffer.glBindRenderbuffer((int) c[0], (int) c[1]));

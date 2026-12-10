@@ -795,6 +795,16 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.NativeRasterState.glSampleCoverage(value, invert);
     }
 
+    /** Raw {@code glProvokingVertex}: recorded in the GLSM provoking-vertex seat (q-1185). */
+    public static void glProvokingVertex(int mode) {
+        org.soutalab.facet.vulkan.NativeRasterState.glProvokingVertex(mode);
+    }
+
+    /** Raw {@code glClampColor}: recorded in the GLSM clamp-color seat (q-1185). */
+    public static void glClampColor(int target, int mode) {
+        org.soutalab.facet.vulkan.NativeRasterState.glClampColor(target, mode);
+    }
+
     /** Raw {@code glLineWidth}: recorded so the narrowing report knows what the caller asked for. */
     public static void glLineWidth(float width) {
         org.soutalab.facet.vulkan.GlsmImmediateState.current().lineWidth(width);
