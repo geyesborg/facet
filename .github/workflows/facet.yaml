@@ -155,9 +155,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends glslang-tools
           glslangValidator --version | head -1
+      # validationRemapJar rides along so the leg harness is built from the same
+      # head as the mod jar and shipped as its own artifact below. Until
+      # q-facet-v040-1087 CI never built it at all: legs ran a profile-pinned
+      # harness from 2026-11-30, so scenes added to main afterwards (door,
+      # projectred) died with sceneError on a run whose head contained them.
+      # Compiling the validation source set here also gates it in CI for the
+      # first time.
       - name: Build Minecraft 1.12.2 mod
         run: >-
-          ./gradlew -p build-1122 :forge122:packageJar --console=plain --stacktrace
+          ./gradlew -p build-1122 :forge122:packageJar :forge122:validationRemapJar
+          --console=plain --stacktrace
           "-Pglslang_validator=$(command -v glslangValidator)"
       # The renderer's own JUnit suite (issue #382): the Vulkan-free contracts - submission scheduling, swapchain
       # cleanup decisions, texture environment, map ranges, the HugeMethodLimit guard - run here with the same shader
@@ -217,6 +225,16 @@ jobs:
         with:
           name: facet-forge-1122
           path: build-1122/build/libs/**/*.jar
+      # The leg harness for this exact head (see the build step above).
+      # Separate artifact, not part of the distributable: leg-run fetches it
+      # alongside facet-forge-1122 and replaces the profile-pinned harness.
+      # if-no-files-found: error so a build-layout change cannot silently
+      # drop it and resurrect the stale-pin failure.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: facet-validation-client-1122
+          path: forge122/build/libs/facet-validation-client-*.jar
+          if-no-files-found: error
       # The executed-test counts live here: the jar artifact above proves what shipped, this one proves
       # what ran. Each module's Test task prints a FACET TEST SUMMARY line when its suite physically
       # executes (build-1122/build.gradle.kts, and the remapper's own build file), but a FROM-CACHE task
