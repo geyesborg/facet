@@ -1198,6 +1198,28 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
             {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
             {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // glWindowPos* scalar+buffer forms, conditional rendering and the shader-compiler
+            // release hint (e228 census): no seat and no route, so raw calls vanished into the
+            // counted fallback. Routed to the GLSMDraws guard/no-op seats.
+            {"glWindowPos2d", "(DD)V", "glWindowPos2d"},
+            {"glWindowPos2f", "(FF)V", "glWindowPos2f"},
+            {"glWindowPos2i", "(II)V", "glWindowPos2i"},
+            {"glWindowPos2s", "(SS)V", "glWindowPos2s"},
+            {"glWindowPos3d", "(DDD)V", "glWindowPos3d"},
+            {"glWindowPos3f", "(FFF)V", "glWindowPos3f"},
+            {"glWindowPos3i", "(III)V", "glWindowPos3i"},
+            {"glWindowPos3s", "(SSS)V", "glWindowPos3s"},
+            {"nglWindowPos2dv", "(J)V", "glWindowPos2dv"},
+            {"nglWindowPos2fv", "(J)V", "glWindowPos2fv"},
+            {"nglWindowPos2iv", "(J)V", "glWindowPos2iv"},
+            {"nglWindowPos2sv", "(J)V", "glWindowPos2sv"},
+            {"nglWindowPos3dv", "(J)V", "glWindowPos3dv"},
+            {"nglWindowPos3fv", "(J)V", "glWindowPos3fv"},
+            {"nglWindowPos3iv", "(J)V", "glWindowPos3iv"},
+            {"nglWindowPos3sv", "(J)V", "glWindowPos3sv"},
+            {"glBeginConditionalRender", "(II)V", "glBeginConditionalRender"},
+            {"glEndConditionalRender", "()V", "glEndConditionalRender"},
+            {"glReleaseShaderCompiler", "()V", "glReleaseShaderCompiler"},
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
             {"glArrayElement", "(I)V", "glArrayElement"},

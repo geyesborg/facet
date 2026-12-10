@@ -446,6 +446,47 @@ public final class GLSMDraws {
     public static void glRasterPos4d(double x, double y, double z, double w) { guardUnsupportedFFP("glRasterPos", RASTERPOS_MSG); }
     public static void glRasterPos4i(int x, int y, int z, int w) { guardUnsupportedFFP("glRasterPos", RASTERPOS_MSG); }
 
+    // glWindowPos* is the window-space sibling of glRasterPos (e228 census): no raster
+    // position exists in this engine, so the same guard refusal answers by name instead
+    // of the counted fallback silently dropping a mod's bitmap/text placement.
+    private static final String WINDOWPOS_MSG = "glWindowPos is not available in GL 3.3 core profile.";
+
+    public static void glWindowPos2d(double x, double y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2f(float x, float y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2i(int x, int y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2s(short x, short y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3d(double x, double y, double z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3f(float x, float y, float z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3i(int x, int y, int z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3s(short x, short y, short z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2dv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2fv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2iv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2sv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3dv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3fv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3iv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3sv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+
+    // Conditional rendering (e228 census): occlusion-query-gated drawing has no seat in
+    // this engine; refusing by name beats silently drawing (or silently not drawing)
+    // everything between begin and end.
+    public static void glBeginConditionalRender(int id, int mode) {
+        guardUnsupportedFFP("glBeginConditionalRender",
+                "Conditional rendering is not available in this engine.");
+    }
+
+    public static void glEndConditionalRender() {
+        guardUnsupportedFFP("glEndConditionalRender",
+                "Conditional rendering is not available in this engine.");
+    }
+
+    // glReleaseShaderCompiler is a resource hint: this engine retains no shader
+    // compiler between compilations, so the honest seat is an explicit no-op
+    // rather than a refusal (e228 census).
+    public static void glReleaseShaderCompiler() {
+    }
+
     /**
      * {@code glArrayElement}: emit the vertex the enabled client arrays hold at {@code index}
      * into the open immediate block (e200). Before this seat the raw call had no route at all,

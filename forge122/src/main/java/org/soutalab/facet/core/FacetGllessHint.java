@@ -3217,6 +3217,83 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
+    /** Raw glWindowPos*/conditional-render/release-compiler verbs (e228): forwarded to the GLSMDraws seats. */
+    public static void glWindowPos2d(double x, double y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2d(x, y);
+    }
+
+    public static void glWindowPos2f(float x, float y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2f(x, y);
+    }
+
+    public static void glWindowPos2i(int x, int y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2i(x, y);
+    }
+
+    public static void glWindowPos2s(short x, short y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2s(x, y);
+    }
+
+    public static void glWindowPos3d(double x, double y, double z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3d(x, y, z);
+    }
+
+    public static void glWindowPos3f(float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3f(x, y, z);
+    }
+
+    public static void glWindowPos3i(int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3i(x, y, z);
+    }
+
+    public static void glWindowPos3s(short x, short y, short z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3s(x, y, z);
+    }
+
+    public static void glWindowPos2dv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2dv(address);
+    }
+
+    public static void glWindowPos2fv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2fv(address);
+    }
+
+    public static void glWindowPos2iv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2iv(address);
+    }
+
+    public static void glWindowPos2sv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2sv(address);
+    }
+
+    public static void glWindowPos3dv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3dv(address);
+    }
+
+    public static void glWindowPos3fv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3fv(address);
+    }
+
+    public static void glWindowPos3iv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3iv(address);
+    }
+
+    public static void glWindowPos3sv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3sv(address);
+    }
+
+    public static void glBeginConditionalRender(int id, int mode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBeginConditionalRender(id, mode);
+    }
+
+    public static void glEndConditionalRender() {
+        org.soutalab.facet.glcompat.GLSMDraws.glEndConditionalRender();
+    }
+
+    public static void glReleaseShaderCompiler() {
+        org.soutalab.facet.glcompat.GLSMDraws.glReleaseShaderCompiler();
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
