@@ -31,8 +31,8 @@ jobs:
           # failed fetch fails the whole apt-get update even though nothing installed here comes from that repo
           # (audit #16 F-11, recurring since #15 F-13). Drop the list before updating.
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends python3-pil
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends python3-pil
       - name: Test development-process safety (no GPU or game)
         run: |
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
@@ -152,8 +152,8 @@ jobs:
         run: |
           # Same Microsoft-prod-repo 403 guard as the probe job's install step (audit #16 F-11).
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends glslang-tools
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends glslang-tools
           glslangValidator --version | head -1
       # validationRemapJar rides along so the leg harness is built from the same
       # head as the mod jar and shipped as its own artifact below. Until
@@ -289,7 +289,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile glslang.zip
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile glslang.zip
           Expand-Archive glslang.zip -DestinationPath glslang-dist
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\glslang-bin" | Out-Null
           Copy-Item glslang-dist\bin\glslang.exe "$env:RUNNER_TEMP\glslang-bin\glslangValidator.exe"
@@ -297,7 +297,9 @@ jobs:
       - name: Install the shader compiler (macOS)
         if: runner.os == 'macOS'
         run: |
-          curl -sL -o glslang.zip 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.zip'
+          # --fail/--retry: a transient release-CDN error otherwise saves an error page as glslang.zip and
+          # unzip fails the whole job (2026-12-11: PR #975/#978 macOS legs died exactly this way).
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o glslang.zip 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.zip'
           unzip -q glslang.zip -d glslang-dist
           chmod +x glslang-dist/bin/*
           echo "$PWD/glslang-dist/bin" >> "$GITHUB_PATH"
