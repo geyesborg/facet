@@ -214,6 +214,32 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * The raw line-stipple setter is routed to its GLSM seat, not dropped into the counted
+     * fallback: the seat and the fragment discard that reads the pattern both existed, only
+     * the transformer's raw route was missing (e125 census), so a mod setting its dashed-line
+     * pattern straight through GL11 kept the last mirrored pattern. Source contract for the
+     * same classpath reason as the sampler routes above.
+     */
+    @Test
+    void rawLineStippleIsRoutedToItsSeatNotCountedAsANoop() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        assertTrue(!transformer.substring(setStart, setEnd).contains("\"glLineStipple\""),
+                "glLineStipple has a route and must not be listed in the no-op set");
+        assertTrue(transformer.contains("{\"glLineStipple\", \"(IS)V\", \"glLineStipple\"}"),
+                "glLineStipple is in the table-driven route set");
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("public static void glLineStipple(int factor, short pattern)"),
+                "the hint carries the line-stipple entry point");
+        assertTrue(hint.contains("GLSMRasterizer.glLineStipple(factor, pattern)"),
+                "the hint forwards glLineStipple to its GLSM seat");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

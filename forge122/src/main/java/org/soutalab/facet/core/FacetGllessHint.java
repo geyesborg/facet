@@ -3128,6 +3128,11 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMTextures.glGenerateMipmap(target);
     }
 
+    /** A raw {@code GL11.glLineStipple}: the repeat factor and pattern the fragment stipple discard reads. */
+    public static void glLineStipple(int factor, short pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glLineStipple(factor, pattern);
+    }
+
     /** A raw {@code GL45.glBindTextureUnit}: binds a texture to a unit without moving the active unit. */
     public static void glBindTextureUnit(int unit, int texture) {
         org.soutalab.facet.glcompat.GLSMTextures.glBindTextureUnit(unit, texture);
