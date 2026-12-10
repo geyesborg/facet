@@ -4944,12 +4944,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /** Item 29(b) offer census (q-1142): the variant-test inputs for one ITEM batch. */
-    private void facet$noteItemOffer(int[] state, long stateKey, int boundTexture, int vertexCount) {
-        if (ITEM_OFFER_LINES++ >= 256) {
+    private void facet$noteItemOffer(int formatId, int[] state, long stateKey, int boundTexture, int vertexCount) {
+        if (ITEM_OFFER_LINES++ >= 512) {
             return;
         }
+        facet$materializeOfferState();
         float[] cap = this.owner.facet$lightmapForCapture();
-        System.out.println("[Facet] FACET_ITEM_OFFER state8=" + (state.length > 8 ? state[8] : -1)
+        System.out.println("[Facet] FACET_ITEM_OFFER fmt=" + formatId + " state8=" + (state.length > 8 ? state[8] : -1)
                 + " unit=" + (this.lightmapUnitEnabled ? 1 : 0)
                 + " flag=" + ((stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0 ? 1 : 0)
                 + " coords=" + (cap == null ? "null" : cap[0] + "," + cap[1])
@@ -11983,8 +11984,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // read: this seat runs per batch, and the group seat notes the decision.
                 stateKey |= ITEM_LIGHTMAP_KEY_BIT;
             }
-            if (formatId == VulkanImmediateFormats.ITEM && LightmapMirrorCensus.enabled()) {
-                facet$noteItemOffer(state, stateKey, boundTexture, vertexCount);
+            if (LightmapMirrorCensus.enabled() && this.lightmapUnitEnabled) {
+                facet$noteItemOffer(formatId, state, stateKey, boundTexture, vertexCount);
             }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
