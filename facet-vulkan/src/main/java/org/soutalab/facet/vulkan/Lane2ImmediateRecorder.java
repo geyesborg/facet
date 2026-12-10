@@ -4543,11 +4543,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Format-2 groups sampling a mirror filled by the int[] announcement path (the splash's own canvas). */
 
-    /** Bounded lines of {@code FACET_MIRROR_DRAW} (the panorama's descriptor/mirror line). */
+    /**
+     * Bounded lines of {@code FACET_MIRROR_DRAW} (the panorama's descriptor/mirror line).
+     * One line per distinct group texture, not per draw: the previous per-draw cap of 8 was
+     * spent entirely inside the loading phase of the item 14-kei leg (q-facet-v040-1064),
+     * so the menu-phase draws the line exists to name never reached the log - the same
+     * exhaustion the menu census below already suffered twice. Distinct textures are the
+     * bound, and 64 of them cover a menu's whole texture set.
+     */
     static final int MIRROR_DRAW_LOG_LIMIT =
-            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorDrawLog", 8).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorDrawLog", 64).intValue();
 
     int mirrorDrawLogs;
+    /** Group textures already named by {@code FACET_MIRROR_DRAW}; see {@link #MIRROR_DRAW_LOG_LIMIT}. */
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet mirrorDrawLoggedTextures =
+            new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
 
 
     /** Bounded lines of {@code FACET_CHAIN_CLEAR}. */
@@ -21165,12 +21175,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * census exists for - was ever printed. {@code FacetLogLimiter} raises the tag's
      * per-tag limit to this same value; the pair is the bound, and raising one without
      * the other re-creates the cut.
+     * <p>
+     * The cap counts distinct (texture, format) pairs, not groups: raising it to 512 was
+     * not enough, because the item 14-kei leg (q-facet-v040-1064) spent 510 of the 512
+     * lines on one loading-phase atlas texture and again printed no menu-phase line.
+     * One line per pair is also the census's actual question - which texture each kind of
+     * group recorded - so repetition carried no information worth the budget.
      */
     static final int MENU_GROUP_CENSUS_LIMIT = 512;
 
 
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
+    /** (texture, format) pairs already named by {@code FACET_MENU_GROUP}; see {@link #MENU_GROUP_CENSUS_LIMIT}. */
+    final it.unimi.dsi.fastutil.longs.LongOpenHashSet menuGroupCensusSeen =
+            new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
 
 
     /**
@@ -24229,7 +24248,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " verts=" + mesh.vertexCount() + " target=" + group.target
                             + " worldPass=" + this.worldPassActive);
                 }
-                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive) {
+                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive
+                        && this.menuGroupCensusSeen.add(((long) group.texture << 8) | (group.formatId & 0xFFL))) {
                     this.menuGroupCensus++;
                     System.out.println("[Facet] FACET_MENU_GROUP frame=" + this.frame.frameId
                             + " texture=" + group.texture + " format=" + group.formatId
@@ -24238,7 +24258,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " target=" + group.target
                             + " mirrorSource=" + this.owner.facet$registry().facet$mirrorSourceFor(group.texture));
                 }
-                if (group.formatId == 2 && this.mirrorDrawLogs < MIRROR_DRAW_LOG_LIMIT) {
+                if (group.formatId == 2 && this.mirrorDrawLogs < MIRROR_DRAW_LOG_LIMIT
+                        && this.mirrorDrawLoggedTextures.add(group.texture)) {
                     this.mirrorDrawLogs++;
                     VulkanGlTexture bound = this.owner.facet$registry().get(group.texture);
                     System.out.println("[Facet] FACET_MIRROR_DRAW frame=" + this.frame.frameId
