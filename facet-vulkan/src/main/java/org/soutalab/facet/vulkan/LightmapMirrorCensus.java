@@ -89,9 +89,26 @@ public final class LightmapMirrorCensus {
                 }
             }
         }
+        // Item 29(b) residual separation (q-facet-v040-1142): nonzero alone cannot
+        // tell a day-white mirror from a night-dark one, so the line also carries
+        // the corner texels and index 240 - the (block=0, sky=15) texel the hand
+        // pin's pair (0,240) samples. Night-dark there with a day-bright gun moves
+        // the seat downstream of the mirror (uniform supply or texEnv synthesis);
+        // day-white there at night pins the mirror content itself.
         System.out.println("[Facet] FACET_LIGHTMAP_CENSUS seat=" + seat
                 + " calls=" + calls
                 + " texels=" + (pixels == null ? -1 : pixels.length)
-                + " nonzero=" + nonzero);
+                + " nonzero=" + nonzero
+                + " t0=" + texel(pixels, 0)
+                + " t15=" + texel(pixels, 15)
+                + " t240=" + texel(pixels, 240)
+                + " t255=" + texel(pixels, 255));
+    }
+
+    private static String texel(int[] pixels, int index) {
+        if (pixels == null || index >= pixels.length) {
+            return "none";
+        }
+        return String.format("%08x", pixels[index]);
     }
 }

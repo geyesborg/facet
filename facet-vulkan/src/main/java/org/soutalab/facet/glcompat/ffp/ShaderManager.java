@@ -153,8 +153,20 @@ public final class ShaderManager {
             final int binding = textures.getTextureUnitBindings(1).getBinding();
             final var env = textures.getTexEnvState(1);
             final var matrix = textures.getTextureUnitMatrix(1);
+            // q-1142: the GLSM enable above does not prove the selected variant
+            // carries a unit-1 term (FragmentKey packs enable+binding at selection),
+            // nor that its lightmap-matrix uniform location resolved. The program
+            // named here is the previous draw's variant - this census runs before
+            // the variant commit - which is the gun's own variant on its repeats.
+            final Program program = getInstance().currentProgram;
+            final String variant = program == null ? "none"
+                    : "fkUnit1=" + (program.getFragmentKey().unitEnabled(1) ? 1 : 0)
+                    + " vkLightmap=" + (program.getVertexKey().lightmapEnabled() ? 1 : 0)
+                    + " locLmMat=" + program.locLightmapTextureMatrix
+                    + " locSampler1=" + program.locSampler[1];
             final String signature = "enabled=" + (enabled ? 1 : 0)
                     + " binding=" + binding
+                    + " " + variant
                     + " envMode=" + env.mode
                     + " combineRgb=" + env.combineRgb
                     + " envColorA=" + env.envColorA
