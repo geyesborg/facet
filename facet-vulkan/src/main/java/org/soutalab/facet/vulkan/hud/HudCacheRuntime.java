@@ -71,7 +71,18 @@ public final class HudCacheRuntime {
 
     private static final long FALLBACK_GROUP_NANOS = 20_000L;
     private static final long DEFAULT_BUDGET_NANOS = 1_500_000L;
-    private static final int MAX_PASSES = 8;
+    /**
+     * One pass per cycle (item 18, leg1071b). The pass partition's range is not enforced anywhere
+     * on the drawing path: the forge controller redirects every cached element into the back face
+     * on every rebuilding frame, whatever range {@link #onFrameHead} handed out. A multi-pass
+     * cycle therefore re-captures the whole HUD once per pass while {@link #canSkipCachedElements}
+     * stays closed for the cycle's whole span, and a refresh landing mid-cycle re-pends the next
+     * cycle before any HIT frame can open - measured passes=287 of 287 frames headed with
+     * postAllSkipped=0 and gui p50 roughly doubled against cache OFF. Until the partition range
+     * actually gates which elements draw, a cycle is exactly the one capture frame it already is,
+     * and the frames between refreshes are the HIT frames the cache exists for.
+     */
+    private static final int MAX_PASSES = 1;
 
     private static boolean enabled;
     private static int refreshHz = 20;
@@ -183,6 +194,8 @@ public final class HudCacheRuntime {
 
     private static long groupsClassified;
     private static long groupsCacheable;
+    private static final Map<HudGroupClass.Category, Long> GROUP_CLASSES =
+            new EnumMap<>(HudGroupClass.Category.class);
     private static long postAllSkipped;
     private static long postAllCaptured;
 
@@ -204,12 +217,26 @@ public final class HudCacheRuntime {
         return postAllCaptured;
     }
 
-    /** The recorder's per-group feed: the classification gate's verdict for one gui group. */
+    /**
+     * The recorder's per-group feed: the classification gate's verdict for one gui group.
+     * Every category is counted, not just the cacheable total: leg1071b read
+     * {@code groupsClassified=9298 groupsCacheable=0} with no way to tell which exclusion rule
+     * took the population, so the seat question had to be re-argued from the census design
+     * instead of read off the line.
+     */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category) {
         groupsClassified++;
-        if (category != null && category.cacheable()) {
-            groupsCacheable++;
+        if (category != null) {
+            GROUP_CLASSES.merge(category, 1L, Long::sum);
+            if (category.cacheable()) {
+                groupsCacheable++;
+            }
         }
+    }
+
+    /** {@return how many classified gui groups landed in {@code category}}. */
+    public static synchronized long groupsInClass(HudGroupClass.Category category) {
+        return GROUP_CLASSES.getOrDefault(category, 0L);
     }
 
     public static synchronized long groupsClassified() {
@@ -469,6 +496,13 @@ public final class HudCacheRuntime {
                 + " passes=" + s.passesCompleted()
                 + " groupsClassified=" + groupsClassified
                 + " groupsCacheable=" + groupsCacheable
+                + " groupsOver=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.OVER, 0L)
+                + " groupsReplace=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.REPLACE, 0L)
+                + " groupsDepth=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.DEPTH, 0L)
+                + " groupsMask=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.MASK, 0L)
+                + " groupsTarget=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.TARGET, 0L)
+                + " groupsBlend=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.BLEND, 0L)
+                + " groupsNoState=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.NO_STATE, 0L)
                 + " postAllSkipped=" + postAllSkipped
                 + " postAllCaptured=" + postAllCaptured
                 + " framesHeaded=" + s.framesHeaded()
@@ -495,6 +529,7 @@ public final class HudCacheRuntime {
         redirectTransitions = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;
+        GROUP_CLASSES.clear();
         postAllSkipped = 0L;
         postAllCaptured = 0L;
         INVALIDATIONS.clear();

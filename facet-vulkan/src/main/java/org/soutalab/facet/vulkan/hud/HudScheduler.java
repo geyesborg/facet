@@ -184,9 +184,17 @@ public final class HudScheduler {
         }
     }
 
-    /** Asks for a fresh cycle at the next frame (the periodic tick refresh path). */
+    /**
+     * Asks for a fresh cycle at the next frame (the periodic tick refresh path). A refresh that
+     * lands while a cycle is already rebuilding does not queue another one behind it: the cycle
+     * in flight is itself the fresh capture, and re-pending here is what closed every HIT frame
+     * on leg1071b (the next cycle started the frame after the previous one flipped, so element
+     * skipping never engaged and the cache was pure capture-plus-composite overhead).
+     */
     public void requestRefresh() {
-        this.startPending = true;
+        if (!this.cycleActive) {
+            this.startPending = true;
+        }
     }
 
     /** {@return whether a fresh cycle will start at the next {@link #beginFrame()} call}. */

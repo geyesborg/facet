@@ -90,9 +90,34 @@ class HudCacheRuntimeContractTest {
         assertEquals(23, HudCacheRuntime.groupCountHint());
         HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.OVER);
         HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH);
-        assertEquals(2L, HudCacheRuntime.groupsClassified());
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.TARGET);
+        assertEquals(4L, HudCacheRuntime.groupsClassified());
         assertEquals(1L, HudCacheRuntime.groupsCacheable());
-        assertTrue(HudCacheRuntime.hudCacheLine().contains("groupsClassified=2"));
+        assertEquals(2L, HudCacheRuntime.groupsInClass(HudGroupClass.Category.DEPTH));
+        assertEquals(1L, HudCacheRuntime.groupsInClass(HudGroupClass.Category.TARGET));
+        assertEquals(0L, HudCacheRuntime.groupsInClass(HudGroupClass.Category.BLEND));
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains("groupsClassified=4"), line);
+        assertTrue(line.contains("groupsDepth=2"), line);
+        assertTrue(line.contains("groupsTarget=1"), line);
+        assertTrue(line.contains("groupsOver=1"), line);
+    }
+
+    @Test
+    void refreshDuringACycleDoesNotQueueAnotherCycleBehindIt() {
+        // leg1071b: refresh re-pending mid-cycle restarted capture the frame after each flip,
+        // so no HIT frame ever opened. The in-flight cycle is the fresh capture.
+        HudScheduler scheduler = new HudScheduler(1_000L, 10_000_000L, 1);
+        assertNotNull(scheduler.beginFrame(4, null));
+        scheduler.requestRefresh();
+        scheduler.completePass(4_000L);
+        assertEquals(1L, scheduler.cyclesCompleted());
+        assertNull(scheduler.beginFrame(4, null),
+                "the frame after a completed cycle is a HIT frame, not a queued recapture");
+        scheduler.requestRefresh();
+        assertNotNull(scheduler.beginFrame(4, null),
+                "a refresh with no cycle in flight still starts one at the next frame");
     }
 
     @Test
