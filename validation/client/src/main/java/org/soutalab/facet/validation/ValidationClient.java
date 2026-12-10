@@ -15554,11 +15554,11 @@ public final class ValidationClient {
         int pz = (int) Math.floor(mc.player.posZ);
         int doorZ = pz - 10;
         int groundY = facet$realSurfaceY(mc, px, doorZ);
-        net.minecraft.block.state.IBlockState lower = net.minecraft.init.Blocks.WOODEN_DOOR.getDefaultState()
+        net.minecraft.block.state.IBlockState lower = net.minecraft.init.Blocks.OAK_DOOR.getDefaultState()
                 .withProperty(net.minecraft.block.BlockDoor.FACING, net.minecraft.util.EnumFacing.SOUTH)
                 .withProperty(net.minecraft.block.BlockDoor.HALF,
                         net.minecraft.block.BlockDoor.EnumDoorHalf.LOWER);
-        net.minecraft.block.state.IBlockState upper = net.minecraft.init.Blocks.WOODEN_DOOR.getDefaultState()
+        net.minecraft.block.state.IBlockState upper = net.minecraft.init.Blocks.OAK_DOOR.getDefaultState()
                 .withProperty(net.minecraft.block.BlockDoor.FACING, net.minecraft.util.EnumFacing.SOUTH)
                 .withProperty(net.minecraft.block.BlockDoor.HALF,
                         net.minecraft.block.BlockDoor.EnumDoorHalf.UPPER);
