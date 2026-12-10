@@ -1080,6 +1080,18 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Invalidate family (e184 census): no seat and no route existed, so raw
+            // GL43/GL45 calls fell into the counted fallback. Invalidation is advisory
+            // only, so the explicit no-op seat is spec-correct; the point is that the
+            // name is answered deliberately instead of counted as unmapped.
+            {"glInvalidateBufferData", "(I)V", "glInvalidateBufferData"},
+            {"glInvalidateBufferSubData", "(IJJ)V", "glInvalidateBufferSubData"},
+            {"glInvalidateTexImage", "(II)V", "glInvalidateTexImage"},
+            {"glInvalidateTexSubImage", "(IIIIIIII)V", "glInvalidateTexSubImage"},
+            {"glInvalidateFramebuffer", "(IIJ)V", "glInvalidateFramebufferPtr"},
+            {"nglInvalidateFramebuffer", "(IIJ)V", "glInvalidateFramebufferPtr"},
+            {"glInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr"},
+            {"nglInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).

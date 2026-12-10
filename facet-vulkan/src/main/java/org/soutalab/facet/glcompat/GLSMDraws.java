@@ -839,6 +839,32 @@ public final class GLSMDraws {
             guardUnsupportedFFP("glAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
         }
 
+    // Invalidate family (e184): no seat and no raw route existed, so a raw
+    // GL43/GL45 call fell into the transformer's counted fallback. Invalidation
+    // is purely advisory -- it tells the implementation the contents need not
+    // be preserved -- so keeping the contents is always spec-correct, and an
+    // explicit no-op seat is the honest form (not a guard: nothing is
+    // unsupported, and a mod must not be warned for a legal optimisation hint).
+    public static void glInvalidateBufferData(int buffer) {
+        }
+
+    public static void glInvalidateBufferSubData(int buffer, long offset, long length) {
+        }
+
+    public static void glInvalidateTexImage(int texture, int level) {
+        }
+
+    public static void glInvalidateTexSubImage(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth) {
+        }
+
+    public static void glInvalidateFramebuffer(int target, int numAttachments, long attachments) {
+        }
+
+    public static void glInvalidateSubFramebuffer(int target, int numAttachments, long attachments,
+            int x, int y, int width, int height) {
+        }
+
     public static void glFeedbackBuffer(int type, FloatBuffer buffer) {
         rejectExitCapture();
             FeedbackManager.glFeedbackBuffer(type, buffer);
