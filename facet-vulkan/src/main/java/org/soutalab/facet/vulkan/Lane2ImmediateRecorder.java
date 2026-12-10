@@ -2405,14 +2405,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     final long[] colorMaskHistogram = new long[16];
 
     /**
-     * Per-alpha-selector group counts, keyed primitively.
-     * <p>
-     * The draw loop counted these with {@code LinkedHashMap.merge(Integer, Long, ...)}: a Boxing Integer key, a fresh
-     * Long per group and a lambda to add one, on every group of every window (~180 a frame). The map exists to print a
-     * histogram, so the boxing is the entire cost of the instrument.
+     * Per-alpha-selector group counts over the closed selector domain: index 0 is "test disabled"
+     * and indices 1..8 are the GL alpha functions {@code GL_NEVER}..{@code GL_ALWAYS} (512..519),
+     * the only values {@link #facet$alphaFuncSelector(int[])} returns for a captured state the game
+     * could legally set. The histogram is diagnostics-only, so a hash probe per group (~334 groups
+     * a window on the measured scene) was pure instrument cost; an array increment replaces it.
+     * Out-of-domain values (an invalid captured enum or override) still land in
+     * {@link #alphaSelectorOverflowCounts} so the summary loses nothing.
      */
-    final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap alphaSelectorCounts =
+    final long[] alphaSelectorCounts = new long[9];
+
+    /** Out-of-domain alpha selectors only; empty on every legal capture. */
+    final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap alphaSelectorOverflowCounts =
             new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
+
+    /** {@return the {@link #alphaSelectorCounts} index for a selector, or -1 when out of domain} */
+    static int alphaSelectorIndex(int selector) {
+        if (selector == 0) {
+            return 0;
+        }
+        return selector >= 512 && selector <= 519 ? selector - 511 : -1;
+    }
 
     int lastAlphaSelector = -1;
 
@@ -4946,8 +4959,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Item 29(b) offer census (q-1142): the variant-test inputs for one ITEM batch. */
     private void facet$noteItemOffer(int formatId, int[] state, long stateKey, int boundTexture, int vertexCount) {
-        if (!org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() || this.frame.frameId < 30
-                || ITEM_OFFER_LINES++ >= 300) {
+        if (ITEM_OFFER_LINES++ >= 512) {
             return;
         }
         facet$materializeOfferState();
@@ -4960,7 +4972,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " lmGlId=" + this.lightmapSourceGlId
                 + " lmSerial=" + (this.lightmapTexture == null ? -1 : this.lightmapTexture.instanceSerial())
                 + " lmBindless=" + facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId)
-                + " frame=" + this.frame.frameId + " hand=1");
+);
     }
 
     /** Item 29(b) record census (q-1142): the lit ITEM record's light-map pair as written. */
@@ -19500,12 +19512,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** {@return the selectors the push block carried, with their counts} - BH-03's written-value census. */
     String alphaSelectorSummary() {
-        if (this.alphaSelectorCounts.isEmpty()) {
-            return "none";
-        }
+        return alphaSelectorSummary(this.alphaSelectorCounts, this.alphaSelectorOverflowCounts);
+    }
+
+    static String alphaSelectorSummary(long[] counts,
+            it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap overflow) {
         StringBuilder text = new StringBuilder("[");
         boolean first = true;
-        for (it.unimi.dsi.fastutil.ints.Int2LongMap.Entry entry : this.alphaSelectorCounts.int2LongEntrySet()) {
+        for (int index = 0; index < counts.length; index++) {
+            if (counts[index] == 0L) {
+                continue;
+            }
+            if (!first) {
+                text.append(' ');
+            }
+            int selector = index == 0 ? 0 : index + 511;
+            text.append("0x").append(Integer.toHexString(selector)).append(':').append(counts[index]);
+            first = false;
+        }
+        for (it.unimi.dsi.fastutil.ints.Int2LongMap.Entry entry : overflow.int2LongEntrySet()) {
             if (!first) {
                 text.append(' ');
             }
@@ -19513,7 +19538,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     .append(entry.getLongValue());
             first = false;
         }
-        return text.append(']').toString();
+        return first ? "none" : text.append(']').toString();
     }
 
 
@@ -24639,7 +24664,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         push.putFloat(64 + i * 4, this.texGenPushScratch[i]);
                     }
                 }
-                this.alphaSelectorCounts.addTo(alphaSelector, 1L);
+                int alphaSelectorIndex = alphaSelectorIndex(alphaSelector);
+                if (alphaSelectorIndex >= 0) {
+                    this.alphaSelectorCounts[alphaSelectorIndex]++;
+                } else {
+                    this.alphaSelectorOverflowCounts.addTo(alphaSelector, 1L);
+                }
                 this.lastAlphaSelector = alphaSelector;
                 this.immediateStatistics.setLastAlphaPushReference(state.length > 6 ? Float.intBitsToFloat(state[6]) : Float.NaN);
                 int alphaReferenceBits = state.length > 6 ? state[6] : 0;

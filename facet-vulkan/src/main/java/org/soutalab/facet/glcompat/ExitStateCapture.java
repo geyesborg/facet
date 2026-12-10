@@ -71,7 +71,16 @@ final class ExitStateCapture {
     }
 
     static boolean anyOpen() {
-        return openCaptures.get() != 0;
+        // Plain read on the per-GL-call hot path (rejectExitCapture and friends,
+        // hundreds of seats): a volatile read here fences every state setter in a
+        // modpack frame. It is safe because the gate only has to answer for the
+        // calling thread's own context - begin/finish/cancel run through ctx() on
+        // the owning thread, so a capture this thread opened is visible to its own
+        // plain read by program order, and a capture another thread opened belongs
+        // to that thread's context, never to the ctx() a stale false would skip.
+        // The count itself stays atomic: concurrent contexts still open and close
+        // captures without losing an increment.
+        return openCaptures.getPlain() != 0;
     }
 
     private static boolean blendWritesReachVanilla() {
