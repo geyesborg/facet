@@ -1133,6 +1133,23 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // The texture-generation family: the seats exist (NativeTexGen for rendering,
+            // GLSMTexEnvGen for the ledger) but no raw route did, so a mod setting texgen
+            // straight through GL11 fell into the counted fallback while its GlStateManager
+            // sibling was mirrored (e129 census, e132). PolygonOffsetClamp and PolygonStipple
+            // are the same shape: complete GLSMRasterizer seats, missing raw routes.
+            {"glTexGenf", "(IIF)V", "glTexGenf"},
+            {"glTexGeni", "(III)V", "glTexGeni"},
+            {"glTexGend", "(IID)V", "glTexGend"},
+            {"glTexGenfv", "(IILjava/nio/FloatBuffer;)V", "glTexGenfv"},
+            {"glTexGeniv", "(IILjava/nio/IntBuffer;)V", "glTexGeniv"},
+            {"glTexGendv", "(IILjava/nio/DoubleBuffer;)V", "glTexGendv"},
+            {"nglTexGenfv", "(IIJ)V", "glTexGenPtrF"},
+            {"nglTexGeniv", "(IIJ)V", "glTexGenPtrI"},
+            {"nglTexGendv", "(IIJ)V", "glTexGenPtrD"},
+            {"glPolygonOffsetClamp", "(FFF)V", "glPolygonOffsetClamp"},
+            {"glPolygonStipple", "(Ljava/nio/ByteBuffer;)V", "glPolygonStipple"},
+            {"nglPolygonStipple", "(J)V", "glPolygonStipplePtr"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
     };
