@@ -15,6 +15,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -95,6 +96,38 @@ class PackExecPerfContractTest {
                     "executor must see no planned ShadowPass when shadow.enabled=false");
             assertFalse(PackFrameExecutor.needsShadowUniformSlice(plan),
                     "executor must skip SHADOW UBO slice when no shadow pass or shadow compute is planned");
+        }
+    }
+
+    @Test
+    void w205FullscreenSliceSkippedWhenNoFullscreenConsumerIsPlanned(@TempDir Path tempDir)
+            throws IOException {
+        // A plan with no passes at all has no FULLSCREEN consumer.
+        PackExecutionPlan emptyPlan = new PackExecutionPlan(
+                List.of(),
+                new PackExecutionPlan.PackUniformLayout(List.of(), 0, null),
+                List.of());
+        assertFalse(PackFrameExecutor.needsFullscreenUniformSlice(emptyPlan),
+                "executor must skip FULLSCREEN UBO slice when no fullscreen pass or "
+                        + "non-shadow compute is planned");
+
+        // A deferred pass is a fullscreen consumer (runFullscreenPass binds the slice).
+        PackExecutionPlan deferredPlan = new PackExecutionPlan(
+                List.of(),
+                new PackExecutionPlan.PackUniformLayout(List.of(), 0, null),
+                List.of(new PackExecutionPlan.OrderedPass.DeferredPass(
+                        "deferred", null, List.of(), List.of(),
+                        PackExecutionPlan.BarrierSpec.NONE)));
+        assertTrue(PackFrameExecutor.needsFullscreenUniformSlice(deferredPlan),
+                "executor must patch FULLSCREEN UBO slice when a deferred pass is planned");
+
+        // The compiled minimal pack carries a final pass, so its slice stays patched.
+        Path shaders = writeMinimalPack(tempDir);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(PackFrameExecutor.needsFullscreenUniformSlice(compiled.executionPlan()),
+                    "executor must patch FULLSCREEN UBO slice for a pack with a final pass");
         }
     }
 

@@ -350,6 +350,11 @@ class AsyncPresentSubmitterTest {
     @Test
     void waitsFailFastAfterDeviceLostVerdict() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
+        // Gate b1's present so its device-lost verdict cannot latch until b2 has
+        // been enqueued. Without this gate the worker can latch the verdict before
+        // the main thread enqueues b2, and b2's enqueue then correctly fails fast
+        // (the very behaviour asserted below for b3) — a test-side race.
+        CountDownLatch b2Enqueued = new CountDownLatch(1);
         AtomicInteger b2Finished = new AtomicInteger();
         AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
                 (batch, entries) -> {
@@ -363,13 +368,23 @@ class AsyncPresentSubmitterTest {
                     }
                     return null;
                 },
-                (borrowed, renderFinished) -> VK_ERROR_DEVICE_LOST,
+                (borrowed, renderFinished) -> {
+                    if (renderFinished == 1L) {
+                        try {
+                            b2Enqueued.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return VK_ERROR_DEVICE_LOST;
+                },
                 (batch, entries) -> {},
                 borrowed -> null);
         try {
             submitter.setWaitBoundMillis(10_000L);
             submitter.enqueue("b1", submitter.borrowEntriesList(), 1L, dummyBorrow(), 1L);
             submitter.enqueue("b2", submitter.borrowEntriesList(), 1L, null, 2L);
+            b2Enqueued.countDown();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
             while (submitter.workerCompleted() < 1L && System.nanoTime() < deadline) {
                 Thread.sleep(10);
@@ -387,6 +402,7 @@ class AsyncPresentSubmitterTest {
                     () -> submitter.enqueue("b3", submitter.borrowEntriesList(), 1L, dummyBorrow(), 3L));
             assertTrue(thrown.getMessage().contains("device-lost"), thrown.getMessage());
         } finally {
+            b2Enqueued.countDown();
             release.countDown();
             submitter.close();
         }
