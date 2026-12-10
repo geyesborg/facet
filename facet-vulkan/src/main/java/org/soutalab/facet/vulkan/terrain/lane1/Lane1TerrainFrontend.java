@@ -444,10 +444,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private boolean lightGridZeroed;
     private final GpuOrHostBuffer textureCellBuffer;
     private final GpuOrHostBuffer textureRectBuffer;
+    private static final int SORTED_INDEX_MAX_QUADS = 131_072;
+    private static final int SORTED_INDEX_MAX_INDICES = SORTED_INDEX_MAX_QUADS * 6;
+    private static final long SORTED_INDEX_BYTES = (long) SORTED_INDEX_MAX_INDICES * Short.BYTES;
     private final VulkanHostBuffer[] indirectBuffers = new VulkanHostBuffer[FRAME_SLOTS];
     private final MemorySegment[] indirectSegments = new MemorySegment[FRAME_SLOTS];
     private final long[] indirectSegmentAddresses = new long[FRAME_SLOTS];
     private final int[] indirectCursor = new int[FRAME_SLOTS];
+    private final VulkanHostBuffer[] sortedIndexBuffers = new VulkanHostBuffer[FRAME_SLOTS];
+    private final MemorySegment[] sortedIndexSegments = new MemorySegment[FRAME_SLOTS];
+    private final long[] sortedIndexSegmentAddresses = new long[FRAME_SLOTS];
+    private final int[] sortedIndexCursor = new int[FRAME_SLOTS];
     private long indirectFrame = -1L;
     /** The sink's own cursor-reset key: the frame id presented by the stream being consumed.
      *  recordPass's reset keys on the frontend's frameId field; in the shell flow both keys
@@ -772,6 +779,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             this.indirectBuffers[slot] = new VulkanHostBuffer(context, INDIRECT_BYTES,
                     VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+            this.sortedIndexBuffers[slot] = new VulkanHostBuffer(context, SORTED_INDEX_BYTES,
+                    VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         }
         this.lightBuffer = new VulkanHostBuffer(context, LightGridBuilder.UBO_BYTES,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
@@ -1512,6 +1521,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         ensureAtlasSampler(atlasMaxLod, atlasAnisotropy);
         if (this.frameId != indirectFrame) {
             java.util.Arrays.fill(indirectCursor, 0);
+            java.util.Arrays.fill(sortedIndexCursor, 0);
             indirectFrame = this.frameId;
         }
         int kindOrdinal = kind.ordinal();
@@ -1627,6 +1637,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
         if (stream.frameId() != sinkFrameId) {
             java.util.Arrays.fill(indirectCursor, 0);
+            java.util.Arrays.fill(sortedIndexCursor, 0);
             sinkFrameId = stream.frameId();
         }
         boolean useIndirect = context.multiDrawIndirectEnabled() && context.drawIndirectFirstInstanceEnabled();
@@ -1668,14 +1679,47 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // one run is carried into the next run instead of being re-read from packed[].
         boolean nextGeneral = commandCount > 0 && packed[offset * 4 + 3] != 0;
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrologue");
+        CameraPose c4Pose = (kind == TerrainPassKind.MAIN_CUTOUT && shell != null && !sampleCaptureArmed)
+                ? world.mainPose() : null;
+        List<org.soutalab.facet.core.geometry.SectionDesc> c4Descs =
+                c4Pose != null ? store.descriptors() : null;
+        double c4CamX = c4Pose != null ? c4Pose.x() : 0.0;
+        double c4CamY = c4Pose != null ? c4Pose.y() : 0.0;
+        double c4CamZ = c4Pose != null ? c4Pose.z() : 0.0;
         while (index < limit) {
             boolean general = nextGeneral;
+            boolean distantCutout = false;
             int end = index + 1;
+            if (c4Descs != null) {
+                int s0 = packed[index * 4 + 2];
+                if (s0 >= 0 && s0 < c4Descs.size()) {
+                    org.soutalab.facet.core.geometry.SectionDesc d0 = c4Descs.get(s0);
+                    double dx = d0.sectionX() * 16.0 + 8.0 - c4CamX;
+                    double dy = d0.sectionY() * 16.0 + 8.0 - c4CamY;
+                    double dz = d0.sectionZ() * 16.0 + 8.0 - c4CamZ;
+                    distantCutout = (dx * dx + dy * dy + dz * dz) >= 4096.0;
+                }
+            }
             while (end < limit) {
                 boolean endGeneral = packed[end * 4 + 3] != 0;
                 if (endGeneral != general) {
                     nextGeneral = endGeneral;
                     break;
+                }
+                if (c4Descs != null) {
+                    int se = packed[end * 4 + 2];
+                    boolean endDistant = false;
+                    if (se >= 0 && se < c4Descs.size()) {
+                        org.soutalab.facet.core.geometry.SectionDesc de = c4Descs.get(se);
+                        double dx = de.sectionX() * 16.0 + 8.0 - c4CamX;
+                        double dy = de.sectionY() * 16.0 + 8.0 - c4CamY;
+                        double dz = de.sectionZ() * 16.0 + 8.0 - c4CamZ;
+                        endDistant = (dx * dx + dy * dy + dz * dz) >= 4096.0;
+                    }
+                    if (endDistant != distantCutout) {
+                        nextGeneral = endGeneral;
+                        break;
+                    }
                 }
                 end++;
             }
@@ -1696,18 +1740,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // direct draws, in that order). A run with a direct remainder keeps
             // the original scan-then-bind order, because its peak must cover the
             // direct commands the staging loop never touches.
-            boolean fuseScan = count == end - index;
+            boolean isTranslucent = kind == TerrainPassKind.MAIN_TRANSLUCENT
+                    || kind == TerrainPassKind.SHADOW_TRANSLUCENT;
+            boolean usedSortedIndices = false;
+            int consumedCommands = count;
             int largestIndexCount = 0;
-            if (!fuseScan) {
-                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkScan");
-                for (int i = index; i < end; i++) {
-                    int indexCount = packed[i * 4];
-                    largestIndexCount = Math.max(largestIndexCount, indexCount);
-                    vertexSum += indexCount;
-                }
-                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkScan");
-            }
-            if (count > 0) {
+            if (isTranslucent && useIndirect && maxDrawCount != 0 && !sampleCaptureArmed
+                    && (end - index) > 1 && sortedIndexBuffers[slot] != null) {
                 long mappedAddr = indirectBuffers[slot].mappedAddress();
                 MemorySegment segment = indirectSegments[slot];
                 if (segment == null || indirectSegmentAddresses[slot] != mappedAddr) {
@@ -1715,44 +1754,82 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     indirectSegments[slot] = segment;
                     indirectSegmentAddresses[slot] = mappedAddr;
                 }
+                long sortedAddr = sortedIndexBuffers[slot].mappedAddress();
+                MemorySegment sortedSeg = sortedIndexSegments[slot];
+                if (sortedSeg == null || sortedIndexSegmentAddresses[slot] != sortedAddr) {
+                    sortedSeg = MemorySegment.ofAddress(sortedAddr).reinterpret(SORTED_INDEX_BYTES);
+                    sortedIndexSegments[slot] = sortedSeg;
+                    sortedIndexSegmentAddresses[slot] = sortedAddr;
+                }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
-                // The 5-int records are written straight into the mapped indirect
-                // buffer: the old path expanded them into a heap scratch array first
-                // and bulk-copied that into the same mapped range, so every staged
-                // command was written twice (scratch store, then the copy's store)
-                // and the scratch grew to the largest run ever staged. The transform
-                // itself is unchanged - same words, same order, same destination.
-                long dstBase = (long) base * 5L;
-                for (int i = 0; i < count; i++) {
-                    int command = (index + i) * 4;
-                    long dst = dstBase + i * 5L;
-                    int indexCount = packed[command];
-                    segment.setAtIndex(ValueLayout.JAVA_INT, dst, indexCount);
-                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
-                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, 0);
-                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, packed[command + 1] * 4);
-                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, packed[command + 2]);
-                    if (fuseScan) {
+                long[] coalescedResult = facet$stageCoalescedTranslucent(
+                        slot, general, packed, index, end, base, segment, sortedSeg);
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
+                if (coalescedResult != null) {
+                    count = (int) coalescedResult[0];
+                    vertexSum += coalescedResult[1];
+                    consumedCommands = end - index;
+                    usedSortedIndices = true;
+                }
+            }
+            if (!usedSortedIndices) {
+                boolean fuseScan = count == end - index;
+                if (!fuseScan) {
+                    if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkScan");
+                    for (int i = index; i < end; i++) {
+                        int indexCount = packed[i * 4];
                         largestIndexCount = Math.max(largestIndexCount, indexCount);
                         vertexSum += indexCount;
                     }
+                    if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkScan");
                 }
-                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
-                if (sampleCaptureArmed) {
-                    anyIndirect = true;
-                    stagedTotal += count;
-                    stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
-                            general, kind, watchedBySlot);
+                if (count > 0) {
+                    long mappedAddr = indirectBuffers[slot].mappedAddress();
+                    MemorySegment segment = indirectSegments[slot];
+                    if (segment == null || indirectSegmentAddresses[slot] != mappedAddr) {
+                        segment = MemorySegment.ofAddress(mappedAddr).reinterpret(INDIRECT_BYTES);
+                        indirectSegments[slot] = segment;
+                        indirectSegmentAddresses[slot] = mappedAddr;
+                    }
+                    if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
+                    long dstBase = (long) base * 5L;
+                    for (int i = 0; i < count; i++) {
+                        int command = (index + i) * 4;
+                        long dst = dstBase + i * 5L;
+                        int indexCount = packed[command];
+                        segment.setAtIndex(ValueLayout.JAVA_INT, dst, indexCount);
+                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
+                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, 0);
+                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, packed[command + 1] * 4);
+                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, packed[command + 2]);
+                        if (fuseScan) {
+                            largestIndexCount = Math.max(largestIndexCount, indexCount);
+                            vertexSum += indexCount;
+                        }
+                    }
+                    if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
+                    if (sampleCaptureArmed) {
+                        anyIndirect = true;
+                        stagedTotal += count;
+                        stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
+                                general, kind, watchedBySlot);
+                    }
                 }
             }
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkBind");
             if (shell != null) {
+                int progKind = distantCutout ? TerrainPassKind.MAIN_SOLID.ordinal() : kind.ordinal();
                 shell.bindTerrainProgram(general
-                        ? generalPrograms[kind.ordinal()] : axisPrograms[kind.ordinal()]);
+                        ? generalPrograms[progKind] : axisPrograms[progKind]);
             }
-            Lane1QuadIndices indices = general ? generalIndices : axisIndices;
-            indices.ensureCapacity(largestIndexCount / 6);
-            indices.bind(cmd);
+            if (usedSortedIndices) {
+                VK10.vkCmdBindIndexBuffer(cmd, sortedIndexBuffers[slot].buffer(), 0L,
+                        VK10.VK_INDEX_TYPE_UINT16);
+            } else {
+                Lane1QuadIndices indices = general ? generalIndices : axisIndices;
+                indices.ensureCapacity(largestIndexCount / 6);
+                indices.bind(cmd);
+            }
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkBind");
             if (count > 0) {
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkIssue");
@@ -1767,7 +1844,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
                 indirectCursor[slot] = base + count;
-                index += count;
+                index += consumedCommands;
                 if (sinkTrace) {
                     traceStagedRuns++;
                     traceStagedCommands += count;
@@ -1810,6 +1887,71 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     + " direct=" + directTotal + " kind=" + kind);
         }
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkEpilogue");
+    }
+
+    private long[] facet$stageCoalescedTranslucent(
+            int slot, boolean general, int[] packed, int index, int end, int indirectBase,
+            MemorySegment indirectSeg, MemorySegment sortedSeg) {
+        int idxCursor = sortedIndexCursor[slot];
+        int cmdCursor = indirectBase;
+        long vSum = 0L;
+        int k = index;
+        while (k < end) {
+            int sectionSlot = packed[k * 4 + 2];
+            int gEnd = k + 1;
+            int firstQ0 = packed[k * 4 + 1];
+            int qCount0 = packed[k * 4] / 6;
+            int minQuad = firstQ0;
+            int maxQuadEnd = firstQ0 + qCount0;
+            int totalQuads = qCount0;
+            while (gEnd < end && packed[gEnd * 4 + 2] == sectionSlot) {
+                int qCount = packed[gEnd * 4] / 6;
+                int firstQ = packed[gEnd * 4 + 1];
+                if (firstQ < minQuad) minQuad = firstQ;
+                if (firstQ + qCount > maxQuadEnd) maxQuadEnd = firstQ + qCount;
+                totalQuads += qCount;
+                gEnd++;
+            }
+            int span = maxQuadEnd - minQuad;
+            int totalIndices = totalQuads * 6;
+            if (span > 16_383 || idxCursor + totalIndices > SORTED_INDEX_MAX_INDICES
+                    || cmdCursor >= MAX_INDIRECT_COMMANDS) {
+                return null;
+            }
+            int firstIndex = idxCursor;
+            for (int c = k; c < gEnd; c++) {
+                int qCount = packed[c * 4] / 6;
+                int relBase = packed[c * 4 + 1] - minQuad;
+                for (int q = 0; q < qCount; q++) {
+                    int v = (relBase + q) * 4;
+                    long off = idxCursor;
+                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off, (short) v);
+                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 1L, (short) (v + 1));
+                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 2L, (short) (v + 2));
+                    if (general) {
+                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 3L, (short) v);
+                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 4L, (short) (v + 2));
+                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 5L, (short) (v + 3));
+                    } else {
+                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 3L, (short) (v + 2));
+                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 4L, (short) (v + 1));
+                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 5L, (short) (v + 3));
+                    }
+                    idxCursor += 6;
+                }
+            }
+            long dst = (long) cmdCursor * 5L;
+            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst, totalIndices);
+            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
+            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, firstIndex);
+            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, minQuad * 4);
+            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, sectionSlot);
+            cmdCursor++;
+            vSum += totalIndices;
+            k = gEnd;
+        }
+        sortedIndexCursor[slot] = idxCursor;
+        return new long[]{cmdCursor - indirectBase, vSum};
     }
 
     /**
@@ -5134,6 +5276,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         textureRectBuffer.delete();
         for (VulkanHostBuffer indirect : indirectBuffers) {
             indirect.delete();
+        }
+        for (VulkanHostBuffer sorted : sortedIndexBuffers) {
+            if (sorted != null) sorted.delete();
         }
         axisIndices.delete();
         generalIndices.delete();

@@ -121,7 +121,7 @@ class SampledTexelCaptureWiringTest {
                 "layout(location = 5) in vec2 fragLocalUv;"),
                 "the axis capture variant declares the face-local UV input");
         String productionUv =
-                "vec2 uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;";
+                "uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;";
         String productionFetch =
                 "textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells)";
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionUv),

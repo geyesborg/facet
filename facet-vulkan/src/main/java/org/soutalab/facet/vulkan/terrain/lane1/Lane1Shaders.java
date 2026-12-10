@@ -380,7 +380,7 @@ public final class Lane1Shaders {
                 // C4 (distant cutout -> opaque program): past 96 blocks, cutout texels sit
                 // at/below mip resolution, so drawing them with the SOLID program drops the
                 // alpha-test discard and restores early_fragment_tests on the far foliage tail.
-                const float CUTOUT_DISTANT_MIN_DIST2 = 9216.0;
+                const float CUTOUT_DISTANT_MIN_DIST2 = 4096.0;
                 uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u
                         : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u
                         : (dist2 < CUTOUT_DISTANT_MIN_DIST2 ? 9u : 11u));
@@ -1134,18 +1134,22 @@ public final class Lane1Shaders {
             } fog;
             layout(location = 0) flat in vec2 fragCellUv;
             layout(location = 5) in vec2 fragLocalUv;
+            layout(location = 6) flat in float fragTiled;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in float fragFogFactor;
             layout(location = 0) out vec4 outColor;
             void main() {
-                // Per-block tiling: the cell selects the sprite, the face-local coordinate wraps
-                // inside it (a greedy-merged face repeats its sprite once per block). The fetch
-                // takes explicit gradients of the UNWRAPPED local coordinate: the implicit
-                // derivatives of fract() spike by a whole cell wherever a 2x2 quad straddles
-                // the wrap boundary, throwing just those quads to the deepest mip while their
-                // neighbours stay at mip 0-1 (the grass moire seat, NEON-SEAT-BUNDLE S6).
-                vec2 uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                vec4 texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                vec2 uv;
+                vec4 texel;
+                if (fragTiled > 0.5) {
+                    // Per-block tiling: explicit gradients of UNWRAPPED local coordinate (S6 moire fix).
+                    uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
+                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                } else {
+                    // Single cell: affine UV, implicit-derivative texture() avoids sample_d/dFdx/dFdy overhead.
+                    uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
+                    texel = texture(atlas, uv);
+                }
                 if (texel.a < fog.alphaCutoff) discard;
                 vec3 rgb = texel.rgb * fragColor.rgb;
                 rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));

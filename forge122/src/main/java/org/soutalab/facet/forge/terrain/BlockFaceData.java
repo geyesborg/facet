@@ -114,6 +114,10 @@ public interface BlockFaceData {
     /** Whether the state is leaves (the leaf-culling predicates apply). */
     boolean isLeaves(int state);
 
+    default boolean isSpriteOpaque(int textureIndex) {
+        return false;
+    }
+
     /**
      * Whether the state is a liquid (its material is liquid). Vanilla tints fluid surfaces
      * through the block colour handlers unconditionally - the fluid renderer applies them

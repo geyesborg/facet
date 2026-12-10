@@ -2509,6 +2509,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public boolean isSpriteOpaque(int textureIndex) {
+        return sprites.isOpaque(textureIndex);
+    }
+
+    @Override
     public boolean isLiquid(int state) {
         return state >= 0 && state < stateCount && liquid[state];
     }
