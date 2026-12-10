@@ -51,13 +51,19 @@ public abstract class ParticleMixin {
     @Inject(method = "getBrightnessForRender", at = @At("HEAD"), cancellable = true)
     private void rustvulkan$cachedBrightness(float partialTicks, CallbackInfoReturnable<Integer> cir) {
         if (rv$brightAge == ((ParticleAccessor) this).rvParticleAge() && rv$brightCell == rv$cell()) {
-            cir.setReturnValue(rv$bright);
+            // The boxed value from the call that computed it: boxing the int
+            // again here allocated on every particle, every frame.
+            cir.setReturnValue(rv$brightBoxed);
         }
     }
 
+    @Unique
+    private Integer rv$brightBoxed;
+
     @Inject(method = "getBrightnessForRender", at = @At("RETURN"))
     private void rustvulkan$storeBrightness(float partialTicks, CallbackInfoReturnable<Integer> cir) {
-        rv$bright = cir.getReturnValueI();
+        rv$brightBoxed = cir.getReturnValue();
+        rv$bright = rv$brightBoxed;
         rv$brightAge = ((ParticleAccessor) this).rvParticleAge();
         rv$brightCell = rv$cell();
     }

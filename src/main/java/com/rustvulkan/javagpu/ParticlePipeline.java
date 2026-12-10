@@ -416,10 +416,19 @@ public final class ParticlePipeline implements AutoCloseable {
         }
         MemorySegment staging = ring.staging();
         long at = CAMERA_SLOT + (long) vertexCount * VERTEX_FLOATS * 4;
-        float[] values = {x, y, z, u, v, r, g, b, a, lu, lv};
-        for (int i = 0; i < VERTEX_FLOATS; i++) {
-            staging.set(ValueLayout.JAVA_FLOAT, at + i * 4L, values[i]);
-        }
+        // Written field by field: a scratch array here was one allocation
+        // per particle vertex, a quarter of the client thread's allocation.
+        staging.set(ValueLayout.JAVA_FLOAT, at, x);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 4, y);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 8, z);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 12, u);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 16, v);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 20, r);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 24, g);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 28, b);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 32, a);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 36, lu);
+        staging.set(ValueLayout.JAVA_FLOAT, at + 40, lv);
         vertexCount++;
     }
 

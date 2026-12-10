@@ -171,6 +171,34 @@ public final class JavaText {
         }
     }
 
+    /** The glyph run at the end of the open recording, if that is what its
+     * last entry is. */
+    private static GlyphRun glyphRun;
+
+    /** A run of recorded glyphs: packed, x bits, y bits, rgba per glyph. */
+    private static final class GlyphRun implements Runnable {
+        private int[] data = new int[64];
+        private int count;
+
+        void add(int packed, float x, float y, int rgba) {
+            if (count == data.length) {
+                data = java.util.Arrays.copyOf(data, count * 2);
+            }
+            data[count] = packed;
+            data[count + 1] = Float.floatToRawIntBits(x);
+            data[count + 2] = Float.floatToRawIntBits(y);
+            data[count + 3] = rgba;
+            count += 4;
+        }
+
+        @Override
+        public void run() {
+            for (int i = 0; i < count; i += 4) {
+                glyph(data[i], Float.intBitsToFloat(data[i + 1]), Float.intBitsToFloat(data[i + 2]), data[i + 3]);
+            }
+        }
+    }
+
     private static boolean logging() {
         return recording != null && !replaying;
     }
@@ -376,7 +404,16 @@ public final class JavaText {
      * {@code rgba} packs r in bits 0..7 through a in bits 24..31. */
     public static void glyph(int packed, float x, float y, int rgba) {
         if (logging()) {
-            recording.add(() -> glyph(packed, x, y, rgba));
+            // Consecutive glyphs share one growing array instead of one
+            // captured lambda each (the largest allocation site left on the
+            // client thread: a HUD is thousands of glyphs per redraw).
+            int last = recording.size() - 1;
+            GlyphRun run = last >= 0 && recording.get(last) == glyphRun ? glyphRun : null;
+            if (run == null) {
+                run = glyphRun = new GlyphRun();
+                recording.add(run);
+            }
+            run.add(packed, x, y, rgba);
         }
         TextPipeline target = pipeline;
         if (target == null) {

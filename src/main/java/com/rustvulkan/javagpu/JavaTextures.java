@@ -66,7 +66,10 @@ public final class JavaTextures {
         boolean samplerDirty;
     }
 
-    private static final Map<Integer, Entry> ENTRIES = new HashMap<>();
+    // Primitive-keyed: these are looked up several times per draw, and an
+    // Integer key was boxed on every lookup.
+    private static final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Entry> ENTRIES =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     // --- Uploads at the source -------------------------------------------
     // The game's own texture uploads (glTexImage2D / glTexSubImage2D through
@@ -78,7 +81,8 @@ public final class JavaTextures {
 
     /** Textures allocated with no pixels (vanilla allocates, then fills with
      * glTexSubImage2D): glId to width << 32 | height. */
-    private static final Map<Integer, Long> BLANK = new HashMap<>();
+    private static final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Long> BLANK =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
     private static boolean mipUpload;
 
     /** {@code TextureUtil.uploadTextureMipmap} is running: its hook already
@@ -95,7 +99,7 @@ public final class JavaTextures {
             return;
         }
         if (pixels == null) {
-            BLANK.put(glId, (long) width << 32 | height);
+            BLANK.put(glId, Long.valueOf((long) width << 32 | height));
         } else if (vanillaFormat(format, type) && pixels.remaining() >= width * height && plainUnpack()) {
             Entry entry = upload(glId, width, height, rgba(pixels, width * height), 1);
             if (entry != null) {
@@ -181,7 +185,8 @@ public final class JavaTextures {
         }
     }
 
-    private static final Map<Integer, MipStore> MIPS = new HashMap<>();
+    private static final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<MipStore> MIPS =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
 
     /** One sprite region of mip {@code level} uploaded to {@code glId}. Client thread. */
     public static void mipLevel(int glId, int level, int[] data, int width, int height, int x, int y) {

@@ -4423,3 +4423,34 @@ screenshots (854x480).
 - Test items were added on the platform at z=303.5 (two spawn eggs, an egg,
   a snowball, no gravity, no pickup), and hotbar slot 1 now holds a diamond
   sword.
+
+### Markers identified; allocation pass 2 (2026-12-09)
+
+- The four "unidentified markers" are the glow outlines of the four glowing
+  test cows near the BuildCraft area, seen from far away through the terrain
+  (Matthew). Remaining difference from vanilla, minor: at a few pixels in size
+  vanilla's outline blur fills the silhouette (white with a dark edge); ours
+  cuts the inside away, leaving a hollow ring. Not a bug in any other path;
+  everything written above about JourneyMap icons was a wrong guess.
+- `build/jfr-alloc.ps1` now ranks allocation sites by SAMPLE COUNT. Ranked by
+  the samples' weights it showed a different site at "90 %" in every run
+  (first the glyph lambda, then vanilla's `renderName`), which was an artefact.
+  The earlier "95 % VboRenderList" finding was real: `JavaPerf`'s rate dropped
+  7x when that loop was cancelled.
+- Client-thread allocation on the entity test platform (about 30 entities,
+  rain): 135 MiB/s before, about 99 MiB/s after:
+  - `ParticlePipeline.vertex` built a float[11] per particle vertex (about a
+    quarter of all samples): written field by field now;
+  - `JavaTextures` maps are fastutil int-keyed (an Integer was boxed on every
+    texture lookup, several per draw);
+  - the particle brightness cache returns the boxed value it stored instead
+    of boxing per particle per frame;
+  - recorded GUI glyphs go into one int array per run instead of one lambda
+    per glyph.
+  What is left is flat: the GUI mesh floor's recording copies
+  (`JavaText.mesh`, about 17 % of samples: a buffer copy, three array clones
+  and a lambda per mesh per HUD redraw), then vanilla's own sites.
+- State of the Rust renderer in Java mode: it presents nothing (every acquire
+  is skipped as occluded) and its only work is decoding the feed, about
+  0.23 ms per loop. Java still writes the feed except for GUI item quads.
+  Fully retiring it means not writing the feed at all in Java mode; not done.
