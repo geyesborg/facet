@@ -72,7 +72,7 @@ ENTRY_SITES = [
     ('SEM_BLEND_EQUATION:', 'GLSMBlend.glBlendEquation('),
     ('SEM_BLEND_EQUATION_SEPARATE', 'GLSMBlend.glBlendEquationSeparate('),
     ('SEM_COLOR_MASK', 'GLStateManager.glColorMask('),
-    ('SEM_SCISSOR', 'NativeRasterState.current().scissor('),
+    ('SEM_SCISSOR:', 'NativeRasterState.current().scissor('),  # colon: SEM_SCISSOR_INDEXED (q-1182) must not shadow the plain case
 ]
 
 # The GLSM executor doors behind the entry's routes: each must apply through the executor
