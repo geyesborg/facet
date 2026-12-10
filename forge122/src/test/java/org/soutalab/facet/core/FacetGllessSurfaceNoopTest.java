@@ -223,6 +223,45 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * Raw glFrustum and glTexGen setters are routed to their seats, not dropped into
+     * the counted fallback: the backend frustum mirror and GLSMTexEnvGen seats existed,
+     * only the raw routes were missing (e189). Source contract, same classpath reason
+     * as the tests above.
+     */
+    @Test
+    void frustumAndTexGenSettersAreRoutedToTheirSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glFrustum", "(DDDDDD)V", "glFrustum", "backend.frustum(left, right, bottom, top, near, far)"},
+                {"glTexGeni", "(III)V", "glTexGeni", "GLSMTexEnvGen.glTexGeni(coord, pname, param)"},
+                {"glTexGenf", "(IIF)V", "glTexGenf", "GLSMTexEnvGen.glTexGenf(coord, pname, param)"},
+                {"glTexGend", "(IID)V", "glTexGend", "GLSMTexEnvGen.glTexGend(coord, pname, param)"},
+                {"glTexGeniv", "(IIJ)V", "glTexGenivPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.IntBuffer.wrap(values))"},
+                {"nglTexGeniv", "(IIJ)V", "glTexGenivPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.IntBuffer.wrap(values))"},
+                {"glTexGenfv", "(IIJ)V", "glTexGenfvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.FloatBuffer.wrap(values))"},
+                {"nglTexGenfv", "(IIJ)V", "glTexGenfvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.FloatBuffer.wrap(values))"},
+                {"glTexGendv", "(IIJ)V", "glTexGendvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.DoubleBuffer.wrap(values))"},
+                {"nglTexGendv", "(IIJ)V", "glTexGendvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.DoubleBuffer.wrap(values))"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
