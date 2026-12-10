@@ -280,6 +280,13 @@ class FacetGllessSurfaceNoopTest {
      */
     @Test
     void blitSyncFlushCompressedSubRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+    /**
+     * Raw multi-bind and copy-tex remainder is routed to its GLSMTextures seats, not dropped
+     * into the counted fallback: every seat already existed, only the transformer's raw route
+     * was missing. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void multiBindCopyTexRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -320,6 +327,24 @@ class FacetGllessSurfaceNoopTest {
                         "GLStateManager.glCompressedTexSubImage3D("},
                 {"nglCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr",
                         "GLStateManager.glCompressedTexSubImage3D("},
+                {"glBindSamplers", "(IIJ)V", "glBindSamplers", "GLSMTextures.glBindSamplers(first, count,"},
+                {"nglBindSamplers", "(IIJ)V", "glBindSamplers", "GLSMTextures.glBindSamplers(first, count,"},
+                {"glBindTextures", "(IIJ)V", "glBindTextures", "GLSMTextures.glBindTextures(first, count,"},
+                {"nglBindTextures", "(IIJ)V", "glBindTextures", "GLSMTextures.glBindTextures(first, count,"},
+                {"glBindImageTextures", "(IIJ)V", "glBindImageTextures",
+                        "GLSMTextures.glBindImageTextures(first, count,"},
+                {"nglBindImageTextures", "(IIJ)V", "glBindImageTextures",
+                        "GLSMTextures.glBindImageTextures(first, count,"},
+                {"glCopyTexImage1D", "(IIIIIII)V", "glCopyTexImage1D", "GLSMTextures.glCopyTexImage1D(target,"},
+                {"nglCopyTexImage1D", "(IIIIIII)V", "glCopyTexImage1D", "GLSMTextures.glCopyTexImage1D(target,"},
+                {"glCopyTexSubImage1D", "(IIIIII)V", "glCopyTexSubImage1D",
+                        "GLSMTextures.glCopyTexSubImage1D(target,"},
+                {"nglCopyTexSubImage1D", "(IIIIII)V", "glCopyTexSubImage1D",
+                        "GLSMTextures.glCopyTexSubImage1D(target,"},
+                {"glCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D",
+                        "GLSMTextures.glCopyTexSubImage3D(target,"},
+                {"nglCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D",
+                        "GLSMTextures.glCopyTexSubImage3D(target,"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
@@ -333,6 +358,9 @@ class FacetGllessSurfaceNoopTest {
             assertTrue(transformer.contains("{\"" + route[0] + "\", \"" + route[1]
                             + "\", \"" + route[2] + "\"}"),
                     route[0] + " is routed in the default-return table");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
             assertTrue(hint.contains(route[3]),
                     "the hint forwards " + route[0] + " to its GLSM seat");
         }
