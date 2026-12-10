@@ -3121,6 +3121,33 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
+    public static void glDrawBuffersPtr(int count, long bufs) {
+        if (count <= 0 || bufs == 0L) return;
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glDrawBuffers(
+                org.lwjgl.system.MemoryUtil.memIntBuffer(bufs, count));
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3f}: the colour-sum input the FFP shaders read. */
+    public static void glSecondaryColor3f(float red, float green, float blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3f(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3d}: the double spelling of the same seat. */
+    public static void glSecondaryColor3d(double red, double green, double blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3d(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3b}: the signed-byte spelling of the same seat. */
+    public static void glSecondaryColor3b(byte red, byte green, byte blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3ub}: the unsigned-byte spelling of the same seat. */
+    public static void glSecondaryColor3ub(byte red, byte green, byte blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue);
+    }
+
     /** Maps the bound buffer's storage, as {@code glMapBuffer}/{@code glMapBufferRange} do; 0 is GL's NULL. */
     public static long glMapBuffer(int target, boolean range, long offset, long length, int access) {
         return org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mapBufferRoute(target, range, offset, length, access);

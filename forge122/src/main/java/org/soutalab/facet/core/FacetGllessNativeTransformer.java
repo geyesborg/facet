@@ -83,9 +83,12 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             "glDepthRange",             // glColorMaski and the indexed blend setters are routed to the single target's state below.
             // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
                         "glHint", "glLogicOp", "glClampColor",
-            "glReadBuffer", "glDrawBuffer", "glDrawBuffers",
-            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex",
-                        "glAlphaFunc", "glSecondaryColor3f"));
+            "glReadBuffer", "glDrawBuffer",
+            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex"));
+            // glDrawBuffers and the glSecondaryColor3* spellings are routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES and therefore absent here; glAlphaFunc is likewise absent - its
+            // explicit route in emitDefaultReturn answers it, and listing it here only risked
+            // shadowing that route if the two were ever evaluated in the other order.
 
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
@@ -1067,6 +1070,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
+            // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
+            // straight through GL20/GL14 silently kept the last mirrored value (e92 census).
+            {"nglDrawBuffers", "(IJ)V", "glDrawBuffersPtr"},
+            {"glDrawBuffers", "(IJ)V", "glDrawBuffersPtr"},
+            {"glSecondaryColor3f", "(FFF)V", "glSecondaryColor3f"},
+            {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d"},
+            {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b"},
+            {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
