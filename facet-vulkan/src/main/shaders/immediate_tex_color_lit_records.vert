@@ -89,7 +89,7 @@ void main() {
     // (scale 1/256, translate 8/256): a raw light coordinate of 0 must land on the centre of the light map's first
     // texel (0.5/16 = 8/256), not on its corner. Dividing without the +8 bias sampled half a texel off, which on a
     // 16x16 light map is the neighbouring texel at the boundaries.
-    vec3 lightmap = texture(u_Lightmap, (record.u_LightCoordPad.xy + 8.0) / 256.0).rgb;
+    vec3 lightmap = vec3(1.0, 0.0, 0.0);
     // The current glColor, which fixed-function multiplies into the vertex colour: the hurt flash's red
     // (glColor(1,0,0,0.3)) and the slime gel's translucent white (glColor(1,1,1,0.25)) both arrive this way, and a
     // drop leaves the gel opaque white and the flash invisible - the two operator reports this line exists for. The

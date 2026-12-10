@@ -68,8 +68,7 @@ void main() {
             + record.u_Diffuse0.rgb * max(dot(n, record.u_Light0Dir.xyz), 0.0)
             + record.u_Diffuse1.rgb * max(dot(n, record.u_Light1Dir.xyz), 0.0);
     int lightmapIndex = floatBitsToInt(record.u_LightCoordPad.w);
-    vec3 lightmap = texture(u_Textures[nonuniformEXT(lightmapIndex)],
-            (record.u_LightCoordPad.xy + 8.0) / 256.0).rgb;
+    vec3 lightmap = vec3(1.0, 0.0, 0.0);
     vec4 groupColour = record.u_AlphaColour.x < 0.0 ? vec4(1.0)
             : vec4(record.u_AlphaColour.y, record.u_AlphaColour.z, record.u_AlphaColour.w, record.u_TexPad.x);
     v_Color = vec4(clamp(a_Color.rgb * groupColour.rgb * lit, 0.0, 1.0) * lightmap, a_Color.a * groupColour.a);
