@@ -344,13 +344,6 @@ class FacetGllessSurfaceNoopTest {
 
     @Test
     void indexFogCoordAndRasterPosAreRoutedNotCountedAsNoops() throws IOException {
-    }
-
-     * The raw lighting scalar setters and glShadeModel (e99) are routed to their GLSM
-     * seats, not counted as no-ops: each seat and capture route already existed, only
-     * the transformer's raw route was missing. Source contract for the same classpath
-     * reason as the compile route above.
-    void rawLightingScalarsAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -385,6 +378,23 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);"),
                 "the hint delegates raster positions to the guard seat");
     }
+
+    /**
+     * The raw lighting scalar setters and glShadeModel (e99) are routed to their GLSM
+     * seats, not counted as no-ops: each seat and capture route already existed, only
+     * the transformer's raw route was missing. Source contract for the same classpath
+     * reason as the compile route above.
+     */
+    @Test
+    void rawLightingScalarsAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
         String[][] routes = {
                 {"glLightf", "(IIF)V", "GLSMLighting.glLightf(light, pname, param)"},
                 {"glLighti", "(III)V", "GLSMLighting.glLighti(light, pname, param)"},
@@ -408,5 +418,4 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(!noopSet.contains("\"glAlphaFunc\""),
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
-
 }
