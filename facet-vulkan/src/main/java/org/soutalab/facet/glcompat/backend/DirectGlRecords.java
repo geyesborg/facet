@@ -171,6 +171,12 @@ final class DirectGlRecords {
         int height;
         final List<Integer> drawBuffers = new ArrayList<>();
         int readBuffer = 0x8CE0; // GL_COLOR_ATTACHMENT0
+        /** ARB_framebuffer_no_attachments defaults (glFramebufferParameteri); fixed-sample-locations starts TRUE. */
+        int defaultWidth;
+        int defaultHeight;
+        int defaultLayers;
+        int defaultSamples;
+        int defaultFixedSampleLocations = 1;
     }
 
     static final class Shader {

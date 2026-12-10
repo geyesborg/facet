@@ -343,6 +343,9 @@ public final class GlFunctionTable {
         // cached and calls GL11.glColorMask only when the mask changes - so the stub is the one place that sees the
         // change that matters (false,false,false,false at RenderGlobal:1655).
         DirectGlCaptureEntry.fn("glColorMask", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COLOR_MASK, A_INT, A_INT, A_INT, A_INT);
+        // q-1169: the indexed setter was a no-op, so its mask reached neither seat.
+        DirectGlCaptureEntry.fn("glColorMaski", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COLOR_MASK_I, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glColorMaskIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COLOR_MASK_I, A_INT, A_INT, A_INT, A_INT, A_INT);
         // ---- DSA create-functions: same out-array shape as the glGen* family
         DirectGlCaptureEntry.fn("glCreateTextures", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_GEN, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glCreateBuffers", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_GEN, A_INT, A_PTR);
@@ -409,7 +412,7 @@ public final class GlFunctionTable {
         String[] noops = {
                 "glBindRenderbuffer",
                 "glBindSampler", "glBindBufferBase", "glBindBufferRange",
-                "glBlendColor", "glColorMaski", "glDepthMask", "glDepthFunc", "glDepthRange",
+                "glBlendColor", "glDepthMask", "glDepthFunc", "glDepthRange",
                 "glClearBufferfv", "glClearBufferiv",
                 "glClearBufferuiv", "glStencilFunc", "glStencilFuncSeparate", "glStencilOp", "glStencilOpSeparate",
                 "glStencilMask", "glStencilMaskSeparate", "glPolygonMode",
@@ -501,6 +504,12 @@ public final class GlFunctionTable {
                         A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
                 continue;
             }
+            if ("glSampleMaski".equals(name)) {
+                // q-1182: the sample mask word is recorded per index, not dropped; row stays in place.
+                DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_SAMPLE_MASK_I,
+                        A_INT, A_INT);
+                continue;
+            }
             if ("glTextureImage2DEXT".equals(name)) {
                 DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXIMAGE_NAMED_PIXELS,
                         A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
@@ -536,5 +545,18 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetSamplerParameterIiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetSamplerParameterIuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        // Appended last (q-1182): indexed raster state had no rows at all, so the calls
+        // vanished as unknown symbols. glSampleMaski keeps its noop-list position above
+        // with real semantics; these four are new names and renumber nothing.
+        DirectGlCaptureEntry.fn("glViewportIndexedf", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_VIEWPORT_INDEXED, A_INT, A_FLOAT, A_FLOAT, A_FLOAT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glScissorIndexed", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_SCISSOR_INDEXED, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glDepthRangeIndexed", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_DEPTH_RANGE_INDEXED, A_INT, A_DOUBLE, A_DOUBLE);
+        DirectGlCaptureEntry.fn("glMinSampleShading", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MIN_SAMPLE_SHADING, A_FLOAT);
+        // Appended last (e104): the DSA spellings of the framebuffer default-parameter
+        // setter/query. The bound setter is a no-op row above carrying a direct route;
+        // these two were unregistered entirely, so a DSA caller fell into the
+        // unknown-symbol record and its default shape never landed.
+        DirectGlCaptureEntry.fn("glNamedFramebufferParameteri", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glGetNamedFramebufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
     }
 }
