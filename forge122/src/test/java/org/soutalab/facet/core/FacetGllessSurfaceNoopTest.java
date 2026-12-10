@@ -244,7 +244,100 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * Raw framebuffer attachment/blit remainder (e174 census): only glFramebufferTexture2D was
+     * routed, so layered/1D/3D and renderbuffer attachments plus glBlitFramebuffer are routed to
+     * their GLSMFramebuffer seats, not counted as no-ops. Source contract, same classpath reason
+     * as the compile route above.
+     */
+    @Test
+    void rawFramebufferAttachmentAndBlitAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glFramebufferTexture", "(IIII)V",
+                        "GLSMFramebuffer.glFramebufferTexture(target, attachment, texture, level)"},
+                {"glFramebufferTexture1D", "(IIIII)V",
+                        "GLSMFramebuffer.glFramebufferTexture1D(target, attachment, textarget, texture, level)"},
+                {"glFramebufferTexture3D", "(IIIIII)V", "GLSMFramebuffer.glFramebufferTexture3D(target, attachment"},
+                {"glFramebufferTextureLayer", "(IIIII)V",
+                        "GLSMFramebuffer.glFramebufferTextureLayer(target, attachment, texture, level, layer)"},
+                {"glFramebufferTextureFace", "(IIIII)V",
+                        "GLSMFramebuffer.glFramebufferTextureFace(target, attachment, texture, level, face)"},
+                {"glFramebufferRenderbuffer", "(IIII)V",
+                        "GLSMFramebuffer.glFramebufferRenderbuffer(target, attachment, renderbuffertarget"},
+                {"glBlitFramebuffer", "(IIIIIIIIII)V", "GLSMFramebuffer.glBlitFramebuffer(srcX0, srcY0"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("\"" + route[0] + "\".equals(name)")
+                            && transformer.contains("\"ngl" + route[0].substring(2) + "\".equals(name)")
+                            && transformer.contains("\"" + route[1] + "\""),
+                    route[0] + " raw route carries the ngl spelling and its descriptor");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSMFramebuffer seat");
+        }
+    }
+
     /** Raw glDepthRange/glDepthRangef route to their GLSM seat, not the no-op set (e113). */
+
+    /**
+     * e222 (q-1226): the vector and integer spellings of the generic-attribute family route
+     * to the GLSMCurrentAttribs seat through the hint's readers; before this they fell into
+     * the counted fallback and a constant attribute set through them never landed. Source
+     * contract for the same classpath reason as the secondary-colour test above.
+     */
+    @Test
+    void vertexAttribVectorAndIntegerFormsAreRoutedToTheirSeat() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[] vectorForms = {
+                "glVertexAttrib1sv", "glVertexAttrib1fv", "glVertexAttrib1dv",
+                "glVertexAttrib2sv", "glVertexAttrib2fv", "glVertexAttrib2dv",
+                "glVertexAttrib3sv", "glVertexAttrib3fv", "glVertexAttrib3dv",
+                "glVertexAttrib4sv", "glVertexAttrib4fv", "glVertexAttrib4dv",
+                "glVertexAttrib4bv", "glVertexAttrib4iv", "glVertexAttrib4ubv",
+                "glVertexAttrib4usv", "glVertexAttrib4uiv",
+                "glVertexAttrib4Nbv", "glVertexAttrib4Nsv", "glVertexAttrib4Niv",
+                "glVertexAttrib4Nubv", "glVertexAttrib4Nusv", "glVertexAttrib4Nuiv",
+                "glVertexAttribI1iv", "glVertexAttribI2iv", "glVertexAttribI3iv", "glVertexAttribI4iv",
+                "glVertexAttribI1uiv", "glVertexAttribI2uiv", "glVertexAttribI3uiv", "glVertexAttribI4uiv",
+        };
+        for (String name : vectorForms) {
+            assertTrue(transformer.contains("{\"" + name + "\", \"(IJ)V\", \"" + name + "\"}"),
+                    name + " plain pointer spelling is routed");
+            assertTrue(transformer.contains("{\"n" + name + "\", \"(IJ)V\", \"" + name + "\"}"),
+                    name + " LWJGL ngl spelling is routed");
+            assertTrue(hint.contains("public static void " + name + "(int index, long address)"),
+                    name + " has a hint reader");
+        }
+        String[][] integerForms = {
+                {"glVertexAttribI1i", "(II)V"}, {"glVertexAttribI2i", "(III)V"},
+                {"glVertexAttribI3i", "(IIII)V"}, {"glVertexAttribI4i", "(IIIII)V"},
+                {"glVertexAttribI1ui", "(II)V"}, {"glVertexAttribI2ui", "(III)V"},
+                {"glVertexAttribI3ui", "(IIII)V"}, {"glVertexAttribI4ui", "(IIIII)V"},
+        };
+        for (String[] form : integerForms) {
+            assertTrue(transformer.contains(
+                            "{\"" + form[0] + "\", \"" + form[1] + "\", \"" + form[0] + "\"}"),
+                    form[0] + " is routed");
+            assertTrue(hint.contains("public static void " + form[0] + "(int index, int v0"),
+                    form[0] + " has a hint entry");
+        }
+        assertTrue(hint.contains("GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3)"),
+                "the fill funnels into the seat's 4f write");
+        assertTrue(hint.contains("ATTRIB_NUBYTE"), "normalised spellings keep their scale rule");
+    }
+
     @Test
     void rawDepthRangeIsRoutedToItsSeatNotCountedAsNoop() throws IOException {
         String transformer = Files.readString(findRepoFile(
@@ -500,5 +593,43 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates the normal to its seat");
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glEdgeFlag(flag);"),
                 "the hint delegates the edge flag to its seat");
+    }
+
+    /**
+
+     * DSA program-addressed uniforms are routed to the named program's seat,
+     * not counted away (e231): scalar, vector, matrix (incl. non-square) and
+     * the glGetProgramUniform readback all reach GLSMPrograms, which writes
+     * the named program's block whether or not it is bound.
+     */
+    @Test
+    void programUniformFamilyIsRoutedToItsSeatNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String route : new String[]{
+                "MOD_PROGRAM_UNIFORM_SCALAR",
+                "MOD_PROGRAM_UNIFORM_VECTOR",
+                "MOD_PROGRAM_UNIFORM_MATRIX",
+                "\"glProgramUniform\" + n",
+                "name.endsWith(\"glGetProgramUniformfv\")",
+                "name.endsWith(\"glGetProgramUniformiv\")"}) {
+            assertTrue(transformer.contains(route), "route exists: " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        for (String forward : new String[]{
+                "GLSMPrograms.glProgramUniform1f(program, location, x);",
+                "GLSMPrograms.glProgramUniform4i(program, location, x, y, z, w);",
+                "GLSMPrograms.glProgramUniformMatrix(",
+                "GLSMPrograms.glGetProgramUniformfv(",
+                "GLSMPrograms.glGetProgramUniformiv("}) {
+            assertTrue(hint.contains(forward), "the hint forwards: " + forward);
+        }
+        String store = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlProgramStore.java"));
+        assertTrue(store.contains("public void programUniform1f(int program, int location, float v0)"),
+                "the store seats program-addressed writes on the named program");
+        assertTrue(store.contains("putSamplerOrInts(this.programs.get(program), location, new int[] {v0});"),
+                "a program-addressed 1i seats sampler units on the named program");
     }
 }
