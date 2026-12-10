@@ -1221,8 +1221,13 @@ public final class VulkanSwapchain {
         // wl_surface reads supported=0. SDL_Vulkan_CreateSurface on the very same window presents
         // normally, but only when it is asked first: after the raw attempt has failed, the wl_surface
         // is dead for SDL too, which is why the #957 third-attempt fallback could not recover. So on
-        // Wayland the SDL-owned surface is attempt zero and the hand-built one is the fallback.
-        boolean sdlOwnedFirst = FacetWindow.sdl() && isWaylandCompositor(FacetWindow.sdlCompositor());
+        // NVIDIA Wayland the SDL-owned surface is attempt zero and the hand-built one is the fallback.
+        // The gate stays NVIDIA-only: the raw path is proven on the Intel/AMD Wayland stacks this
+        // renderer runs on daily, and SDL_Vulkan_CreateSurface was measured to die inside SDL's
+        // dispatch on one of those stacks, so the order only flips where the raw surface is proven
+        // dead. Widen the gate when another vendor's WSI is measured dead the same way.
+        boolean sdlOwnedFirst = context.isNvidiaGpu() && FacetWindow.sdl()
+                && isWaylandCompositor(FacetWindow.sdlCompositor());
         for (int attemptIndex = 0; ; attemptIndex++) {
             SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome,
                     sdlOwnedFirst && attemptIndex == 0);

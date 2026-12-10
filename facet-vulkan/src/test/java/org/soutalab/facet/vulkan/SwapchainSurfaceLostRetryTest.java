@@ -70,6 +70,18 @@ class SwapchainSurfaceLostRetryTest {
     }
 
     @Test
+    void waylandCompositorNamesAreMatchedCaseInsensitively() {
+        // The SDL-owned-surface-first gate (issue #950 root cause: GL/EGL window on the NVIDIA
+        // Wayland WSI) keys off this name; the loader reports it upper-case ("WAYLAND").
+        assertTrue(VulkanSwapchain.isWaylandCompositor("WAYLAND"));
+        assertTrue(VulkanSwapchain.isWaylandCompositor("wayland"));
+        assertFalse(VulkanSwapchain.isWaylandCompositor("X11"));
+        assertFalse(VulkanSwapchain.isWaylandCompositor("WIN32"));
+        assertFalse(VulkanSwapchain.isWaylandCompositor(null),
+                "GLFW line: no SDL compositor name, no SDL-owned attempt");
+    }
+
+    @Test
     void theLiveNativeHandleWinsOverAStaleWaylandProperty() {
         assertEquals(0xBEEFL, VulkanSwapchain.chooseWaylandSurface(0xDEADL, 0xBEEFL));
         assertEquals(0xDEADL, VulkanSwapchain.chooseWaylandSurface(0xDEADL, 0L),
