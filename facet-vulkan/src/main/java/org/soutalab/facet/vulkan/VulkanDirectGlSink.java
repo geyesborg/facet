@@ -1821,6 +1821,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     ExtendedFixedState.AttachmentBlend perBuffer = independent
                             && i < ext.perAttachmentBlend().size()
                             ? ext.perAttachmentBlend().get(i) : null;
+                    // colorWriteMask may differ per attachment without the
+                    // independentBlend feature (only the blend enable/factors/ops
+                    // must agree), so a recorded glColorMaski (q-1224) applies even
+                    // where the blend fields above fall back to the uniform form.
+                    ExtendedFixedState.AttachmentBlend maskSource =
+                            i < ext.perAttachmentBlend().size()
+                                    ? ext.perAttachmentBlend().get(i) : null;
                     attachment.get(i)
                             .blendEnable(perBuffer != null
                                     ? perBuffer.blendEnable() : key.blendEnabled())
@@ -1832,7 +1839,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             .dstAlphaBlendFactor(perBuffer != null ? perBuffer.dstAlpha() : ext.dstAlpha())
                             .alphaBlendOp(perBuffer != null
                                     ? perBuffer.equationAlpha() : ext.blendEquationAlpha())
-                            .colorWriteMask(key.colorWriteMask());
+                            .colorWriteMask(maskSource != null
+                                    ? maskSource.colorWriteMask() : key.colorWriteMask());
                 }
                 blending.pAttachments(attachment);
             }

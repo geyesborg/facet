@@ -1425,9 +1425,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      */
     public static void colorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
         if (index != 0) {
+            // q-1224: a per-buffer mask is recorded for the sink pipeline's
+            // colorWriteMask; dropping it wrote every channel of that buffer.
+            org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(index, red, green, blue, alpha);
             return;
         }
-        GLStateManager.glColorMask(red, green, blue, alpha);
+        org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(0, red, green, blue, alpha);
         NativeRasterState.current().colorMask((red ? 0x1 : 0) | (green ? 0x2 : 0)
                 | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
     }
