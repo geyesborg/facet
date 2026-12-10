@@ -704,6 +704,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             case "glBlendFuncSeparate": expected = "(IIII)V"; break;
             case "glBlendEquation": expected = "(I)V"; break;
             case "glBlendEquationSeparate": expected = "(II)V"; break;
+            case "glBlendColor": expected = "(FFFF)V"; break;
             case "glColorMask": expected = "(ZZZZ)V"; break;
             case "glCullFace":
             case "glFrontFace": expected = "(I)V"; break;

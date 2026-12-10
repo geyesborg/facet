@@ -192,7 +192,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
     public static final int SEM_IS_ENABLED_I = 91;   // (cap,index) -> recorded indexed enable bit
-    // 92=#989 SEM_BLEND_COLOR, 93=#984 (renumbered), 94-98=#990 indexed raster (renumbered); 99-100 here (e93).
+    public static final int SEM_BLEND_COLOR = 92;    // (r,g,b,a) float bits -> the constant blend colour (q-1174)
+    // 93=#984 (renumbered), 94-98=#990 indexed raster (renumbered); 99-100 here (e93).
     public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
     public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
 
@@ -1194,6 +1195,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 } else if ((int) c[0] > 0) {
                     DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
                 }
+                return 0L;
+            case SEM_BLEND_COLOR:
+                // Was a no-op row (q-1174): a raw glBlendColor never reached the GLSM
+                // record or the tracker, so CONSTANT_COLOR blending used the initial
+                // (0,0,0,0) constants and the GL_BLEND_COLOR query answered zeros.
+                // GLSMBlend writes both seats; the raster seat has no colour field.
+                GLSMBlend.glBlendColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
                 return 0L;
             case SEM_BEGIN:
                 GLSMDraws.glBegin((int) c[0]);
