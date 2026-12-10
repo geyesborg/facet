@@ -33,6 +33,9 @@ public final class BatchStateGuard {
     /** Whether the renderer currently in control defers its draws into a batch. */
     public static boolean isBatching() { return batchingAllowed.getAsBoolean(); }
 
+    /** Whether a deferred-geometry drain is installed at all (the common case is none). */
+    public static boolean hasFlush() { return flush != null; }
+
     public static void beforeChange() {
         run(flush);
     }
