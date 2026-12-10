@@ -3879,6 +3879,9 @@ public final class ValidationClient {
                 facet$projectredStageBuilt = true;
                 facet$buildProjectRedStage(mc);
             }
+            if (facet$projectredStageBuilt && worldTicks == 80 && facet$scene == Scene.PROJECTRED) {
+                facet$projectredClientProbe(mc);
+            }
             if (facet$projectredStageBuilt && worldTicks == 70) {
                 // The stage is placed on the server thread; its counters are read here, on the client
                 // tick, on the same tick the GregTech stage reads its own.
@@ -15727,6 +15730,68 @@ public final class ValidationClient {
      * names of what was placed, and the picture is read by eye. A kind whose placement failed reads as
      * not placed, never as not transparent.
      */
+    /**
+     * Client-side read of the ProjectRed row (q-1149): the placement counters are server-side, so a kind
+     * that placed but presents transparent splits into "the client tile entity never received its parts"
+     * and "the parts are there but produce no geometry". This logs, per row cell, the client block, the
+     * tile entity class, any part-list size reachable by reflection, and the baked model's quad count for
+     * the cell's (extended) state.
+     */
+    private void facet$projectredClientProbe(net.minecraft.client.Minecraft mc) {
+        try {
+            int px = (int) Math.floor(facet$pose.x);
+            int pz = (int) Math.floor(facet$pose.z);
+            int z = pz - 8;
+            StringBuilder out = new StringBuilder();
+            for (int x = px - 4; x <= px + 5; x++) {
+                for (int y = 3; y <= 6; y++) {
+                    net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(x, y, z);
+                    net.minecraft.block.state.IBlockState state = mc.world.getBlockState(pos);
+                    if (state.getBlock() == net.minecraft.init.Blocks.AIR
+                            || state.getBlock() == net.minecraft.init.Blocks.GRASS
+                            || state.getBlock() == net.minecraft.init.Blocks.STONE) {
+                        continue;
+                    }
+                    out.append(" [").append(x).append(',').append(y).append(',').append(z).append(' ')
+                            .append(state.getBlock().getRegistryName());
+                    net.minecraft.tileentity.TileEntity te = mc.world.getTileEntity(pos);
+                    out.append(" te=").append(te == null ? "null" : te.getClass().getName());
+                    if (te != null) {
+                        for (java.lang.reflect.Method m : te.getClass().getMethods()) {
+                            String n = m.getName().toLowerCase(java.util.Locale.ROOT);
+                            if (n.contains("part") && m.getParameterCount() == 0
+                                    && java.util.Collection.class.isAssignableFrom(m.getReturnType())) {
+                                try {
+                                    out.append(' ').append(m.getName()).append('=')
+                                            .append(((java.util.Collection<?>) m.invoke(te)).size());
+                                } catch (Throwable ignored) {
+                                    out.append(' ').append(m.getName()).append("=err");
+                                }
+                            }
+                        }
+                    }
+                    try {
+                        net.minecraft.block.state.IBlockState ext = state.getBlock()
+                                .getExtendedState(state, mc.world, pos);
+                        Object model = mc.getBlockRendererDispatcher().getModelForState(ext);
+                        java.lang.reflect.Method getQuads = model.getClass().getMethod("getQuads",
+                                net.minecraft.block.state.IBlockState.class,
+                                net.minecraft.util.EnumFacing.class, long.class);
+                        int quads = ((java.util.List<?>) getQuads.invoke(model, ext, null, 0L)).size();
+                        out.append(" model=").append(model.getClass().getName())
+                                .append(" quads=").append(quads);
+                    } catch (Throwable error) {
+                        out.append(" modelErr=").append(error);
+                    }
+                    out.append(']');
+                }
+            }
+            System.out.println("[Facet] FACET_PROJECTRED_CLIENT" + out);
+        } catch (Throwable error) {
+            System.out.println("[Facet] FACET_PROJECTRED_CLIENT failed: " + error);
+        }
+    }
+
     private void facet$buildProjectRedStage(final net.minecraft.client.Minecraft mc) {
         final net.minecraft.server.integrated.IntegratedServer server = mc.getIntegratedServer();
         if (server == null || mc.player == null) {
