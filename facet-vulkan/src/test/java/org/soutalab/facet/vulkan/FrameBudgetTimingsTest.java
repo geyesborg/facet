@@ -277,6 +277,26 @@ class FrameBudgetTimingsTest {
     }
 
     @Test
+    void otherSplitWpSeamsAreNamedNotLeftInUnexplained() {
+        // Production shape after the wpSeams bucket joined: buckets 7/8 are screen/passHead,
+        // bucket 9 sums the wp* brackets (here wpChunks=25, wpCamera=26). Those brackets are
+        // worldPass members, so worldRest subtracts them; before the bucket existed their time
+        // fell into unexplained even though it was measured.
+        int[][] buckets = {{TERRAIN}, {SETUP}, {ENTITIES}, {PARTICLES, PARTICLES_LIT}, {SKY},
+                {16, 17}, {18, 19}, {22}, {23, 24}, {25, 26}};
+        int[] members = {TERRAIN, SETUP, ENTITIES, PARTICLES, PARTICLES_LIT, SKY, FLUSH, 25, 26};
+        long[] means = meansWith(WORLD_PASS, 4_000_000L);
+        means[25 + 1] = 400_000L;
+        means[26 + 1] = 200_000L;
+        long[] split = FrameBudgetTimings.otherSplit(5_800_000L, 0L, means, 0L,
+                buckets, WORLD_PASS, members, FLUSH, 0L);
+        assertEquals(600_000L, split[15], "the wp* seams are named by their own bucket at index 15");
+        assertEquals(3_400_000L, split[9], "worldRest is worldPass minus the named members incl. wp*");
+        assertEquals(5_800_000L - 600_000L - 3_400_000L, split[11],
+                "unexplained no longer absorbs the measured wp* time");
+    }
+
+    @Test
     void otherSplitWorldRestExcludesTheFlushToo() {
         long[] means = meansWith(WORLD_PASS, 4_000_000L);
         means[TERRAIN + 1] = 1_500_000L;
