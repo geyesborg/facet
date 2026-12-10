@@ -3270,6 +3270,103 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    // Raw KHR_debug / GL43 debug family (e185 census): the GLSMDraws seats existed
+    // (explicit no-ops in the executor, like the invalidate family), but the transformer
+    // had no raw route, so a mod labelling objects or pushing debug groups straight
+    // through GL43/KHRDebug/ARBDebugOutput fell into the counted fallback and was
+    // reported as unmapped instead of reaching its seat.
+
+    /** A raw {@code GL43.glObjectLabel} CharSequence form. */
+    public static void glObjectLabel(int identifier, int name, CharSequence label) {
+        org.soutalab.facet.glcompat.GLSMDraws.glObjectLabel(identifier, name, label);
+    }
+
+    /** A raw {@code GL43.glObjectLabel} buffer form; the label is UTF-8 in the buffer. */
+    public static void glObjectLabel(int identifier, int name, java.nio.ByteBuffer label) {
+        glObjectLabel(identifier, name,
+                label == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(label));
+    }
+
+    /** A raw {@code GL43.nglObjectLabel} pointer form; a negative length is NUL-terminated. */
+    public static void glObjectLabelPtr(int identifier, int name, int length, long label) {
+        glObjectLabel(identifier, name, label == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(label)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(label, length));
+    }
+
+    /** A raw {@code GL43.glPushDebugGroup} CharSequence form. */
+    public static void glPushDebugGroup(int source, int id, CharSequence message) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPushDebugGroup(source, id, message);
+    }
+
+    /** A raw {@code GL43.glPushDebugGroup} buffer form; the message is UTF-8 in the buffer. */
+    public static void glPushDebugGroup(int source, int id, java.nio.ByteBuffer message) {
+        glPushDebugGroup(source, id,
+                message == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(message));
+    }
+
+    /** A raw {@code GL43.nglPushDebugGroup} pointer form; a negative length is NUL-terminated. */
+    public static void glPushDebugGroupPtr(int source, int id, int length, long message) {
+        glPushDebugGroup(source, id, message == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(message)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(message, length));
+    }
+
+    /** A raw {@code GL43.glPopDebugGroup}. */
+    public static void glPopDebugGroup() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPopDebugGroup();
+    }
+
+    /** A raw {@code GL43.glDebugMessageInsert} CharSequence form (ARB spelling shares it). */
+    public static void glDebugMessageInsert(int source, int type, int id, int severity,
+            CharSequence buf) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDebugMessageInsert(source, type, id, severity, buf);
+    }
+
+    /** A raw {@code GL43.glDebugMessageInsert} buffer form; the message is UTF-8 in the buffer. */
+    public static void glDebugMessageInsert(int source, int type, int id, int severity,
+            java.nio.ByteBuffer buf) {
+        glDebugMessageInsert(source, type, id, severity,
+                buf == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(buf));
+    }
+
+    /** A raw {@code GL43.nglDebugMessageInsert} pointer form; a negative length is NUL-terminated. */
+    public static void glDebugMessageInsertPtr(int source, int type, int id, int severity,
+            int length, long buf) {
+        glDebugMessageInsert(source, type, id, severity, buf == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(buf)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(buf, length));
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} buffer form (ARB spelling shares it). */
+    public static void glDebugMessageControl(int source, int type, int severity,
+            java.nio.IntBuffer ids, boolean enabled) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDebugMessageControl(
+                source, type, severity, ids, enabled);
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} count form: no id list is supplied. */
+    public static void glDebugMessageControl(int source, int type, int severity, int count,
+            boolean enabled) {
+        glDebugMessageControl(source, type, severity, (java.nio.IntBuffer) null, enabled);
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} array form. */
+    public static void glDebugMessageControl(int source, int type, int severity, int[] ids,
+            boolean enabled) {
+        glDebugMessageControl(source, type, severity,
+                ids == null ? null : java.nio.IntBuffer.wrap(ids), enabled);
+    }
+
+    /** A raw {@code GL43.nglDebugMessageControl} pointer form. */
+    public static void glDebugMessageControlPtr(int source, int type, int severity, int count,
+            long ids, boolean enabled) {
+        glDebugMessageControl(source, type, severity,
+                ids == 0L || count <= 0 ? null
+                        : org.lwjgl.system.MemoryUtil.memIntBuffer(ids, count),
+                enabled);
+    }
+
     /** A raw {@code GL11.glClearAccum}: routed to the seat, which guards the unsupported FFP op. */
     public static void glClearAccum(float red, float green, float blue, float alpha) {
         org.soutalab.facet.glcompat.GLSMDraws.glClearAccum(red, green, blue, alpha);
