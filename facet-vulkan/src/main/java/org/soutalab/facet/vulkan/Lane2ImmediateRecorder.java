@@ -8522,6 +8522,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
     boolean hudCacheRedirectActive;
+    /**
+     * True while the window being recorded attaches the HUD cache back face (item 18, q-1134).
+     * The back face is an owned image and always holds GL order, even though the game's bound
+     * identity still names the main framebuffer - so the P21 present flip must not apply to
+     * draws landing in it. Set at the window head's routing decision, cleared at the window tail.
+     */
+    boolean passHudBackFace;
     /** True while the HUD-cache override is suspended because a mod's own (non-main) FBO is bound. */
     boolean hudCacheOverrideSuspendedOffMain;
     private final org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass hudBackFacePass =
@@ -8565,6 +8572,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     @Override
     public void compositeHudCacheFront(org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget, int frontFace) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("hudComposite");
+        try {
+            facet$compositeHudCacheFront(hudTarget, frontFace);
+        } finally {
+            org.soutalab.facet.vulkan.FramePassTimings.end("hudComposite");
+        }
+    }
+
+    private void facet$compositeHudCacheFront(org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget, int frontFace) {
         if (!this.immediateWindowBusy) {
             this.fontBatch.facet$flushPendingFontBatch("hud-cache-composite");
             flushPendingBeforeGlDraw();
@@ -8603,10 +8619,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (this.hudCacheCompositePass == null) {
                     this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
                 }
+                // The destination's row order at record time decides the composite's Y mapping
+                // (item 18, q-1134): beginFrame above may have acquired the present borrow, in
+                // which case colorView() names the borrowed display-order image, not the owned
+                // GL-order one the identity push was written for.
+                boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
                 boolean composited = this.hudCacheCompositePass.record(
                         this.frame.commandBuffer, stack, hudTarget, frontFace,
                         this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
-                        this.targetWidth, this.targetHeight);
+                        this.targetWidth, this.targetHeight, dstDisplayOrder);
+                if (composited) {
+                    org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteCompositeRowOrder(dstDisplayOrder);
+                }
                 if (composited) {
                     // The composite binds a FullscreenPassPipeline into this frame's unified
                     // command buffer (submitCommands only records while frameBufferOpen), and
@@ -18158,6 +18182,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             hudCacheClear = this.hudBackFacePass.needsClear;
             this.hudBackFacePass.target = null;
         }
+        this.passHudBackFace = hudBackFaceWindow;
         if (wsTiming) {
             long now = System.nanoTime();
             this.wsHudNanos += now - this.wsMark;
@@ -18848,6 +18873,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.frame.facet$timestampPoolBase() + (windowSlot * 2) + 1);
             this.frame.immediatePassTimed = true;
         }
+        this.passHudBackFace = false;
     }
 
 
@@ -23708,6 +23734,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * order, so their draws keep the positive viewport and the baked front face.
      */
     boolean facet$currentTargetFlipped() {
+        if (this.passHudBackFace) {
+            // The HUD cache back face is owned and GL-ordered (item 18, q-1134): the bound
+            // identity still names main, but the attachment is not the borrowed present image,
+            // so the negative-height viewport would mirror the capture inside the back face.
+            return false;
+        }
         long identity = this.activeImmediateTarget;
         if (identity != 0L && identity != this.targetRegistry.mainIdentity()) {
             return false;
