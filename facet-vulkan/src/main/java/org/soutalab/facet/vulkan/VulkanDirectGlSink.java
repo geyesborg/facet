@@ -166,6 +166,41 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final VkDevice device;
     private final VulkanTextureRegistry textures;
     private final TransientAttachmentSlab attachmentSlab;
+    /**
+     * Opens the frame's recording on demand, installed by the funnel that owns the frame
+     * (item 14-kei). A direct-GL draw can arrive while no recording is open - the menu phase
+     * is the standing example: the GUI draws before any window flush opens the frame, so
+     * CustomMainMenu's raw glBegin/glEnd image quads were refused NO_FRAME every menu frame
+     * (no_frame=1547 by world join in legcamp-e-ftb1211f) while Lane 2 text queued and
+     * presented over the white clear. The opener first drains queued Lane 2 groups (so draw
+     * order against geometry offered before this draw is kept), then opens the recording the
+     * same way the terrain entry does; the frame's ordinary present close ends it.
+     */
+    private java.util.function.BooleanSupplier frameRecordingOpener;
+
+    /** Installs the funnel's frame-recording opener; see {@link #frameRecordingOpener}. */
+    public void setFrameRecordingOpener(java.util.function.BooleanSupplier opener) {
+        this.frameRecordingOpener = opener;
+    }
+
+    /**
+     * The open frame's slot, opening the recording first when none is open and an opener is
+     * installed. Returns -1 when no recording could be opened (the caller refuses NO_FRAME,
+     * as before). The command buffer is re-read by the caller after this returns, since an
+     * opener that just ran is what published it.
+     */
+    private int frameSlotOpeningIfNeeded() {
+        VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
+        int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
+        if (slot >= 0 || this.frameRecordingOpener == null) {
+            return slot;
+        }
+        if (!this.frameRecordingOpener.getAsBoolean()) {
+            return -1;
+        }
+        cmd = DirectGlFrameBridge.commandBuffer();
+        return cmd == null ? -1 : this.context.directGlFrameSlot();
+    }
 
     private final Map<Long, BufferRec> buffers = new HashMap<>();
     private final Map<Long, TextureRec> textureRecs = new HashMap<>();
@@ -248,8 +283,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                            DrawCommand draw) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
         flushPendingCompute();
+        int slot = frameSlotOpeningIfNeeded();
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
-        int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
             refuseDraw(NO_FRAME, "draw outside a frame recording");
             return;
@@ -871,8 +906,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     @Override
     public void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DISPATCH);
+        int slot = frameSlotOpeningIfNeeded();
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
-        int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
             DirectGlRefusalCensus.note(NO_FRAME, "compute dispatch outside a frame recording");
             return;
