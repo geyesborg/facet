@@ -745,6 +745,17 @@ public final class Lane2ImmediateState {
         return this.table != null ? this.table.textureMatrixVersion() : this.textureMatrixVersion;
     }
 
+    /**
+     * {@return the version of every matrix stack together}, for the recorder's
+     * captured-matrix freshness check. On the legacy route every matrix write also
+     * reaches the backend and sets its dirty flag, so a constant is exact there;
+     * under the single-table cutover the table is the only writer and its version
+     * is the only witness that the tops moved (issue #955).
+     */
+    public long matrixVersion() {
+        return this.table != null ? this.table.matrixVersion() : 0L;
+    }
+
     /** Records that a matrix on the active stack moved: the mode decides which version that is. */
     private void noteMatrixMutation() {
         noteMatrixMutation(matrixMode());

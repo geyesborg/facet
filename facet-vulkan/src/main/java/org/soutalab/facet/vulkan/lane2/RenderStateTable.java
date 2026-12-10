@@ -216,6 +216,18 @@ public final class RenderStateTable {
     private long projectionVersion;
     /** Bumped by a texture-stack mutation only. */
     private long textureVersion;
+    /**
+     * Bumped by every matrix mutation on any stack (and by a matrix-mode change, which
+     * moves no top but is marked with the same dirty bit). This is the version the
+     * recorder's captured {@code glModelView}/{@code glProjection} pair is keyed
+     * against: under the single-table cutover the GlStateManager mixin writes only
+     * this table and cancels the body, so the backend matrix methods that used to
+     * set the recorder's dirty flag never run, and without a version to compare the
+     * captured pair froze at whatever a stray dirty-setting call (the panorama's
+     * gluPerspective) last captured - all six panorama faces baked with face 0's
+     * modelview and the GUI drawn under the panorama projection (issue #955).
+     */
+    private long matrixVersion;
 
     /**
      * Whether this instance's writes run the before-change flush. The production singleton is
@@ -279,6 +291,9 @@ public final class RenderStateTable {
 
     private void markDirty(long bits) {
         this.dirtyMask |= bits;
+        if ((bits & DIRTY_MATRIX) != 0L) {
+            this.matrixVersion++;
+        }
     }
 
     // -- blend -------------------------------------------------------------------------
@@ -805,6 +820,16 @@ public final class RenderStateTable {
     /** {@return the version of the texture-matrix stacks, both units; see {@link #stateVersion()}. */
     public long textureMatrixVersion() {
         return this.textureVersion;
+    }
+
+    /**
+     * {@return the version of every matrix stack together}: bumped by each matrix
+     * mutation, so a consumer holding captured copies of the tops can tell they are
+     * stale by one comparison instead of trusting a dirty flag the single-table
+     * write route never sets on it (issue #955).
+     */
+    public long matrixVersion() {
+        return this.matrixVersion;
     }
 
     /** A matrix mutation on the active stack: the mode decides which version it moves. */
@@ -1395,6 +1420,7 @@ public final class RenderStateTable {
         this.lightMaskVersion++;
         this.projectionVersion++;
         this.textureVersion++;
+        this.matrixVersion++;
         this.lightGeneration++;
     }
 
