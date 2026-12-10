@@ -2085,9 +2085,15 @@ public final class ValidationClient {
     private static final String facet$GREGTECH_WORLD_LAYERS =
             "3;minecraft:bedrock,2*minecraft:dirt,minecraft:grass;1;";
 
-    /** The flat world's layers for a scene: the GTCEu showcase stands on clean ground, every other scene on the default. */
+    /**
+     * The flat world's layers for a scene: the showcase scenes stand on clean ground, every other scene on
+     * the default. The ProjectRed row is a showcase of the same kind - its pose and stage assume the clean
+     * surface, and on the default stack the row sits inside the glass/chest/enchanting-table layers with
+     * only that plane in frame (q-1130 attempt10, q-1149).
+     */
     private static String facet$sceneWorldLayers(Scene scene) {
-        return scene == Scene.GREGTECH ? facet$GREGTECH_WORLD_LAYERS : facet$DEFAULT_WORLD_LAYERS;
+        return scene == Scene.GREGTECH || scene == Scene.PROJECTRED
+                ? facet$GREGTECH_WORLD_LAYERS : facet$DEFAULT_WORLD_LAYERS;
     }
 
 
