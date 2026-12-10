@@ -1858,11 +1858,35 @@ public final class VulkanSwapchain {
             return;
         }
         int[] fresh = liveSurfaceExtent();
-        if (loadingExtentDiffers(fresh[0], fresh[1], this.width, this.height)) {
+        if (loadingDrawableDrift(fresh)) {
             this.outOfDate = true;
             this.acquireOutOfDate++;
             facet$noteRebuildNeeded("the loading present found the surface extent changed to "
-                    + fresh[0] + "x" + fresh[1]);
+                    + fresh[0] + "x" + fresh[1] + " (drawable candidate in "
+                    + "SwapchainCreateArguments.loadingExtentDrift)");
+        }
+    }
+
+    /**
+     * The composed drift decision for the loading present: the capabilities candidate (already in
+     * {@code fresh}, via {@link #liveSurfaceExtent}) plus the drawable candidate, decided by the
+     * pure composition {@link SwapchainCreateArguments#loadingExtentDrift}. The drawable vote is
+     * what closes the item 5 remainder: {@code extentOf} discards the drawable whenever
+     * {@code currentExtent} is concrete, so a WSI that keeps reporting the creation-time extent
+     * makes the fresh check compare the swapchain against itself. A failed query casts no vote.
+     */
+    private boolean loadingDrawableDrift(int[] fresh) {
+        if (loadingExtentDiffers(fresh[0], fresh[1], this.width, this.height)) {
+            return true;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            SwapchainCreateArguments.Surface offer = surfaceOffer(stack);
+            if (offer == null) {
+                return false;
+            }
+            int[] drawable = CopyReadSide.cachedWindowFramebufferSize();
+            return SwapchainCreateArguments.loadingExtentDrift(offer, drawable[0], drawable[1],
+                    this.width, this.height);
         }
     }
 

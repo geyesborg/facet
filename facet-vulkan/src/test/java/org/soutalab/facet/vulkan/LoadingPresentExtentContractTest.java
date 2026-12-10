@@ -128,6 +128,112 @@ class LoadingPresentExtentContractTest {
         assertTrue(body.contains("SDLEvents.SDL_PumpEvents()"), "the pump reaches SDL_PumpEvents");
     }
 
+    // ---- The composition remainder (ITEM5-SEAT-RESPLIT-2026-12-10): the predicate above only ever
+    // saw the capabilities candidate. extentOf returns a concrete currentExtent verbatim and drops
+    // the drawable, so on a WSI that keeps reporting the creation-time fullscreen extent the fresh
+    // check compared the swapchain against itself and never fired - the splash stayed clipped in
+    // the user's sway tile. The composed decision gives the drawable its own vote.
+
+    private static SwapchainCreateArguments.Surface surface(long currentW, long currentH,
+            int minW, int minH, int maxW, int maxH) {
+        SwapchainCreateArguments.Surface surface = new SwapchainCreateArguments.Surface();
+        surface.currentExtentWidth = currentW;
+        surface.currentExtentHeight = currentH;
+        surface.minExtentWidth = minW;
+        surface.minExtentHeight = minH;
+        surface.maxExtentWidth = maxW;
+        surface.maxExtentHeight = maxH;
+        return surface;
+    }
+
+    @Test
+    void aConcreteCapsExtentMatchingTheSwapchainCannotHideASmallerDrawable() {
+        // Caps still report the fullscreen 1920x1080 the swapchain was created at; the actual
+        // tiled drawable is 626x1018. Before the composition this was a permanent no-drift.
+        SwapchainCreateArguments.Surface surface = surface(1920, 1080, 1, 1, 8192, 8192);
+        assertTrue(SwapchainCreateArguments.loadingExtentDrift(surface, 626, 1018, 1920, 1080));
+    }
+
+    @Test
+    void aDrawableMatchingTheSwapchainCastsNoDriftVote() {
+        SwapchainCreateArguments.Surface surface = surface(1920, 1080, 1, 1, 8192, 8192);
+        assertFalse(SwapchainCreateArguments.loadingExtentDrift(surface, 1920, 1080, 1920, 1080));
+    }
+
+    @Test
+    void anUnusableDrawableCastsNoDriftVote() {
+        SwapchainCreateArguments.Surface surface = surface(1920, 1080, 1, 1, 8192, 8192);
+        assertFalse(SwapchainCreateArguments.loadingExtentDrift(surface, 0, 0, 1920, 1080));
+    }
+
+    @Test
+    void aDrawableBeyondTheSurfaceMaximumIsClampedBeforeVoting() {
+        SwapchainCreateArguments.Surface surface = surface(1920, 1080, 1, 1, 1920, 1080);
+        assertFalse(SwapchainCreateArguments.loadingExtentDrift(surface, 2560, 1440, 1920, 1080));
+    }
+
+    @Test
+    void aCapsExtentThatMovedStillFiresThroughTheComposition() {
+        SwapchainCreateArguments.Surface surface =
+                surface(SwapchainCreateArguments.EXTENT_UNSPECIFIED,
+                        SwapchainCreateArguments.EXTENT_UNSPECIFIED, 1, 1, 8192, 8192);
+        assertTrue(SwapchainCreateArguments.loadingExtentDrift(surface, 1280, 720, 1920, 1080));
+    }
+
+    // ---- The item 5 remainder (ITEM5-SEAT-RESPLIT-2026-12-10): the verdict above compares the
+    // swapchain against extentOf, which returns a concrete caps.currentExtent verbatim and discards
+    // the drawable - so a WSI that keeps reporting the creation-time extent makes the check compare
+    // the swapchain against itself. The composed decision therefore gives the drawable (clamped to
+    // the surface limits) its own vote.
+
+    private static SwapchainCreateArguments.Surface surfaceWithConcreteExtent(int width, int height) {
+        SwapchainCreateArguments.Surface surface = new SwapchainCreateArguments.Surface();
+        surface.currentExtentWidth = width;
+        surface.currentExtentHeight = height;
+        surface.minExtentWidth = 1;
+        surface.minExtentHeight = 1;
+        surface.maxExtentWidth = 4096;
+        surface.maxExtentHeight = 4096;
+        return surface;
+    }
+
+    @Test
+    void aConcreteCapsExtentMatchingTheSwapchainCannotHideASmallerTiledDrawable() {
+        // Caps still report the creation-time 1920x1080 and the swapchain matches them, but the
+        // compositor is showing the 626x1018 sway tile: the drawable vote must raise the verdict.
+        SwapchainCreateArguments.Surface surface = surfaceWithConcreteExtent(1920, 1080);
+        assertTrue(SwapchainCreateArguments.loadingExtentDrift(surface, 626, 1018, 1920, 1080));
+    }
+
+    @Test
+    void noDriftWhenCapsAndDrawableBothMatchTheSwapchain() {
+        SwapchainCreateArguments.Surface surface = surfaceWithConcreteExtent(1920, 1080);
+        assertFalse(SwapchainCreateArguments.loadingExtentDrift(surface, 1920, 1080, 1920, 1080));
+    }
+
+    @Test
+    void aCapsDifferenceStillDriftsWhenTheDrawableMatches() {
+        SwapchainCreateArguments.Surface surface = surfaceWithConcreteExtent(1280, 720);
+        assertTrue(SwapchainCreateArguments.loadingExtentDrift(surface, 1920, 1080, 1920, 1080));
+    }
+
+    @Test
+    void anUnusableDrawableCastsNoVote() {
+        SwapchainCreateArguments.Surface surface = surfaceWithConcreteExtent(1920, 1080);
+        assertFalse(SwapchainCreateArguments.loadingExtentDrift(surface, 0, 0, 1920, 1080));
+        assertFalse(SwapchainCreateArguments.loadingExtentDrift(surface, -1, 1080, 1920, 1080));
+    }
+
+    @Test
+    void theDrawableVoteIsClampedToTheSurfaceLimits() {
+        SwapchainCreateArguments.Surface surface = surfaceWithConcreteExtent(1920, 1080);
+        assertArrayEquals(new int[] {4096, 1080},
+                SwapchainCreateArguments.drawableExtentOf(surface, 8192, 1080));
+        // A drawable beyond the creatable maximum clamps onto the swapchain extent: no drift.
+        surface.maxExtentWidth = 1920;
+        assertFalse(SwapchainCreateArguments.loadingExtentDrift(surface, 2560, 1080, 1920, 1080));
+    }
+
     @Test
     void anUnusableFreshExtentNeverDiffers() {
         // A failed capabilities query or a minimised window answers {0, 0} (or a negative extent): that
