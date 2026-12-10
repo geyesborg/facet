@@ -4595,6 +4595,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** How many immediate windows recorded, over the whole run. */
     long windowRecords;
 
+    /**
+     * The cached window begin-info shapes, one per stencil-ness of the depth format; see
+     * {@link #facet$cachedWindowRenderingInfo}. Null until the first single-colour window asks.
+     */
+    WindowInfoShape windowInfoPlainShape;
+
+    /** The with-stencil twin of {@link #windowInfoPlainShape}. */
+    WindowInfoShape windowInfoStencilShape;
+
     final java.util.Map<String, Integer> groupsDrawnBySite = new java.util.LinkedHashMap<String, Integer>();
 
     /** The batch count per draw site, in the same order as {@link #groupsDrawnBySite}. */
@@ -17979,11 +17988,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // the panorama's faces were drawn into the frame image while the copy that feeds the blur still read the pair,
         // and the presented menu came out flat and washed out (distinct 96k -> 21k, top mean (164,167,177) ->
         // (203,201,198)). One image for the window in both directions is vanilla's own semantics.
-        boolean windowIdentity = this.targetRegistry.currentIdentity() == 0L;
+        // One read of the bound identity for both derivations: nothing between the two reads the
+        // old form made can rebind the target inside one window's recording, and the head of every
+        // window used to ask the registry for the same answer twice in consecutive lines.
+        long headIdentity = this.targetRegistry.currentIdentity();
+        boolean windowIdentity = headIdentity == 0L;
         if (windowIdentity) {
             this.targetStatistics.noteWindowDrawsToFrameImage();
         }
-        boolean chainIdentity = this.targetRegistry.currentIdentity() != 0L;
+        boolean chainIdentity = headIdentity != 0L;
         GllessFrameTarget offTarget = (this.targetRegistry.currentIsMain() || windowIdentity) ? null : offTargetTarget();
         // The image this pass attaches, so the sampling-side transition below can leave it alone. Default is the frame
         // image, which is what both the plain path and the fallback path attach.
@@ -18492,9 +18505,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 ? VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT
                 : this.frameTarget != null && this.passAttachedColorImage == this.frameTarget.colorImage()
                         ? GllessFrameTarget.COLOR_RENDER_LAYOUT : VK_IMAGE_LAYOUT_GENERAL;
-        VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
-                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
-                windowColorLayout);
+        // Single-colour windows - every window of the measured vanilla form - take the cached
+        // begin info; multi-colour windows keep the stack-built form (see
+        // facet$cachedWindowRenderingInfo).
+        VkRenderingInfo begin = passColorCount == 1
+                ? facet$cachedWindowRenderingInfo(passColorViews.get(passColorViews.position()),
+                        passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
+                        windowColorLayout)
+                : facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
+                        passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
+                        windowColorLayout);
         facet$noteJmWindow(discardDepth, hudCacheClear);
         if (wsTiming) {
             long now = System.nanoTime();
@@ -20364,6 +20384,109 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.openPassColorFormat = VK_FORMAT_UNDEFINED;
         this.openPassColorCount = 0;
         this.openPassDepthFormat = VK_FORMAT_UNDEFINED;
+    }
+
+    /**
+     * One cached window begin-info shape: the LWJGL structs live in owned (non-stack) memory for
+     * the recorder's lifetime, and the key fields say which window tuple they currently describe.
+     */
+    private static final class WindowInfoShape {
+        VkRenderingInfo info;
+        VkRenderingAttachmentInfo.Buffer colors;
+        VkRenderingAttachmentInfo depth;
+        long keyColorView;
+        long keyDepthView;
+        int keyDepthFormat;
+        int keyWidth;
+        int keyHeight;
+        int keyColorLayout;
+        boolean keyDiscardDepth;
+        boolean keyClearTarget;
+    }
+
+    /**
+     * The single-colour form of {@link #facet$windowRenderingInfo}, served from a cached shape
+     * instead of a per-window stack rebuild.
+     * <p>
+     * A window's begin info is a pure function of (colour view, depth view, depth format, extent,
+     * discard, clear, colour layout). The stack form rebuilt it for every window - the colour,
+     * depth and info callocs (a stencil fourth when the format has one) plus some thirty field
+     * writes - although in the measured vanilla form
+     * every window of a frame repeats the frame target's tuple, and the tuple itself moves only
+     * when the frame image rotates or the window is resized. This form compares the tuple and, on
+     * a match, writes nothing at all. {@code vkCmdBeginRendering} reads the struct synchronously
+     * while recording, so reuse across windows is safe; the two shapes (with and without a stencil
+     * attachment, so the stencil pointer is attached once at build and never rewritten) are one
+     * bounded allocation per recorder and are never freed, like the recorder itself.
+     * <p>
+     * Only the single-colour shape is cached - the frame target, the default pair and
+     * single-colour chain windows, which is the whole of the measured HD vanilla population.
+     * Multi-colour windows keep the stack-built form at the call site.
+     */
+    private VkRenderingInfo facet$cachedWindowRenderingInfo(long colorView, long depthView, int depthFormat,
+            int width, int height, boolean discardDepth, boolean clearTarget, int colorLayout) {
+        if (depthView == VK_NULL_HANDLE) {
+            throw new IllegalStateException("Immediate window has no depth attachment view");
+        }
+        if (colorView == VK_NULL_HANDLE) {
+            throw new IllegalStateException("Immediate window has no color attachment view at slot 0");
+        }
+        boolean stencil = VulkanDepthFormat.hasStencil(depthFormat);
+        WindowInfoShape shape = stencil ? this.windowInfoStencilShape : this.windowInfoPlainShape;
+        if (shape == null) {
+            shape = new WindowInfoShape();
+            shape.colors = VkRenderingAttachmentInfo.calloc(1);
+            // The colour clear value is the constant (0,0,0,0) the stack form writes, which is
+            // what calloc's zeroed memory already holds; the store op is STORE in both forms.
+            shape.colors.get(0).sType$Default()
+                    .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+            shape.depth = VkRenderingAttachmentInfo.calloc().sType$Default()
+                    .imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT);
+            // The depth clear value is the constant (1.0, 0); it is read only under a CLEAR load
+            // op, so writing it once at build covers every key the shape will ever describe.
+            shape.depth.clearValue().depthStencil().set(1.0f, 0);
+            shape.info = VkRenderingInfo.calloc().sType$Default()
+                    .layerCount(1).pColorAttachments(shape.colors).pDepthAttachment(shape.depth);
+            if (stencil) {
+                shape.info.pStencilAttachment(VkRenderingAttachmentInfo.calloc().sType$Default()
+                        .imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT));
+                this.windowInfoStencilShape = shape;
+            } else {
+                this.windowInfoPlainShape = shape;
+            }
+        }
+        if (shape.keyColorView != colorView || shape.keyDepthView != depthView
+                || shape.keyDepthFormat != depthFormat || shape.keyWidth != width
+                || shape.keyHeight != height || shape.keyColorLayout != colorLayout
+                || shape.keyDiscardDepth != discardDepth || shape.keyClearTarget != clearTarget) {
+            boolean clearDepth = discardDepth || clearTarget;
+            shape.colors.get(0)
+                    .imageView(colorView)
+                    .imageLayout(colorLayout)
+                    .loadOp(clearTarget ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD);
+            shape.depth
+                    .imageView(depthView)
+                    .loadOp(clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                            : VK_ATTACHMENT_STORE_OP_STORE);
+            if (stencil) {
+                shape.info.pStencilAttachment()
+                        .imageView(depthView)
+                        .loadOp(clearDepth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD)
+                        .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                                : VK_ATTACHMENT_STORE_OP_STORE);
+            }
+            shape.info.renderArea().extent().set(width, height);
+            shape.keyColorView = colorView;
+            shape.keyDepthView = depthView;
+            shape.keyDepthFormat = depthFormat;
+            shape.keyWidth = width;
+            shape.keyHeight = height;
+            shape.keyColorLayout = colorLayout;
+            shape.keyDiscardDepth = discardDepth;
+            shape.keyClearTarget = clearTarget;
+        }
+        return shape.info;
     }
 
     private static void facet$requireWindowViews(LongBuffer colorViews, int colorCount, long depthView) {
