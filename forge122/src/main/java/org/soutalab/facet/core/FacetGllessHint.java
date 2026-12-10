@@ -3138,6 +3138,31 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** A raw {@code GL13.glClientActiveTexture}: selects the unit client texcoord state lands on. */
+    public static void glClientActiveTexture(int texture) {
+        org.soutalab.facet.glcompat.GLSMTextures.glClientActiveTexture(texture);
+    }
+
+    /** A raw {@code GL11.glInterleavedArrays}: enables the interleaved client arrays at {@code pointer}. */
+    public static void glInterleavedArrays(int format, int stride, long pointer) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glInterleavedArrays(format, stride, pointer);
+    }
+
+    /** A raw {@code GL11.glPixelTransferf}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelTransferf(int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelTransferf(pname, param);
+    }
+
+    /** A raw {@code GL11.glPixelTransferi}: the integer form of the same write. */
+    public static void glPixelTransferi(int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelTransferi(pname, param);
+    }
+
+    /** A raw {@code GL11.glAccum}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glAccum(int op, float value) {
+        org.soutalab.facet.glcompat.GLSMDraws.glAccum(op, value);
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
