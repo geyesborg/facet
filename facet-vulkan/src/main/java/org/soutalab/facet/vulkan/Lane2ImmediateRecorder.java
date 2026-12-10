@@ -1078,6 +1078,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean matricesDirty = true;
 
+    /**
+     * The state table's matrix version at the last capture of {@code glModelView}/
+     * {@code glProjection}. Under the single-table cutover the GlStateManager matrix
+     * calls write only the table and never reach the backend methods that set
+     * {@link #matricesDirty}, so the flag alone left the captured pair frozen at
+     * whatever a stray dirty-setting call last captured: the title panorama's six
+     * faces all baked with face 0's modelview and the menu GUI drew under the
+     * panorama projection (issue #955). The version comparison is the witness
+     * that route actually moves.
+     */
+    long capturedMatrixVersion = -1L;
+
 
     /** Largest absolute element difference seen between the mirrored matrices and the ones read from OpenGL. */
     float mirroredModelViewDelta = -1.0f;
@@ -1660,7 +1672,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     {
         this.fontBatch.facet$setFontRunState(new FontBatch.FontRunState() {
             @Override public boolean stalled() { return Lane2ImmediateRecorder.this.frame.gpuStalled; }
-            @Override public boolean matricesDirty() { return Lane2ImmediateRecorder.this.matricesDirty; }
+            @Override public boolean matricesDirty() {
+                // The table version beside the flag, as in facet$refreshMatricesIfDirty:
+                // a glyph appended after a single-table matrix write must refuse and
+                // let the normal path re-capture, not join a run under stale matrices.
+                return Lane2ImmediateRecorder.this.matricesDirty
+                        || Lane2ImmediateRecorder.this.immediateState.matrixVersion()
+                                != Lane2ImmediateRecorder.this.capturedMatrixVersion;
+            }
             @Override public boolean mainTarget() { return Lane2ImmediateRecorder.this.targetRegistry.currentIsMain(); }
             @Override public long targetIdentity() { return Lane2ImmediateRecorder.this.targetRegistry.currentIdentity(); }
             @Override public boolean texture2dEnabled() { return Lane2ImmediateRecorder.this.immediateState.texture2dEnabled(); }
@@ -10368,6 +10387,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // the submission, so the flag has to come back exactly as it was: the saved matrices are the ones the mirror
         // had, and if it had moved they are stale - leaving the flag clear would hand the next batch a stale matrix.
         boolean savedMatricesDirty = this.matricesDirty;
+        long savedCapturedMatrixVersion = this.capturedMatrixVersion;
         // The font-run provenance flag (see the field): set for the submission below, whose
         // group closes stamp themselves from it, and restored with the rest of the state.
         boolean savedFontRunSubmitting = this.fontRunSubmitting;
@@ -10396,6 +10416,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // between the append and this flush sets the flag, and submitImmediateBatchBody captures on it - which
             // would draw the run with a transform it was never appended under.
             this.matricesDirty = false;
+            // The same suppression for the table-version witness: a matrix write
+            // between append and flush moved the version, and the refresh would
+            // re-capture the live matrices over the run's installed pair.
+            this.capturedMatrixVersion = this.immediateState.matrixVersion();
             // The sink's contract is that a refused run comes back as false so FontBatch can retain it and offer it
             // again at the next flush - {@link FontBatch.RunSink}'s own doc: "a refused run that is dropped is text
             // drawn by nobody". This returned true unconditionally, so the retention queue could only ever be entered
@@ -10437,6 +10461,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             System.arraycopy(savedProjection, 0, this.glProjection, 0, 16);
             System.arraycopy(savedModelView, 0, this.glModelView, 0, 16);
             this.matricesDirty = savedMatricesDirty;
+            this.capturedMatrixVersion = savedCapturedMatrixVersion;
         }
     }
 
@@ -10828,6 +10853,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             NullRenderer.noteImmediateBatchDropped(vertexCount);
             return true;
         }
+        // The captured matrices are this batch's own before either path reads them:
+        // the fast path clones glProjection/glModelView into its snapshot ahead of
+        // the accept seat's refresh, so a matrix write since the last batch (the
+        // single-table route moves only the table version) would otherwise stamp
+        // the previous batch's transform on this one. The font-run submission
+        // suppresses both witnesses while its installed pair is in force, so this
+        // stays a no-op there.
+        facet$refreshMatricesIfDirty();
         if (facet$tryVanillaFastPath(vertexStride, formatId, vertexAddress, vertexCount, drawMode)) {
             // Taken by the fast path: the batch's bytes are in the frame ring and one SoA
             // row names it; the recorder's group machinery never sees it. It is drawn by
@@ -13120,9 +13153,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * without marking the flag again.
      */
     private void facet$refreshMatricesIfDirty() {
-        if (this.matricesDirty) {
+        // The table's matrix version beside the flag: single-table GlStateManager
+        // writes move the version without ever setting the flag (issue #955, see
+        // capturedMatrixVersion). One long comparison per batch keeps the
+        // no-change path at the cost the flag alone had.
+        if (this.matricesDirty
+                || this.immediateState.matrixVersion() != this.capturedMatrixVersion) {
             captureGlMatrices();
             this.matricesDirty = false;
+            this.capturedMatrixVersion = this.immediateState.matrixVersion();
             compareMirroredAndLiveMatrices();
         }
     }
