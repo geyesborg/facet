@@ -3119,6 +3119,8 @@ public final class FacetGllessHint {
     /** A raw {@code GL31.glUniformBlockBinding}: assigns a uniform block to a binding point. */
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
+    }
+
     // Raw state setters (q-1187): each GLSM seat and its capture route already existed; the
     // transformer answered these names from its no-op set, so a mod setting them straight
     // through GL11/GL31 silently kept whichever value the last mirrored call left. The hint
