@@ -187,9 +187,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
     public static final int SEM_IS_ENABLED_I = 91;   // (cap,index) -> recorded indexed enable bit
-    // 92 is taken by in-flight PR #989 (SEM_BLEND_COLOR); 93-94 left for q-1182 (e85).
-    public static final int SEM_POINT_SIZE = 95;     // (size) float bits -> the point-size seat (e86)
-    public static final int SEM_SAMPLE_COVERAGE = 96; // (value,invert) -> the sample-coverage seat (e86)
+    // 92=#989 SEM_BLEND_COLOR, 93=#984 (renumbered), 94-98=#990 indexed raster (renumbered); 99-100 here (e93).
+    public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
+    public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
 
     /** Shared by every unresolved name: the dispatch path must not allocate an empty array per unknown symbol. */
     private static final byte[] EMPTY_ARGS = new byte[0];
