@@ -1595,6 +1595,7 @@ final class DirectGlDrawAssembler {
             }
             int guest = guestNames[i];
             fields.append("unit=").append(i)
+                    .append(" su=").append(program.samplerUnits[i])
                     .append(" guest=").append(guest)
                     .append(" sink=").append(program.samplerSinkScratch[i])
                     .append(" resolved=").append(program.samplerTexturesScratch[i]);
