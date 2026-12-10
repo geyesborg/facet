@@ -4663,3 +4663,29 @@ labelled fps counted game-loop passes, almost all without a render.
   were loop passes too, each doing the capture work while Rust presented on
   its own thread. The like-for-like figure today is the uncapped estimate, or
   a run with `-Drustvulkan.pace=false`.
+
+### Pacer sleeps between frames (2026-12-09 night)
+
+- `MinecraftMixin.rvIdle`: in a loop pass that does not render, the client
+  thread sleeps until shortly before the next frame is due, then spins the
+  rest. The wake margin follows the oversleep actually seen (twice the last
+  oversleep plus 0.1 ms, floor 0.2 ms, cap 3 ms) and relaxes again when it is
+  too wide to sleep at all. No sleep while scheduled tasks are pending or the
+  terrain backlog is deep. `-Drustvulkan.pace.sleep=false` keeps spinning.
+- `PreciseSleep`: a Windows high-resolution waitable timer through FFM.
+  `LockSupport.parkNanos` was tried first and woke late enough to miss frames
+  (title showed 202 fps and latency p95 7 ms). The timer's oversleep here:
+  avg 0.26 ms, max usually under 1 ms (one 7.4 ms outlier in three windows).
+  Not Windows, or no such timer: nothing sleeps and the pacer spins as before.
+- The perf line reports `sleeps N oversleep ms avg/max`.
+- Measured, RTX 4080, entity platform, 240 Hz, before -> after:
+  client thread 0.84 -> 0.63 cores, process 1.13 -> 0.90 cores; 240 -> 239-240
+  fps shown; interval p50/p90/p95 4.19/4.98/5.51 -> 4.19/5.51/5.77 ms; latency
+  p50 1.9-2.9 -> 2.0-3.0 ms (both vary that much between 10 s windows). So no
+  measurable latency cost, and a modest CPU saving: on this scene a frame
+  costs 2-3 ms of the 4.17 ms interval, so there is little idle time to give
+  back. A lighter scene or a 60 Hz display should save much more; not measured.
+- Two bugs on the way, both fixed: the first sleep's "oversleep" included the
+  timer's set-up time and pinned the margin at its cap, and the margin only
+  relaxed after a sleep, so once too wide it never slept again.
+- `build/cpu-sample.ps1`: cores used by the game and its busiest threads.

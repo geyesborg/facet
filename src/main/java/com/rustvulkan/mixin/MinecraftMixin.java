@@ -136,6 +136,7 @@ public abstract class MinecraftMixin {
             mc.skipRenderWorld = true;
             rvSkippedRender = true;
             com.rustvulkan.GuiCapture.frameDue(false);
+            rvIdle(interval - (now - rvLastRenderNanos), now);
             return;
         }
         // Keep the cadence exact (no drift against the display) unless the
@@ -144,6 +145,55 @@ public abstract class MinecraftMixin {
                 ? rvLastRenderNanos + interval : now;
         com.rustvulkan.GuiCapture.frameDue(true);
         com.rustvulkan.JavaPerf.frameStarted(now);
+    }
+
+    private static final boolean PACE_SLEEP =
+            !"false".equalsIgnoreCase(System.getProperty("rustvulkan.pace.sleep"));
+    /** How early to wake before the next frame is due: follows the oversleep
+     * the OS timer actually shows, so the frame still starts on time. */
+    @org.spongepowered.asm.mixin.Unique
+    private long rvSleepMargin = 500_000L;
+    @org.spongepowered.asm.mixin.Unique
+    private boolean rvTasksPending;
+    @org.spongepowered.asm.mixin.Unique
+    private boolean rvSleepWarm;
+
+    /** Between two frames the loop has nothing to do but wait. Spinning held a
+     * whole core at 100 % (over a hundred thousand empty passes a second);
+     * instead the thread sleeps until shortly before the next frame is due and
+     * only spins the last stretch. Input is pumped after the sleep, at the end
+     * of this pass, so the frame still samples fresh input. No sleep while
+     * scheduled tasks are waiting (a join's chunk flood) or the terrain
+     * backlog is deep: then the passes in between are doing real work.
+     * {@code -Drustvulkan.pace.sleep=false} keeps spinning. */
+    @org.spongepowered.asm.mixin.Unique
+    private void rvIdle(long remaining, long now) {
+        if (!PACE_SLEEP || rvTasksPending || RustVulkanMod.deepBacklog()) {
+            return;
+        }
+        if (!rvSleepWarm) {
+            // The first call sets the timer up (library lookup, handles): not
+            // a measurement of how late the timer wakes.
+            rvSleepWarm = true;
+            com.rustvulkan.JavaPerf.idle(1);
+            return;
+        }
+        long want = remaining - rvSleepMargin;
+        if (want < 200_000L) {
+            // Too close to the frame to sleep. A margin widened by one late
+            // wake-up relaxes again here, or it would never sleep again.
+            rvSleepMargin -= (rvSleepMargin - 200_000L) / 4096;
+            return;
+        }
+        if (!com.rustvulkan.JavaPerf.idle(want)) {
+            return;
+        }
+        long over = System.nanoTime() - now - want;
+        com.rustvulkan.JavaPerf.overslept(over);
+        // Wake margin: twice the oversleep just seen, decaying slowly towards
+        // the floor, so one late wake-up widens it at once.
+        long target = Math.max(200_000L, Math.min(3_000_000L, over * 2 + 100_000L));
+        rvSleepMargin = target > rvSleepMargin ? target : rvSleepMargin - (rvSleepMargin - target) / 64;
     }
 
     @Inject(method = "runGameLoop", require = 0, at = @At(value = "INVOKE",
@@ -174,6 +224,7 @@ public abstract class MinecraftMixin {
     private boolean rustvulkan$boundedScheduledDrain(Queue<?> queue) {
         if (queue.isEmpty()) {
             scheduledDrainDeadline = -1L;
+            rvTasksPending = false;
             return true;
         }
         long now = System.nanoTime();
@@ -185,6 +236,7 @@ public abstract class MinecraftMixin {
         if (now > scheduledDrainDeadline) {
             // Budget spent — report empty for this frame and re-arm next pass.
             scheduledDrainDeadline = -1L;
+            rvTasksPending = true;
             return true;
         }
         return false;

@@ -203,6 +203,21 @@ public final class JavaPerf {
      * presenting. On a software adapter the last two are the rasterizer. */
     private static final long[] PHASE_NANOS = new long[5];
 
+    private static int sleeps;
+    private static long oversleepNanos;
+    private static long oversleepMax;
+
+    /** The frame pacer's sleep between frames; false when it could not sleep. */
+    public static boolean idle(long nanos) {
+        return PreciseSleep.sleep(nanos);
+    }
+
+    public static void overslept(long nanos) {
+        sleeps++;
+        oversleepNanos += Math.max(0, nanos);
+        oversleepMax = Math.max(oversleepMax, nanos);
+    }
+
     private static int surfaceWidth;
     private static int surfaceHeight;
 
@@ -319,6 +334,13 @@ public final class JavaPerf {
                 surfaceWidth, surfaceHeight,
                 PHASE_NANOS[0] / 1e6 / presented, PHASE_NANOS[1] / 1e6 / presented,
                 PHASE_NANOS[2] / 1e6 / presented, PHASE_NANOS[3] / 1e6 / presented);
+        if (sleeps > 0) {
+            phases += String.format(Locale.ROOT, ", sleeps %d oversleep ms avg/max %.3f/%.3f", sleeps,
+                    oversleepNanos / 1e6 / sleeps, oversleepMax / 1e6);
+            sleeps = 0;
+            oversleepNanos = 0;
+            oversleepMax = 0;
+        }
         if (PHASE_NANOS[4] != 0) {
             phases += String.format(Locale.ROOT, ", pending writes %.2f", PHASE_NANOS[4] / 1e6 / presented);
         }
