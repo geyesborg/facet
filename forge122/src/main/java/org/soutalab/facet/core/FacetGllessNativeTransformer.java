@@ -1198,6 +1198,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
             {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
             {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // glArrayElement emits one vertex from the enabled client arrays into the open
+            // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
+            {"glArrayElement", "(I)V", "glArrayElement"},
     };
 
 

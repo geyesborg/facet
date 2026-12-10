@@ -3137,6 +3137,10 @@ public final class FacetGllessHint {
      * mod calling it raw is told (once) instead of having the call silently dropped while the
      * raster queries keep answering GL's initial values.
      */
+    public static void glArrayElement(int index) {
+        org.soutalab.facet.glcompat.GLSMDraws.glArrayElement(index);
+    }
+
     public static void glRasterPos2f(float x, float y) {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2f(x, y);
     }
