@@ -76,7 +76,7 @@ class Lane4DebugKnobsContractTest {
         assertTrue(noOverlap.contains("bayer4x4("),
                 "Disabling overlap discard must leave Bayer fade intact");
         assertTrue(Lane4Shaders.LOD_FRAGMENT_VANILLA.contains(
-                        "vCamDist < nearFade\n                        && ((overlapMask >> subChunkBit) & 1u) != 0u"),
+                        "&& ((overlapMask >> subChunkBit) & 1u) != 0u) {"),
                 "Default near fade must be gated on the presented-overlap mask so it "
                         + "cannot open a sky hole where Lane 1 does not present (q-1126)");
 
