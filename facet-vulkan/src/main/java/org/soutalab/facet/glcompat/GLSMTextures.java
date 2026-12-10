@@ -944,7 +944,7 @@ public final class GLSMTextures {
     public static void glClearTexImage(int texture, int level, int format, int type, ByteBuffer data) {
         rejectExitCapture();
             recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.BEGIN, texture, level);
-            EXECUTOR.clearTexImage(texture, level, format, type);
+            EXECUTOR.clearTexImage(texture, level, format, type, data);
             recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.END, texture, level);
             gpuCheckpoint(GpuCommandType.CLEAR_TEX_IMAGE);
         }

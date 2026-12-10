@@ -687,11 +687,35 @@ final class DirectGlProgramStore {
     public void programParameteri(int program, int pname, int value) {
     }
 
+    /**
+     * Program binaries are not served: {@code supportsProgramBinary()} answers
+     * false, so a guest that checks first never lands here, and the internal
+     * cache is gated on the same answer. A guest that calls anyway gets GL's
+     * failed-load outcome - LINK_STATUS false with the reason in the info log,
+     * which is what its fallback path reads - counted in the refusal census
+     * instead of the old empty body, which left a stale linked state standing
+     * and the loss invisible (q-1246).
+     */
     public void programBinary(int program, int binaryFormat, ByteBuffer binary) {
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "programBinary refused (program binaries unsupported)");
+        DirectGlRecords.Program rec = this.programs.get(program);
+        if (rec != null) {
+            rec.linked = false;
+            rec.failed = true;
+            rec.validateStatus = -1;
+            rec.infoLog = "program binary load failed: program binaries are not supported";
+        }
     }
 
+    /** The retrieval twin of {@link #programBinary}: length 0, counted. */
     public void getProgramBinary(int program, IntBuffer length, IntBuffer binaryFormat,
                                  ByteBuffer binary) {
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "getProgramBinary refused (program binaries unsupported)");
+        if (length != null && length.remaining() > 0) {
+            length.put(length.position(), 0);
+        }
     }
 
     /** Converter-internal bind: moves only the program draws resolve against. */
