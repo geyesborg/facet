@@ -4936,6 +4936,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     public void setLightmapUnitEnabled(boolean enabled) {
         this.lightmapUnitEnabled = enabled;
+        org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().setLightmapUnitEnabled(enabled);
         if (enabled) {
             this.immediateStatistics.noteLightmapUnitEnables();
         } else {
