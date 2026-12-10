@@ -1525,6 +1525,57 @@ final class DirectGlResourceStore {
         }
     }
 
+    private static final int GL_TEXTURE_BORDER_COLOR = 0x1004;
+
+    /** Vector spelling: scalar pnames land in the same ledger as the scalar setter. */
+    public void samplerParameteriv(int sampler, int pname, int[] params) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null || params == null || params.length == 0) return;
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            rec.borderColorI = java.util.Arrays.copyOf(params, 4);
+        } else {
+            rec.intParams.put(pname, params[0]);
+        }
+    }
+
+    public void samplerParameterfv(int sampler, int pname, float[] params) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null || params == null || params.length == 0) return;
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            rec.borderColor = java.util.Arrays.copyOf(params, 4);
+        } else {
+            rec.floatParams.put(pname, params[0]);
+        }
+    }
+
+    public int getSamplerParameteri(int sampler, int pname) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null) return 0;
+        Integer v = rec.intParams.get(pname);
+        if (v != null) return v;
+        Float f = rec.floatParams.get(pname);
+        return f == null ? 0 : Math.round(f);
+    }
+
+    public float getSamplerParameterf(int sampler, int pname) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null) return 0f;
+        Float f = rec.floatParams.get(pname);
+        if (f != null) return f;
+        Integer v = rec.intParams.get(pname);
+        return v == null ? 0f : v.floatValue();
+    }
+
+    public int[] getSamplerBorderColorI(int sampler) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        return rec == null || rec.borderColorI == null ? new int[4] : rec.borderColorI.clone();
+    }
+
+    public float[] getSamplerBorderColor(int sampler) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        return rec == null || rec.borderColor == null ? new float[4] : rec.borderColor.clone();
+    }
+
     // -- buffers ------------------------------------------------------------------------------------
 
     private static final int GL_PIXEL_UNPACK_BUFFER = 0x88EC;
