@@ -11915,6 +11915,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // pipeline from it, and the hash never sets it (facet$stateKey masks both).
                 stateKey |= POINT_KEY_BIT;
             }
+            if (formatId == VulkanImmediateFormats.ITEM && this.lightmapUnitEnabled) {
+                // The offer key cache leaves facet$stateScratch stale on a hit (see
+                // facet$offerStateKey): reading the lighting slot without
+                // materialising first answers with a previous batch's state, so an
+                // unlit hand batch could miss the lightmap-only variant whenever
+                // the last materialised batch was lit (item 29(b), q-1142).
+                facet$materializeOfferState();
+            }
             if (formatId == VulkanImmediateFormats.ITEM && state.length > 8 && state[8] == 0
                     && this.lightmapUnitEnabled && this.owner.facet$lightmapForCapture() != null) {
                 // Item 29 (b): an unlit ITEM batch inside a light-map-enabled bracket (the
