@@ -84,9 +84,11 @@ class HandBrightnessPinContractTest {
         String body = pinBody(entityRendererMixin());
         int unpacked = body.indexOf("(packed >> 16) & 0xFFFF");
         int supply = body.indexOf("OpenGlHelper.setLightmapTextureCoords(");
-        assertTrue(supply > unpacked,
-                "the pair is supplied through OpenGlHelper after the unpack, so LightmapCoordsMixin's "
-                        + "head hook performs the dual forward to the backend and the GLSM mirror");
+        int supplyEnd = supply < 0 ? -1 : body.indexOf("));", supply);
+        assertTrue(supply >= 0 && unpacked > supply && supplyEnd > unpacked,
+                "the pair is supplied as the arguments of the OpenGlHelper call (the unpack is inline "
+                        + "in the call), so LightmapCoordsMixin's head hook performs the dual forward "
+                        + "to the backend and the GLSM mirror");
         assertTrue(body.contains("OpenGlHelper.lightmapTexUnit"),
                 "the supply names the light-map unit, like LightmapCoordsMixin's forward");
     }
