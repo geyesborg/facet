@@ -1491,6 +1491,44 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return this.vanillaFastPath.refused();
     }
 
+    // Per-gate refusal seats of the fast path's take test (q-facet-v040-0982 successor instrument):
+    // the q-0982 leg read appended=0 and refused=0 over ~14k frames, which proved every offer died
+    // in the take test but could not name the gate, because only append() counted its refusals.
+    // Each seat below counts its own refusals so one run names the interference seat. The DISABLED
+    // state (the probe off) is not a refusal and is not counted: the feature is off, not refused.
+    static final int FP_GATE_REPLAYING = 0;
+    static final int FP_GATE_FONT_PENDING = 1;
+    static final int FP_GATE_TARGET_NOT_MAIN = 2;
+    static final int FP_GATE_GPU_STALLED = 3;
+    static final int FP_GATE_CAPTURE_ACTIVE = 4;
+    static final int FP_GATE_SHADOW_SWEEP = 5;
+    static final int FP_GATE_FORMAT_OR_MODE = 6;
+    static final int FP_GATE_RING_UNAVAILABLE = 7;
+    static final int FP_GATE_TEXTURE_REGISTRY = 8;
+    static final int FP_GATE_TEXTURE_MIRROR = 9;
+    static final int FP_GATE_PREPARE_REFUSED = 10;
+    static final int FP_GATE_COLOR_MIRROR = 11;
+    static final int FP_GATE_APPEND_REFUSED = 12;
+    static final int FP_GATE_COUNT = 13;
+
+    /** Seat names for {@link #FP_GATE_COUNT}, in seat order, printed by the frame-stats report. */
+    static final String[] FAST_PATH_GATE_NAMES = {
+            "replaying", "fontPending", "targetNotMain", "gpuStalled", "captureActive",
+            "shadowSweep", "formatOrMode", "ringUnavailable", "textureRegistry", "textureMirror",
+            "prepareRefused", "colorMirror", "appendRefused"};
+
+    private final long[] fastPathGateRefusals = new long[FP_GATE_COUNT];
+
+    /** Counts one take-test refusal at its seat. Only ever called on a refusal return. */
+    private void facet$noteFastPathGateRefusal(int gate) {
+        this.fastPathGateRefusals[gate]++;
+    }
+
+    /** {@return a snapshot of the per-gate refusal totals (read by the frame-stats report)}. */
+    long[] vanillaFastPathGateRefusals() {
+        return this.fastPathGateRefusals.clone();
+    }
+
 
     /** The font domain's fragment of the verification line (refactoring plan R2, stage 1). */
     final FontStatistics fontStats = new FontStatistics(this.fontBatch);
@@ -10723,13 +10761,34 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     private boolean facet$tryVanillaFastPath(int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode) {
-        if (!org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
-                || this.vanillaFastPathReplaying
-                || this.fontBatch.facet$hasPendingWork()
-                || !this.targetRegistry.currentIsMain()
-                || this.frame.gpuStalled
-                || this.frame.captureActive()
-                || facet$shadowSupplySweepActive()) {
+        if (!org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED) {
+            return false;
+        }
+        // The gate chain below evaluates in the same order as the combined condition it
+        // replaces; each refusal counts its own seat (see the FP_GATE_* seats) so a run can
+        // name which gate keeps the fast path from firing (q-facet-v040-0982).
+        if (this.vanillaFastPathReplaying) {
+            facet$noteFastPathGateRefusal(FP_GATE_REPLAYING);
+            return false;
+        }
+        if (this.fontBatch.facet$hasPendingWork()) {
+            facet$noteFastPathGateRefusal(FP_GATE_FONT_PENDING);
+            return false;
+        }
+        if (!this.targetRegistry.currentIsMain()) {
+            facet$noteFastPathGateRefusal(FP_GATE_TARGET_NOT_MAIN);
+            return false;
+        }
+        if (this.frame.gpuStalled) {
+            facet$noteFastPathGateRefusal(FP_GATE_GPU_STALLED);
+            return false;
+        }
+        if (this.frame.captureActive()) {
+            facet$noteFastPathGateRefusal(FP_GATE_CAPTURE_ACTIVE);
+            return false;
+        }
+        if (facet$shadowSupplySweepActive()) {
+            facet$noteFastPathGateRefusal(FP_GATE_SHADOW_SWEEP);
             return false;
         }
         if (formatId == org.soutalab.facet.vulkan.VulkanImmediateFormats.POSITION_COLOR_TEXGEN
@@ -10738,11 +10797,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || drawMode == org.lwjgl.opengl.GL11.GL_LINE_STRIP
                 || drawMode == org.lwjgl.opengl.GL11.GL_LINE_LOOP
                 || this.groupChange.facet$textureAffine() != null) {
+            facet$noteFastPathGateRefusal(FP_GATE_FORMAT_OR_MODE);
             return false;
         }
         org.soutalab.facet.vulkan.hal.FrameLinearRingAccess ring =
                 this.context.facet$frameLinearRingOrNull();
         if (ring == null) {
+            facet$noteFastPathGateRefusal(FP_GATE_RING_UNAVAILABLE);
             return false;
         }
         // The same materialisation the slow path performs before its preflight:
@@ -10754,12 +10815,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         org.soutalab.facet.vulkan.VulkanGlTexture live = null;
         if (boundTexture > 0) {
             if (this.textureRegistry == null) {
+                facet$noteFastPathGateRefusal(FP_GATE_TEXTURE_REGISTRY);
                 return false;
             }
             live = this.owner.facet$registry().get(boundTexture);
             if (live == null || !live.hasFullContent()) {
                 // The recorder path supplies the mirror first; a taken batch must
                 // already be preparable, because the executor cannot supply it later.
+                facet$noteFastPathGateRefusal(FP_GATE_TEXTURE_MIRROR);
                 return false;
             }
         }
@@ -10768,6 +10831,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // cache answers with this same entry. A refusal here keeps the batch on the
         // recorder path, which owns the supply and refusal machinery.
         if (prepareImmediate(formatId, boundTexture, stateKey, state, live, true) == null) {
+            facet$noteFastPathGateRefusal(FP_GATE_PREPARE_REFUSED);
             return false;
         }
         boolean preTransformed = facet$allowPreTransform(false, false,
@@ -10794,6 +10858,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // The group path falls back to a GL read for these formats; the
                 // snapshot has no GL to read at the window end, so the batch stays
                 // on the recorder path.
+                facet$noteFastPathGateRefusal(FP_GATE_COLOR_MIRROR);
                 return false;
             }
             color = this.groupColor(this.immediateState.colorRed(), this.immediateState.colorGreen(),
@@ -10827,8 +10892,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         org.soutalab.facet.vulkan.lane2.RenderStateTable table =
                 org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
         long tableKey = table.stateHash() ^ ((long) table.key().value() << 32);
-        return this.vanillaFastPath.append(ring, this.frame.frameSlot, tableKey, vertexAddress,
+        boolean taken = this.vanillaFastPath.append(ring, this.frame.frameSlot, tableKey, vertexAddress,
                 vertexCount, vertexStride, formatId, drawMode, snapshot);
+        if (!taken) {
+            facet$noteFastPathGateRefusal(FP_GATE_APPEND_REFUSED);
+        }
+        return taken;
     }
 
     /**
