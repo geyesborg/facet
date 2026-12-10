@@ -1092,6 +1092,16 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglInvalidateFramebuffer", "(IIJ)V", "glInvalidateFramebufferPtr"},
             {"glInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr"},
             {"nglInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr"},
+            // Tessellation / sample-shading state (e192 census): no seat and no
+            // route existed, so raw GL40 calls fell into the counted fallback.
+            // The GLSM seats record the state; pipeline consumption is successor.
+            {"glPatchParameteri", "(II)V", "glPatchParameteri"},
+            {"glPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr"},
+            {"nglPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr"},
+            {"glMinSampleShading", "(F)V", "glMinSampleShading"},
+            {"glPrimitiveBoundingBox", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
+            {"glPrimitiveBoundingBoxARB", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
+            {"glPrimitiveBoundingBoxEXT", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).

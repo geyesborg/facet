@@ -382,6 +382,54 @@ class FacetGllessSurfaceNoopTest {
                 "DSA 1D storage records a height-1 extent under the name");
     }
 
+    /**
+     * Raw tessellation / sample-shading state is routed to GLSM seats, not
+     * dropped into the counted fallback: neither seat nor route existed (e192).
+     * Source contract for the same classpath reason as above.
+     */
+    @Test
+    void patchAndSampleShadingStateIsRoutedToSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String rasterizer = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMRasterizer.java"));
+        String[][] routes = {
+                {"glPatchParameteri", "(II)V", "glPatchParameteri",
+                        "GLSMRasterizer.glPatchParameteri(pname, value)"},
+                {"glPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr",
+                        "GLSMRasterizer.glPatchParameterfv(pname, read)"},
+                {"nglPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr",
+                        "GLSMRasterizer.glPatchParameterfv(pname, read)"},
+                {"glMinSampleShading", "(F)V", "glMinSampleShading",
+                        "GLSMRasterizer.glMinSampleShading(value)"},
+                {"glPrimitiveBoundingBox", "(FFFFFFFF)V", "glPrimitiveBoundingBox",
+                        "GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,"},
+                {"glPrimitiveBoundingBoxARB", "(FFFFFFFF)V", "glPrimitiveBoundingBox",
+                        "GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,"},
+                {"glPrimitiveBoundingBoxEXT", "(FFFFFFFF)V", "glPrimitiveBoundingBox",
+                        "GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+        assertTrue(rasterizer.contains("ctx().patchVertices = value"),
+                "the seat records GL_PATCH_VERTICES");
+        assertTrue(rasterizer.contains("ctx().minSampleShadingValue"),
+                "the seat records the min sample shading rate");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
