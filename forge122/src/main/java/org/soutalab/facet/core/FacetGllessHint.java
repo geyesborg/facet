@@ -3234,6 +3234,103 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value);
     }
 
+    // Indexed array/vector spellings (q-1209): the scalar indexed seats above existed
+    // (q-1182) but the v/Arrayv forms had no raw route, so a mod writing viewports,
+    // scissor boxes or depth ranges through GL41 fell into the counted fallback.
+    // Each element forwards to the same scalar indexed seat, index 0 included.
+
+    /** A raw {@code GL41.nglViewportIndexedv}: one viewport from a float pointer. */
+    public static void glViewportIndexedvPtr(int index, long v) {
+        if (v == 0L) return;
+        glViewportIndexed(index,
+                org.lwjgl.system.MemoryUtil.memGetFloat(v),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 4L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 8L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 12L));
+    }
+
+    /** A raw {@code GL41.glViewportIndexedv}: one viewport from a FloatBuffer. */
+    public static void glViewportIndexedv(int index, java.nio.FloatBuffer v) {
+        if (v == null || v.remaining() < 4) return;
+        int p = v.position();
+        glViewportIndexed(index, v.get(p), v.get(p + 1), v.get(p + 2), v.get(p + 3));
+    }
+
+    /** A raw {@code GL41.nglViewportArrayv}: count viewports from a float pointer. */
+    public static void glViewportArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glViewportIndexedvPtr(first + i, v + 16L * i);
+        }
+    }
+
+    /** A raw {@code GL41.glViewportArrayv}: viewports from a FloatBuffer. */
+    public static void glViewportArrayv(int first, java.nio.FloatBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 4;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glViewportIndexed(first + i, v.get(p + 4 * i), v.get(p + 4 * i + 1),
+                    v.get(p + 4 * i + 2), v.get(p + 4 * i + 3));
+        }
+    }
+
+    /** A raw {@code GL41.nglScissorIndexedv}: one scissor box from an int pointer. */
+    public static void glScissorIndexedvPtr(int index, long v) {
+        if (v == 0L) return;
+        glScissorIndexed(index,
+                org.lwjgl.system.MemoryUtil.memGetInt(v),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 4L),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 8L),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 12L));
+    }
+
+    /** A raw {@code GL41.glScissorIndexedv}: one scissor box from an IntBuffer. */
+    public static void glScissorIndexedv(int index, java.nio.IntBuffer v) {
+        if (v == null || v.remaining() < 4) return;
+        int p = v.position();
+        glScissorIndexed(index, v.get(p), v.get(p + 1), v.get(p + 2), v.get(p + 3));
+    }
+
+    /** A raw {@code GL41.nglScissorArrayv}: count scissor boxes from an int pointer. */
+    public static void glScissorArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glScissorIndexedvPtr(first + i, v + 16L * i);
+        }
+    }
+
+    /** A raw {@code GL41.glScissorArrayv}: scissor boxes from an IntBuffer. */
+    public static void glScissorArrayv(int first, java.nio.IntBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 4;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glScissorIndexed(first + i, v.get(p + 4 * i), v.get(p + 4 * i + 1),
+                    v.get(p + 4 * i + 2), v.get(p + 4 * i + 3));
+        }
+    }
+
+    /** A raw {@code GL41.nglDepthRangeArrayv}: count depth ranges from a double pointer. */
+    public static void glDepthRangeArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glDepthRangeIndexed(first + i,
+                    org.lwjgl.system.MemoryUtil.memGetDouble(v + 16L * i),
+                    org.lwjgl.system.MemoryUtil.memGetDouble(v + 16L * i + 8L));
+        }
+    }
+
+    /** A raw {@code GL41.glDepthRangeArrayv}: depth ranges from a DoubleBuffer. */
+    public static void glDepthRangeArrayv(int first, java.nio.DoubleBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 2;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glDepthRangeIndexed(first + i, v.get(p + 2 * i), v.get(p + 2 * i + 1));
+        }
+    }
+
     /** Raw uniform-block introspection: zeroed integer and empty-name answers. */
     public static void glGetActiveUniformInt(int program, int index, int pname, long out) {
         if (out != 0L) {
