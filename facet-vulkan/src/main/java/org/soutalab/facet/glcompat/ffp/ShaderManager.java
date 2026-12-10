@@ -159,11 +159,27 @@ public final class ShaderManager {
             // named here is the previous draw's variant - this census runs before
             // the variant commit - which is the gun's own variant on its repeats.
             final Program program = getInstance().currentProgram;
-            final String variant = program == null ? "none"
-                    : "fkUnit1=" + (program.getFragmentKey().unitEnabled(1) ? 1 : 0)
-                    + " vkLightmap=" + (program.getVertexKey().lightmapEnabled() ? 1 : 0)
-                    + " locLmMat=" + program.locLightmapTextureMatrix
-                    + " locSampler1=" + program.locSampler[1];
+            String variant = "none";
+            if (program != null) {
+                // The uniform block's actual contents for the two lightmap inputs:
+                // GLSM state being right does not prove the upload landed (the
+                // generation guard can keep a stale identity in the block).
+                java.nio.FloatBuffer buf = java.nio.FloatBuffer.allocate(16);
+                EXECUTOR.getUniformfv(program.getProgramId(), program.locLightmapTextureMatrix, buf);
+                float upM00 = buf.get(0);
+                float upM11 = buf.get(5);
+                float upM30 = buf.get(12);
+                float upM31 = buf.get(13);
+                buf.clear();
+                EXECUTOR.getUniformfv(program.getProgramId(), program.locCurrentLightmapCoord, buf);
+                variant = "fkUnit1=" + (program.getFragmentKey().unitEnabled(1) ? 1 : 0)
+                        + " vkLightmap=" + (program.getVertexKey().lightmapEnabled() ? 1 : 0)
+                        + " locLmMat=" + program.locLightmapTextureMatrix
+                        + " locCoord=" + program.locCurrentLightmapCoord
+                        + " locSampler1=" + program.locSampler[1]
+                        + " upMat=" + upM00 + "," + upM11 + "," + upM30 + "," + upM31
+                        + " upCoord=" + buf.get(0) + "," + buf.get(1);
+            }
             final String signature = "enabled=" + (enabled ? 1 : 0)
                     + " binding=" + binding
                     + " " + variant
