@@ -548,5 +548,11 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glScissorIndexed", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_SCISSOR_INDEXED, A_INT, A_INT, A_INT, A_INT, A_INT);
         DirectGlCaptureEntry.fn("glDepthRangeIndexed", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_DEPTH_RANGE_INDEXED, A_INT, A_DOUBLE, A_DOUBLE);
         DirectGlCaptureEntry.fn("glMinSampleShading", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MIN_SAMPLE_SHADING, A_FLOAT);
+        // Appended last (e104): the DSA spellings of the framebuffer default-parameter
+        // setter/query. The bound setter is a no-op row above carrying a direct route;
+        // these two were unregistered entirely, so a DSA caller fell into the
+        // unknown-symbol record and its default shape never landed.
+        DirectGlCaptureEntry.fn("glNamedFramebufferParameteri", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glGetNamedFramebufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
     }
 }

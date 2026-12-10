@@ -582,6 +582,22 @@ public final class DirectGlExecutor {
         return this.runtime.framebufferController.checkFramebufferStatus(target);
     }
 
+    public void framebufferParameteri(int target, int pname, int param) {
+        this.runtime.framebufferController.framebufferParameteri(target, pname, param);
+    }
+
+    public void namedFramebufferParameteri(int framebuffer, int pname, int param) {
+        this.runtime.framebufferController.namedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    public int getFramebufferParameteri(int target, int pname) {
+        return this.runtime.framebufferController.getFramebufferParameteri(target, pname);
+    }
+
+    public int getNamedFramebufferParameteri(int framebuffer, int pname) {
+        return this.runtime.framebufferController.getNamedFramebufferParameteri(framebuffer, pname);
+    }
+
     public void blitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
         this.runtime.framebufferController.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
     }

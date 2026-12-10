@@ -1131,6 +1131,13 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glMateriali", "(III)V", "glMateriali"},
             {"glShadeModel", "(I)V", "glShadeModel"},
             {"glLineStipple", "(IS)V", "glLineStipple"},
+            // Framebuffer default parameters: the GLSM ledger seat exists (e104), but the
+            // raw names had no route, so a mod setting a no-attachments FBO's default shape
+            // straight through GL43/GL45 silently kept zeros and an incomplete status.
+            {"nglFramebufferParameteri", "(III)V", "glFramebufferParameteri"},
+            {"glFramebufferParameteri", "(III)V", "glFramebufferParameteri"},
+            {"nglNamedFramebufferParameteri", "(III)V", "glNamedFramebufferParameteri"},
+            {"glNamedFramebufferParameteri", "(III)V", "glNamedFramebufferParameteri"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
@@ -1778,12 +1785,16 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(IIJ)V".equals(descriptor) && name.endsWith("glGetNamedFramebufferParameteriv")) {
+            if ("(IIJ)V".equals(descriptor) && (name.endsWith("glGetNamedFramebufferParameteriv")
+                    || name.endsWith("glGetFramebufferParameteriv"))) {
+                // Answered from the default-parameter ledger (e104), not zeroed: the named
+                // form used to get a hard zero here even after glNamedFramebufferParameteri.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitVarInsn(Opcodes.LLOAD, 2);
-                method.visitInsn(Opcodes.ICONST_1);
-                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(name.contains("Named") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glZeroOut", "(JIZ)V", false);
+                        "glGetFramebufferParameter", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

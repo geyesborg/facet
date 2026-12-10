@@ -3274,6 +3274,25 @@ public final class FacetGllessHint {
     }
 
         /** A raw {@code GL11.glDepthMask}, for the same reason as {@link #glColor4f}: canopies and overlays set it raw. */
+    /** A raw {@code glFramebufferParameteri}: the no-attachments FBO default-shape ledger. */
+    public static void glFramebufferParameteri(int target, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferParameteri(target, pname, param);
+    }
+
+    /** A raw {@code glNamedFramebufferParameteri}: the DSA spelling of the same ledger. */
+    public static void glNamedFramebufferParameteri(int framebuffer, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    /** Raw {@code glGetFramebufferParameteriv}/{@code glGetNamedFramebufferParameteriv} readback. */
+    public static void glGetFramebufferParameter(int targetOrFramebuffer, int pname, long params, boolean named) {
+        if (params == 0L) return;
+        int value = named
+                ? org.soutalab.facet.glcompat.GLSMFramebuffer.glGetNamedFramebufferParameteri(targetOrFramebuffer, pname)
+                : org.soutalab.facet.glcompat.GLSMFramebuffer.glGetFramebufferParameteri(targetOrFramebuffer, pname);
+        org.lwjgl.system.MemoryUtil.memPutInt(params, value);
+    }
+
     public static void glDepthMask(boolean mask) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setDepthMask(mask);
