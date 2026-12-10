@@ -252,7 +252,7 @@ public final class Lane1Shaders {
             layout(local_size_x = 64) in;
             layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
             layout(std430, set = 0, binding = 1) writeonly buffer Commands { uint commands[]; };
-            layout(std430, set = 0, binding = 2) buffer Counters { uint counts[12]; };
+            layout(std430, set = 0, binding = 2) buffer Counters { uint counts[13]; };
             layout(set = 0, binding = 3) uniform sampler2D hiZ;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
             layout(std140, set = 0, binding = 5) uniform HiZCullParams {
@@ -301,6 +301,8 @@ public final class Lane1Shaders {
                         : region == 8u ? 15u * pc.regionStride
                         : region == 9u ? 18u * pc.regionStride
                         : region == 10u ? 21u * pc.regionStride
+                        : region == 11u ? 22u * pc.regionStride
+                        : region == 12u ? 25u * pc.regionStride
                         : 14u * pc.regionStride;
                 uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
@@ -375,8 +377,13 @@ public final class Lane1Shaders {
                 const float CUTOUT_RING_AXIS_MID_DIST2 = 1024.0;
                 const float CUTOUT_RING_AXIS_FAR_DIST2 = 4096.0;
                 const float CUTOUT_RING_GENERAL_FAR_DIST2 = 2304.0;
+                // C4 (distant cutout -> opaque program): past 96 blocks, cutout texels sit
+                // at/below mip resolution, so drawing them with the SOLID program drops the
+                // alpha-test discard and restores early_fragment_tests on the far foliage tail.
+                const float CUTOUT_DISTANT_MIN_DIST2 = 9216.0;
                 uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u
-                        : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u : 9u);
+                        : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u
+                        : (dist2 < CUTOUT_DISTANT_MIN_DIST2 ? 9u : 11u));
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
@@ -392,6 +399,7 @@ public final class Lane1Shaders {
                         emitAxisRuns(axisRegion, slot, axisBase, faceKeepMask(mn), layer * 6u);
                     }
                     uint genRegion = (layer == 0u && dist2 >= 2304.0) ? 7u
+                            : (layer == 1u && dist2 >= CUTOUT_DISTANT_MIN_DIST2) ? 12u
                             : (layer == 1u && dist2 >= CUTOUT_RING_GENERAL_FAR_DIST2) ? 10u
                             : (layer * 2u + 1u);
                     emitCommand(genRegion, ranges[range + 3u],
