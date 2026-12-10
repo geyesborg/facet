@@ -230,4 +230,41 @@ class FacetGllessSurfaceNoopTest {
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
     }
+    /**
+     * The raw lighting scalar setters and glShadeModel (e99) are routed to their GLSM
+     * seats, not counted as no-ops: each seat and capture route already existed, only
+     * the transformer's raw route was missing. Source contract for the same classpath
+     * reason as the compile route above.
+     */
+    @Test
+    void rawLightingScalarsAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glLightf", "(IIF)V", "GLSMLighting.glLightf(light, pname, param)"},
+                {"glLighti", "(III)V", "GLSMLighting.glLighti(light, pname, param)"},
+                {"glLightModelf", "(IF)V", "GLSMLighting.glLightModelf(pname, param)"},
+                {"glLightModeli", "(II)V", "GLSMLighting.glLightModeli(pname, param)"},
+                {"glColorMaterial", "(II)V", "GLSMLighting.glColorMaterial(face, mode)"},
+                {"glMaterialf", "(IIF)V", "GLSMLighting.glMaterialf(face, pname, param)"},
+                {"glMateriali", "(III)V", "GLSMLighting.glMateriali(face, pname, param)"},
+                {"glShadeModel", "(I)V", "GLSMRasterizer.glShadeModel(mode)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
 }

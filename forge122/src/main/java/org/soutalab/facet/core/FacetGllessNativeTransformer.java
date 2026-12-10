@@ -52,8 +52,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // like the answer came from the set and would shadow the route outright if the two were ever evaluated in
             // the other order. glLightfv/glLightModelfv and the whole unconditional colour family are routed above,
             // and are therefore absent.
-            "glLightf", "glLighti", "glLightiv", "glLightModelf", "glLightModeli",
-            "glLightModeliv", "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glShadeModel",
+            // The lighting scalar setters and glShadeModel are routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES (e99) and therefore absent; the vector forms stay listed
+            // until their buffer routes land.
+            "glLightiv", "glLightModeliv", "glMaterialfv",
                         "glNormal3f", "glNormal3b", "glNormal3fv",
             // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
             // so an entry here never answers them (the listing is kept for the names that have no route).
@@ -1079,6 +1081,17 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d"},
             {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b"},
             {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub"},
+            // Raw lighting scalar setters + shade model (e99): GLSM seats and capture routes
+            // exist; only this raw route was missing, so a mod setting them straight through
+            // GL11 kept whichever value the last mirrored call left.
+            {"glLightf", "(IIF)V", "glLightf"},
+            {"glLighti", "(III)V", "glLighti"},
+            {"glLightModelf", "(IF)V", "glLightModelf"},
+            {"glLightModeli", "(II)V", "glLightModeli"},
+            {"glColorMaterial", "(II)V", "glColorMaterial"},
+            {"glMaterialf", "(IIF)V", "glMaterialf"},
+            {"glMateriali", "(III)V", "glMateriali"},
+            {"glShadeModel", "(I)V", "glShadeModel"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
