@@ -39,6 +39,10 @@ public final class NativeRasterState {
     private int blendEquationRgb = Lane2ImmediateState.BLEND_FUNC_ADD;
     private int blendEquationAlpha = Lane2ImmediateState.BLEND_FUNC_ADD;
     private int colorMask = 0xF;
+    // Front glStencilMask write mask (q-1167): Lane 2's clear seats read it through
+    // FramebufferClearState.effectiveClearMask; before this field the live mask lived only
+    // in the GLSM cache and the Lane 3 tracker, neither readable from Lane 2. Full by default.
+    private int stencilWriteMask = 0xFFFFFFFF;
     private boolean cullEnabled;
     private int cullFace = Lane2ImmediateState.CULL_BACK;
     private int frontFace = 0x0901;
@@ -162,6 +166,13 @@ public final class NativeRasterState {
         if (this.blendEquationRgb == rgb && this.blendEquationAlpha == alpha) return;
         changing();
         this.blendEquationRgb = rgb; this.blendEquationAlpha = alpha;
+        this.version++;
+    }
+    public int stencilWriteMask() { return this.stencilWriteMask; }
+    public void stencilWriteMask(int mask) {
+        if (this.stencilWriteMask == mask) return;
+        changing();
+        this.stencilWriteMask = mask;
         this.version++;
     }
     public int colorMask() { return this.colorMask; }
