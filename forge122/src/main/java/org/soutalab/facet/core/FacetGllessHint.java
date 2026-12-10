@@ -3424,6 +3424,9 @@ public final class FacetGllessHint {
         if (infoLog != 0L && bufSize > 0) {
             org.lwjgl.system.MemoryUtil.memPutByte(infoLog, (byte) 0);
         }
+    }
+
+    /**
      * Raw transform-feedback / program-pipeline verbs (e205 census): forwarded
      * to the GLSMDraws guard seats so a mod using them raw is told by name
      * instead of having the capture or pipeline draw silently counted away.

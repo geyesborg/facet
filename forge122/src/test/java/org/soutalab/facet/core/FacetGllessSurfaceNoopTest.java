@@ -526,14 +526,6 @@ class FacetGllessSurfaceNoopTest {
      */
     @Test
     void rawImagingFamilyIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
-    /**
-     * Raw pixel/accumulation remainder and compiled-vertex-array lock are routed to
-     * GLSMDraws guard seats, not dropped into the counted fallback: neither seat nor
-     * route existed, so these GL11 names vanished silently where glAccum at least
-     * warns once. Source contract for the same classpath reason as above.
-     */
-    @Test
-    void pixelAccumRemainderIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -553,6 +545,25 @@ class FacetGllessSurfaceNoopTest {
                     "the hint forwards " + name + " to its GLSMDraws guard seat");
             assertTrue(seat.contains("guardUnsupportedFFP(\"" + name + "\", IMAGING_MSG)"),
                     name + " seat is an explicit guard, not a silent no-op");
+        }
+    }
+
+    /**
+     * Raw pixel/accumulation remainder and compiled-vertex-array lock are routed to
+     * GLSMDraws guard seats, not dropped into the counted fallback: neither seat nor
+     * route existed, so these GL11 names vanished silently where glAccum at least
+     * warns once. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void pixelAccumRemainderIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
         String draws = Files.readString(findRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
         String[][] routes = {
@@ -768,6 +779,9 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates fragment-output binding to the GLSM seat");
         assertTrue(hint.contains("public static void glGetUniformIndicesNative(int program, int uniformCount,"),
                 "uniform indices have a written GL_INVALID_INDEX answer");
+    }
+
+    /**
      * Transform-feedback / program-pipeline verbs are routed to their guard seats, not
      * counted away (e205): gen/create/delete/is had generic routes, but the verbs that
      * use the objects had no seat, so a raw capture or pipeline draw vanished silently.
