@@ -60,6 +60,18 @@ class TerrainFogSharedCurveTest {
     }
 
     @Test
+    void lodEnabledShortRangeLinearFogPassesThroughUnstretched() {
+        // Linear medium/effect fog (end inside the near scene) is the linear
+        // form of the item 28 seat D1 exclusion: Lane 1 must keep the
+        // captured curve even with LOD enabled.
+        LodFogCurve.Effective lane1 = VulkanBackendAdapter.terrainFogForFrame(
+                true, 128, 12, 1, 0.0f, 5.0f, 0.0f);
+        assertEquals(1, lane1.mode());
+        assertEquals(0.0f, lane1.start(), 0.001f);
+        assertEquals(5.0f, lane1.end(), 0.001f);
+    }
+
+    @Test
     void farEdgeFloorUsesNearDistanceWhenLodDistanceIsSmall() {
         // LOD 16 chunks (=256) vs near RD 12: far edge floor is 12*16+64 = 256,
         // the same formula Lane4LodFrontend applies.
