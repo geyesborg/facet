@@ -1162,7 +1162,11 @@ final class DirectGlProgramStore {
     }
 
     private org.soutalab.facet.vulkan.shader.ModGlslTranslator.UniformMember memberOf(int location) {
-        DirectGlRecords.Program rec = this.programs.get(this.currentProgram);
+        return memberOf(this.programs.get(this.currentProgram), location);
+    }
+
+    private org.soutalab.facet.vulkan.shader.ModGlslTranslator.UniformMember memberOf(
+            DirectGlRecords.Program rec, int location) {
         if (rec == null || rec.compiled == null) {
             return null;
         }
@@ -1179,7 +1183,10 @@ final class DirectGlProgramStore {
     }
 
     private void markUniformsDirty() {
-        DirectGlRecords.Program rec = this.programs.get(this.currentProgram);
+        markUniformsDirty(this.programs.get(this.currentProgram));
+    }
+
+    private void markUniformsDirty(DirectGlRecords.Program rec) {
         if (rec != null) {
             rec.uniformsDirty = true;
         }
@@ -1230,8 +1237,12 @@ final class DirectGlProgramStore {
     }
 
     private void putFloats(int location, float[] values) {
-        var member = memberOf(location);
-        ByteBuffer block = blockOf(location);
+        putFloats(this.programs.get(this.currentProgram), location, values);
+    }
+
+    private void putFloats(DirectGlRecords.Program rec, int location, float[] values) {
+        var member = memberOf(rec, location);
+        ByteBuffer block = rec == null ? null : rec.uniformBlock;
         if (member == null || block == null) {
             return;
         }
@@ -1242,12 +1253,16 @@ final class DirectGlProgramStore {
                 block.putFloat(offset, values[i]);
             }
         }
-        markUniformsDirty();
+        markUniformsDirty(rec);
     }
 
     private void putInts(int location, int[] values) {
-        var member = memberOf(location);
-        ByteBuffer block = blockOf(location);
+        putInts(this.programs.get(this.currentProgram), location, values);
+    }
+
+    private void putInts(DirectGlRecords.Program rec, int location, int[] values) {
+        var member = memberOf(rec, location);
+        ByteBuffer block = rec == null ? null : rec.uniformBlock;
         if (member == null || block == null) {
             return;
         }
@@ -1258,7 +1273,7 @@ final class DirectGlProgramStore {
                 block.putInt(offset, values[i]);
             }
         }
-        markUniformsDirty();
+        markUniformsDirty(rec);
     }
 
     public void uniform1f(int location, float v0) {
@@ -1270,15 +1285,22 @@ final class DirectGlProgramStore {
     }
 
     public void uniform1i(int location, int v0) {
-        DirectGlRecords.Program program = this.programs.get(this.currentProgram);
+        putSamplerOrInts(this.programs.get(this.currentProgram), location, new int[] {v0});
+    }
+
+    /** A 1i/1iv write: a sampler location seats texture units, anything else is a plain int write. */
+    private void putSamplerOrInts(DirectGlRecords.Program program, int location, int[] values) {
         if (program != null && program.compiled != null) {
             int sampler = resolveLocation(program, location) - program.compiled.uniforms().size();
             if (sampler >= 0 && sampler < program.samplerUnits.length) {
-                program.samplerUnits[sampler] = v0;
+                int count = Math.min(values.length, program.samplerUnits.length - sampler);
+                for (int i = 0; i < count; i++) {
+                    program.samplerUnits[sampler + i] = values[i];
+                }
                 return;
             }
         }
-        putInts(location, new int[] {v0});
+        putInts(program, location, values);
     }
 
     public void uniform1ui(int location, int v0) {
@@ -1330,25 +1352,7 @@ final class DirectGlProgramStore {
     }
 
     public void uniform1iv(int location, IntBuffer value) {
-        int[] values = readInts(value, 1);
-        DirectGlRecords.Program program = this.programs.get(this.currentProgram);
-        if (program != null && program.compiled != null) {
-            int sampler = resolveLocation(program, location) - program.compiled.uniforms().size();
-            if (sampler >= 0 && sampler < program.samplerUnits.length) {
-                // The array form of uniform1i's sampler branch: each value seats the
-                // texture unit of the sampler at that offset from the addressed one
-                // (a lone sampler takes values[0]; a run of samplers addressed from
-                // the first takes one unit each). Without this the write fell into
-                // putInts, whose member lookup answers null for sampler locations,
-                // and the assignment vanished silently.
-                int count = Math.min(values.length, program.samplerUnits.length - sampler);
-                for (int i = 0; i < count; i++) {
-                    program.samplerUnits[sampler + i] = values[i];
-                }
-                return;
-            }
-        }
-        putInts(location, values);
+        putSamplerOrInts(this.programs.get(this.currentProgram), location, readInts(value, 1));
     }
 
     public void uniform2(int location, FloatBuffer value) {
@@ -1424,31 +1428,109 @@ final class DirectGlProgramStore {
     }
 
     private void putMatrix(int location, int dimension, boolean transpose, FloatBuffer matrices) {
-        var member = memberOf(location);
-        ByteBuffer block = blockOf(location);
-        if (member == null || block == null || matrices == null) {
+        putMatrix(this.programs.get(this.currentProgram), location, dimension, dimension,
+                transpose, matrices, 1);
+    }
+
+    private void putMatrix(DirectGlRecords.Program rec, int location, int columns, int rows,
+                           boolean transpose, FloatBuffer matrices, int matrixCount) {
+        var member = memberOf(rec, location);
+        ByteBuffer block = rec == null ? null : rec.uniformBlock;
+        if (member == null || block == null || matrices == null || matrixCount <= 0) {
             return;
         }
         FloatBuffer view = matrices.duplicate();
-        int count = dimension * dimension;
-        if (view.remaining() < count) {
+        int count = columns * rows;
+        int matricesToWrite = Math.min(matrixCount, view.remaining() / count);
+        if (matricesToWrite <= 0) {
             return;
         }
-        float[] values = new float[count];
+        float[] values = new float[count * matricesToWrite];
         view.get(values);
         int offset = member.offset();
-        // The block layout is std140-style: each matrix column occupies a vec4 slot.
-        for (int column = 0; column < dimension; column++) {
-            for (int row = 0; row < dimension; row++) {
-                float value = transpose ? values[row * dimension + column]
-                        : values[column * dimension + row];
-                int at = offset + (column * 4 + row) * 4;
-                if (at + 4 <= block.capacity()) {
-                    block.putFloat(at, value);
+        // The block layout is std140-style: each matrix column occupies a vec4 slot,
+        // and an array of matrices strides by one whole matrix of column slots.
+        for (int m = 0; m < matricesToWrite; m++) {
+            for (int column = 0; column < columns; column++) {
+                for (int row = 0; row < rows; row++) {
+                    float value = transpose ? values[m * count + row * columns + column]
+                            : values[m * count + column * rows + row];
+                    int at = offset + (m * columns * 4 + column * 4 + row) * 4;
+                    if (at + 4 <= block.capacity()) {
+                        block.putFloat(at, value);
+                    }
                 }
             }
         }
-        markUniformsDirty();
+        markUniformsDirty(rec);
+    }
+
+    // ---- DSA program-addressed uniforms (glProgramUniform*, e231) ----
+    // The named program's own uniform block is written whether or not it is the
+    // bound program; unrouted, these fell into the transformer's counted
+    // fallback and the program kept its previous values (or defaults).
+
+    public void programUniform1f(int program, int location, float v0) {
+        putFloats(this.programs.get(program), location, new float[] {v0});
+    }
+
+    public void programUniform2f(int program, int location, float v0, float v1) {
+        putFloats(this.programs.get(program), location, new float[] {v0, v1});
+    }
+
+    public void programUniform3f(int program, int location, float v0, float v1, float v2) {
+        putFloats(this.programs.get(program), location, new float[] {v0, v1, v2});
+    }
+
+    public void programUniform4f(int program, int location, float v0, float v1, float v2, float v3) {
+        putFloats(this.programs.get(program), location, new float[] {v0, v1, v2, v3});
+    }
+
+    public void programUniform1i(int program, int location, int v0) {
+        putSamplerOrInts(this.programs.get(program), location, new int[] {v0});
+    }
+
+    public void programUniform2i(int program, int location, int v0, int v1) {
+        putInts(this.programs.get(program), location, new int[] {v0, v1});
+    }
+
+    public void programUniform3i(int program, int location, int v0, int v1, int v2) {
+        putInts(this.programs.get(program), location, new int[] {v0, v1, v2});
+    }
+
+    public void programUniform4i(int program, int location, int v0, int v1, int v2, int v3) {
+        putInts(this.programs.get(program), location, new int[] {v0, v1, v2, v3});
+    }
+
+    public void programUniformFloatv(int program, int location, int count, int components,
+                                     FloatBuffer values) {
+        if (values == null || count <= 0) {
+            return;
+        }
+        FloatBuffer view = values.duplicate();
+        float[] flat = new float[Math.min(view.remaining(), count * components)];
+        view.get(flat);
+        putFloats(this.programs.get(program), location, flat);
+    }
+
+    public void programUniformIntv(int program, int location, int count, int components,
+                                   IntBuffer values) {
+        if (values == null || count <= 0) {
+            return;
+        }
+        IntBuffer view = values.duplicate();
+        int[] flat = new int[Math.min(view.remaining(), count * components)];
+        view.get(flat);
+        if (components == 1) {
+            putSamplerOrInts(this.programs.get(program), location, flat);
+        } else {
+            putInts(this.programs.get(program), location, flat);
+        }
+    }
+
+    public void programUniformMatrix(int program, int location, int columns, int rows,
+                                     boolean transpose, FloatBuffer matrices, int count) {
+        putMatrix(this.programs.get(program), location, columns, rows, transpose, matrices, count);
     }
 
     public void getUniformfv(int program, int location, FloatBuffer params) {

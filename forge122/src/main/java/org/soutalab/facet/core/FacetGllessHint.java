@@ -412,6 +412,84 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniform4i(location, x, y, z, w);
     }
 
+    /** DSA program-addressed scalar uniforms (e231): values belong to the named program, bound or not. */
+    public static void glProgramUniform1f(int program, int location, float x) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform1f(program, location, x);
+    }
+
+    public static void glProgramUniform2f(int program, int location, float x, float y) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform2f(program, location, x, y);
+    }
+
+    public static void glProgramUniform3f(int program, int location, float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform3f(program, location, x, y, z);
+    }
+
+    public static void glProgramUniform4f(int program, int location, float x, float y, float z, float w) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform4f(program, location, x, y, z, w);
+    }
+
+    public static void glProgramUniform1i(int program, int location, int x) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform1i(program, location, x);
+    }
+
+    public static void glProgramUniform2i(int program, int location, int x, int y) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform2i(program, location, x, y);
+    }
+
+    public static void glProgramUniform3i(int program, int location, int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform3i(program, location, x, y, z);
+    }
+
+    public static void glProgramUniform4i(int program, int location, int x, int y, int z, int w) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform4i(program, location, x, y, z, w);
+    }
+
+    /** {@code nglProgramUniform{1..4}fv} and {@code nglProgramUniformMatrix{2,3,4,2x3,2x4,3x2,3x4,4x2,4x3}fv}. */
+    public static void glProgramUniformFloatv(int program, int location, int count, long values,
+                                              int components, boolean transpose, int columns, int rows) {
+        if (values == 0L || count <= 0) {
+            return;
+        }
+        if (columns > 0) {
+            java.nio.FloatBuffer buffer =
+                    org.lwjgl.system.MemoryUtil.memFloatBuffer(values, count * columns * rows);
+            org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformMatrix(
+                    program, location, columns, rows, transpose, buffer, count);
+            return;
+        }
+        java.nio.FloatBuffer buffer =
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(values, count * components);
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformFloatv(
+                program, location, count, components, buffer);
+    }
+
+    /** {@code nglProgramUniform{1..4}iv}. */
+    public static void glProgramUniformIntv(int program, int location, int count, long values,
+                                            int components) {
+        if (values == 0L || count <= 0) {
+            return;
+        }
+        java.nio.IntBuffer buffer = org.lwjgl.system.MemoryUtil.memIntBuffer(values, count * components);
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformIntv(
+                program, location, count, components, buffer);
+    }
+
+    /** {@code nglGetProgramUniform{iv,fv}}: a real readback of the named program's block. */
+    public static void glGetProgramUniformPtr(int program, int location, long params, boolean floats) {
+        if (params == 0L) {
+            return;
+        }
+        if (floats) {
+            org.soutalab.facet.glcompat.GLSMPrograms.glGetProgramUniformfv(
+                    program, location, org.lwjgl.system.MemoryUtil.memFloatBuffer(params, 16));
+        } else {
+            org.soutalab.facet.glcompat.GLSMPrograms.glGetProgramUniformiv(
+                    program, location, org.lwjgl.system.MemoryUtil.memIntBuffer(params, 16));
+        }
+    }
+
+
     /**
      * The pointer forms ({@code nglUniform{1..4}fv}, {@code nglUniformMatrix{2..4}fv}): {@code components} is the
      * element size the route passes, so one helper serves every spelling. A transposed matrix is stored as GL would
@@ -2268,6 +2346,46 @@ public final class FacetGllessHint {
     }
 
     /**
+     * The rest of the raw framebuffer attachment family (e174 census): only the 2D spelling above
+     * was routed, so a mod attaching a layered/1D/3D texture or a renderbuffer, or blitting between
+     * its own framebuffers, fell into the counted fallback and the attachment/blit silently vanished.
+     * Seats and capture cases already exist (GLSMFramebuffer / DirectGlCaptureEntry); only the raw
+     * route was missing. Direct seat forwards, matching the capture surface.
+     */
+    public static void glFramebufferTexture(int target, int attachment, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferTexture(target, attachment, texture, level);
+    }
+
+    public static void glFramebufferTexture1D(int target, int attachment, int textarget, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferTexture1D(target, attachment, textarget, texture, level);
+    }
+
+    public static void glFramebufferTexture3D(int target, int attachment, int textarget, int texture, int level,
+            int zoffset) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferTexture3D(target, attachment, textarget, texture,
+                level, zoffset);
+    }
+
+    public static void glFramebufferTextureLayer(int target, int attachment, int texture, int level, int layer) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferTextureLayer(target, attachment, texture, level, layer);
+    }
+
+    public static void glFramebufferTextureFace(int target, int attachment, int texture, int level, int face) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferTextureFace(target, attachment, texture, level, face);
+    }
+
+    public static void glFramebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferRenderbuffer(target, attachment, renderbuffertarget,
+                renderbuffer);
+    }
+
+    public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1,
+            int dstY1, int mask, int filter) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1,
+                dstY1, mask, filter);
+    }
+
+    /**
      * Raised by FramebufferMixin while a vanilla {@code Framebuffer} method runs: those already report their binds to
      * the renderer with the object's own identity, and the raw bind they make inside must not report a second one.
      */
@@ -3069,6 +3187,114 @@ public final class FacetGllessHint {
      * GL11 (the ATM3 pack's mods do - 2583 calls in one world leg) had it answered with a zero, so the mirror kept
      * whichever comparison the last GlStateManager call left.
      */
+    /**
+     * Raw current-attribute setters with no vertex-format consumer here ({@code glIndex*},
+     * {@code glFogCoord*}): the GLSM seat tracks the values so the matching queries answer what the
+     * mod set instead of the initial value the VOID_NOOPS answer left behind.
+     */
+    public static void glIndexd(double index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexd(index);
+    }
+
+    public static void glIndexf(float index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexf(index);
+    }
+
+    public static void glIndexi(int index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexi(index);
+    }
+
+    public static void glIndexs(short index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexs(index);
+    }
+
+    public static void glIndexub(byte index) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexub(index);
+    }
+
+    public static void glFogCoordf(float coord) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glFogCoordf(coord);
+    }
+
+    public static void glFogCoordd(double coord) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glFogCoordd(coord);
+    }
+
+    // Buffer (ngl pointer) spellings of the same setters (e109 union): read the single value and
+    // forward to the scalar seat above.
+    public static void glFogCoordfv(long address) {
+        if (address != 0L) glFogCoordf(org.lwjgl.system.MemoryUtil.memGetFloat(address));
+    }
+
+    public static void glFogCoorddv(long address) {
+        if (address != 0L) glFogCoordd(org.lwjgl.system.MemoryUtil.memGetDouble(address));
+    }
+
+    public static void glIndexfv(long address) {
+        if (address != 0L) glIndexf(org.lwjgl.system.MemoryUtil.memGetFloat(address));
+    }
+
+    public static void glIndexdv(long address) {
+        if (address != 0L) glIndexd(org.lwjgl.system.MemoryUtil.memGetDouble(address));
+    }
+
+    public static void glIndexiv(long address) {
+        if (address != 0L) glIndexi(org.lwjgl.system.MemoryUtil.memGetInt(address));
+    }
+
+    public static void glIndexsv(long address) {
+        if (address != 0L) glIndexs(org.lwjgl.system.MemoryUtil.memGetShort(address));
+    }
+
+    public static void glIndexubv(long address) {
+        if (address != 0L) glIndexub(org.lwjgl.system.MemoryUtil.memGetByte(address));
+    }
+
+    /**
+     * Raw {@code glRasterPos*}: the same guard refusal the mirrored GLStateManager path gives, so a
+     * mod calling it raw is told (once) instead of having the call silently dropped while the
+     * raster queries keep answering GL's initial values.
+     */
+    public static void glArrayElement(int index) {
+        org.soutalab.facet.glcompat.GLSMDraws.glArrayElement(index);
+    }
+
+    public static void glRasterPos2f(float x, float y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2f(x, y);
+    }
+
+    public static void glRasterPos2d(double x, double y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2d(x, y);
+    }
+
+    public static void glRasterPos2i(int x, int y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos2i(x, y);
+    }
+
+    public static void glRasterPos3f(float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos3f(x, y, z);
+    }
+
+    public static void glRasterPos3d(double x, double y, double z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos3d(x, y, z);
+    }
+
+    public static void glRasterPos3i(int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos3i(x, y, z);
+    }
+
+    public static void glRasterPos4f(float x, float y, float z, float w) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4f(x, y, z, w);
+    }
+
+    public static void glRasterPos4d(double x, double y, double z, double w) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4d(x, y, z, w);
+    }
+
+    public static void glRasterPos4i(int x, int y, int z, int w) {
+        org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
@@ -3189,6 +3415,219 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue);
     }
 
+    /** A raw {@code GL14.glSecondaryColor3s}: the signed-short spelling of the same seat. */
+    public static void glSecondaryColor3s(short red, short green, short blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3s(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3us}: the unsigned-short spelling of the same seat. */
+    public static void glSecondaryColor3us(short red, short green, short blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3us(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3i}: the signed-int spelling of the same seat. */
+    public static void glSecondaryColor3i(int red, int green, int blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3i(red, green, blue);
+    }
+
+    /** A raw {@code GL14.glSecondaryColor3ui}: the unsigned-int spelling of the same seat. */
+    public static void glSecondaryColor3ui(int red, int green, int blue) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glSecondaryColor3ui(red, green, blue);
+    }
+
+    // The buffer spellings LWJGL's Buffer overloads call: each reads its own width at the
+    // pointer and funnels into the scalar form above, so one scale rule covers the family.
+    // A null pointer is GL's no-value and leaves the seat untouched, as the colour readers do.
+
+    public static void glSecondaryColor3bv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3b(org.lwjgl.system.MemoryUtil.memGetByte(address),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 1L),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 2L));
+    }
+
+    public static void glSecondaryColor3sv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3s(org.lwjgl.system.MemoryUtil.memGetShort(address),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 2L),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 4L));
+    }
+
+    public static void glSecondaryColor3iv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3i(org.lwjgl.system.MemoryUtil.memGetInt(address),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 8L));
+    }
+
+    public static void glSecondaryColor3fv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3f(org.lwjgl.system.MemoryUtil.memGetFloat(address),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L));
+    }
+
+    public static void glSecondaryColor3dv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3d(org.lwjgl.system.MemoryUtil.memGetDouble(address),
+                org.lwjgl.system.MemoryUtil.memGetDouble(address + 8L),
+                org.lwjgl.system.MemoryUtil.memGetDouble(address + 16L));
+    }
+
+    public static void glSecondaryColor3ubv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3ub(org.lwjgl.system.MemoryUtil.memGetByte(address),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 1L),
+                org.lwjgl.system.MemoryUtil.memGetByte(address + 2L));
+    }
+
+    public static void glSecondaryColor3usv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3us(org.lwjgl.system.MemoryUtil.memGetShort(address),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 2L),
+                org.lwjgl.system.MemoryUtil.memGetShort(address + 4L));
+    }
+
+    public static void glSecondaryColor3uiv(long address) {
+        if (address == 0L) return;
+        glSecondaryColor3ui(org.lwjgl.system.MemoryUtil.memGetInt(address),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetInt(address + 8L));
+    }
+
+    // Raw generic vertex attributes, vector and integer spellings (e222, q-1226; the scalar
+    // float spellings are #1019). The GLSMCurrentAttribs seat existed for the mirrored path,
+    // but no raw route answered these names, so a mod setting a constant attribute through
+    // them kept the executor's default (0, 0, 0, 1). GL fills unnamed components from
+    // (0, 0, 0, 1); the seat's 2f/3f/4f writes apply that fill, so each spelling narrows to
+    // the matching write. The integer spellings convert to float because the executor's
+    // generic-attribute store is float-only: values past 2^24 lose exactness, which is the
+    // seat's stated limit, not a silent drop. A null pointer leaves the seat untouched.
+
+    private static void vertexAttribFill(int index, float v0, float v1, float v2, float v3,
+            int components) {
+        switch (components) {
+            case 1:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2f(index, v0, 0.0f);
+                break;
+            case 2:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2f(index, v0, v1);
+                break;
+            case 3:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3f(index, v0, v1, v2);
+                break;
+            default:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3);
+                break;
+        }
+    }
+
+    // Component kinds for the vector readers: width in bytes plus the conversion GL applies.
+    private static final int ATTRIB_BYTE = 0;
+    private static final int ATTRIB_SHORT = 1;
+    private static final int ATTRIB_INT = 2;
+    private static final int ATTRIB_FLOAT = 3;
+    private static final int ATTRIB_DOUBLE = 4;
+    private static final int ATTRIB_UBYTE = 5;
+    private static final int ATTRIB_USHORT = 6;
+    private static final int ATTRIB_UINT = 7;
+    private static final int ATTRIB_NBYTE = 8;
+    private static final int ATTRIB_NSHORT = 9;
+    private static final int ATTRIB_NINT = 10;
+    private static final int ATTRIB_NUBYTE = 11;
+    private static final int ATTRIB_NUSHORT = 12;
+    private static final int ATTRIB_NUINT = 13;
+
+    private static float vertexAttribComponent(long address, int kind) {
+        switch (kind) {
+            case ATTRIB_BYTE:
+                return org.lwjgl.system.MemoryUtil.memGetByte(address);
+            case ATTRIB_SHORT:
+                return org.lwjgl.system.MemoryUtil.memGetShort(address);
+            case ATTRIB_INT:
+                return org.lwjgl.system.MemoryUtil.memGetInt(address);
+            case ATTRIB_FLOAT:
+                return org.lwjgl.system.MemoryUtil.memGetFloat(address);
+            case ATTRIB_DOUBLE:
+                return (float) org.lwjgl.system.MemoryUtil.memGetDouble(address);
+            case ATTRIB_UBYTE:
+                return org.lwjgl.system.MemoryUtil.memGetByte(address) & 0xFF;
+            case ATTRIB_USHORT:
+                return org.lwjgl.system.MemoryUtil.memGetShort(address) & 0xFFFF;
+            case ATTRIB_UINT:
+                return (float) (org.lwjgl.system.MemoryUtil.memGetInt(address) & 0xFFFFFFFFL);
+            case ATTRIB_NBYTE:
+                return Math.max(-1.0f, org.lwjgl.system.MemoryUtil.memGetByte(address) / 127.0f);
+            case ATTRIB_NSHORT:
+                return Math.max(-1.0f, org.lwjgl.system.MemoryUtil.memGetShort(address) / 32767.0f);
+            case ATTRIB_NINT:
+                return Math.max(-1.0f, org.lwjgl.system.MemoryUtil.memGetInt(address) / 2147483647.0f);
+            case ATTRIB_NUBYTE:
+                return (org.lwjgl.system.MemoryUtil.memGetByte(address) & 0xFF) / 255.0f;
+            case ATTRIB_NUSHORT:
+                return (org.lwjgl.system.MemoryUtil.memGetShort(address) & 0xFFFF) / 65535.0f;
+            default:
+                return (float) ((org.lwjgl.system.MemoryUtil.memGetInt(address) & 0xFFFFFFFFL)
+                        / 4294967295.0);
+        }
+    }
+
+    private static void vertexAttribV(int index, long address, int components, int kind) {
+        if (address == 0L) return;
+        int width = kind == ATTRIB_BYTE || kind == ATTRIB_UBYTE || kind == ATTRIB_NBYTE
+                || kind == ATTRIB_NUBYTE ? 1
+                : kind == ATTRIB_SHORT || kind == ATTRIB_USHORT || kind == ATTRIB_NSHORT
+                        || kind == ATTRIB_NUSHORT ? 2
+                : kind == ATTRIB_DOUBLE ? 8 : 4;
+        float[] values = {0.0f, 0.0f, 0.0f, 1.0f};
+        for (int i = 0; i < components; i++) {
+            values[i] = vertexAttribComponent(address + (long) i * width, kind);
+        }
+        vertexAttribFill(index, values[0], values[1], values[2], values[3], components);
+    }
+
+    public static void glVertexAttrib1sv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_SHORT); }
+    public static void glVertexAttrib1fv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_FLOAT); }
+    public static void glVertexAttrib1dv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib2sv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_SHORT); }
+    public static void glVertexAttrib2fv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_FLOAT); }
+    public static void glVertexAttrib2dv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib3sv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_SHORT); }
+    public static void glVertexAttrib3fv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_FLOAT); }
+    public static void glVertexAttrib3dv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib4sv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_SHORT); }
+    public static void glVertexAttrib4fv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_FLOAT); }
+    public static void glVertexAttrib4dv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib4bv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_BYTE); }
+    public static void glVertexAttrib4iv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_INT); }
+    public static void glVertexAttrib4ubv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_UBYTE); }
+    public static void glVertexAttrib4usv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_USHORT); }
+    public static void glVertexAttrib4uiv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_UINT); }
+    public static void glVertexAttrib4Nbv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NBYTE); }
+    public static void glVertexAttrib4Nsv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NSHORT); }
+    public static void glVertexAttrib4Niv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NINT); }
+    public static void glVertexAttrib4Nubv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NUBYTE); }
+    public static void glVertexAttrib4Nusv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NUSHORT); }
+    public static void glVertexAttrib4Nuiv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NUINT); }
+
+    public static void glVertexAttribI1i(int index, int v0) { vertexAttribFill(index, v0, 0.0f, 0.0f, 1.0f, 1); }
+    public static void glVertexAttribI2i(int index, int v0, int v1) { vertexAttribFill(index, v0, v1, 0.0f, 1.0f, 2); }
+    public static void glVertexAttribI3i(int index, int v0, int v1, int v2) { vertexAttribFill(index, v0, v1, v2, 1.0f, 3); }
+    public static void glVertexAttribI4i(int index, int v0, int v1, int v2, int v3) { vertexAttribFill(index, v0, v1, v2, v3, 4); }
+    public static void glVertexAttribI1ui(int index, int v0) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), 0.0f, 0.0f, 1.0f, 1); }
+    public static void glVertexAttribI2ui(int index, int v0, int v1) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), (float) (v1 & 0xFFFFFFFFL), 0.0f, 1.0f, 2); }
+    public static void glVertexAttribI3ui(int index, int v0, int v1, int v2) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), (float) (v1 & 0xFFFFFFFFL), (float) (v2 & 0xFFFFFFFFL), 1.0f, 3); }
+    public static void glVertexAttribI4ui(int index, int v0, int v1, int v2, int v3) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), (float) (v1 & 0xFFFFFFFFL), (float) (v2 & 0xFFFFFFFFL), (float) (v3 & 0xFFFFFFFFL), 4); }
+
+    public static void glVertexAttribI1iv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_INT); }
+    public static void glVertexAttribI2iv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_INT); }
+    public static void glVertexAttribI3iv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_INT); }
+    public static void glVertexAttribI4iv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_INT); }
+    public static void glVertexAttribI1uiv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_UINT); }
+    public static void glVertexAttribI2uiv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_UINT); }
+    public static void glVertexAttribI3uiv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_UINT); }
+    public static void glVertexAttribI4uiv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_UINT); }
+
     /** Maps the bound buffer's storage, as {@code glMapBuffer}/{@code glMapBufferRange} do; 0 is GL's NULL. */
     public static long glMapBuffer(int target, boolean range, long offset, long length, int access) {
         return org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mapBufferRoute(target, range, offset, length, access);
@@ -3231,6 +3670,19 @@ public final class FacetGllessHint {
         if (backend != null) {
             backend.viewport(x, y, width, height);
         }
+    }
+
+    /**
+     * Raw {@code glDepthRange}/{@code glDepthRangef}: the GLSM seat tracks the range the
+     * GL_DEPTH_RANGE query answers from and forwards it to the executor, instead of the
+     * VOID_NOOPS answer leaving the mirrored range at whatever GlStateManager last set.
+     */
+    public static void glDepthRange(double near, double far) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
+    }
+
+    public static void glDepthRangef(float near, float far) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
     }
 
     /** Raw uniform-block introspection: zeroed integer and empty-name answers. */
