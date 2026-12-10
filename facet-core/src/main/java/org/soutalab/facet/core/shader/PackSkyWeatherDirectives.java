@@ -36,6 +36,17 @@ package org.soutalab.facet.core.shader;
  * {@code EntityRenderer.addRainParticles} - the one spawn site that creates
  * rain splashes - so {@code weatherParticles = false} suppresses exactly
  * the rain splashes and leaves every other particle untouched.
+ *
+ * <p>{@code sunPathRotationDegrees} rides the same record because it is the
+ * same kind of fact - a compile-time sky directive the window consumes: the
+ * pack's {@code sunPathRotation} tilts the sun/moon path about the Z axis,
+ * and the host applies it to the vanilla celestial quads themselves
+ * (Iris/OptiFine renderSky form), not only to the sun-direction uniforms.
+ * The window composes it into the captured SUN/MOON/STARS draws' replay
+ * transform so the quad centre lands on the pack's own sun direction
+ * (its sky glare); without it the quad stays on the vanilla path while the
+ * pack's glare sits tilted away - two suns (item 6-kei, q-facet-v040-1113).
+ * Zero (undeclared) leaves the captured transform untouched.
  */
 public record PackSkyWeatherDirectives(
         boolean renderSun,
@@ -43,7 +54,20 @@ public record PackSkyWeatherDirectives(
         boolean renderStars,
         boolean renderSkyDisc,
         boolean renderWeather,
-        boolean renderWeatherParticles) {
+        boolean renderWeatherParticles,
+        float sunPathRotationDegrees) {
+
+    /** Backwards-compatible 6-arg constructor defaulting {@code sunPathRotationDegrees} to 0. */
+    public PackSkyWeatherDirectives(
+            boolean renderSun,
+            boolean renderMoon,
+            boolean renderStars,
+            boolean renderSkyDisc,
+            boolean renderWeather,
+            boolean renderWeatherParticles) {
+        this(renderSun, renderMoon, renderStars, renderSkyDisc, renderWeather,
+                renderWeatherParticles, 0.0f);
+    }
 
     /** Backwards-compatible 5-arg constructor defaulting {@code renderWeatherParticles} to true. */
     public PackSkyWeatherDirectives(
