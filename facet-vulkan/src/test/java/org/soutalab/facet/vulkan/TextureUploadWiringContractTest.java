@@ -49,13 +49,16 @@ class TextureUploadWiringContractTest {
 
     @Test
     void batchesRideTheNormalDeferredEntryNeverTheExternalOne() throws IOException {
-        String body = window(read(CONTEXT), "private long facet$submitTextureBatch(", 2000);
+        String body = window(read(CONTEXT), "private long facet$submitTextureBatch(", 4200);
         assertTrue(body.contains("facet$submitDeferred(commandBuffer, 0L)"),
                 "the batch buffer is the context's own and submits through the normal entry");
         assertFalse(body.contains("facet$submitDeferredExternal("),
                 "the D1 external entry is for other-owned buffers and must not carry texture batches");
+        assertTrue(body.contains("facet$submitDeferredTexture(commandBuffer, slices)"),
+                "the coalesced form (q-facet-v040-1002) rides the normal deferred entry too,"
+                        + " with the batch's slices on the entry for its reclaim to stamp");
         assertTrue(body.contains("facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE)"),
-                "the submission is flushed before its stamp is read");
+                "the drain form still flushes before its stamp is read: a drain awaits its stamps");
     }
 
     @Test
