@@ -371,7 +371,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final StagingChunkPool stagingPool;
     private final Lane1QuadIndices axisIndices;
     private final Lane1QuadIndices generalIndices;
-    private TerrainSectionStore store;
+    // Volatile: clearWorld swaps the store under the frontend monitor while the
+    // upload/remove entry points read it lock-free (issue #446), so the swap
+    // must be safely published to those readers.
+    private volatile TerrainSectionStore store;
     private TerrainWorld world;
     private TerrainDrawStage drawStage;
     /**
@@ -381,7 +384,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * the drop would silently lose its auxiliary columns until the next pack
      * switch pushed them again (diagnosis T1-2).
      */
-    private org.soutalab.facet.core.shader.TerrainVertexRequirements appliedRequirements =
+    // Volatile: clearWorld snapshots it outside the frontend monitor while
+    // building the replacement store (issue #446).
+    private volatile org.soutalab.facet.core.shader.TerrainVertexRequirements appliedRequirements =
             org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
 
     // W2: the descriptor/ranges staging is pure CPU-side scratch - the GPU only ever
@@ -954,28 +959,48 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         java.util.Arrays.fill(this.syncedRegionGen, -1L);
     }
 
-    /** Drops every resident section and rebuilds the store over the same slab spaces. */
-    public synchronized void clearWorld() {
-        this.store = new TerrainSectionStore(axisSpace, generalSpace, auxSpace);
-        if (appliedRequirements != org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE) {
-            this.store.setRequirements(appliedRequirements, 0L);
+    /**
+     * Drops every resident section and rebuilds the store over the same slab spaces.
+     *
+     * <p>Issue #446: the replacement store is built and given its vertex
+     * requirements while still unpublished, outside the frontend monitor, so
+     * this path never nests the frontend monitor around a store monitor that
+     * the lock-free upload path can contend - and no upload can observe the
+     * fresh store before its requirements are applied. Only the swap and the
+     * frontend-state reset take the frontend monitor. If a pack switch moved
+     * {@code appliedRequirements} while the replacement was being built, the
+     * newer requirements are applied to the still-unpublished store inside
+     * the swap (unpublished, so its monitor is uncontended and no lock order
+     * can invert) before it becomes visible.
+     */
+    public void clearWorld() {
+        org.soutalab.facet.core.shader.TerrainVertexRequirements snapshot = appliedRequirements;
+        TerrainSectionStore replacement = new TerrainSectionStore(axisSpace, generalSpace, auxSpace);
+        if (snapshot != org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE) {
+            replacement.setRequirements(snapshot, 0L);
         }
-        invalidateSlotSync();
-        this.descCount = 0;
-        this.world = new TerrainWorld(store);
-        rebuildDrawStage();
-        cameraSection = null;
-        prevCameraSection = null;
-        hasPrevView = false;
-        frustum = null;
-        hiZValid = false;
-        vanillaHiZGate.reset();
-        occlusionManager.clearWorld();
-        java.util.Arrays.fill(cullSectionCounts, 0);
-        java.util.Arrays.fill(cullSlotVanillaHiZ, false);
-        java.util.Arrays.fill(boxCullCounts, 0);
-        if (pyramid != null) {
-            pyramid.built = false;
+        synchronized (this) {
+            if (appliedRequirements != snapshot) {
+                replacement.setRequirements(appliedRequirements, 0L);
+            }
+            this.store = replacement;
+            invalidateSlotSync();
+            this.descCount = 0;
+            this.world = new TerrainWorld(store);
+            rebuildDrawStage();
+            cameraSection = null;
+            prevCameraSection = null;
+            hasPrevView = false;
+            frustum = null;
+            hiZValid = false;
+            vanillaHiZGate.reset();
+            occlusionManager.clearWorld();
+            java.util.Arrays.fill(cullSectionCounts, 0);
+            java.util.Arrays.fill(cullSlotVanillaHiZ, false);
+            java.util.Arrays.fill(boxCullCounts, 0);
+            if (pyramid != null) {
+                pyramid.built = false;
+            }
         }
     }
 
@@ -1099,9 +1124,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return stagingPool;
     }
 
-    public synchronized void removeSection(int x, int y, int z, long timeline) {
-        store.remove(x, y, z, timeline);
-        occlusionManager.removeSection(x, y, z);
+    /**
+     * Issue #446: the store removal runs under the store's monitor alone,
+     * outside the frontend monitor, so this path no longer nests the two.
+     * Only the occlusion streak - which has no lock of its own and is
+     * otherwise touched under the frontend monitor - is removed inside it.
+     * A frame between the two steps can still see the streak of a section
+     * that is no longer resident; residency in the store descriptors is the
+     * truth for drawing, so the stale streak draws nothing, and if a
+     * re-upload of the same section races the streak removal the streak is
+     * merely reset, which is the conservative (visible) side.
+     */
+    public void removeSection(int x, int y, int z, long timeline) {
+        TerrainSectionStore current = store;
+        current.remove(x, y, z, timeline);
+        synchronized (this) {
+            occlusionManager.removeSection(x, y, z);
+        }
     }
 
     public boolean hasSection(int x, int y, int z) {
