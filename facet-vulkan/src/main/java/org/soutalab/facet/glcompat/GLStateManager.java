@@ -3231,7 +3231,10 @@ public class GLStateManager {
     static void setLineStippleActive(boolean active) {
         if (lineStippleActive != active) {
             lineStippleActive = active;
-            EXECUTOR.provokingVertex(active ? GL32.GL_FIRST_VERTEX_CONVENTION : GL32.GL_LAST_VERTEX_CONVENTION);
+            // Restore the user's own convention, not a hardcoded LAST: a guest
+            // that set GL_FIRST_VERTEX_CONVENTION kept losing it after the
+            // first stippled line draw (q-1193).
+            EXECUTOR.provokingVertex(active ? GL32.GL_FIRST_VERTEX_CONVENTION : ctx().provokingVertexMode);
         }
     }
 

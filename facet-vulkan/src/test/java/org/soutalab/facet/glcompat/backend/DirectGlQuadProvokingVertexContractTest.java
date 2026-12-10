@@ -124,6 +124,40 @@ final class DirectGlQuadProvokingVertexContractTest {
         assertProvokingAndWinding(streamed);
     }
 
+    /**
+     * q-1193 consumption: glProvokingVertex(GL_FIRST_VERTEX_CONVENTION) must
+     * move the quad flat supply to the first vertex - the expansion becomes
+     * the natural (a, b, c), (a, c, d) - and returning to LAST restores the
+     * d-lead rotation. An invalid mode changes nothing.
+     */
+    @Test
+    void firstConventionLeadsBothTrianglesWithTheFirstVertex() {
+        DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
+        DirectGlExecutor executor = executorWithProgram(sink);
+        bindQuadVertices(executor, 8);
+
+        executor.provokingVertex(0x8E4D); // GL_FIRST_VERTEX_CONVENTION
+        executor.drawArrays(GL_QUADS, 0, 8);
+        int[] first = readStreamedUintIndices(sink, sink.draws.get(0).indices());
+        int[] expectedFirst = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
+        assertEquals(expectedFirst.length, first.length);
+        for (int i = 0; i < expectedFirst.length; i++) {
+            assertEquals(expectedFirst[i], first[i], "FIRST streamed index " + i);
+        }
+
+        executor.provokingVertex(0x1234); // invalid: convention unchanged
+        executor.drawArrays(GL_QUADS, 0, 8);
+        int[] stillFirst = readStreamedUintIndices(sink, sink.draws.get(1).indices());
+        assertEquals(0, stillFirst[0], "invalid mode must not move the lead vertex");
+
+        executor.provokingVertex(0x8E4E); // GL_LAST_VERTEX_CONVENTION
+        executor.drawArrays(GL_QUADS, 0, 8);
+        int[] last = readStreamedUintIndices(sink, sink.draws.get(2).indices());
+        for (int i = 0; i < TWO_QUAD_ROTATION.length; i++) {
+            assertEquals(TWO_QUAD_ROTATION[i], last[i], "LAST streamed index " + i);
+        }
+    }
+
     // -- assertions -------------------------------------------------------------
 
     /**
