@@ -1134,6 +1134,18 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // Indexed array/vector spellings (q-1209): scalar indexed seats landed with
+            // q-1182, but the v/Arrayv forms had no route and vanished into the fallback.
+            {"glViewportIndexedv", "(ILjava/nio/FloatBuffer;)V", "glViewportIndexedv"},
+            {"nglViewportIndexedv", "(IJ)V", "glViewportIndexedvPtr"},
+            {"glViewportArrayv", "(ILjava/nio/FloatBuffer;)V", "glViewportArrayv"},
+            {"nglViewportArrayv", "(IIJ)V", "glViewportArrayvPtr"},
+            {"glScissorIndexedv", "(ILjava/nio/IntBuffer;)V", "glScissorIndexedv"},
+            {"nglScissorIndexedv", "(IJ)V", "glScissorIndexedvPtr"},
+            {"glScissorArrayv", "(ILjava/nio/IntBuffer;)V", "glScissorArrayv"},
+            {"nglScissorArrayv", "(IIJ)V", "glScissorArrayvPtr"},
+            {"glDepthRangeArrayv", "(ILjava/nio/DoubleBuffer;)V", "glDepthRangeArrayv"},
+            {"nglDepthRangeArrayv", "(IIJ)V", "glDepthRangeArrayvPtr"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
     };
