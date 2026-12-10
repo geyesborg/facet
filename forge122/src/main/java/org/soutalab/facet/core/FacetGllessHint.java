@@ -821,15 +821,13 @@ public final class FacetGllessHint {
         }
     }
 
-    /** Indexed enables: this renderer has one target, so index 0 is the same as the unindexed call. */
+    /** Indexed enables: index 0 takes the scalar seats; higher indices keep their own record (q-1164). */
     public static void glEnableIndexed(int capability, int index, boolean enabled) {
-        if (index == 0) {
-            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.setCapability(capability, enabled);
-        }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.setCapabilityIndexed(capability, index, enabled);
     }
 
     public static boolean glIsEnabledIndexed(int capability, int index) {
-        return index == 0 && org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.sharedEnabled(capability);
+        return org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.sharedEnabledIndexed(capability, index);
     }
 
     /** Raw {@code glGetLightiv}: the light record in integer components, the shape GL's int query writes. */
