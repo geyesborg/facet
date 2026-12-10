@@ -342,6 +342,9 @@ public final class GlFunctionTable {
         // cached and calls GL11.glColorMask only when the mask changes - so the stub is the one place that sees the
         // change that matters (false,false,false,false at RenderGlobal:1655).
         DirectGlCaptureEntry.fn("glColorMask", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COLOR_MASK, A_INT, A_INT, A_INT, A_INT);
+        // q-1169: the indexed setter was a no-op, so its mask reached neither seat.
+        DirectGlCaptureEntry.fn("glColorMaski", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COLOR_MASK_I, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glColorMaskIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_COLOR_MASK_I, A_INT, A_INT, A_INT, A_INT, A_INT);
         // ---- DSA create-functions: same out-array shape as the glGen* family
         DirectGlCaptureEntry.fn("glCreateTextures", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_GEN, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glCreateBuffers", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_GEN, A_INT, A_PTR);
@@ -408,7 +411,7 @@ public final class GlFunctionTable {
         String[] noops = {
                 "glBindRenderbuffer",
                 "glBindSampler", "glBindBufferBase", "glBindBufferRange",
-                "glBlendColor", "glColorMaski", "glDepthMask", "glDepthFunc", "glDepthRange",
+                "glBlendColor", "glDepthMask", "glDepthFunc", "glDepthRange",
                 "glClearBufferfv", "glClearBufferiv",
                 "glClearBufferuiv", "glStencilFunc", "glStencilFuncSeparate", "glStencilOp", "glStencilOpSeparate",
                 "glStencilMask", "glStencilMaskSeparate", "glPolygonMode",

@@ -915,10 +915,9 @@ public final class FacetGllessHint {
     }
 
     public static void glColorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
-        if (index == 0) {
-            org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
-                    (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
-        }
+        // q-1169: write both seats (executor tracker + native raster), as the unindexed
+        // setter does; writing only the raster seat left Lane3 clears/draws unmasked.
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.colorMaskIndexed(index, red, green, blue, alpha);
     }
 
     /** Indexed enables: index 0 takes the scalar seats; higher indices keep their own record (q-1164). */
