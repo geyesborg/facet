@@ -15668,8 +15668,12 @@ public final class ValidationClient {
             return;
         }
         final java.util.UUID playerId = mc.player.getUniqueID();
-        final int px = (int) Math.floor(mc.player.posX);
-        final int pz = (int) Math.floor(mc.player.posZ);
+        // The row is anchored to the camera pose, not the player's spawn position: the pose is what
+        // the frame is taken from, and spawn drifted run to run (at=0,8 then 0,16 then 0,40 in the
+        // q-0849 minimal-instance runs), putting the row under or behind the camera. The placer
+        // identity still comes from the player; only the origin is the pose's.
+        final int px = (int) Math.floor(facet$pose.x);
+        final int pz = (int) Math.floor(facet$pose.z);
         try {
             server.addScheduledTask(new Runnable() {
                 @Override
@@ -15837,7 +15841,11 @@ public final class ValidationClient {
                 }
                 net.minecraft.item.ItemStack stack = new net.minecraft.item.ItemStack(item, 1, 0);
                 net.minecraft.util.math.BlockPos first = new net.minecraft.util.math.BlockPos(px - 1, groundY, z);
-                Object part = newPart.invoke(item, stack, placer, world, first, Integer.valueOf(0), hit);
+                // Side 1, not 0: newPart checks canPlaceWireOnSide against the cell on the opposite
+                // side of the given face, so a floor wire (support below, in groundY-1) is placed
+                // with side 1; side 0 checks the air cell above and is always refused (q-0849:
+                // wire=0/3 in every run).
+                Object part = newPart.invoke(item, stack, placer, world, first, Integer.valueOf(1), hit);
                 if (part == null || !"mrtjp.projectred.transmission.RedAlloyWirePart".equals(part.getClass().getName())) {
                     continue;
                 }
@@ -15848,7 +15856,7 @@ public final class ValidationClient {
                 }
                 for (int x = 0; x <= 1; x++) {
                     net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(px + x, groundY, z);
-                    Object next = newPart.invoke(item, stack, placer, world, pos, Integer.valueOf(0), hit);
+                    Object next = newPart.invoke(item, stack, placer, world, pos, Integer.valueOf(1), hit);
                     if (next != null && addPart.invoke(null, world, pos, next) != null) {
                         placed++;
                     }
@@ -15877,9 +15885,14 @@ public final class ValidationClient {
             java.lang.reflect.Method materialId = materialRegistry.getMethod("materialID", String.class);
             int material = -1;
             String materialName = "none";
-            for (String candidate : new String[] {"minecraft:stone", "tile.stone", "stone"}) {
+            // "tile.stone" first and id 0 rejected: materialID answers 0 for a name it does not
+            // know, and a part built on material 0 has no mapping - the client then dies in
+            // TMicroOcclusionClient.recalcBounds with getBounds() null when the desc packet lands
+            // (q-0849 minimal3: "Missing mapping for part with ID: minecraft:stone",
+            // microMaterial=minecraft:stone/0, particle-tick NPE).
+            for (String candidate : new String[] {"tile.stone", "minecraft:stone", "stone"}) {
                 Object id = materialId.invoke(null, candidate);
-                if (id instanceof Integer && ((Integer) id).intValue() >= 0) {
+                if (id instanceof Integer && ((Integer) id).intValue() > 0) {
                     material = ((Integer) id).intValue();
                     materialName = candidate;
                     break;

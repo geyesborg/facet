@@ -468,7 +468,7 @@
 | `FACET_GPU_VERTEX` | [FrameCoordinator.java:3831](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java#L3831>) |
 | `FACET_GRAPH_CENSUS` | [PackFrameExecutor.java:2052](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java#L2052>) |
 | `FACET_GRAPH_VARIANT` | [PackFrameExecutor.java:2031](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java#L2031>) |
-| `FACET_GREGTECH_STAGE` | [ValidationClient.java:16122](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L16122>) |
+| `FACET_GREGTECH_STAGE` | [ValidationClient.java:16135](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L16135>) |
 | `FACET_GROUPS` | [Lane2ImmediateRecorder.java:5814](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L5814>) |
 | `FACET_GROUP_BOUNDS` | [BackendDiagnostics.java:1800](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/BackendDiagnostics.java#L1800>) |
 | `FACET_GROUP_CLOSE` | [Lane2ImmediateRecorder.java:19293](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L19293>) |
@@ -714,7 +714,7 @@
 | `FACET_PROBE_BORROW` | [HighlightProbe.java:166](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/HighlightProbe.java#L166>) |
 | `FACET_PROBE_DRAW` | [HighlightProbe.java:128](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/HighlightProbe.java#L128>) |
 | `FACET_PROBE_POISON` | [HighlightProbe.java:99](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/HighlightProbe.java#L99>) |
-| `FACET_PROJECTRED_STAGE` | [ValidationClient.java:15765](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L15765>) |
+| `FACET_PROJECTRED_STAGE` | [ValidationClient.java:15769](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L15769>) |
 | `FACET_PROJ_PROBE` | [Lane2ImmediateRecorder.java:19119](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L19119>) |
 | `FACET_PUBLISH_FRAME_DEPTH_TEXTURE_REFUSED` | [Lane2ImmediateRecorder.java:9480](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L9480>) |
 | `FACET_PUBLISH_FRAME_TEXTURE_REFUSED` | [Lane2ImmediateRecorder.java:9293](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L9293>) |
