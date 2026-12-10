@@ -196,6 +196,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private boolean opaquePlanValid;
     private boolean[] opaquePlanBuilt = new boolean[2];
     private boolean[] opaquePlanFaceBucketCulling = new boolean[2];
+    // comp-tds: set by a cache rebuild whose derived structures (masks,
+    // emission lists, plans) were proven identical to the previous build's
+    // (see the reuseDerived seat in the rebuild block); consumed by
+    // prepareOpaquePlans in the same rebuild, then cleared. Transient - it
+    // describes one build, not a cache, so it is not part of the slot state.
+    private boolean opaquePlanReuseOk;
     private int[] packed = new int[0];
     // Front-to-back emission order for main opaque passes (MAIN_SOLID / MAIN_CUTOUT) on
     // the CPU visible-set path (default on integrated GPUs where GPU cull/Hi-Z is off):
@@ -1111,30 +1117,56 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // substitute the pose-wide shadowFaceKeepMask for shadow passes, and a
             // shadow-built cache is only reused by shadow passes (cachedShadow is
             // part of the key) - so the per-section dot products are skipped there.
-            if (!shadowPass) {
+            // comp-tds: the derived structures of a non-shadow, full build - the
+            // per-section masks, the per-layer emission lists and the opaque plans
+            // built from them - are pure functions of (store generation, visible
+            // slot sequence, opaque order, camera section cell). The mask bits are
+            // comparisons of the pose against section planes at multiples of 16,
+            // so a pose that stayed inside the same section cell on every axis
+            // flips none of them; the lists and plans read only generation-keyed
+            // ranges in the (reused) opaque order. When this build reproduced the
+            // previous build's slot sequence exactly (slotsUnchanged, which also
+            // pins the generation, the shadow-ness and the reused order) inside
+            // the same cell, the previous derivatives are therefore still exact,
+            // word for word, and rebuilding them is repeated work: skip the mask
+            // pass and the list rebuild here, and let prepareOpaquePlans keep the
+            // previous plans armed instead of re-arming them for a rebuild walk.
+            boolean reuseDerived = !shadowPass && !translucentOnly && !cachedTranslucentOnly
+                    && slotsUnchanged && count == prevCacheCount && opaquePlanValid
+                    && cachedPose != null
+                    && Math.floorDiv((int) Math.floor(poseX), 16)
+                            == Math.floorDiv((int) Math.floor(cachedPose.x()), 16)
+                    && Math.floorDiv((int) Math.floor(poseY), 16)
+                            == Math.floorDiv((int) Math.floor(cachedPose.y()), 16)
+                    && Math.floorDiv((int) Math.floor(poseZ), 16)
+                            == Math.floorDiv((int) Math.floor(cachedPose.z()), 16);
+            if (!shadowPass && !reuseDerived) {
                 for (int vi = 0; vi < count; vi++) {
                     cacheVisMask[vi] = (byte) faceVisMask(poseX, poseY, poseZ, cacheDescs[vi]);
                 }
             }
-            cacheLayerEmissionCount[TerrainSectionStore.LAYER_SOLID] = 0;
-            cacheLayerEmissionCount[TerrainSectionStore.LAYER_CUTOUT] = 0;
-            if (!translucentOnly && count > 0) {
-                if (cacheLayerEmission[0] == null || cacheLayerEmission[0].length < count) {
-                    int capacity = Math.max(count, 16);
-                    cacheLayerEmission[0] = new int[capacity];
-                    cacheLayerEmission[1] = new int[capacity];
-                }
-                for (int v = 0; v < count; v++) {
-                    int ci = opaqueOrderValid ? opaqueOrder[v] : v;
-                    TerrainSectionStore.LayerRange[] ranges = cacheRanges[ci];
-                    for (int li = 0; li < 2; li++) {
-                        TerrainSectionStore.LayerRange r = ranges[li];
-                        if (r.axisQuadCount() + r.generalQuadCount() > 0) {
-                            cacheLayerEmission[li][cacheLayerEmissionCount[li]++] = ci;
+            if (!reuseDerived) {
+                cacheLayerEmissionCount[TerrainSectionStore.LAYER_SOLID] = 0;
+                cacheLayerEmissionCount[TerrainSectionStore.LAYER_CUTOUT] = 0;
+                if (!translucentOnly && count > 0) {
+                    if (cacheLayerEmission[0] == null || cacheLayerEmission[0].length < count) {
+                        int capacity = Math.max(count, 16);
+                        cacheLayerEmission[0] = new int[capacity];
+                        cacheLayerEmission[1] = new int[capacity];
+                    }
+                    for (int v = 0; v < count; v++) {
+                        int ci = opaqueOrderValid ? opaqueOrder[v] : v;
+                        TerrainSectionStore.LayerRange[] ranges = cacheRanges[ci];
+                        for (int li = 0; li < 2; li++) {
+                            TerrainSectionStore.LayerRange r = ranges[li];
+                            if (r.axisQuadCount() + r.generalQuadCount() > 0) {
+                                cacheLayerEmission[li][cacheLayerEmissionCount[li]++] = ci;
+                            }
                         }
                     }
                 }
             }
+            opaquePlanReuseOk = reuseDerived;
             prepareOpaquePlans(translucentOnly);
             cachedFrustum = frustum;
             cachedPose = pose;
@@ -1518,8 +1550,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      */
     private void prepareOpaquePlans(boolean translucentOnly) {
         opaquePlanValid = !translucentOnly;
-        opaquePlanBuilt[0] = false;
-        opaquePlanBuilt[1] = false;
+        // comp-tds: when the rebuild proved its derived structures identical
+        // to the previous build's (opaquePlanReuseOk), the previous plans are
+        // still the exact plans this cache would build, so their built flags
+        // stand and no layer pays a rebuild walk on its first pass.
+        if (!opaquePlanReuseOk) {
+            opaquePlanBuilt[0] = false;
+            opaquePlanBuilt[1] = false;
+        }
+        opaquePlanReuseOk = false;
     }
 
     /**
