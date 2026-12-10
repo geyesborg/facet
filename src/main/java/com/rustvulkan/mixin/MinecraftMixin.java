@@ -104,6 +104,19 @@ public abstract class MinecraftMixin {
         }
     }
 
+    /** Vanilla copies its main framebuffer to the window at the end of every
+     * loop pass. With the Java renderer there is no such framebuffer to copy
+     * (the frame is presented from the renderer's own target), and the call
+     * was a few dozen stubbed GL calls plus a Tessellator draw, tens of
+     * thousands of times a second between frames. */
+    @Redirect(method = "runGameLoop", require = 0, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/shader/Framebuffer;framebufferRender(II)V"))
+    private void rvMainBlit(net.minecraft.client.shader.Framebuffer framebuffer, int width, int height) {
+        if (!com.rustvulkan.JavaGpuProbe.active()) {
+            framebuffer.framebufferRender(width, height);
+        }
+    }
+
     private static final boolean PACE = !"false".equalsIgnoreCase(System.getProperty("rustvulkan.pace"));
     @org.spongepowered.asm.mixin.Unique
     private boolean rvSkippedRender;
@@ -132,11 +145,27 @@ public abstract class MinecraftMixin {
         }
         long interval = com.rustvulkan.GuiCapture.redrawIntervalNanos();
         long now = System.nanoTime();
-        if (interval > 0 && now - rvLastRenderNanos < interval) {
+        // When vanilla itself limits the loop to the refresh rate or below
+        // (VSync on, any open screen, a Max Framerate setting), every pass is
+        // a frame: gating those against a second clock at the same rate
+        // dropped a few frames a second, each one a doubled interval.
+        int limit = mc.getLimitFramerate();
+        if (interval > 0 && limit < net.minecraft.client.settings.GameSettings.Options.FRAMERATE_LIMIT.getValueMax()
+                && (long) limit * interval <= 1_050_000_000L) {
+            rvLastRenderNanos = now;
+            com.rustvulkan.GuiCapture.frameDue(true);
+            com.rustvulkan.JavaPerf.frameStarted(now);
+            return;
+        }
+        // A pass that arrives a little early still renders (the cadence below
+        // keeps the average exact), so a loop limited to just above the
+        // refresh rate does not skip on timer jitter.
+        long gate = interval - interval / 16;
+        if (interval > 0 && now - rvLastRenderNanos < gate) {
             mc.skipRenderWorld = true;
             rvSkippedRender = true;
             com.rustvulkan.GuiCapture.frameDue(false);
-            rvIdle(interval - (now - rvLastRenderNanos), now);
+            rvIdle(gate - (now - rvLastRenderNanos), now);
             return;
         }
         // Keep the cadence exact (no drift against the display) unless the

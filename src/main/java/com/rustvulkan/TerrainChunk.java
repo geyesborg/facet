@@ -16,6 +16,9 @@ package com.rustvulkan;
 public interface TerrainChunk {
     long rvStamp();
 
+    /** One of the chunk's layers was uploaded or deleted. */
+    void rvInvalidate();
+
     long rvEntry(int layer);
 
     int rvX();

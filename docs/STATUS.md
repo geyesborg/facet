@@ -4849,3 +4849,59 @@ on the RTX 4080.
   the pyramid is built before the hand clears depth. Its gain is unmeasured.
 - Test side effect: `options.txt` `overrideWidth/overrideHeight` were set to
   1920x1080 for the runs and are back at 0.
+
+### Bug pass over this session's changes (2026-12-10)
+
+Found by review, each reproduced or measured before fixing:
+
+- **Pacer dropped frames whenever vanilla limits the loop** (VSync on, any
+  open screen, a Max Framerate at or below the refresh rate): the loop then
+  arrives once per refresh and the pacer gated it against a second clock at
+  the same rate. Reproduced with VSync on: loop 239-240/s but 235-236 frames
+  shown, each miss a doubled interval. Now, when `getLimitFramerate()` is below
+  the unlimited value and at or below the refresh rate, every pass renders
+  (240 of 240 after). Otherwise a pass may render up to 1/16 of an interval
+  early (the cadence keeps the average exact). Screens (inventory, menus)
+  were affected the same way; not separately measured.
+- **Terrain cache re-read every visible chunk on every upload**: the global
+  stamp moved on each chunk-layer upload, so in a world where chunks rebuild
+  every frame the draw list did four lookups per visible chunk per frame,
+  worse than before the cache. Uploads and deletes now invalidate only the
+  owning chunk (`JavaTerrain.OWNERS`, `TerrainChunk.rvInvalidate`); the stamp
+  moves only when a pipeline is created. Steady state: `lookups=0 stamp=2`.
+  Not measured under continuous rebuilds.
+- **wgpu warning, real on some GPUs**: the entity, mesh and item vertex
+  shaders are used with depth compare EQUAL (glint and overlay passes) and
+  did not mark their position `@invariant`; wgpu-native warned that this "can
+  cause bad artifacting". Added; the warning is gone. No artifact was observed
+  here before or after.
+- **Main-framebuffer blit every loop pass**: vanilla's
+  `framebuffer.framebufferRender` at the end of `runGameLoop` ran its stubbed
+  GL calls and a Tessellator draw tens of thousands of times a second between
+  frames. Skipped while the Java renderer is active
+  (`MinecraftMixin.rvMainBlit`). Loop passes per second went from about 39,000
+  to 71,000-78,000 on the same scene (less work per pass); client thread 0.57-
+  0.63 -> 0.52 cores (one sample).
+- **A WARN every 2 seconds, forever, that reported nothing wrong**: "gui: N
+  draws not emitted (inactive=N)". The steady-state sites were Forge's FastTESR
+  batch draw and model display-list compiles (both taken by `EntityCapture`)
+  and vanilla's outline-framebuffer blit. Those are no longer counted; the log
+  is quiet in steady state. When a draw really is outside every scope, its
+  call site is logged once (six sites at most, after the first 2,000 frames).
+- `gpu.<name>=` lines in the dev properties were ignored when
+  `-Drustvulkan.gpu.adapter` was given on the command line; fixed.
+
+Checked and found correct: the post pass's plain copy equals the old
+effect-0 path (`default: return scene(uv)`); the feed is only dropped while
+the probe is active (`GuiCapture.wire()`); `JavaGpuProbe.enabled()` reads its
+file once, at window creation.
+
+Open, not fixed:
+- With VSync on the interval p95 is 6.8 ms against 5.8 ms with VSync off:
+  vanilla's `Display.sync` paces those frames with ordinary sleeps. Our
+  precise pacer could take that over.
+- Periodic log lines (probe summary and frame cycle every 5 s; perf, terrain
+  and mesher every 10 s) add up to roughly 15 MB of log a day. Within the
+  "periodic summary" rule, but they are developer diagnostics and should
+  slow down or go behind a switch before this is used for days.
+- The adapter fallback chain is still unexercised.

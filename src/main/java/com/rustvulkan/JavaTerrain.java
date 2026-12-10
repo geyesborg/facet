@@ -138,6 +138,7 @@ public final class JavaTerrain {
         // exactly once. Vanilla always calls bufferData, even for the empty
         // builders of GPU-direct layers.
         com.rustvulkan.javagpu.GpuMeshAsync.DirectCopy direct = com.rustvulkan.javagpu.GpuMeshAsync.takeDirect(glBuffer);
+        invalidateOwner(glBuffer, false);
         TerrainPipeline target = pipeline;
         if (target == null || !enabled() || !data.isDirect()
                 || format != net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK) {
@@ -166,6 +167,7 @@ public final class JavaTerrain {
     }
 
     public static void deleted(int glBuffer) {
+        invalidateOwner(glBuffer, true);
         TerrainPipeline target = pipeline;
         if (target != null) {
             target.release(glBuffer);
@@ -259,6 +261,9 @@ public final class JavaTerrain {
             VertexBuffer buffer = chunk.getVertexBufferByLayer(i);
             int id = buffer == null ? 0 : ((VertexBufferAccessor) buffer).rvGlBufferId();
             entries[i] = buffer == null ? -1L : target.entry(id);
+            if (buffer != null) {
+                OWNERS.put(id, cached);
+            }
             groups[i] = buffer == null || i == 3 ? null : target.groups(id);
         }
         BlockPos pos = chunk.getPosition();
@@ -267,6 +272,16 @@ public final class JavaTerrain {
     }
 
     private static final long[] REFRESH = new long[4];
+    /** GL buffer name -> the render chunk caching its arena entry. */
+    private static final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<TerrainChunk> OWNERS =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+
+    private static void invalidateOwner(int glBuffer, boolean forget) {
+        TerrainChunk owner = forget ? OWNERS.remove(glBuffer) : OWNERS.get(glBuffer);
+        if (owner != null) {
+            owner.rvInvalidate();
+        }
+    }
     private static final int[][] REFRESH_GROUPS = new int[4][];
 
     private static final float[] CLEAR = new float[3];

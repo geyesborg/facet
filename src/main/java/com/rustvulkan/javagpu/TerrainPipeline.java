@@ -580,14 +580,12 @@ public final class TerrainPipeline implements AutoCloseable {
         if (groups != null) {
             facing.put(glBuffer, groups);
         }
-        stamp++;
     }
 
     public void release(int glBuffer) {
         long entry = chunks.remove(glBuffer);
         if (entry >= 0) {
             facing.remove(glBuffer);
-            stamp++;
             freeRange(pageFree.get(page(entry)), offset(entry), (long) vertices(entry) * VERTEX_BYTES);
         }
     }
@@ -644,7 +642,6 @@ public final class TerrainPipeline implements AutoCloseable {
             }
         }
         chunks.put(glBuffer, pack(page, offset, vertexCount));
-        stamp++;
     }
 
     private static long allocate(TreeMap<Long, Long> free, long bytes) {
@@ -698,10 +695,10 @@ public final class TerrainPipeline implements AutoCloseable {
         cameraStaging.set(ValueLayout.JAVA_FLOAT, 156, fog[7]);
     }
 
-    /** Moves whenever an arena entry is added, replaced or removed, and when
-     * a pipeline is created: what render chunks cached under an older stamp
-     * is read again. While chunks are being rebuilt (some tens of times a
-     * second) those frames take the slow path; all the others do not. */
+    /** Moves when a pipeline is created: everything render chunks cached is
+     * read again. A single layer's upload or delete invalidates only the
+     * chunk that owns it (JavaTerrain keeps the owners): a world where a few
+     * chunks rebuild every frame no longer re-reads every visible chunk. */
     private static long stamp = 1;
 
     public static long stamp() {

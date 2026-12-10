@@ -44,6 +44,11 @@ public abstract class RenderChunkMixin implements com.rustvulkan.TerrainChunk {
     }
 
     @Override
+    public void rvInvalidate() {
+        rvStamp = -1L;
+    }
+
+    @Override
     public long rvEntry(int layer) {
         return layer == 0 ? rvEntry0 : layer == 1 ? rvEntry1 : layer == 2 ? rvEntry2 : rvEntry3;
     }

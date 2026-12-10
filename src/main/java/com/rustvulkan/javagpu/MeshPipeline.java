@@ -83,7 +83,7 @@ public final class MeshPipeline implements AutoCloseable {
         @group(1) @binding(2) var tex1: texture_2d<f32>;
 
         struct VOut {
-            @builtin(position) clip: vec4<f32>,
+            @builtin(position) @invariant clip: vec4<f32>,
             @location(0) uvq: vec3<f32>,
             @location(1) color: vec4<f32>,
             @location(2) alphaRef: f32,

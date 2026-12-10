@@ -204,14 +204,15 @@ public final class JavaGpuProbe {
         // gpuAdapter=integrated|cpu|discrete|<name part> in the dev properties
         // pins the adapter like -Drustvulkan.gpu.adapter does (testing an
         // integrated GPU or the software adapter on a machine with both).
-        if (System.getProperty("rustvulkan.gpu.adapter") == null) {
+        {
             File dev = new File("rustvulkan-dev.properties");
             if (dev.isFile()) {
                 Properties properties = new Properties();
                 try (FileInputStream in = new FileInputStream(dev)) {
                     properties.load(in);
                     String pinned = properties.getProperty("gpuAdapter");
-                    if (pinned != null && !pinned.trim().isEmpty()) {
+                    if (pinned != null && !pinned.trim().isEmpty()
+                            && System.getProperty("rustvulkan.gpu.adapter") == null) {
                         System.setProperty("rustvulkan.gpu.adapter", pinned.trim());
                     }
                     // gpu.<name>=value lines become -Drustvulkan.gpu.<name>

@@ -646,6 +646,7 @@ public final class GuiCapture {
         flushGroup();
         FRAME_SLOTS.finish(feed);
         active = false;
+        rvFramesSeen++;
         if (rvSuppressedDraws > 0 && System.nanoTime() >= rvSuppressedWarnAt) {
             rvSuppressedWarnAt = System.nanoTime() + 2_000_000_000L;
             com.rustvulkan.RustVulkanMod.LOGGER.warn(
@@ -1179,6 +1180,35 @@ public final class GuiCapture {
         }
     }
 
+    private static final java.util.Set<String> INACTIVE_SEEN = new java.util.HashSet<>();
+    private static int rvFramesSeen;
+
+    /** Who draws through the Tessellator while no capture scope is open: the
+     * first six distinct call sites, once each (bounded diagnostic). */
+    private static void rvInactiveProbe() {
+        // Steady state only: the first frames after a join are not armed yet.
+        if (INACTIVE_SEEN.size() >= 6 || rvFramesSeen < 2000) {
+            return;
+        }
+        StringBuilder site = new StringBuilder();
+        StackTraceElement[] stack = new Throwable().getStackTrace();
+        int shown = 0;
+        for (int i = 3; i < stack.length && shown < 7; i++) {
+            String name = stack[i].getClassName();
+            if (name.startsWith("com.rustvulkan.") || name.startsWith("org.spongepowered.")) {
+                continue;
+            }
+            site.append(shown == 0 ? "" : " <- ").append(name.substring(name.lastIndexOf('.') + 1)).append('.')
+                    .append(stack[i].getMethodName());
+            shown++;
+        }
+        site.append(" [scope=").append(scopeName()).append(" frameOpen=").append(EntityCapture.frameOpen())
+                .append(" inEntityPass=").append(EntityCapture.inEntityPass()).append(']');
+        if (INACTIVE_SEEN.add(site.toString())) {
+            com.rustvulkan.RustVulkanMod.LOGGER.info("gui: draw outside any capture scope: {}", site);
+        }
+    }
+
     /** Head of {@code Tessellator.draw}: captures immediate GUI geometry + state. */
     public static void onDraw(BufferBuilder buffer) {
         if (feed != null && (active && !offscreen() || fboLane != 0)) {
@@ -1191,9 +1221,16 @@ public final class GuiCapture {
             }
             emit(buffer);
         } else if (feed != null) {
+            // Not suppressed, just not this path's: entity-pass draws are
+            // taken by EntityCapture (FastTESR batches, model list compiles),
+            // and framebuffer blits copy targets the renderer does not use.
+            if (EntityCapture.inEntityPass() || EntityCapture.compilingList() || fboBlit > 0) {
+                return;
+            }
             rvSuppressedDraws++;
             if (!active) {
                 rvSuppInactive++;
+                rvInactiveProbe();
             }
             if (active && offscreen() && fboLane == 0) {
                 rvSuppOffscreen++;

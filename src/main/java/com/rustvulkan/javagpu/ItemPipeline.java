@@ -77,7 +77,7 @@ public final class ItemPipeline implements AutoCloseable {
         @group(1) @binding(1) var tex_sam: sampler;
 
         struct VOut {
-            @builtin(position) clip: vec4<f32>,
+            @builtin(position) @invariant clip: vec4<f32>,
             @location(0) uv: vec2<f32>,
             @location(1) color: vec4<f32>,
             @location(2) alphaRef: f32,

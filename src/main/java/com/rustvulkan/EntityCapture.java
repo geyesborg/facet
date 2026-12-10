@@ -667,6 +667,11 @@ public final class EntityCapture {
         return inEntityPass || GuiCapture.worldImmediate();
     }
 
+    /** A model display list is being compiled: its draws define the list. */
+    static boolean compilingList() {
+        return compilingList != 0;
+    }
+
     /** The entity pass is running (both Forge passes of renderEntities). */
     static boolean inEntityPass() {
         return inEntityPass;
