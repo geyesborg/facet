@@ -89,7 +89,13 @@ final class DirectGlFramebufferController {
         if (!this.shell.stateTracker.depthMask) {
             aspects &= ~DirectGlVulkanSink.DEPTH_ASPECT;
         }
-        if (this.shell.stateTracker.stencilWriteMask == 0) {
+        // Only the stencil bits of the front glStencilMask can ever be written; a
+        // mask naming none of them (0, or bits above the stencil width alone)
+        // drops the aspect, and a partial mask rides the ClearSpec like colour
+        // does - the native clear would erase the masked-off bits
+        // (q-facet-v040-1153). The back mask never governs a clear.
+        int stencilWriteMask = this.shell.stateTracker.stencilWriteMask & 0xFF;
+        if (stencilWriteMask == 0) {
             aspects &= ~DirectGlVulkanSink.STENCIL_ASPECT;
         }
         // The buffer writemasks affect glClear and glClearBuffer* alike. Depth and
@@ -116,7 +122,7 @@ final class DirectGlFramebufferController {
             this.shell.sink().framebufferOps().clearFramebuffer(target, new ClearSpec(aspects, r, g, b, a,
                     Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.stateTracker.enabledCaps.contains(GL_SCISSOR_TEST),
                     this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3],
-                    colorWriteMask));
+                    colorWriteMask, stencilWriteMask));
         }
     }
 

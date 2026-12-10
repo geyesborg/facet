@@ -2908,10 +2908,26 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         boolean dropColor = (spec.clearMask() & COLOR_ASPECT) != 0
                 && MaskedClearDraw.requiresMaskedForm(spec.colorWriteMask()) && !maskedColor
                 && !targets.colorAttachments().isEmpty();
+        // A partial glStencilMask is the same violation on the stencil bits
+        // (q-facet-v040-1153): the stencil half takes the masked draw (one draw
+        // carries both partial masks when both are partial), and where the masked
+        // form cannot run - no colour attachment to draw through, or past the
+        // shader width - the stencil clear is dropped rather than erased unmasked.
+        boolean maskedStencil = (spec.clearMask() & STENCIL_ASPECT) != 0 && stencil
+                && targets.depthAttachment() != null
+                && MaskedClearDraw.requiresMaskedStencilForm(spec.stencilWriteMask())
+                && !targets.colorAttachments().isEmpty()
+                && targets.colorAttachments().size() <= MaskedClearDraw.MAX_ATTACHMENTS;
+        boolean dropStencil = (spec.clearMask() & STENCIL_ASPECT) != 0 && stencil
+                && MaskedClearDraw.requiresMaskedStencilForm(spec.stencilWriteMask())
+                && !maskedStencil;
+        if (maskedStencil || dropStencil) {
+            depthStencil &= ~VK10.VK_IMAGE_ASPECT_STENCIL_BIT;
+        }
         int colorCount = (spec.clearMask() & COLOR_ASPECT) == 0 || maskedColor || dropColor
                 ? 0 : targets.colorAttachments().size();
         int count = colorCount + (depthStencil == 0 ? 0 : 1);
-        if (count == 0 && !maskedColor) {
+        if (count == 0 && !maskedColor && !maskedStencil) {
             return;
         }
 
@@ -2960,7 +2976,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 ensureMainRendering(cmd, stack, main);
             }
             try {
-                if (maskedColor) {
+                if (maskedColor || maskedStencil) {
                     if (this.maskedClearDraw == null) {
                         this.maskedClearDraw = new MaskedClearDraw(this.context);
                     }
@@ -2970,8 +2986,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             ? VK10.VK_FORMAT_UNDEFINED : targets.depthAttachment().format();
                     this.maskedClearDraw.recordInPassDynamicFormats(cmd, stack, colorFormats,
                             depthFormat, stencil ? depthFormat : VK10.VK_FORMAT_UNDEFINED,
-                            spec.colorWriteMask(),
+                            maskedColor ? spec.colorWriteMask() : 0,
                             new float[] {spec.r(), spec.g(), spec.b(), spec.a()},
+                            maskedStencil ? spec.stencilWriteMask() : 0, spec.stencil(),
                             x0, y0, x1 - x0, y1 - y0);
                     // The masked draw overwrote the viewport/scissor the ledger
                     // believes are recorded; the next draw must re-issue both.

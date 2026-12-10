@@ -15,6 +15,7 @@ import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
 import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
+import org.lwjgl.vulkan.VkStencilOpState;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
 import org.lwjgl.vulkan.VkPushConstantRange;
@@ -36,7 +37,9 @@ import static org.lwjgl.vulkan.VK10.VK_COLOR_COMPONENT_B_BIT;
 import static org.lwjgl.vulkan.VK10.VK_COLOR_COMPONENT_G_BIT;
 import static org.lwjgl.vulkan.VK10.VK_COLOR_COMPONENT_R_BIT;
 import static org.lwjgl.vulkan.VK10.VK_CULL_MODE_NONE;
+import static org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS;
 import static org.lwjgl.vulkan.VK10.VK_DYNAMIC_STATE_SCISSOR;
+import static org.lwjgl.vulkan.VK10.VK_DYNAMIC_STATE_STENCIL_REFERENCE;
 import static org.lwjgl.vulkan.VK10.VK_DYNAMIC_STATE_VIEWPORT;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED;
 import static org.lwjgl.vulkan.VK10.VK_FRONT_FACE_COUNTER_CLOCKWISE;
@@ -46,12 +49,15 @@ import static org.lwjgl.vulkan.VK10.VK_POLYGON_MODE_FILL;
 import static org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 import static org.lwjgl.vulkan.VK10.VK_SAMPLE_COUNT_1_BIT;
 import static org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_FRAGMENT_BIT;
+import static org.lwjgl.vulkan.VK10.VK_STENCIL_FACE_FRONT_AND_BACK;
+import static org.lwjgl.vulkan.VK10.VK_STENCIL_OP_REPLACE;
 import static org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_VERTEX_BIT;
 import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
 import static org.lwjgl.vulkan.VK10.vkCmdBindPipeline;
 import static org.lwjgl.vulkan.VK10.vkCmdDraw;
 import static org.lwjgl.vulkan.VK10.vkCmdPushConstants;
 import static org.lwjgl.vulkan.VK10.vkCmdSetScissor;
+import static org.lwjgl.vulkan.VK10.vkCmdSetStencilReference;
 import static org.lwjgl.vulkan.VK10.vkCmdSetViewport;
 import static org.lwjgl.vulkan.VK10.vkCreatePipelineLayout;
 import static org.lwjgl.vulkan.VK10.vkCreateShaderModule;
@@ -128,6 +134,17 @@ final class MaskedClearDraw {
     }
 
     /**
+     * {@return whether a stencil clear issued under {@code stencilWriteMask} must
+     * take the masked form}: the mask names some but not all stencil bits. The full
+     * mask stays native and an all-off mask drops the aspect before any seat, the
+     * same routing as colour (q-facet-v040-1153).
+     */
+    static boolean requiresMaskedStencilForm(int stencilWriteMask) {
+        int bits = stencilWriteMask & 0xFF;
+        return bits != 0 && bits != 0xFF;
+    }
+
+    /**
      * Maps the GL channel mask (NativeRasterState bits R=1, G=2, B=4, A=8) to the Vulkan
      * colour-component mask a pipeline's blend state carries. Written out bit by bit rather
      * than copied: the two numberings agree today, and the mapping is the contract a test
@@ -201,25 +218,36 @@ final class MaskedClearDraw {
      */
     void recordInPassDynamicFormats(VkCommandBuffer cmd, MemoryStack stack, int[] colorFormats,
                                     int depthFormat, int stencilFormat, int channelMask, float[] rgba,
+                                    int stencilWriteMask, int stencilClearValue,
                                     int x, int y, int width, int height) {
+        int stencilMask = requiresMaskedStencilForm(stencilWriteMask) ? stencilWriteMask & 0xFF : 0;
         String key = java.util.Arrays.toString(colorFormats) + '/' + depthFormat + '/'
-                + stencilFormat + '/' + channelMask;
+                + stencilFormat + '/' + channelMask + '/' + stencilMask;
         Long cached = this.multiFormatPipelines.get(key);
         long pipeline;
         if (cached != null) {
             pipeline = cached;
         } else {
             pipeline = buildPipeline(colorFormats, depthFormat, stencilFormat,
-                    writeMasks(colorFormats.length, channelMask, -1));
+                    writeMasks(colorFormats.length, channelMask, -1), stencilMask);
             this.multiFormatPipelines.put(key, pipeline);
         }
-        recordDraw(cmd, stack, pipeline, rgba, x, y, width, height);
+        recordDraw(cmd, stack, pipeline, rgba, stencilMask == 0 ? -1 : stencilClearValue & 0xFF,
+                x, y, width, height);
     }
 
     private void recordDraw(VkCommandBuffer cmd, MemoryStack stack, long pipeline, float[] rgba,
                             int x, int y, int width, int height) {
+        recordDraw(cmd, stack, pipeline, rgba, -1, x, y, width, height);
+    }
+
+    private void recordDraw(VkCommandBuffer cmd, MemoryStack stack, long pipeline, float[] rgba,
+                            int stencilReference, int x, int y, int width, int height) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         setViewportAndScissor(cmd, stack, x, y, width, height);
+        if (stencilReference >= 0) {
+            vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, stencilReference);
+        }
         vkCmdPushConstants(cmd, this.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                 stack.floats(rgba[0], rgba[1], rgba[2], rgba[3]));
         VulkanPushCache.SHARED.invalidate();
@@ -299,10 +327,11 @@ final class MaskedClearDraw {
         java.util.Arrays.fill(colorFormats, colorFormat);
         int stencilFormat = org.soutalab.facet.vulkan.VulkanDepthFormat.hasStencil(depthFormat)
                 ? depthFormat : VK_FORMAT_UNDEFINED;
-        return buildPipeline(colorFormats, depthFormat, stencilFormat, masks);
+        return buildPipeline(colorFormats, depthFormat, stencilFormat, masks, 0);
     }
 
-    private long buildPipeline(int[] colorFormats, int depthFormat, int stencilFormat, int[] masks) {
+    private long buildPipeline(int[] colorFormats, int depthFormat, int stencilFormat, int[] masks,
+                               int stencilWriteMask) {
         int attachmentCount = colorFormats.length;
         ensureLayoutAndModules();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -326,11 +355,26 @@ final class MaskedClearDraw {
             VkPipelineMultisampleStateCreateInfo multisample =
                     VkPipelineMultisampleStateCreateInfo.calloc(stack).sType$Default()
                             .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
-            // Depth and stencil stay out of the masked form entirely: the depth half of the
-            // clear is recorded natively beside it, and this draw must not test or write it.
+            // Depth stays out of the masked form entirely: the depth half of the clear
+            // is recorded natively beside it, and this draw must not test or write it.
+            // Stencil joins only for a partial glStencilMask (q-facet-v040-1153): the
+            // test always passes and every op replaces, so the pipeline write mask is
+            // the whole semantics - writable bits take the clear value (the dynamic
+            // stencil reference), masked-off bits keep their texels.
             VkPipelineDepthStencilStateCreateInfo depthStencil =
                     VkPipelineDepthStencilStateCreateInfo.calloc(stack).sType$Default()
-                            .depthTestEnable(false).depthWriteEnable(false).stencilTestEnable(false);
+                            .depthTestEnable(false).depthWriteEnable(false)
+                            .stencilTestEnable(stencilWriteMask != 0);
+            if (stencilWriteMask != 0) {
+                VkStencilOpState.Buffer stencilOps = VkStencilOpState.calloc(2, stack);
+                for (int face = 0; face < 2; face++) {
+                    stencilOps.get(face).failOp(VK_STENCIL_OP_REPLACE)
+                            .passOp(VK_STENCIL_OP_REPLACE).depthFailOp(VK_STENCIL_OP_REPLACE)
+                            .compareOp(VK_COMPARE_OP_ALWAYS).compareMask(0xFF)
+                            .writeMask(stencilWriteMask).reference(0);
+                }
+                depthStencil.front(stencilOps.get(0)).back(stencilOps.get(1));
+            }
             VkPipelineColorBlendAttachmentState.Buffer attachments =
                     VkPipelineColorBlendAttachmentState.calloc(attachmentCount, stack);
             for (int i = 0; i < attachmentCount; i++) {
@@ -341,7 +385,10 @@ final class MaskedClearDraw {
                             .pAttachments(attachments);
             VkPipelineDynamicStateCreateInfo dynamic =
                     VkPipelineDynamicStateCreateInfo.calloc(stack).sType$Default()
-                            .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR));
+                            .pDynamicStates(stencilWriteMask != 0
+                                    ? stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                            VK_DYNAMIC_STATE_STENCIL_REFERENCE)
+                                    : stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR));
             VkGraphicsPipelineCreateInfo.Buffer info = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             VkGraphicsPipelineCreateInfo create = info.get(0).sType$Default()
                     .pStages(stages).pVertexInputState(vertexInput).pInputAssemblyState(assembly)

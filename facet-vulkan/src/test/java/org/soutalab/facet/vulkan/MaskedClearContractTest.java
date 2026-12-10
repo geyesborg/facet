@@ -58,6 +58,22 @@ class MaskedClearContractTest {
     }
 
     @Test
+    void onlyAPartialStencilMaskTakesTheMaskedForm() {
+        // q-facet-v040-1153: the stencil twin of the colour routing above.
+        assertFalse(MaskedClearDraw.requiresMaskedStencilForm(0xFF),
+                "a full stencil mask stays on the native path");
+        assertFalse(MaskedClearDraw.requiresMaskedStencilForm(0xFFFFFFFF),
+                "bits above the stencil width do not make the mask partial");
+        assertFalse(MaskedClearDraw.requiresMaskedStencilForm(0),
+                "an all-off mask drops the stencil aspect before any seat");
+        assertFalse(MaskedClearDraw.requiresMaskedStencilForm(0x100),
+                "a mask naming no stencil bit drops the aspect too");
+        assertTrue(MaskedClearDraw.requiresMaskedStencilForm(0x0F), "low nibble only");
+        assertTrue(MaskedClearDraw.requiresMaskedStencilForm(0xF0), "high nibble only");
+        assertTrue(MaskedClearDraw.requiresMaskedStencilForm(0x55), "alternating bits");
+    }
+
+    @Test
     void theChannelMappingIsBitForBit() {
         assertEquals(VK_COLOR_COMPONENT_R_BIT, MaskedClearDraw.vkComponentMask(0x1));
         assertEquals(VK_COLOR_COMPONENT_G_BIT, MaskedClearDraw.vkComponentMask(0x2));
