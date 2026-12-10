@@ -16143,9 +16143,14 @@ public final class ValidationClient {
                 detail.append(" microError=factory returned no part");
                 return false;
             }
-            // Shape slot 0 is the cell's floor face; size 2 is a cover's quarter-block thickness.
-            micro.getClass().getMethod("setShape", int.class, int.class).invoke(micro, Integer.valueOf(0),
-                    Integer.valueOf(2));
+            // setShape(size, side): shape = size<<4|side, and FaceMicroFactory.aBounds
+            // is indexed the same way (sizes 1..7, sides 0..5). The old (0, 2) read
+            // size 0 side 2 - aBounds[2] is null, so the client desc packet died in
+            // TMicroOcclusionClient.recalcBounds and aborted the compressed tile-desc
+            // packet, taking the wire cells' client tile entities with it (q-1149).
+            // Size 2 is a cover's quarter-block thickness; side 0 is the floor face.
+            micro.getClass().getMethod("setShape", int.class, int.class).invoke(micro, Integer.valueOf(2),
+                    Integer.valueOf(0));
             Class<?> tileClass = Class.forName("codechicken.multipart.TileMultipart");
             Object tile = tileClass.getMethod("addPart", net.minecraft.world.World.class,
                     net.minecraft.util.math.BlockPos.class, Class.forName("codechicken.multipart.TMultiPart"))
