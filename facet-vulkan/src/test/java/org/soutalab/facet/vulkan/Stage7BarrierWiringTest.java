@@ -86,12 +86,15 @@ class Stage7BarrierWiringTest {
         assertTrue(segment(frontend, "case SEM_CLEAR:", "case SEM_CLEAR_COLOR:")
                         .contains("recordClear((int) c[0]);"),
                 "clear takes the clear record");
+        // q-1162: the clear setters enter through the GLSM handlers, which mirror
+        // into the FramebufferClearState latch, so both clear ledgers stay in step
+        // whichever door the call arrives through.
         assertTrue(segment(frontend, "case SEM_CLEAR_COLOR:", "case SEM_CLEAR_DEPTH:")
-                        .contains("FramebufferClearState.current().clearColor("),
-                "clearColor takes the clear-colour record");
+                        .contains("GLSMBlend.glClearColor("),
+                "clearColor takes the GLSM clear-colour handler");
         assertTrue(segment(frontend, "case SEM_CLEAR_DEPTH:", "case SEM_LINE_WIDTH:")
-                        .contains("FramebufferClearState.current().clearDepth("),
-                "clearDepth takes the clear-depth record");
+                        .contains("GLSMDepthStencilAlpha.glClearDepth("),
+                "clearDepth takes the GLSM clear-depth handler");
     }
 
     @Test
