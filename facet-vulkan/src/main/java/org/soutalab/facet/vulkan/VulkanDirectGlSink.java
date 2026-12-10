@@ -694,6 +694,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
             resolved[i] = new ResolvedSampler(image, texture.view(), texture.sampler(),
                     texture.samplingLayout());
+            if (i == 1 && org.soutalab.facet.core.DebugProps.bool("facet.debug.samplerResolve")
+                    && SAMPLER1_IMAGE_LINES++ < 64) {
+                System.out.println("[Facet] FACET_SAMPLER1_IMAGE id=" + id + " image=" + image
+                        + " view=" + texture.view() + " serial=" + texture.instanceSerial()
+                        + " size=" + texture.width() + "x" + texture.height());
+            }
         }
         return resolved;
     }
@@ -701,6 +707,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /** The cache key of one sampled image's VkSampler: its guest parameters, its LOD cap, and the device fact. */
     private record SamplerKey(SamplerParams params, int maxLodLevel, boolean filterLinearSupported) {
     }
+
+    private static int SAMPLER1_IMAGE_LINES;
 
     private final Map<SamplerKey, Long> samplerCache = new HashMap<>();
 

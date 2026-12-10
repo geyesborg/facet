@@ -16901,6 +16901,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * @return whether the mirror now holds the owner's whole content
      */
     private int[] lastUploadedLightmapPixels;
+    private static int LIGHTMAP_IMAGE_LINES;
+
     private long lastUploadedLightmapImageHandle;
 
     boolean facet$isLightmapContentCurrent() {
@@ -16932,6 +16934,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // unthrottled: the per-frame refresh supply must not report through it.
         if (!unconditional) {
             LightmapMirrorCensus.noteOwnerSupply(pixels);
+        }
+        if (unconditional && image != null && LightmapMirrorCensus.enabled()
+                && LIGHTMAP_IMAGE_LINES++ < 64) {
+            System.out.println("[Facet] FACET_LIGHTMAP_IMAGE image=" + image.image()
+                    + " view=" + image.view() + " serial=" + image.instanceSerial());
         }
         boolean usable = image != null && side >= LightmapExtent.MINIMUM_SIDE
                 && image.width() == side && image.height() == side;
