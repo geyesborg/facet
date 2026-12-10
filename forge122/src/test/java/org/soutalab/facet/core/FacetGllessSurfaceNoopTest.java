@@ -214,6 +214,41 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+
+    /**
+     * Raw GL43 vertex-binding family and GL42 glBindImageTexture are routed to their GLSM
+     * seats, not counted as no-ops: the seats served the mirrored path, but no raw route
+     * answered these spellings, so a mod setting up a VAO (or binding an image unit)
+     * straight through LWJGL kept the seat's previous state (e166 census).
+     */
+    @Test
+    void rawVertexBindingAndImageTextureAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glBindVertexBuffer", "(IIJI)V", "GLSMVertexInput"},
+                {"glVertexAttribBinding", "(II)V", "GLSMVertexInput"},
+                {"glVertexAttribFormat", "(IIIZI)V", "GLSMVertexInput"},
+                {"glVertexAttribIFormat", "(IIII)V", "GLSMVertexInput"},
+                {"glBindImageTexture", "(IIIZIII)V", "GLSMTextures"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[2] + "." + route[0] + "("),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

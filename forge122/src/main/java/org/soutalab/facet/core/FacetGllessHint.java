@@ -3138,6 +3138,30 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    // Raw GL43 vertex-binding family and image-unit binding: the GLSM seats served the
+    // mirrored path, but no raw route answered these spellings, so a mod setting up a VAO
+    // through GL43 (or binding an image unit through GL42) straight through LWJGL fell into
+    // the counted fallback and the seat kept its previous state (e166 census).
+    public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glBindVertexBuffer(bindingindex, buffer, offset, stride);
+    }
+
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribBinding(attribindex, bindingindex);
+    }
+
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribFormat(attribindex, size, type, normalized, relativeoffset);
+    }
+
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribIFormat(attribindex, size, type, relativeoffset);
+    }
+
+    public static void glBindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
+        org.soutalab.facet.glcompat.GLSMTextures.glBindImageTexture(unit, texture, level, layered, layer, access, format);
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;
