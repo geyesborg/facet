@@ -223,6 +223,9 @@ public final class DirectGlExecutor {
 
     public void stencilMask(int mask) {
         this.runtime.stateTracker.stencilMask(mask);
+        // Lane 2 ledger mirror (q-1167): attrib-stack restores call the executor
+        // directly, bypassing the GLSM setters that also write it.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
     }
 
     public void stencilFuncSeparate(int face, int func, int ref, int mask) {
@@ -235,6 +238,9 @@ public final class DirectGlExecutor {
 
     public void stencilMaskSeparate(int face, int mask) {
         this.runtime.stateTracker.stencilMaskSeparate(face, mask);
+        if (face != 0x0405) { // not GL_BACK: front (or front-and-back) governs clears
+            org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
+        }
     }
 
     public void viewport(int x, int y, int width, int height) {
@@ -527,6 +533,10 @@ public final class DirectGlExecutor {
 
     public void renderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) {
         this.runtime.framebufferController.renderbufferStorageMultisample(target, samples, internalformat, width, height);
+    }
+
+    public void namedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        this.runtime.framebufferController.namedRenderbufferStorage(renderbuffer, internalformat, width, height);
     }
 
     public void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {

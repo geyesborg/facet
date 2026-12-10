@@ -160,6 +160,43 @@ class FacetGllessSurfaceNoopTest {
                 "the hint carries the glVertex4s entry point");
     }
 
+    /**
+     * The raw sampler/texture-unit setters of the e94 census are routed to their GLSM seats,
+     * not dropped into the counted fallback: each seat and capture route already existed, only
+     * the transformer's raw route was missing, so a mod binding a sampler, setting sampler
+     * parameters, generating mipmaps, binding a texture unit or assigning a uniform-block
+     * binding straight through GL33/GL45 kept the last mirrored value. Source contract for
+     * the same classpath reason as the compile route above.
+     */
+    @Test
+    void rawSamplerSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glBindSampler", "(II)V", "GLSMTextures.glBindSampler(unit, sampler)"},
+                {"glSamplerParameteri", "(III)V", "GLSMTextures.glSamplerParameteri(sampler, pname, param)"},
+                {"glSamplerParameterf", "(IIF)V", "GLSMTextures.glSamplerParameterf(sampler, pname, param)"},
+                {"glGenerateMipmap", "(I)V", "GLSMTextures.glGenerateMipmap(target)"},
+                {"glBindTextureUnit", "(II)V", "GLSMTextures.glBindTextureUnit(unit, texture)"},
+                {"glUniformBlockBinding", "(III)V", "GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

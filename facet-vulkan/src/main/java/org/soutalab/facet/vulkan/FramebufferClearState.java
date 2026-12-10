@@ -213,6 +213,15 @@ public final class FramebufferClearState {
         if (!depthWritesEnabled()) {
             mask &= ~0x0100;
         }
+        // Stencil half (q-1167): Lane 2 has no masked stencil form - its native clears
+        // erase every stencil bit - so a write mask that does not name the whole 8-bit
+        // plane strips the stencil bit here rather than erasing the masked-off bits.
+        // The clear itself is not lost: the capture entrance diverts the stencil bit to
+        // Lane 3's controller, whose masked form (q-1153) honours the partial mask.
+        // A full mask (low 8 bits all set, e.g. the GL default 0xFFFFFFFF) keeps the bit.
+        if ((NativeRasterState.current().stencilWriteMask() & 0xFF) != 0xFF) {
+            mask &= ~0x0400;
+        }
         return mask;
     }
 

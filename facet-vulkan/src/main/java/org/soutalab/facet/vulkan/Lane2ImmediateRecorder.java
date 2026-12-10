@@ -4959,6 +4959,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " lmBindless=" + facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId));
     }
 
+    /** Item 29(b) record census (q-1142): the lit ITEM record's light-map pair as written. */
+    private void facet$noteItemRecord(ImmediateGroup group, java.nio.ByteBuffer push) {
+        if (ITEM_RECORD_LINES++ >= 128) {
+            return;
+        }
+        System.out.println("[Facet] FACET_ITEM_RECORD coords="
+                + (group.lightmapCoords == null ? "null"
+                        : group.lightmapCoords[0] + "," + group.lightmapCoords[1])
+                + " push208=" + push.getFloat(208) + "," + push.getFloat(212)
+                + " batches=" + group.batches + " tex=" + group.texture);
+    }
+
     public void setLightEnabled(int index, boolean enabled) {
         this.immediateState.lightEnabled(index, enabled);
         this.immediateStatistics.noteImmediateStateCalls();
@@ -16937,6 +16949,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private int[] lastUploadedLightmapPixels;
     private static int LIGHTMAP_IMAGE_LINES;
     private static int ITEM_OFFER_LINES;
+    private static int ITEM_RECORD_LINES;
 
     private long lastUploadedLightmapImageHandle;
 
@@ -24629,6 +24642,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         push.putFloat(208, coords[0]);
                         push.putFloat(212, coords[1]);
                         this.immediateStatistics.noteLightmapCoordGroups();
+                    }
+                    if (group.formatId == VulkanImmediateFormats.ITEM && LightmapMirrorCensus.enabled()) {
+                        facet$noteItemRecord(group, push);
                     }
                 }
                 // The fog block. The unlit families read it at 128..207, the same region as the lighting payload, so
