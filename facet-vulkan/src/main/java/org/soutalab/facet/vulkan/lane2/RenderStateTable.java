@@ -212,8 +212,13 @@ public final class RenderStateTable {
     private long colorVersion;
     /** Bumped by a value-changing per-light enable ({@link #setLightEnabled}). */
     private long lightMaskVersion;
-    /** Bumped by a projection-stack mutation only; modelview mutations bump nothing. */
+    /** Bumped by a projection-stack mutation only. */
     private long projectionVersion;
+    /** Bumped by a modelview-stack mutation only. Unlike the projection and texture versions this
+     *  one feeds no signature key - it exists so a capture seat can tell "the modelview moved since
+     *  the last copy" apart from "it did not", the signal the single-table cutover otherwise drops
+     *  (issue #955: every skybox quad baked under the one rotation the frozen copy happened to hold). */
+    private long modelviewVersion;
     /** Bumped by a texture-stack mutation only. */
     private long textureVersion;
 
@@ -802,6 +807,13 @@ public final class RenderStateTable {
         return this.projectionVersion;
     }
 
+    /** {@return the version of the modelview stack}. Not part of any signature key: modelview
+     *  transforms ride in baked vertices or push constants, never in a pipeline key. The version
+     *  exists for capture seats that copy the matrix out and need to know it moved. */
+    public long modelviewVersion() {
+        return this.modelviewVersion;
+    }
+
     /** {@return the version of the texture-matrix stacks, both units; see {@link #stateVersion()}. */
     public long textureMatrixVersion() {
         return this.textureVersion;
@@ -813,6 +825,8 @@ public final class RenderStateTable {
             this.projectionVersion++;
         } else if (this.matrixMode == GL_TEXTURE) {
             this.textureVersion++;
+        } else {
+            this.modelviewVersion++;
         }
         markDirty(DIRTY_MATRIX);
     }

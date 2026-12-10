@@ -545,6 +545,16 @@ public final class Lane2ImmediateState {
      * {@code arraycopy} was a wasted allocation on a ~3600-batch frame. The returned array is the stack's own - do not
      * write into it.
      */
+    /**
+     * {@return the single state table this funnel delegates to, or null on the legacy route}.
+     * Capture seats that gate matrix copies on a dirty flag read the table's matrix versions
+     * through here: under the single-table cutover no backend matrix method ever runs, so the
+     * flag alone cannot carry the signal (issue #955).
+     */
+    public RenderStateTable table() {
+        return this.table;
+    }
+
     public float[] peekMatrix(int mode) {
         if (this.table != null) {
             switch (mode) {

@@ -10368,6 +10368,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // the submission, so the flag has to come back exactly as it was: the saved matrices are the ones the mirror
         // had, and if it had moved they are stale - leaving the flag clear would hand the next batch a stale matrix.
         boolean savedMatricesDirty = this.matricesDirty;
+        long savedTableProjectionVersionSeen = this.tableProjectionVersionSeen;
+        long savedTableModelviewVersionSeen = this.tableModelviewVersionSeen;
         // The font-run provenance flag (see the field): set for the submission below, whose
         // group closes stamp themselves from it, and restored with the rest of the state.
         boolean savedFontRunSubmitting = this.fontRunSubmitting;
@@ -10394,8 +10396,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // The run's matrices are the ones it was appended under, so the mirror's "moved since the last capture"
             // flag must not make the submission below re-capture the live ones over them. It could: a matrix operation
             // between the append and this flush sets the flag, and submitImmediateBatchBody captures on it - which
-            // would draw the run with a transform it was never appended under.
-            this.matricesDirty = false;
+            // would draw the run with a transform it was never appended under. The table-version stamps move with
+            // the flag (facet$matrixCopyStale reads both), so the suppression stamps them as taken here and the
+            // finally below restores the pair the run found, exactly like the flag.
+            facet$noteMatrixCopyTaken();
             // The sink's contract is that a refused run comes back as false so FontBatch can retain it and offer it
             // again at the next flush - {@link FontBatch.RunSink}'s own doc: "a refused run that is dropped is text
             // drawn by nobody". This returned true unconditionally, so the retention queue could only ever be entered
@@ -10437,6 +10441,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             System.arraycopy(savedProjection, 0, this.glProjection, 0, 16);
             System.arraycopy(savedModelView, 0, this.glModelView, 0, 16);
             this.matricesDirty = savedMatricesDirty;
+            this.tableProjectionVersionSeen = savedTableProjectionVersionSeen;
+            this.tableModelviewVersionSeen = savedTableModelviewVersionSeen;
         }
     }
 
@@ -11909,20 +11915,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 }
             }
             long matrixCopyStart = BATCH_TIMINGS ? System.nanoTime() : 0;
-            if (this.matricesDirty) {
+            if (facet$matrixCopyStale()) {
                 // peekMatrix: matrix() returns a sixteen-float copy that is fed straight to arraycopy here - an
                 // allocation made only to be copied again. The stack's own array is the same sixteen floats.
                 //
-                // Gated on the dirty flag, which every matrix operation sets (loadIdentity, loadMatrix, ortho,
-                // translate, rotate, scale, multiplyMatrix, push and pop): a batch offered without a matrix change since
-                // the last one does not need the two 64-byte copies, and the merge predicate below still compares the
-                // same values because nothing can have moved them. At ~280 batches a frame that is 560 copies and 560
-                // sixteen-float comparisons removed whenever a tile entity draws several parts under one transform.
+                // Gated on staleness: the dirty flag, which every matrix operation on the backend entries sets
+                // (loadIdentity, loadMatrix, ortho, translate, rotate, scale, multiplyMatrix, push and pop), or -
+                // under the single-table cutover, where those entries never run - the table's matrix versions
+                // (issue #955). A batch offered without a matrix change since the last one does not need the two
+                // 64-byte copies, and the merge predicate below still compares the same values because nothing can
+                // have moved them. At ~280 batches a frame that is 560 copies and 560 sixteen-float comparisons
+                // removed whenever a tile entity draws several parts under one transform.
                 System.arraycopy(this.immediateState.peekMatrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION), 0,
                         this.glProjection, 0, 16);
                 System.arraycopy(this.immediateState.peekMatrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW), 0,
                         this.glModelView, 0, 16);
-                this.matricesDirty = false;
+                facet$noteMatrixCopyTaken();
             }
             if (BATCH_TIMINGS) this.immediateStatistics.addMatrixCopyNanos(System.nanoTime() - matrixCopyStart);
             long captureStart = BATCH_TIMINGS ? System.nanoTime() : 0;
@@ -13120,10 +13128,44 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * without marking the flag again.
      */
     private void facet$refreshMatricesIfDirty() {
-        if (this.matricesDirty) {
+        if (facet$matrixCopyStale()) {
             captureGlMatrices();
-            this.matricesDirty = false;
+            facet$noteMatrixCopyTaken();
             compareMirroredAndLiveMatrices();
+        }
+    }
+
+    // The table-matrix versions the last copy into glProjection/glModelView was taken under.
+    // -1 differs from every version a table ever publishes (they start at 0), so the first
+    // batch after construction always copies.
+    private long tableProjectionVersionSeen = -1L;
+    private long tableModelviewVersionSeen = -1L;
+
+    /**
+     * Whether the mirrored matrices in {@code glProjection}/{@code glModelView} are behind the
+     * state the game has since written. Two signals, either sufficient: the recorder's own dirty
+     * flag (set by the backend matrix entries, the legacy and parity routes) and - under the
+     * single-table cutover, where the mixin writes only {@code RenderStateTable} and no backend
+     * matrix method ever runs - the table's matrix versions. Without the second signal the copy
+     * freezes at the first capture: every skybox quad of issue #955 baked under the one rotation
+     * that copy happened to hold, non-identity and identical across faces, exactly as measured.
+     */
+    private boolean facet$matrixCopyStale() {
+        if (this.matricesDirty) {
+            return true;
+        }
+        org.soutalab.facet.vulkan.lane2.RenderStateTable table = this.immediateState.table();
+        return table != null && (table.projectionVersion() != this.tableProjectionVersionSeen
+                || table.modelviewVersion() != this.tableModelviewVersionSeen);
+    }
+
+    /** Stamps the matrix copy as taken under the table's current versions; see {@link #facet$matrixCopyStale()}. */
+    private void facet$noteMatrixCopyTaken() {
+        this.matricesDirty = false;
+        org.soutalab.facet.vulkan.lane2.RenderStateTable table = this.immediateState.table();
+        if (table != null) {
+            this.tableProjectionVersionSeen = table.projectionVersion();
+            this.tableModelviewVersionSeen = table.modelviewVersion();
         }
     }
 

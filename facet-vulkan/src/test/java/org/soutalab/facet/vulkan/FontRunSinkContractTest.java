@@ -307,9 +307,10 @@ class FontRunSinkContractTest {
         int modelView = body.indexOf("System.arraycopy(run.modelView, 0, this.glModelView, 0, 16);");
         assertTrue(projection >= 0 && modelView >= 0 && submit > projection && submit > modelView,
                 "the run is submitted under the matrices it was appended under");
-        int dirty = body.indexOf("this.matricesDirty = false;");
+        int dirty = body.indexOf("facet$noteMatrixCopyTaken();");
         assertTrue(dirty >= 0 && submit > dirty,
-                "the dirty flag is cleared for the submission");
+                "the matrix-copy staleness signals (dirty flag and table-version stamps) are "
+                        + "suppressed for the submission");
         int flag = body.indexOf("this.fontRunSubmitting = true;");
         assertTrue(flag >= 0 && submit > flag,
                 "the provenance flag stands for the whole submission");
