@@ -569,6 +569,8 @@ class FacetGllessSurfaceNoopTest {
             assertTrue(draws.contains("public static void " + route[2] + "("),
                     "the GLSMDraws guard seat for " + route[0] + " exists");
         }
+    }
+
     @Test
     void indexedArrayVectorFormsRouteToTheIndexedSeats() throws IOException {
         String transformer = Files.readString(findRepoFile(
@@ -708,6 +710,9 @@ class FacetGllessSurfaceNoopTest {
                 "the hint delegates transform-feedback capture to the guard seat");
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMDraws.glUseProgramStages(pipeline, stages, program);"),
                 "the hint delegates program-pipeline stages to the guard seat");
+    }
+
+    /**
      * The raw lighting scalar setters and glShadeModel (e99) are routed to their GLSM
      * seats, not counted as no-ops: each seat and capture route already existed, only
      * the transformer's raw route was missing. Source contract for the same classpath

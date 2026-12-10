@@ -3889,6 +3889,8 @@ public final class FacetGllessHint {
     /** A raw {@code EXTCompiledVertexArray.glUnlockArraysEXT}: routed to the guard seat. */
     public static void glUnlockArraysEXT() {
         org.soutalab.facet.glcompat.GLSMDraws.glUnlockArraysEXT();
+    }
+
     // Raw state setters (q-1187): each GLSM seat and its capture route already existed; the
     // transformer answered these names from its no-op set, so a mod setting them straight
     // through GL11/GL31 silently kept whichever value the last mirrored call left. The hint
