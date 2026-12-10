@@ -139,6 +139,47 @@ public final class GLSMCurrentAttribs {
         EXECUTOR.vertexAttrib4f(index, v0, v1, v2, v3);
     }
 
+    // The remaining scalar spellings of the generic-attribute family. GL fills the unnamed
+    // components from (0, 0, 0, 1), which the executor's 2f/3f/4f writes already apply, so
+    // each spelling narrows to the matching write; the normalised unsigned-byte form divides
+    // by 255, which is the whole of its semantics.
+    public static void glVertexAttrib1f(int index, float v0) {
+        EXECUTOR.vertexAttrib2f(index, v0, 0.0f);
+    }
+
+    public static void glVertexAttrib1s(int index, short v0) {
+        glVertexAttrib1f(index, v0);
+    }
+
+    public static void glVertexAttrib1d(int index, double v0) {
+        glVertexAttrib1f(index, (float) v0);
+    }
+
+    public static void glVertexAttrib2d(int index, double v0, double v1) {
+        EXECUTOR.vertexAttrib2f(index, (float) v0, (float) v1);
+    }
+
+    public static void glVertexAttrib3s(int index, short v0, short v1, short v2) {
+        EXECUTOR.vertexAttrib3f(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib3d(int index, double v0, double v1, double v2) {
+        EXECUTOR.vertexAttrib3f(index, (float) v0, (float) v1, (float) v2);
+    }
+
+    public static void glVertexAttrib4s(int index, short v0, short v1, short v2, short v3) {
+        glVertexAttrib4f(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4d(int index, double v0, double v1, double v2, double v3) {
+        glVertexAttrib4f(index, (float) v0, (float) v1, (float) v2, (float) v3);
+    }
+
+    public static void glVertexAttrib4Nub(int index, byte v0, byte v1, byte v2, byte v3) {
+        glVertexAttrib4f(index, (v0 & 0xFF) / 255.0f, (v1 & 0xFF) / 255.0f,
+                (v2 & 0xFF) / 255.0f, (v3 & 0xFF) / 255.0f);
+    }
+
     public static void glMultiTexCoord2f(int target, float s, float t) {
         if (target == GL13.GL_TEXTURE0) {
             if (DisplayListManager.isRecording() || ImmediateModeRecorder.isDrawing()) {

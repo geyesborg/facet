@@ -214,6 +214,49 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+
+    /**
+     * Raw glVertexAttrib{1,2,3,4}{s,f,d} and glVertexAttrib4Nub are routed to the
+     * GLSMCurrentAttribs seat, not counted as no-ops: the seat served the mirrored path, but
+     * no raw route answered these spellings, so a mod setting a constant generic attribute
+     * straight through GL20 kept the executor's default (0, 0, 0, 1) (e155 census).
+     */
+    @Test
+    void rawGenericVertexAttribsAreRoutedToTheirSeatNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glVertexAttrib1s", "(IS)V"},
+                {"glVertexAttrib1f", "(IF)V"},
+                {"glVertexAttrib1d", "(ID)V"},
+                {"glVertexAttrib2s", "(ISS)V"},
+                {"glVertexAttrib2f", "(IFF)V"},
+                {"glVertexAttrib2d", "(IDD)V"},
+                {"glVertexAttrib3s", "(ISSS)V"},
+                {"glVertexAttrib3f", "(IFFF)V"},
+                {"glVertexAttrib3d", "(IDDD)V"},
+                {"glVertexAttrib4s", "(ISSSS)V"},
+                {"glVertexAttrib4f", "(IFFFF)V"},
+                {"glVertexAttrib4d", "(IDDDD)V"},
+                {"glVertexAttrib4Nub", "(IBBBB)V"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains("GLSMCurrentAttribs." + route[0] + "(index,"),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

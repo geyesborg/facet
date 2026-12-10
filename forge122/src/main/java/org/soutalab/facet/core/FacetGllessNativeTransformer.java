@@ -1079,6 +1079,20 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d"},
             {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b"},
             {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub"},
+            // Raw generic vertex attributes (e155 census): seat in GLSMCurrentAttribs, raw route absent.
+            {"glVertexAttrib1s", "(IS)V", "glVertexAttrib1s"},
+            {"glVertexAttrib1f", "(IF)V", "glVertexAttrib1f"},
+            {"glVertexAttrib1d", "(ID)V", "glVertexAttrib1d"},
+            {"glVertexAttrib2s", "(ISS)V", "glVertexAttrib2s"},
+            {"glVertexAttrib2f", "(IFF)V", "glVertexAttrib2f"},
+            {"glVertexAttrib2d", "(IDD)V", "glVertexAttrib2d"},
+            {"glVertexAttrib3s", "(ISSS)V", "glVertexAttrib3s"},
+            {"glVertexAttrib3f", "(IFFF)V", "glVertexAttrib3f"},
+            {"glVertexAttrib3d", "(IDDD)V", "glVertexAttrib3d"},
+            {"glVertexAttrib4s", "(ISSSS)V", "glVertexAttrib4s"},
+            {"glVertexAttrib4f", "(IFFFF)V", "glVertexAttrib4f"},
+            {"glVertexAttrib4d", "(IDDDD)V", "glVertexAttrib4d"},
+            {"glVertexAttrib4Nub", "(IBBBB)V", "glVertexAttrib4Nub"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
