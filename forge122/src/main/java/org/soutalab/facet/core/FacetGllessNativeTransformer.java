@@ -1058,6 +1058,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
     private static final String[][] DEFAULT_RETURN_ROUTES = {
             {"nglDepthFunc", "(I)V", "glDepthFunc"},
             {"glDepthFunc", "(I)V", "glDepthFunc"},
+            // Sampler/texture-unit setters whose GLSM seats and capture routes already exist; only
+            // this raw route was missing, so a mod calling them straight through GL33/GL45 fell
+            // into the counted fallback and the seat kept the last mirrored value (e94 census).
+            {"glBindSampler", "(II)V", "glBindSampler"},
+            {"glSamplerParameteri", "(III)V", "glSamplerParameteri"},
+            {"glSamplerParameterf", "(IIF)V", "glSamplerParameterf"},
+            {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
+            {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
+            {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the

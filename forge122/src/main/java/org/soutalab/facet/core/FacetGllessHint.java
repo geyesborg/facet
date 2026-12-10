@@ -3081,6 +3081,41 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteDepthMask(mask);
     }
 
+    // Raw sampler/texture-unit setters (e94 census): each GLSM seat and its capture route
+    // already existed; the transformer had no raw route, so a mod calling them straight
+    // through GL33/GL45 fell into the counted fallback. The hint forwards to the same seat
+    // the mirrored path writes, so readback and rendering agree.
+
+    /** A raw {@code GL33.glBindSampler}: binds a sampler object to a texture unit. */
+    public static void glBindSampler(int unit, int sampler) {
+        org.soutalab.facet.glcompat.GLSMTextures.glBindSampler(unit, sampler);
+    }
+
+    /** A raw {@code GL33.glSamplerParameteri}: an integer sampler parameter. */
+    public static void glSamplerParameteri(int sampler, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMTextures.glSamplerParameteri(sampler, pname, param);
+    }
+
+    /** A raw {@code GL33.glSamplerParameterf}: a float sampler parameter. */
+    public static void glSamplerParameterf(int sampler, int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMTextures.glSamplerParameterf(sampler, pname, param);
+    }
+
+    /** A raw {@code GL30.glGenerateMipmap}: regenerates the bound texture's mip chain. */
+    public static void glGenerateMipmap(int target) {
+        org.soutalab.facet.glcompat.GLSMTextures.glGenerateMipmap(target);
+    }
+
+    /** A raw {@code GL45.glBindTextureUnit}: binds a texture to a unit without moving the active unit. */
+    public static void glBindTextureUnit(int unit, int texture) {
+        org.soutalab.facet.glcompat.GLSMTextures.glBindTextureUnit(unit, texture);
+    }
+
+    /** A raw {@code GL31.glUniformBlockBinding}: assigns a uniform block to a binding point. */
+    public static void glUniformBlockBinding(int program, int blockIndex, int binding) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
+    }
+
     /** Maps the bound buffer's storage, as {@code glMapBuffer}/{@code glMapBufferRange} do; 0 is GL's NULL. */
     public static long glMapBuffer(int target, boolean range, long offset, long length, int access) {
         return org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mapBufferRoute(target, range, offset, length, access);
