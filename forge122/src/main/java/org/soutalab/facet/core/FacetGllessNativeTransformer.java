@@ -2958,6 +2958,52 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            // Buffer textures (e203 census): bound, range and DSA forms. The ngl spellings carry the
+            // trailing function-pointer long, which is dropped; ARB/EXT aliases share the core seat.
+            if (name.endsWith("glTextureBufferRange")
+                    && ("(IIIJJ)V".equals(descriptor) || "(IIIJJJ)V".equals(descriptor))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.LLOAD, 5);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTextureBufferRangeNamed", "(IIIJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTexBufferRange")
+                    && ("(IIIJJ)V".equals(descriptor) || "(IIIJJJ)V".equals(descriptor))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.LLOAD, 5);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexBufferRange", "(IIIJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTextureBuffer")
+                    && ("(III)V".equals(descriptor) || "(IIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTextureBufferNamed", "(III)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ((name.endsWith("glTexBuffer") || name.endsWith("glTexBufferARB") || name.endsWith("glTexBufferEXT"))
+                    && ("(III)V".equals(descriptor) || "(IIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexBuffer", "(III)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             // Buffer storage and sub-data. Without these the mod's VBO never reached the buffer mirror the draw path
             // reads, so an unindexed draw sampled an empty or stale buffer.
             if ("(IJJJ)V".equals(descriptor)

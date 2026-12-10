@@ -617,6 +617,71 @@ public final class FacetGllessHint {
         }
     }
 
+    // Buffer textures (e203 census): glTexBuffer/glTexBufferRange and the DSA
+    // glTextureBuffer/glTextureBufferRange had no route at all, so a raw call
+    // fell into the counted fallback and neither the attachment nor the
+    // level-0 extent the texture queries answer was recorded. The extent of a
+    // buffer texture is one row of texels: byte count over the internal
+    // format's texel size. The byte count is the range size when given, else
+    // the buffer's logical size from the storage record. An internal format
+    // outside the buffer-texture set records nothing rather than guessing a
+    // texel size.
+    public static void glTexBuffer(int target, int internalFormat, int buffer) {
+        recordBufferTextureExtent(target, 0, internalFormat, buffer, 0L, -1L);
+    }
+
+    public static void glTexBufferRange(int target, int internalFormat, int buffer, long offset, long size) {
+        recordBufferTextureExtent(target, 0, internalFormat, buffer, offset, size);
+    }
+
+    public static void glTextureBufferNamed(int texture, int internalFormat, int buffer) {
+        recordBufferTextureExtent(0, texture, internalFormat, buffer, 0L, -1L);
+    }
+
+    public static void glTextureBufferRangeNamed(int texture, int internalFormat, int buffer, long offset,
+            long size) {
+        recordBufferTextureExtent(0, texture, internalFormat, buffer, offset, size);
+    }
+
+    private static void recordBufferTextureExtent(int target, int texture, int internalFormat, int buffer,
+            long offset, long size) {
+        int texelBytes = bufferTextureTexelBytes(internalFormat);
+        if (texelBytes <= 0 || buffer <= 0 || offset < 0) {
+            return;
+        }
+        long bytes = size >= 0 ? size
+                : (long) org.soutalab.facet.vulkan.BufferStorageRecord.current().logicalSizeOf(buffer, 0) - offset;
+        if (bytes <= 0) {
+            return;
+        }
+        int width = (int) Math.min(Integer.MAX_VALUE, bytes / texelBytes);
+        if (width <= 0) {
+            return;
+        }
+        if (texture > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current()
+                    .recordExtentForName(texture, 0, internalFormat, width, 1);
+        } else if (target != 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current()
+                    .recordExtent(target, 0, internalFormat, width, 1);
+        }
+    }
+
+    /** Texel size of the sized internal formats legal for buffer textures; 0 for anything else. */
+    private static int bufferTextureTexelBytes(int internalFormat) {
+        return switch (internalFormat) {
+            case 0x8229, 0x8231, 0x8232 -> 1; // R8, R8I, R8UI
+            case 0x822A, 0x822D, 0x8233, 0x8234, 0x822B, 0x8237, 0x8238 -> 2; // R16, R16F, R16I, R16UI, RG8, RG8I, RG8UI
+            case 0x822E, 0x8235, 0x8236, 0x822C, 0x822F, 0x8239, 0x823A, 0x8058, 0x8D8E, 0x8D7C -> 4;
+            // R32F, R32I, R32UI, RG16, RG16F, RG16I, RG16UI, RGBA8, RGBA8I, RGBA8UI
+            case 0x8230, 0x823B, 0x823C, 0x805B, 0x881A, 0x8D88, 0x8D76 -> 8;
+            // RG32F, RG32I, RG32UI, RGBA16, RGBA16F, RGBA16I, RGBA16UI
+            case 0x8815, 0x8D83, 0x8D71 -> 12; // RGB32F, RGB32I, RGB32UI
+            case 0x8814, 0x8D82, 0x8D70 -> 16; // RGBA32F, RGBA32I, RGBA32UI
+            default -> 0;
+        };
+    }
+
     /** Raw buffer storage/sub-data and VAO binding: the stub's buffer mirrors are fed from here. */
     public static void glBufferStorage(int target, long size, long data, int flags) {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bufferDataRoute(target, size, data);
