@@ -190,4 +190,57 @@ class FacetGllessSurfaceNoopTest {
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
     }
+
+    /**
+     * The raw current-normal and edge-flag spellings route to their GLSMCurrentAttribs seats, not the
+     * no-op set: the seats feed the immediate recorder between glBegin/glEnd, so a normal answered by
+     * the set left the previous normal on every following vertex. Source contract for the same reason
+     * as the compile route above.
+     */
+    @Test
+    void rawNormalAndEdgeFlagRouteToTheirSeatsNotTheNoopSet() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        String noopSet = transformer.substring(setStart, setEnd);
+        for (String name : new String[]{"glNormal3f", "glNormal3b", "glNormal3fv", "glNormal3d",
+                "glNormal3i", "glEdgeFlag"}) {
+            assertTrue(!noopSet.contains("\"" + name + "\""),
+                    name + " has a route and must not be listed in the no-op set");
+        }
+        for (String route : new String[]{"{\"glNormal3f\", \"(FFF)V\", \"glNormal3f\"}",
+                "{\"glNormal3b\", \"(BBB)V\", \"glNormal3b\"}",
+                "{\"glNormal3s\", \"(SSS)V\", \"glNormal3s\"}",
+                "{\"glNormal3d\", \"(DDD)V\", \"glNormal3d\"}",
+                "{\"glNormal3i\", \"(III)V\", \"glNormal3i\"}",
+                "{\"nglNormal3fv\", \"(J)V\", \"glNormal3fv\"}",
+                "{\"glEdgeFlag\", \"(Z)V\", \"glEdgeFlag\"}",
+                "{\"nglEdgeFlagv\", \"(J)V\", \"glEdgeFlagv\"}"}) {
+            assertTrue(transformer.contains(route), "the route table carries " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3f(nx, ny, nz);"),
+                "the hint delegates the normal to its seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glEdgeFlag(flag);"),
+                "the hint delegates the edge flag to its seat");
+    }
+
+    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        Path fromForgeModule = Paths.get(repoRelative.substring("forge122/".length()));
+        if (Files.exists(fromForgeModule)) {
+            return fromForgeModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
+    }
 }
