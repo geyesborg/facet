@@ -49,6 +49,14 @@ public final class HalfResCompositePlanner {
     private HalfResCompositePlanner() {
     }
 
+    /** Why a candidate (Deferred/Composite) pass was not selected for half-res execution. */
+    public record Rejection(String passName, String reason) {
+    }
+
+    /** Plans plus the per-pass rejection readout for every unselected candidate pass. */
+    public record Analysis(Map<String, HalfResPassPlan> plans, List<Rejection> rejections) {
+    }
+
     /**
      * Analyzes the compiled pass list and returns a map of {@code passName -> HalfResPassPlan}
      * for every pass eligible for half-resolution execution.
@@ -58,6 +66,22 @@ public final class HalfResCompositePlanner {
             List<OrderedPass> passes,
             Map<String, List<NamedDescriptorBinding>> namedBindings,
             Set<String> storageTargets) {
+        return analyzeDetailed(renderTargets, passes, namedBindings, storageTargets).plans();
+    }
+
+    /**
+     * Like {@link #analyze} but also returns, for every Deferred/Composite pass that was
+     * <em>not</em> selected, the concrete reason it fell out (output disqualifier, tier-1
+     * exclusion, or which tier-2 conditions were missing). This is the readout behind the
+     * {@code FACET_HALFRES_REJECT} log line: without it an unplanned Comp/BSL pass is
+     * indistinguishable from a pass the planner never saw.
+     */
+    public static Analysis analyzeDetailed(
+            List<RenderTargetSpec> renderTargets,
+            List<OrderedPass> passes,
+            Map<String, List<NamedDescriptorBinding>> namedBindings,
+            Set<String> storageTargets) {
+        List<Rejection> rejections = new java.util.ArrayList<>();
         Map<String, RenderTargetSpec> targetByName = new HashMap<>();
         for (RenderTargetSpec spec : renderTargets) {
             targetByName.put(spec.name(), spec);
@@ -112,6 +136,7 @@ public final class HalfResCompositePlanner {
                 continue;
             }
             if (pass.program().isEmpty()) {
+                rejections.add(new Rejection(pass.name(), "no-program"));
                 continue;
             }
             PackExecutionPlan.PassViewport viewport = isDeferred
@@ -122,30 +147,51 @@ public final class HalfResCompositePlanner {
                     : ((OrderedPass.CompositePass) pass).blendSpec();
 
             if (!viewport.isFull() || hasEnabledBlend(blendSpec)) {
+                List<String> why = new java.util.ArrayList<>();
+                if (!viewport.isFull()) {
+                    why.add("viewport-not-full");
+                }
+                if (hasEnabledBlend(blendSpec)) {
+                    why.add("blend-enabled");
+                }
+                rejections.add(new Rejection(pass.name(), String.join(",", why)));
                 continue;
             }
             List<String> outputs = pass.outputTargets();
             if (outputs.isEmpty()) {
+                rejections.add(new Rejection(pass.name(), "no-outputs"));
                 continue;
             }
 
             // Reject if any output is depth, storage, already sub-resolution, or directly reaches FinalPass.
-            boolean disqualified = false;
+            String disqualifyReason = null;
             boolean writesColor0 = false;
             boolean writesPersistent = false;
             for (String out : outputs) {
                 String canonical = PackImageNames.canonical(out);
                 RenderTargetSpec spec = targetByName.get(canonical);
-                if (spec == null
-                        || spec.kind() == RenderTargetSpec.Kind.DEPTH_TEXTURE
-                        || spec.kind() == RenderTargetSpec.Kind.SHADOW_MAP
-                        || canonicalStorage.contains(canonical)
-                        || isAlreadyScaled(spec)) {
-                    disqualified = true;
+                if (spec == null) {
+                    disqualifyReason = "output-unknown:" + canonical;
+                    break;
+                }
+                if (spec.kind() == RenderTargetSpec.Kind.DEPTH_TEXTURE) {
+                    disqualifyReason = "output-depth:" + canonical;
+                    break;
+                }
+                if (spec.kind() == RenderTargetSpec.Kind.SHADOW_MAP) {
+                    disqualifyReason = "output-shadow:" + canonical;
+                    break;
+                }
+                if (canonicalStorage.contains(canonical)) {
+                    disqualifyReason = "output-storage:" + canonical;
+                    break;
+                }
+                if (isAlreadyScaled(spec)) {
+                    disqualifyReason = "output-already-scaled:" + canonical;
                     break;
                 }
                 if (reachesFinalPassDirectly(i, canonical, passes, boundInputsByPass)) {
-                    disqualified = true;
+                    disqualifyReason = "output-reaches-final:" + canonical;
                     break;
                 }
                 if ("colortex0".equals(canonical)) {
@@ -155,7 +201,8 @@ public final class HalfResCompositePlanner {
                     writesPersistent = true;
                 }
             }
-            if (disqualified) {
+            if (disqualifyReason != null) {
+                rejections.add(new Rejection(pass.name(), disqualifyReason));
                 continue;
             }
 
@@ -204,9 +251,43 @@ public final class HalfResCompositePlanner {
                 result.put(pass.name(), new HalfResPassPlan(
                         HalfResPassPlan.DEFAULT_SCALE, upsamples, false, 2,
                         "tier2-composite-volumetric-shadow"));
+                continue;
             }
+
+            // Neither tier applied: record exactly which conditions kept this pass out.
+            List<String> why = new java.util.ArrayList<>();
+            if (writesColor0) {
+                why.add("writes-colortex0");
+            }
+            if (writesPersistent) {
+                why.add("writes-persistent-output");
+            }
+            if (selfReadsOutput) {
+                why.add("self-reads-output");
+            }
+            if (!isComposite) {
+                why.add("tier2-needs-composite");
+            }
+            if (!readsColor0) {
+                why.add("tier2-no-colortex0-read");
+            }
+            if (!readsDepth) {
+                why.add("tier2-no-depth-read");
+            }
+            if (!readsShadow) {
+                why.add("tier2-no-shadow-read");
+            }
+            boolean flipsColor0 = isComposite
+                    && containsCanonical(((OrderedPass.CompositePass) pass).flipTargets(), "colortex0");
+            if (!flipsColor0) {
+                why.add("tier2-no-colortex0-flip");
+            }
+            if (!readsColor0ViaImageFetch(pass.name(), fragWordsByPass.get(pass.name()), namedBindings)) {
+                why.add("tier2-colortex0-not-imagefetch");
+            }
+            rejections.add(new Rejection(pass.name(), String.join(",", why)));
         }
-        return result;
+        return new Analysis(result, List.copyOf(rejections));
     }
 
     private static boolean readsColor0ViaImageFetch(

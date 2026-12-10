@@ -301,4 +301,55 @@ class HalfResCompositePlannerTest {
         assertFalse(SpirvReflection.usesImageFetchOnBinding(sampleWords, 0),
                 "bilinear texture() on binding 0 must NOT be detected as OpImageFetch");
     }
+
+    @Test
+    void rejectionsExplainWhyUnplannedPassesFellOut() {
+        List<RenderTargetSpec> targets = List.of(
+                colorTarget("colortex0", true, 1.0f),
+                colorTarget("colortex1", true, 1.0f),
+                colorTarget("colortex2", false, 1.0f), // persistent history
+                colorTarget("colortex5", true, 0.5f)   // already sub-resolution
+        );
+        List<OrderedPass> passes = List.of(
+                new OrderedPass.DeferredPass("mainlight", DUMMY_SPIRV,
+                        List.of("colortex0"), List.of("colortex0"), BarrierSpec.NONE,
+                        List.of("colortex0"), PassViewport.FULL),
+                new OrderedPass.CompositePass("history", DUMMY_SPIRV,
+                        List.of("colortex0"), List.of("colortex2"), BarrierSpec.NONE,
+                        List.of("colortex2"), PassViewport.FULL),
+                new OrderedPass.CompositePass("scaledout", DUMMY_SPIRV,
+                        List.of("colortex0"), List.of("colortex5"), BarrierSpec.NONE,
+                        List.of("colortex5"), PassViewport.FULL),
+                new OrderedPass.CompositePass("tofinal", DUMMY_SPIRV,
+                        List.of("colortex0"), List.of("colortex1"), BarrierSpec.NONE,
+                        List.of("colortex1"), PassViewport.FULL),
+                new OrderedPass.FinalPass("final", DUMMY_SPIRV,
+                        List.of("colortex1"), BarrierSpec.NONE)
+        );
+        Map<String, List<NamedDescriptorBinding>> bindings = new LinkedHashMap<>();
+        bindings.put("mainlight", List.of(sampler(0, "colortex0")));
+        bindings.put("history", List.of(sampler(0, "colortex0")));
+        bindings.put("scaledout", List.of(sampler(0, "colortex0")));
+        bindings.put("tofinal", List.of(sampler(0, "colortex0")));
+        bindings.put("final", List.of(sampler(0, "colortex1")));
+
+        HalfResCompositePlanner.Analysis analysis =
+                HalfResCompositePlanner.analyzeDetailed(targets, passes, bindings, Set.of());
+
+        assertTrue(analysis.plans().isEmpty());
+        Map<String, String> reasonByPass = new LinkedHashMap<>();
+        for (HalfResCompositePlanner.Rejection r : analysis.rejections()) {
+            reasonByPass.put(r.passName(), r.reason());
+        }
+        assertEquals(Set.of("mainlight", "history", "scaledout", "tofinal"), reasonByPass.keySet());
+        assertTrue(reasonByPass.get("mainlight").contains("writes-colortex0"), reasonByPass.get("mainlight"));
+        assertTrue(reasonByPass.get("mainlight").contains("tier2-needs-composite"), reasonByPass.get("mainlight"));
+        assertTrue(reasonByPass.get("history").contains("writes-persistent-output"), reasonByPass.get("history"));
+        assertTrue(reasonByPass.get("history").contains("tier2-no-shadow-read"), reasonByPass.get("history"));
+        assertEquals("output-already-scaled:colortex5", reasonByPass.get("scaledout"));
+        assertEquals("output-reaches-final:colortex1", reasonByPass.get("tofinal"));
+        // The legacy entry point keeps returning exactly the detailed analysis' plans.
+        assertEquals(analysis.plans(),
+                HalfResCompositePlanner.analyze(targets, passes, bindings, Set.of()));
+    }
 }
