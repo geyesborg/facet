@@ -4689,3 +4689,39 @@ labelled fps counted game-loop passes, almost all without a render.
   timer's set-up time and pinned the margin at its cap, and the margin only
   relaxed after a sleep, so once too wide it never slept again.
 - `build/cpu-sample.ps1`: cores used by the game and its busiest threads.
+
+### Integrated GPU: the frame is terrain (2026-12-09 night)
+
+AMD Radeon(TM) Graphics (Vulkan), entity platform, render distance 32, 854x480,
+clear weather, `gpu.timeSubmit=true`, GPU ms per frame by leaving parts out
+(`build`-less: `%TEMP%\rv-skiptest.py` drives `rustvulkan-gpu-skip.txt`):
+
+- everything 34.0; without the world 0.8; without terrain 1.2; without
+  entities / sky+clouds / particles+weather / GUI / hand: 32.3-35.1 (no
+  difference outside noise). So terrain is about 33 of 34 ms and nothing else
+  matters on this GPU.
+- The frame draws 7,529 section layers and 3.1 million quads (20,584 section
+  layers resident). New in the `[javaterrain]` log line: `sections=` and
+  `quads=` of the last drawn frame.
+- The `post` row of that test (3.4 ms with the final copy skipped) is NOT a
+  measurement of anything: half the frames stopped presenting (121 fps); an
+  acquired surface image that is never written is probably rejected.
+- **Indexed terrain draws**: quads were expanded in the vertex shader from
+  `vertex_index` with unindexed draws, six vertex-shader runs per quad. They
+  now use one shared index buffer (0 1 2, 0 2 3 per quad, grown to the largest
+  section) with `MultiDrawIndexedIndirect` / `DrawIndexed`; the shader reads
+  corner `vi` directly. Indirect records are 20 bytes. Same picture on the RTX
+  4080 (checked by eye), no wgpu errors. Integrated GPU: 34.0 -> 28.5 ms
+  (23 -> 29 fps with the timing wait on). RTX 4080: frame cost 1.9 -> 1.5 ms in
+  one sample each, not a controlled comparison.
+- What is left is still all terrain. Likely vertex-bound and memory-bound
+  (12.5 M vertex runs, 28 bytes read per vertex from a shared-memory GPU), but
+  vertex versus fragment cost was not separated. Candidates, not started:
+  1. skip quads facing away before the vertex shader: sort each section's
+     opaque quads by facing at upload and draw only the groups that can face
+     the camera (about half the quads for most sections). Needs MAX_DRAWS
+     above 16,384 (7,529 sections x several groups).
+  2. GPU occlusion culling (depth pyramid + compute + indirect).
+  3. a smaller vertex (16 bytes instead of 28).
+  4. the opaque layer through its own shader: no discard, one atlas sample
+     instead of two.

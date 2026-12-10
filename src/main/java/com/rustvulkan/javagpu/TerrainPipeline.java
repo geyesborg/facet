@@ -49,7 +49,9 @@ public final class TerrainPipeline implements AutoCloseable {
      * appear, each page with its own group-0 bind group. */
     private static final long INITIAL_BYTES = 256L << 20;
     private static final int MAX_PAGES = 16;
-    private static final int INDIRECT_BYTES = 16;
+    /** DrawIndexedIndirect arguments: index count, instance count, first
+     * index, base vertex, first instance. */
+    private static final int INDIRECT_BYTES = 20;
     private static final int CAMERA_BYTES = 160;
     private static final int MAX_DRAWS = 16384;
     private static final int DRAW_BYTES = 32;
@@ -85,9 +87,11 @@ public final class TerrainPipeline implements AutoCloseable {
 
         @vertex
         fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
-            let corner_map = array<u32, 6u>(0u, 1u, 2u, 0u, 2u, 3u);
+            // Indexed: vi is the quad corner's own number (4 per quad), so the
+            // GPU shades four vertices per quad and reuses two of them, where
+            // the unindexed expansion shaded six.
             let d = draws[ii];
-            let w = d.base + ((vi / 6u) * 4u + corner_map[vi % 6u]) * 7u;
+            let w = d.base + vi * 7u;
             let p = vec3<f32>(bitcast<f32>(words[w]), bitcast<f32>(words[w + 1u]),
                     bitcast<f32>(words[w + 2u])) + d.offset;
             var out: VOut;
@@ -535,6 +539,7 @@ public final class TerrainPipeline implements AutoCloseable {
     /** Starts the frame's draw list under the camera's projection·modelview (GL column-major). */
     public void beginFrame(float[] mvp, float[] mv, float[] fog) {
         drawCount = 0;
+        frameQuads = 0;
         MemorySegment.copy(mvp, 0, cameraStaging, ValueLayout.JAVA_FLOAT, 0, 16);
         MemorySegment.copy(mv, 0, cameraStaging, ValueLayout.JAVA_FLOAT, 64, 16);
         // fog: mode,start,end,density,r,g,b,radial (FogCapture layout)
@@ -563,11 +568,59 @@ public final class TerrainPipeline implements AutoCloseable {
         drawStaging.set(ValueLayout.JAVA_INT, at + 16, layer);
         // Sort key: opaque before translucent, then page.
         drawPage[drawCount] = (translucent ? MAX_PAGES : 0) + page(entry);
-        drawVerts[drawCount++] = vertices(entry) / 4 * 6;
+        int quads = vertices(entry) / 4;
+        maxQuads = Math.max(maxQuads, quads);
+        frameQuads += quads;
+        drawVerts[drawCount++] = quads * 6;
     }
 
     public int drawCount() {
         return drawCount;
+    }
+
+    private int maxQuads;
+    private int frameQuads;
+    private int lastSections;
+    private long lastQuads;
+    private MemorySegment indexBuffer = MemorySegment.NULL;
+    private int indexQuads;
+
+    /** Section layers and quads submitted in the last drawn frame. */
+    public int lastSections() {
+        return lastSections;
+    }
+
+    public long lastQuads() {
+        return lastQuads;
+    }
+
+    /** The shared index pattern (0 1 2, 0 2 3 per quad), long enough for the
+     * largest section mesh drawn. Grows by doubling; never shrinks. */
+    private void ensureIndices(int quads) {
+        if (quads <= indexQuads) {
+            return;
+        }
+        int capacity = Math.max(16384, Integer.highestOneBit(Math.max(1, quads - 1)) << 1);
+        try (Arena scratch = Arena.ofConfined()) {
+            MemorySegment data = scratch.allocate((long) capacity * 24, 4);
+            for (int q = 0; q < capacity; q++) {
+                long at = (long) q * 24;
+                int v = q * 4;
+                data.set(ValueLayout.JAVA_INT, at, v);
+                data.set(ValueLayout.JAVA_INT, at + 4, v + 1);
+                data.set(ValueLayout.JAVA_INT, at + 8, v + 2);
+                data.set(ValueLayout.JAVA_INT, at + 12, v);
+                data.set(ValueLayout.JAVA_INT, at + 16, v + 2);
+                data.set(ValueLayout.JAVA_INT, at + 20, v + 3);
+            }
+            MemorySegment bigger = buffer((long) capacity * 24, Wgpu.BUFFER_USAGE_INDEX, "terrain quad indices");
+            WebGPU.wgpuQueueWriteBuffer(queue, bigger, 0, data, (long) capacity * 24);
+            if (!indexBuffer.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuBufferRelease(indexBuffer);
+            }
+            indexBuffer = bigger;
+            indexQuads = capacity;
+        }
     }
 
     public int pages() {
@@ -654,8 +707,12 @@ public final class TerrainPipeline implements AutoCloseable {
             indirectStaging.set(ValueLayout.JAVA_INT, at, drawVerts[i]);
             indirectStaging.set(ValueLayout.JAVA_INT, at + 4, 1);
             indirectStaging.set(ValueLayout.JAVA_INT, at + 8, 0);
-            indirectStaging.set(ValueLayout.JAVA_INT, at + 12, slot);
+            indirectStaging.set(ValueLayout.JAVA_INT, at + 12, 0);
+            indirectStaging.set(ValueLayout.JAVA_INT, at + 16, slot);
         }
+        ensureIndices(maxQuads);
+        lastSections = drawCount;
+        lastQuads = frameQuads;
         WebGPU.wgpuQueueWriteBuffer(queue, cameraBuffer, 0, cameraStaging, CAMERA_BYTES);
         WebGPU.wgpuQueueWriteBuffer(queue, drawBuffer, 0, sortedStaging, (long) drawCount * DRAW_BYTES);
         if (indirect) {
@@ -677,14 +734,17 @@ public final class TerrainPipeline implements AutoCloseable {
             MemorySegment wanted = k < MAX_PAGES ? pipeline : translucentPipeline;
             if (!wanted.equals(boundPipeline)) {
                 WebGPU.wgpuRenderPassEncoderSetPipeline(pass, wanted);
+                WebGPU.wgpuRenderPassEncoderSetIndexBuffer(pass, indexBuffer, WebGPU.WGPUIndexFormat_Uint32(), 0,
+                        (long) indexQuads * 24);
                 boundPipeline = wanted;
             }
             WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 0, pageGroups.get(k % MAX_PAGES), 0, MemorySegment.NULL);
             if (indirect) {
-                WebGPU.wgpuRenderPassEncoderMultiDrawIndirect(pass, indirectBuffer, (long) first * INDIRECT_BYTES, count);
+                WebGPU.wgpuRenderPassEncoderMultiDrawIndexedIndirect(pass, indirectBuffer,
+                        (long) first * INDIRECT_BYTES, count);
             } else {
                 for (int i = first; i < first + count; i++) {
-                    WebGPU.wgpuRenderPassEncoderDraw(pass, sortedPage[i], 1, 0, i);
+                    WebGPU.wgpuRenderPassEncoderDrawIndexed(pass, sortedPage[i], 1, 0, 0, i);
                 }
             }
         }

@@ -338,7 +338,8 @@ public final class JavaTerrain {
         long now = System.nanoTime();
         if (now >= nextLog) {
             nextLog = now + 10_000_000_000L;
-            System.err.println("[javaterrain] draws=" + target.drawCount() + " resident=" + target.residentChunks()
+            System.err.println("[javaterrain] draws=" + target.drawCount() + " sections=" + target.lastSections()
+                    + " quads=" + target.lastQuads() + " resident=" + target.residentChunks()
                     + " pages=" + target.pages() + " arenaMiB=" + (target.arenaBytes() >> 20) + " freeMiB=" + (target.freeBytes() >> 20)
                     + " grows=" + target.grows() + " indirect=" + target.indirect()
                     + " compiles=" + COMPILES.sum() + " compileAvgMs="
