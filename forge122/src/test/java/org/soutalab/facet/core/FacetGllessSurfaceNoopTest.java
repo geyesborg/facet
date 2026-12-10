@@ -272,6 +272,14 @@ class FacetGllessSurfaceNoopTest {
      */
     @Test
     void programLifecycleRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+    /**
+     * Raw blit/sync/flush/compressed-sub remainder (e175 census): glBlitFramebuffer,
+     * glWaitSync, glFlushMappedBufferRange and the compressed sub-image updates are
+     * routed to their GLSM seats, not counted as no-ops. Source contract, same
+     * classpath reason as the compile route above.
+     */
+    @Test
+    void blitSyncFlushCompressedSubRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -298,6 +306,20 @@ class FacetGllessSurfaceNoopTest {
                         "GLSMPrograms.glBindFragDataLocation(program, colorNumber, name)"},
                 {"nglBindFragDataLocation", "(IIJ)V", "glBindFragDataLocationPtr",
                         "GLSMPrograms.glBindFragDataLocation(program, colorNumber,"},
+                {"glBlitFramebuffer", "(IIIIIIIIII)V", "glBlitFramebuffer",
+                        "GLSMFramebuffer.glBlitFramebuffer("},
+                {"glWaitSync", "(JIJ)V", "glWaitSync", "GLSMBuffers.glWaitSync(sync, flags, timeout)"},
+                {"nglWaitSync", "(JIJ)V", "glWaitSync", "GLSMBuffers.glWaitSync(sync, flags, timeout)"},
+                {"glFlushMappedBufferRange", "(IJJ)V", "glFlushMappedBufferRange",
+                        "GLSMBuffers.glFlushMappedBufferRange(target, offset, length)"},
+                {"glCompressedTexSubImage2D", "(IIIIIIIIJ)V", "glCompressedTexSubImage2DPtr",
+                        "GLStateManager.glCompressedTexSubImage2D("},
+                {"nglCompressedTexSubImage2D", "(IIIIIIIIJ)V", "glCompressedTexSubImage2DPtr",
+                        "GLStateManager.glCompressedTexSubImage2D("},
+                {"glCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr",
+                        "GLStateManager.glCompressedTexSubImage3D("},
+                {"nglCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr",
+                        "GLStateManager.glCompressedTexSubImage3D("},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
@@ -308,6 +330,11 @@ class FacetGllessSurfaceNoopTest {
                     route[0] + " is routed in the program route");
             assertTrue(hint.contains(route[3]),
                     "the hint forwards " + route[0] + " to its GLSMPrograms seat");
+            assertTrue(transformer.contains("{\"" + route[0] + "\", \"" + route[1]
+                            + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is routed in the default-return table");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
         }
     }
 
