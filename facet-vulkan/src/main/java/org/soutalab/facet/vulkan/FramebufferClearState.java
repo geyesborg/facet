@@ -17,6 +17,9 @@ public final class FramebufferClearState {
 
     private float red, green, blue = 0.0f, alpha = 1.0f;
     private double depth = 1.0;
+    private int stencil;
+    private int pendingStencil;
+    private int lastMainStencil;
     private int pendingMask;
     private int pendingDrawFbo;
     private boolean pendingIsMain = true;
@@ -47,11 +50,18 @@ public final class FramebufferClearState {
 
     public void clearDepth(double depth) { this.depth = depth; this.version++; }
 
+    /** Live {@code glClearStencil} value. Seats clear stencil to the issued value, never a hardcoded 0 (q-facet-v040-0646: FP2 clears stencil to 127). */
+    public void clearStencil(int stencil) { this.stencil = stencil; this.version++; }
+
     public float red() { return this.red; }
     public float green() { return this.green; }
     public float blue() { return this.blue; }
     public float alpha() { return this.alpha; }
     public double depth() { return this.depth; }
+    public int stencil() { return this.stencil; }
+    /** Stencil value the pending clear was issued with (per-buffer snapshot, mask 0x0400). */
+    public int pendingStencil() { return this.pendingStencil; }
+    public int lastMainStencil() { return this.lastMainStencil; }
 
     /**
      * Latches a clear: ORs the mask into the pending set and snapshots the issue context.
@@ -70,6 +80,12 @@ public final class FramebufferClearState {
                 this.lastMainChannelMask = channels;
             } else {
                 this.lastForeignChannelMask = channels;
+            }
+        }
+        if ((mask & 0x0400) != 0) {
+            this.pendingStencil = this.stencil;
+            if (isMain) {
+                this.lastMainStencil = this.stencil;
             }
         }
         if (isMain) {
