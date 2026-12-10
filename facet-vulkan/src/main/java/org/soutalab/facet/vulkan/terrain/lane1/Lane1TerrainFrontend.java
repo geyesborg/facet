@@ -191,6 +191,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final int PUSH_BYTES = 128;
     /** FogBlock: vec4 fogColor (0) + vec3 camera (16) + start (28) + end (32) + density (36) + mode (40) + cutoff (44) + vec2 atlasCells (48). */
     private static final int FOG_BYTES = 64;
+    /**
+     * C3-LUT: the light map republished as a uniform LUT - one vec4 per texel
+     * of the 16x16 map (std140 array stride 16 B, 4 KiB total) at binding 11.
+     * The 16-wide shape is not a new assumption: the corner-light sums the
+     * vertex stage already consumed only make sense against a 16-texel map
+     * (the retired sampler path mapped sum/64 + 1/32 into it), so the LUT
+     * publishes exactly the grid the old fetch sampled.
+     */
+    static final int LIGHT_LUT_BINDING = 11;
+    private static final int LIGHTMAP_SIDE = 16;
+    private static final int LIGHT_LUT_BYTES = LIGHTMAP_SIDE * LIGHTMAP_SIDE * 16;
     /** Texture-cell table capacity: one uvec2 (cellU, cellV) per sprite texture index. */
     private static final int MAX_TEXTURE_CELLS = 8192;
     private static final long TEXTURE_CELL_BYTES = (long) MAX_TEXTURE_CELLS * 8L;
@@ -462,6 +473,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * scratch is consumed (compared / copied) before the call returns.
      */
     private final int[] fogTupleScratch = new int[11];
+
+    /** The one C3-LUT buffer, shared by every set: its content is kind- and slot-independent. */
+    private final VulkanHostBuffer lightLutBuffer;
+    /**
+     * C3-LUT content gate, the FogBlock tuple gate's shape: the owner light
+     * map array last published into {@link #lightLutBuffer}, kept as a private
+     * copy because the supplier's array is the game's live DynamicTexture
+     * storage and is mutated in place between frames. {@code lightLutValid}
+     * is false until the first publish; the buffer itself is pre-filled
+     * full-bright at construction, so a frame recorded before the first
+     * publishable array reads the defined full-bright answer the other
+     * light map fallback seats give, never undefined memory.
+     */
+    private final int[] lastLightLutPixels = new int[LIGHTMAP_SIDE * LIGHTMAP_SIDE];
+    private boolean lightLutValid;
 
     private final long setLayout;
     private final long pipelineLayout;
@@ -755,6 +781,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // Freshly allocated fog buffers hold undefined contents: the tuple gate
         // must not skip the first write into them.
         this.fogTupleValid = false;
+        this.lightLutBuffer = new VulkanHostBuffer(context, LIGHT_LUT_BYTES,
+                VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+        // Pre-fill full-bright (see the field note): until the first owner
+        // array is published, the LUT must answer a defined colour.
+        MemorySegment lutFill = mapped(lightLutBuffer, LIGHT_LUT_BYTES);
+        for (int i = 0; i < LIGHTMAP_SIDE * LIGHTMAP_SIDE; i++) {
+            long base = (long) i * 16L;
+            lutFill.set(ValueLayout.JAVA_FLOAT, base, 1.0f);
+            lutFill.set(ValueLayout.JAVA_FLOAT, base + 4L, 1.0f);
+            lutFill.set(ValueLayout.JAVA_FLOAT, base + 8L, 1.0f);
+            lutFill.set(ValueLayout.JAVA_FLOAT, base + 12L, 1.0f);
+        }
+        this.lightLutValid = false;
         this.setLayout = createSetLayout(false);
         this.pipelineLayout = createPipelineLayout(setLayout);
         this.descriptorPool = createDescriptorPool(false);
@@ -1369,6 +1408,40 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             System.arraycopy(fogTuple, 0, lastFogTuple, 0, fogTuple.length);
             fogTupleValid = true;
         }
+        refreshLightLut();
+    }
+
+    /**
+     * C3-LUT: republishes the owner's current light map array into the
+     * binding-11 LUT when it changed. The source is the same owner array the
+     * mirror's per-frame refresh uploads from ({@code LightmapIdSource}),
+     * read at this seat so the LUT and the mirrored texture can never hold
+     * different frames' content. The conversion is the mirror's own
+     * ({@code facet$argbToRgba}'s channel order) carried into floats, and the
+     * entry order is the upload's: entry {@code y * 16 + x} is the texel the
+     * retired sampler read at lightUv component (x from the block sum, y
+     * from the sky sum). An absent or non-16x16 answer leaves the previous
+     * content standing, exactly as a skipped mirror refresh would.
+     */
+    private void refreshLightLut() {
+        int[] pixels = org.soutalab.facet.vulkan.LightmapIdSource.lightmapPixels();
+        if (pixels == null || pixels.length != LIGHTMAP_SIDE * LIGHTMAP_SIDE) {
+            return;
+        }
+        if (lightLutValid && java.util.Arrays.equals(pixels, lastLightLutPixels)) {
+            return;
+        }
+        MemorySegment lut = mapped(lightLutBuffer, LIGHT_LUT_BYTES);
+        for (int i = 0; i < pixels.length; i++) {
+            int argb = pixels[i];
+            long base = (long) i * 16L;
+            lut.set(ValueLayout.JAVA_FLOAT, base, ((argb >> 16) & 0xFF) * (1.0f / 255.0f));
+            lut.set(ValueLayout.JAVA_FLOAT, base + 4L, ((argb >> 8) & 0xFF) * (1.0f / 255.0f));
+            lut.set(ValueLayout.JAVA_FLOAT, base + 8L, (argb & 0xFF) * (1.0f / 255.0f));
+            lut.set(ValueLayout.JAVA_FLOAT, base + 12L, ((argb >>> 24) & 0xFF) * (1.0f / 255.0f));
+        }
+        System.arraycopy(pixels, 0, lastLightLutPixels, 0, pixels.length);
+        lightLutValid = true;
     }
 
     /**
@@ -4268,6 +4341,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         bindings.add(new DescriptorBindingPlan.Binding(7, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER, vertexAndFragment, 1));
         bindings.add(new DescriptorBindingPlan.Binding(8, DescriptorBindingPlan.Kind.UNIFORM_BUFFER, vertexAndFragment, 1));
         bindings.add(new DescriptorBindingPlan.Binding(9, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
+        // C3-LUT: read by the vertex stage alone (the two built-in vertex
+        // shaders); the fragment stages keep their binding-7 declarations but
+        // do not sample on the built-in path.
+        bindings.add(new DescriptorBindingPlan.Binding(LIGHT_LUT_BINDING,
+                DescriptorBindingPlan.Kind.UNIFORM_BUFFER, vertex, 1));
         return new DescriptorBindingPlan(bindings);
     }
 
@@ -4607,7 +4685,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             sizes.get(0).type(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER)
                     .descriptorCount(setCount * (capture ? 8 : 7));
             sizes.get(1).type(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(setCount * 2);
-            sizes.get(2).type(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(setCount);
+            // Two uniform buffers per set: FogBlock (binding 8) and the C3-LUT light LUT (binding 11).
+            sizes.get(2).type(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER).descriptorCount(setCount * 2);
             VkDescriptorPoolCreateInfo info = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType(VK10.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
                     .maxSets(setCount)
@@ -4662,6 +4741,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         writes.add(bufferWrite(stack, set, 5, maskBuffer.buffer(),
                                 LightGridBuilder.CLUSTER_MASK_BYTES));
                         writes.add(bufferWrite(stack, set, 8, fogBuffers[kind].buffer(), FOG_BYTES));
+                        writes.add(uniformBufferWrite(stack, set, LIGHT_LUT_BINDING,
+                                lightLutBuffer.buffer(), LIGHT_LUT_BYTES));
                         if (capture) {
                             writes.add(bufferWrite(stack, set, SampledTexelCapture.CAPTURE_BINDING,
                                     sampleCaptureBuffer.buffer(), SampledTexelCapture.BUFFER_BYTES));
@@ -5031,6 +5112,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         for (VulkanHostBuffer fog : fogBuffers) {
             fog.delete();
         }
+        lightLutBuffer.delete();
         textureCellBuffer.delete();
         textureRectBuffer.delete();
         for (VulkanHostBuffer indirect : indirectBuffers) {

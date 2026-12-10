@@ -817,7 +817,38 @@ public final class Lane1Shaders {
             };
             layout(std430, set = 0, binding = 4) readonly buffer LightUbo { LightRecord lights[]; };
             layout(std430, set = 0, binding = 5) readonly buffer ClusterMasks { uint64_t masks[]; };
-            layout(set = 0, binding = 7) uniform sampler2D lightMap;
+            // C3-LUT: the 16x16 light map republished as a 256-entry uniform LUT.
+            // The vertex stage used to textureLod() the mirrored light map once
+            // per corner, putting a TEX-unit fetch on the vertex path of every
+            // terrain draw. The map's value at a corner is a pure function of the
+            // two packed light sums the corner-light column already carries, so
+            // the CPU republishes the owner array's 256 texels into this block
+            // whenever they change (Lane1TerrainFrontend.refreshLightLut) and the
+            // vertex stage reads them back through sampleLightMap below, which
+            // reproduces the retired sampler's exact bilinear weights. Binding 7
+            // stays in the set layout for the fragment stages' declarations; no
+            // stage samples it on the built-in path any more.
+            layout(set = 0, binding = 11) uniform LightLutBlock { vec4 lightLut[256]; };
+            vec3 sampleLightMap(vec2 sums) {
+                // The retired fetch was textureLod(lightMap, sums / 64 + 1/32, 0)
+                // through a LINEAR / CLAMP_TO_EDGE sampler with maxLod 0. In
+                // texel units the sample position is sums / 4 (the +1/32
+                // half-texel offset and the sampler's -0.5 cancel), so the
+                // neighbourhood and weights below are that fetch exactly,
+                // edge clamping included: the sums never exceed 60, the
+                // position stays inside [0, 15], and the clamped tap reads the
+                // edge texel twice just as the sampler did.
+                vec2 p = sums * 0.25;
+                vec2 base = floor(p);
+                vec2 frac = p - base;
+                ivec2 i0 = ivec2(base);
+                ivec2 i1 = min(i0 + 1, ivec2(15));
+                vec3 c00 = lightLut[i0.y * 16 + i0.x].rgb;
+                vec3 c10 = lightLut[i1.y * 16 + i0.x].rgb;
+                vec3 c01 = lightLut[i0.y * 16 + i1.x].rgb;
+                vec3 c11 = lightLut[i1.y * 16 + i1.x].rgb;
+                return mix(mix(c00, c10, frac.x), mix(c01, c11, frac.x), frac.y);
+            }
             layout(set = 0, binding = 8) uniform FogBlock {
                 vec4 fogColor;
                 int fogShape;
@@ -979,10 +1010,10 @@ public final class Lane1Shaders {
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float(field >> 12u) * (1.0 / 15.0);
                 fragColor = vec4(tint * shade * aoFactor, alpha);
-                vec2 lightUv = vec2(float((field >> 6u) & 63u), float(field & 63u)) * 0.015625 + 0.03125;
+                vec2 lightSums = vec2(float((field >> 6u) & 63u), float(field & 63u));
                 // V2-5: evaluate lightmap + cluster dynamic lights per vertex (folded into fragColor.rgb)
                 // and compute fog distance per vertex to cut per-fragment varying/texture/sqrt cost.
-                fragColor.rgb *= (textureLod(lightMap, lightUv, 0.0).rgb + evaluateLights(d.section, local, relative));
+                fragColor.rgb *= (sampleLightMap(lightSums) + evaluateLights(d.section, local, relative));
                 fragFogFactor = evaluateFogFactor(relative);
             }
             """;
@@ -1070,8 +1101,8 @@ public final class Lane1Shaders {
                 // survives into the vertex colour (WATER-02).
                 float alpha = shadeAlpha.y;
                 fragColor = vec4(tint * aoFactor * shade, alpha);
-                vec2 lightUv = vec2(float((gfield >> 6u) & 63u), float(gfield & 63u)) * 0.015625 + 0.03125;
-                fragColor.rgb *= (textureLod(lightMap, lightUv, 0.0).rgb + evaluateLights(d.section, local, relative));
+                vec2 lightSums = vec2(float((gfield >> 6u) & 63u), float(gfield & 63u));
+                fragColor.rgb *= (sampleLightMap(lightSums) + evaluateLights(d.section, local, relative));
                 fragFogFactor = evaluateFogFactor(relative);
             }
             """;
