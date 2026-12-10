@@ -119,6 +119,12 @@ public interface PackSpirvCompiler {
     java.util.regex.Pattern FRAG_LAYOUT_OUT_PATTERN = java.util.regex.Pattern.compile(
             "layout\\s*\\([^)]*\\blocation\\s*=\\s*\\d+[^)]*\\)\\s*out\\s+");
 
+    java.util.regex.Pattern TEXTURE_AF_CALL_PATTERN = java.util.regex.Pattern.compile(
+            "(?<![A-Za-z0-9_])textureAF\\s*\\((?!\\s*sampler2D\\b)");
+
+    java.util.regex.Pattern DITHER_DISCARD_PATTERN = java.util.regex.Pattern.compile(
+            "if\\s*\\([^;{}]*\\bdither\\b[^;{}]*\\)\\s*discard\\s*;");
+
     static @Nullable String stripFragOutputsForDepthPrepass(String loweredFragment) {
         if (loweredFragment == null || loweredFragment.isEmpty()) {
             return null;
@@ -127,7 +133,23 @@ public interface PackSpirvCompiler {
         if (!m.find()) {
             return null;
         }
-        return m.replaceAll("");
+        String stripped = m.replaceAll("");
+        // Depth prepass only needs alpha-test discard; replacing software 8-tap
+        // anisotropic filtering call sites (e.g. Complementary's textureAF(tex, texCoord))
+        // with hardware texture() lets shaderc DCE the entire AF implementation.
+        if (stripped.contains("textureAF")) {
+            stripped = TEXTURE_AF_CALL_PATTERN.matcher(stripped).replaceAll("texture(");
+        }
+        // Secondary dither-fade discards (e.g. distant snow/border fade inside a giant
+        // material switch) keep thousands of material-branch words alive in the
+        // MAIN_CUTOUT depth prepass; strip them when an alpha-test discard remains.
+        if (stripped.contains("dither") && stripped.contains("discard")) {
+            String candidate = DITHER_DISCARD_PATTERN.matcher(stripped).replaceAll(";");
+            if (!candidate.equals(stripped) && candidate.contains("discard")) {
+                stripped = candidate;
+            }
+        }
+        return stripped;
     }
 
     /**
@@ -226,6 +248,16 @@ public interface PackSpirvCompiler {
             String fragmentGlsl,
             @Nullable String geometryGlsl,
             @Nullable PackUniformLayout uniformLayout) {
+        return compileGraphicsOpaqueTerrain(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout, false);
+    }
+
+    default CompiledProgram compileGraphicsOpaqueTerrain(
+            String programName,
+            String vertexGlsl,
+            String fragmentGlsl,
+            @Nullable String geometryGlsl,
+            @Nullable PackUniformLayout uniformLayout,
+            boolean depthOnlyPrepass) {
         return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
     }
 
@@ -575,11 +607,12 @@ public interface PackSpirvCompiler {
                 String vertexGlsl,
                 String fragmentGlsl,
                 @Nullable String geometryGlsl,
-                @Nullable PackUniformLayout uniformLayout) {
+                @Nullable PackUniformLayout uniformLayout,
+                boolean depthOnlyPrepass) {
             ModGlslTranslator.Result lowered = uniformLayout != null
                     ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
                     : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
-            return compileLowered(programName, lowered, geometryGlsl, false, true);
+            return compileLowered(programName, lowered, geometryGlsl, false, true, depthOnlyPrepass);
         }
 
         @Override
@@ -644,6 +677,13 @@ public interface PackSpirvCompiler {
                 String programName, ModGlslTranslator.Result lowered,
                 @Nullable String geometryGlsl, boolean windowSupply,
                 boolean compileDepthPrepass) {
+            return compileLowered(programName, lowered, geometryGlsl, windowSupply, compileDepthPrepass, false);
+        }
+
+        private CompiledProgram compileLowered(
+                String programName, ModGlslTranslator.Result lowered,
+                @Nullable String geometryGlsl, boolean windowSupply,
+                boolean compileDepthPrepass, boolean depthOnlyPrepass) {
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());
@@ -681,7 +721,7 @@ public interface PackSpirvCompiler {
             java.util.concurrent.Future<byte[]> geomFuture = lowered.geometry() == null ? null
                     : STAGE_COMPILE_POOL.submit(
                             () -> ModShaderCompiler.compileGeometry(lowered.geometry()));
-            String strippedPrepass = compileDepthPrepass && lowered.geometry() == null
+            String strippedPrepass = compileDepthPrepass && !depthOnlyPrepass && lowered.geometry() == null
                     ? stripFragOutputsForDepthPrepass(lowered.fragment()) : null;
             java.util.concurrent.Future<byte[]> prepassFragFuture = strippedPrepass == null ? null
                     : STAGE_COMPILE_POOL.submit(() -> {
@@ -824,7 +864,7 @@ public interface PackSpirvCompiler {
                 if (prepassBytes != null && prepassBytes.length >= 20) {
                     depthPrepassFragWords = bytesToWords(prepassBytes);
                 }
-                boolean hasDiscard = spirvHasDiscardOp(fragWords);
+                boolean hasDiscard = !depthOnlyPrepass && spirvHasDiscardOp(fragWords);
                 java.util.Set<Integer> requiredVertOutputs = null;
                 if (!hasDiscard) {
                     requiredVertOutputs = java.util.Set.of();

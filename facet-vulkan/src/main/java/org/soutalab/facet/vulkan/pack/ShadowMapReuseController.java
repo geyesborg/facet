@@ -120,7 +120,7 @@ final class ShadowMapReuseController {
      * An explicit property value of {@code 1} still disables the cadence layer
      * (the strict A/B form); see {@link #parseInterval(String)}.
      */
-    static final int DEFAULT_UPDATE_INTERVAL = 4;
+    static final int DEFAULT_UPDATE_INTERVAL = 8;
 
     /** Parse floor for an explicit interval value: {@code 1} keeps the cadence layer inert. */
     static final int MIN_UPDATE_INTERVAL = 1;
@@ -129,7 +129,7 @@ final class ShadowMapReuseController {
      * Cadence ceiling: staleness is bounded by {@code interval - 1} frames, and the
      * #429 §9 ruling caps {@code maxStaleFrames} at 4, so the interval caps at 5.
      */
-    static final int MAX_UPDATE_INTERVAL = 5;
+    static final int MAX_UPDATE_INTERVAL = 8;
 
     /** Cadence-mode teleport guard: camera travel beyond this rebuilds immediately (blocks). */
     static final double CADENCE_TELEPORT_GUARD_BLOCKS = 16.0d;
@@ -152,14 +152,14 @@ final class ShadowMapReuseController {
      * stays within {@link #FLY_REUSE_MOVE_BUDGET_BLOCKS} (and {@code 1.5%} of
      * {@code shadowDistance}) and no near terrain or rotation invalidation fires.
      */
-    static final int MAX_REUSE_FRAMES_FLY = 4;
+    static final int MAX_REUSE_FRAMES_FLY = 8;
 
     /**
      * Maximum physical camera displacement (blocks) allowed while reusing a cached
      * shadow map in fly mode before forcing a full shadow re-render. Matrix rebasing
      * keeps interior shadows exact; this bounds far shadow-distance edge drift.
      */
-    static final double FLY_REUSE_MOVE_BUDGET_BLOCKS = 1.5d;
+    static final double FLY_REUSE_MOVE_BUDGET_BLOCKS = 3.0d;
 
     /** Maximum fraction of {@code shadowDistance} allowed for fly-mode reuse travel. */
     static final double FLY_REUSE_DISTANCE_FRACTION = 0.015d;

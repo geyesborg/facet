@@ -144,11 +144,30 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         // Algebraic identity: z(d) = 2nf/D(d) => |z0-z1|/z0 = |D1-D0|/D1, so
                         // 1 / (1 + 64 * relDiff^2) = D1^2 / (D1^2 + 64 * (D1 - D0)^2),
                         // cutting 3 divisions per tap down to 1 (exact when z0 >= 0.05).
-                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                         bool skyFull = dFull >= 0.99999;
 
                         vec2 halfCoord = vec2(p) * 0.5 - 0.25;
                         ivec2 q0 = ivec2(floor(halfCoord));
+                        if (skyFull) {
+                            int q0x = clamp(q0.x, 0, halfMax.x);
+                            int q1x = clamp(q0.x + 1, 0, halfMax.x);
+                            int q0y = clamp(q0.y, 0, halfMax.y);
+                            int q1y = clamp(q0.y + 1, 0, halfMax.y);
+                            int fx0 = min(q0x * 2 + 1, fullMax.x);
+                            int fx1 = min(q1x * 2 + 1, fullMax.x);
+                            int fy0 = min(q0y * 2 + 1, fullMax.y);
+                            int fy1 = min(q1y * 2 + 1, fullMax.y);
+                            float minD = min(
+                                    min(texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r,
+                                        texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r),
+                                    min(texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r,
+                                        texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r));
+                            if (minD >= 0.99999) {
+                                oColor = texture(uHalfColor, vUv);
+                                return;
+                            }
+                        }
+                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                         vec2 f = clamp(halfCoord - vec2(q0), 0.0, 1.0);
 
                         vec4 accum = vec4(0.0);
@@ -205,12 +224,31 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         float dFull = texelFetch(uFullDepth, p, 0).r;
                         float nearPlusFar = pc.farPlane + pc.nearPlane;
                         float farMinusNear = pc.farPlane - pc.nearPlane;
-                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                         bool skyFull = dFull >= 0.99999;
-                        vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
 
                         vec2 halfCoord = vec2(p) * 0.5 - 0.25;
                         ivec2 q0 = ivec2(floor(halfCoord));
+                        if (skyFull) {
+                            int q0x = clamp(q0.x, 0, halfMax.x);
+                            int q1x = clamp(q0.x + 1, 0, halfMax.x);
+                            int q0y = clamp(q0.y, 0, halfMax.y);
+                            int q1y = clamp(q0.y + 1, 0, halfMax.y);
+                            int fx0 = min(q0x * 2 + 1, fullMax.x);
+                            int fx1 = min(q1x * 2 + 1, fullMax.x);
+                            int fy0 = min(q0y * 2 + 1, fullMax.y);
+                            int fy1 = min(q1y * 2 + 1, fullMax.y);
+                            float minD = min(
+                                    min(texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r,
+                                        texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r),
+                                    min(texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r,
+                                        texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r));
+                            if (minD >= 0.99999) {
+                                oColor = texture(uHalfColor, vUv);
+                                return;
+                            }
+                        }
+                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
+                        vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
                         vec2 f = clamp(halfCoord - vec2(q0), 0.0, 1.0);
 
                         vec3 sumI = vec3(0.0);
@@ -304,12 +342,32 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     float dFull = texelFetch(uFullDepth, p, 0).r;
                     float nearPlusFar = pc.farPlane + pc.nearPlane;
                     float farMinusNear = pc.farPlane - pc.nearPlane;
-                    float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                     bool skyFull = dFull >= 0.99999;
-                    vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
 
                     vec2 halfCoord = vec2(p) * 0.5 - 0.25;
                     ivec2 q0 = ivec2(floor(halfCoord));
+                    if (skyFull) {
+                        int q0x = clamp(q0.x, 0, halfMax.x);
+                        int q1x = clamp(q0.x + 1, 0, halfMax.x);
+                        int q0y = clamp(q0.y, 0, halfMax.y);
+                        int q1y = clamp(q0.y + 1, 0, halfMax.y);
+                        int fx0 = min(q0x * 2 + 1, fullMax.x);
+                        int fx1 = min(q1x * 2 + 1, fullMax.x);
+                        int fy0 = min(q0y * 2 + 1, fullMax.y);
+                        int fy1 = min(q1y * 2 + 1, fullMax.y);
+                        float minD = min(
+                                min(texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r,
+                                    texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r),
+                                min(texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r,
+                                    texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r));
+                        if (minD >= 0.99999) {
+                            oColor = texture(uHalfColor, vUv);
+                            oAux = texture(uHalfAux, vUv);
+                            return;
+                        }
+                    }
+                    float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
+                    vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
                     vec2 f = clamp(halfCoord - vec2(q0), 0.0, 1.0);
 
                     vec3 sumI = vec3(0.0);
@@ -413,12 +471,33 @@ final class PackBilateralUpsampler implements AutoCloseable {
                     float dFull = texelFetch(uFullDepth, p, 0).r;
                     float nearPlusFar = pc.farPlane + pc.nearPlane;
                     float farMinusNear = pc.farPlane - pc.nearPlane;
-                    float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                     bool skyFull = dFull >= 0.99999;
-                    vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
 
                     vec2 halfCoord = vec2(p) * 0.5 - 0.25;
                     ivec2 q0 = ivec2(floor(halfCoord));
+                    if (skyFull) {
+                        int q0x = clamp(q0.x, 0, halfMax.x);
+                        int q1x = clamp(q0.x + 1, 0, halfMax.x);
+                        int q0y = clamp(q0.y, 0, halfMax.y);
+                        int q1y = clamp(q0.y + 1, 0, halfMax.y);
+                        int fx0 = min(q0x * 2 + 1, fullMax.x);
+                        int fx1 = min(q1x * 2 + 1, fullMax.x);
+                        int fy0 = min(q0y * 2 + 1, fullMax.y);
+                        int fy1 = min(q1y * 2 + 1, fullMax.y);
+                        float minD = min(
+                                min(texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r,
+                                    texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r),
+                                min(texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r,
+                                    texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r));
+                        if (minD >= 0.99999) {
+                            oColor = texture(uHalfColor, vUv);
+                            oAux0 = texture(uHalfAux0, vUv);
+                            oAux1 = texture(uHalfAux1, vUv);
+                            return;
+                        }
+                    }
+                    float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
+                    vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
                     vec2 f = clamp(halfCoord - vec2(q0), 0.0, 1.0);
 
                     vec3 sumI = vec3(0.0);
@@ -522,7 +601,7 @@ final class PackBilateralUpsampler implements AutoCloseable {
 
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            long colorSampler = (mode == UpsampleMode.BILINEAR) ? linearSampler : nearestSampler;
+            long colorSampler = linearSampler;
             long depthView = fullDepthView != VK_NULL_HANDLE ? fullDepthView : halfColorView;
             long guideView = fullGuideView != VK_NULL_HANDLE ? fullGuideView : halfColorView;
 
@@ -616,13 +695,13 @@ final class PackBilateralUpsampler implements AutoCloseable {
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(4, stack);
-            infos.get(0).sampler(nearestSampler).imageView(halfGuidedView)
+            infos.get(0).sampler(linearSampler).imageView(halfGuidedView)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             infos.get(1).sampler(nearestSampler).imageView(fullDepthView)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             infos.get(2).sampler(nearestSampler).imageView(fullGuideView)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            infos.get(3).sampler(nearestSampler).imageView(halfAuxView)
+            infos.get(3).sampler(linearSampler).imageView(halfAuxView)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
             VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(4, stack);
@@ -716,15 +795,15 @@ final class PackBilateralUpsampler implements AutoCloseable {
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(5, stack);
-            infos.get(0).sampler(nearestSampler).imageView(halfGuidedView)
+            infos.get(0).sampler(linearSampler).imageView(halfGuidedView)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             infos.get(1).sampler(nearestSampler).imageView(fullDepthView)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             infos.get(2).sampler(nearestSampler).imageView(fullGuideView)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            infos.get(3).sampler(nearestSampler).imageView(halfAux0View)
+            infos.get(3).sampler(linearSampler).imageView(halfAux0View)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            infos.get(4).sampler(nearestSampler).imageView(halfAux1View)
+            infos.get(4).sampler(linearSampler).imageView(halfAux1View)
                     .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
             VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(5, stack);

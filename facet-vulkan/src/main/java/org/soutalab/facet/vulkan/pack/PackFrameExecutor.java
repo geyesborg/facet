@@ -891,7 +891,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.registerProgram(key, info.layoutBindings);
             }
         }
-        mipmappedInputsByProgram.putAll(buildMipmappedInputsMap(pack.executionPlan()));
+        mipmappedInputsByProgram.putAll(buildPrunedMipmappedInputsMap(pack, programs));
         GbufferActiveColorSets gbufferActive = computeGbufferActiveColorSets(pack);
         this.opaqueGbufferActiveColors = gbufferActive.opaque();
         this.translucentGbufferActiveColors = gbufferActive.translucent();
@@ -953,7 +953,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 || SpirvReflection.declaresWritableStorage(spirv.fragmentWords())) {
             return false;
         }
-        if (fragmentHasDiscard(spirv.fragmentWords())) {
+        if (program.passKind() != TerrainPassKind.MAIN_SOLID
+                && fragmentHasDiscard(spirv.fragmentWords())) {
             int[] prepassFrag = program.depthPrepassFragmentWords();
             return prepassFrag != null && prepassFrag.length * 2 < spirv.fragmentWords().length;
         }
@@ -1129,6 +1130,89 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         return map;
+    }
+
+    private static Map<String, List<String>> buildPrunedMipmappedInputsMap(
+            CompiledShaderPack pack, Map<String, ProgramInfo> programs) {
+        Map<String, List<String>> map = new HashMap<>();
+        List<String> prunedLog = new ArrayList<>();
+        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            List<String> declared = pass.mipmappedInputs();
+            if (pass.program().isPresent()) {
+                String key = passKey(pass.name());
+                if (declared.isEmpty()) {
+                    map.put(key, declared);
+                    continue;
+                }
+                var bundle = pass.program().get();
+                ProgramInfo info = programs.get(key);
+                List<String> kept = pruneUnusedMipTargets(
+                        pass.name(), declared, info, bundle.vertexWords(), bundle.fragmentWords(), null, prunedLog);
+                map.put(key, kept);
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
+                String key = computeKey(pass.name());
+                if (declared.isEmpty()) {
+                    map.put(key, declared);
+                    continue;
+                }
+                int[] computeWords = pack.computeModules().get(pass.name());
+                ProgramInfo info = programs.get(key);
+                List<String> kept = pruneUnusedMipTargets(
+                        pass.name(), declared, info, null, null, computeWords, prunedLog);
+                map.put(key, kept);
+            }
+        }
+        if (!prunedLog.isEmpty()) {
+            System.out.println("[Facet] FACET_MIP_PRUNE pruned=" + prunedLog);
+        }
+        return map;
+    }
+
+    private static List<String> pruneUnusedMipTargets(
+            String passName, List<String> declared, ProgramInfo info,
+            int[] vertWords, int[] fragWords, int[] computeWords, List<String> prunedLog) {
+        if (info == null) {
+            return declared;
+        }
+        List<String> kept = new ArrayList<>(declared.size());
+        for (String target : declared) {
+            if (target == null || target.startsWith("shadowtex") || target.startsWith("shadowcolor")) {
+                kept.add(target);
+                continue;
+            }
+            String canonicalTarget = org.soutalab.facet.core.shader.PackImageNames.canonical(target);
+            boolean needed = false;
+            for (Map.Entry<Integer, String> entry : info.nameByBinding.entrySet()) {
+                String bName = entry.getValue();
+                if (bName == null || bName.isEmpty()) {
+                    continue;
+                }
+                String canonicalBinding = org.soutalab.facet.core.shader.PackImageNames.hardwareSamplerTarget(
+                        org.soutalab.facet.core.shader.PackImageNames.canonical(bName));
+                if (!canonicalTarget.equals(canonicalBinding)) {
+                    continue;
+                }
+                int binding = entry.getKey();
+                if (computeWords != null) {
+                    if (SpirvReflection.bindingNeedsMipmaps(computeWords, binding)) {
+                        needed = true;
+                        break;
+                    }
+                } else {
+                    if ((vertWords != null && SpirvReflection.bindingNeedsMipmaps(vertWords, binding))
+                            || (fragWords != null && SpirvReflection.bindingNeedsMipmaps(fragWords, binding))) {
+                        needed = true;
+                        break;
+                    }
+                }
+            }
+            if (needed) {
+                kept.add(target);
+            } else {
+                prunedLog.add(passName + ":" + target);
+            }
+        }
+        return kept.size() == declared.size() ? declared : List.copyOf(kept);
     }
 
     /**
@@ -3036,7 +3120,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             int[] effectiveFragmentWords;
             BlendStateSpec effectiveBlendSpec;
             if (depthPrepass) {
-                effectiveFragmentWords = fragmentHasDiscard(program.spirv().fragmentWords())
+                // MAIN_SOLID blocks are opaque; running a NULL fragment shader in the depth
+                // prepass enables hardware 2x fast-Z depth-only rate even when the shared
+                // gbuffers_terrain shader contains a far-horizon fade discard.
+                effectiveFragmentWords = (program.passKind() != TerrainPassKind.MAIN_SOLID
+                        && fragmentHasDiscard(program.spirv().fragmentWords()))
                         ? program.depthPrepassFragmentWords()
                         : null;
                 effectiveBlendSpec = noWriteBlendSpec(program.targetFormats().colorAttachmentCount());

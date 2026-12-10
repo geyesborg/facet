@@ -1795,8 +1795,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int axisCount = range.axisQuadCount();
             int quadCount = axisCount + range.generalQuadCount();
             float[] centroids = cacheCentroids[i];
-            if (quadCount < 2 || cacheCoplanar[i] || centroids == null
-                    || centroids.length < quadCount * 3) {
+            if (quadCount < 2 || cacheCoplanar[i] || state.distances[e] > 2304.0
+                    || centroids == null || centroids.length < quadCount * 3) {
                 continue;
             }
             if (state.quadOrder.length < quadCount) {
