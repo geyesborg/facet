@@ -719,7 +719,17 @@ final class DirectGlFramebufferController {
 
     public void renderbufferStorageMultisample(int target, int samples, int internalformat,
                                                int width, int height) {
-        DirectGlRecords.Renderbuffer rec = this.shell.resourceStore.renderbuffers.get(this.boundRenderbuffer);
+        renderbufferStorageFor(this.boundRenderbuffer, samples, internalformat, width, height);
+    }
+
+    /** DSA form: storage lands on the named renderbuffer, bound or not (GL 4.5). */
+    public void namedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        renderbufferStorageFor(renderbuffer, 0, internalformat, width, height);
+    }
+
+    private void renderbufferStorageFor(int renderbuffer, int samples, int internalformat,
+                                        int width, int height) {
+        DirectGlRecords.Renderbuffer rec = this.shell.resourceStore.renderbuffers.get(renderbuffer);
         if (rec == null) {
             return;
         }
@@ -731,7 +741,7 @@ final class DirectGlFramebufferController {
         rec.height = height;
         rec.samples = samples;
         for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
-            if (fbo.attachedRenderbufferIds.contains(this.boundRenderbuffer)) {
+            if (fbo.attachedRenderbufferIds.contains(renderbuffer)) {
                 invalidateFramebuffer(fbo);
             }
         }

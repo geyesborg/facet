@@ -183,6 +183,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_LIST_BASE = 75;      // (base) -> the offset glCallLists adds to every name
     public static final int SEM_CALL_LISTS = 76;     // (count, type, address) -> execute a run of display lists
     public static final int SEM_BIND_IMAGE_TEXTURE = 77; // full GL image-unit tuple -> native ledger
+    public static final int SEM_BLEND_FUNC_SEPARATE_I = 85; // (buf,srcRgb,dstRgb,srcAlpha,dstAlpha) -> indexed blend factors
+    public static final int SEM_BLEND_EQUATION_I = 86;  // (buf,mode) -> indexed blend equations
+    public static final int SEM_BLEND_EQUATION_SEPARATE_I = 87; // (buf,rgbMode,alphaMode) -> indexed blend equations
+    public static final int SEM_BLEND_FUNC_I = 88;      // (buf,src,dst) -> indexed blend factors, as glBlendFunci does
     // 85-88 are taken by in-flight PRs #983/#984; indexed enables start at 89 (q-1164).
     public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
@@ -966,11 +970,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 recordClear((int) c[0]);
                 return 0L;
             case SEM_CLEAR_COLOR:
-                FramebufferClearState.current().clearColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
+                GLSMBlend.glClearColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
                 return 0L;
             case SEM_CLEAR_DEPTH:
                 double depth = "glClearDepth".equals(fn.name) ? d(c[0]) : (double) f(c[0]);
-                FramebufferClearState.current().clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
+                GLSMDepthStencilAlpha.glClearDepth(depth);
                 return 0L;
             case SEM_CLEAR_STENCIL:
                 GLSMDepthStencilAlpha.glClearStencil((int) c[0]);
@@ -1138,6 +1142,44 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_BLEND_EQUATION_SEPARATE:
                 GLSMBlend.glBlendEquationSeparate((int) c[0], (int) c[1]);
                 NativeRasterState.current().blendEquation((int) c[0], (int) c[1]);
+                return 0L;
+            // Indexed blend state (q-1163): these sat in the no-op table, so even buf=0 -
+            // the one attachment this renderer has - silently kept the previous factors,
+            // while the transformer route applied index 0 to the native raster seat.
+            // Buffer 0 is the unindexed call (both seats, as above); buffers beyond 0 are
+            // recorded in the tracker (blendFuncForBuffer/blendEquationForBuffer) instead
+            // of vanishing, matching blendFuncSeparatei's existing record contract.
+            case SEM_BLEND_FUNC_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendFunc((int) c[1], (int) c[2]);
+                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                } else if ((int) c[0] > 0) {
+                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                }
+                return 0L;
+            case SEM_BLEND_FUNC_SEPARATE_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendFuncSeparate((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                } else if ((int) c[0] > 0) {
+                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                }
+                return 0L;
+            case SEM_BLEND_EQUATION_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendEquation((int) c[1]);
+                    NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
+                } else if ((int) c[0] > 0) {
+                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
+                }
+                return 0L;
+            case SEM_BLEND_EQUATION_SEPARATE_I:
+                if ((int) c[0] == 0) {
+                    GLSMBlend.glBlendEquationSeparate((int) c[1], (int) c[2]);
+                    NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
+                } else if ((int) c[0] > 0) {
+                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
+                }
                 return 0L;
             case SEM_BEGIN:
                 GLSMDraws.glBegin((int) c[0]);
@@ -4957,8 +4999,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         routes.put("glFramebufferParameteri",
                 c -> GLSMFramebuffer.glFramebufferParameteri((int) c[0], (int) c[1], (int) c[2]));
         routes.put("glNamedFramebufferParameteri",
-                c -> GLSMFramebuffer.glNamedFramebufferParameteri((int) c[0], (int) c[1], (int) c[2]));
-        return java.util.Collections.unmodifiableMap(routes);
+                c -> GLSMFramebuffer.glNamedFramebufferParameteri((int) c[0], (int) c[1], (int) c[2]));        // DSA named-FBO forms: the renderbuffer sibling already routes through the name
+        // switch; these two had no route at all and fell into the counted refusal, so a
+        // DSA caller attached nothing and allocated no storage while reading success.
+        routes.put("glNamedFramebufferTexture",
+                c -> GLSMFramebuffer.glNamedFramebufferTexture((int) c[0], (int) c[1], (int) c[2], (int) c[3]));
+        routes.put("glNamedRenderbufferStorage",
+                c -> GLSMFramebuffer.glNamedRenderbufferStorage((int) c[0], (int) c[1], (int) c[2], (int) c[3]));        return java.util.Collections.unmodifiableMap(routes);
     }
 
     /**

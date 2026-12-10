@@ -181,6 +181,10 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.blendEquationSeparate(modeRGB, modeAlpha);
     }
 
+    public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
+        this.runtime.stateTracker.blendEquationSeparatei(buf, modeRGB, modeAlpha);
+    }
+
     public void blendColor(float red, float green, float blue, float alpha) {
         this.runtime.stateTracker.blendColor(red, green, blue, alpha);
     }
@@ -257,10 +261,17 @@ public final class DirectGlExecutor {
 
     public void clearColor(float red, float green, float blue, float alpha) {
         this.runtime.stateTracker.clearColor(red, green, blue, alpha);
+        // One GL clear-colour state, two ledgers: the Lane 3 tracker above and the
+        // Lane 2 latch (FramebufferClearState) the queued/main clears snapshot.
+        // Mirror here so every executor caller (GLSM setters, attrib restore)
+        // keeps both in step, as glClearStencil already does (q-1162).
+        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
     }
 
     public void clearDepth(double depth) {
         this.runtime.stateTracker.clearDepth(depth);
+        org.soutalab.facet.vulkan.FramebufferClearState.current()
+                .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
     }
 
     public void clearStencil(int s) {
@@ -533,6 +544,10 @@ public final class DirectGlExecutor {
 
     public void renderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) {
         this.runtime.framebufferController.renderbufferStorageMultisample(target, samples, internalformat, width, height);
+    }
+
+    public void namedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        this.runtime.framebufferController.namedRenderbufferStorage(renderbuffer, internalformat, width, height);
     }
 
     public void framebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {

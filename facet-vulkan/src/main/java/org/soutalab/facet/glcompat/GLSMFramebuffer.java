@@ -349,6 +349,11 @@ public final class GLSMFramebuffer {
 
     public static void glRenderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) { rejectExitCapture(); EXECUTOR.renderbufferStorageMultisample(target, samples, internalformat, width, height); }
 
+    public static void glNamedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        rejectExitCapture();
+        EXECUTOR.namedRenderbufferStorage(renderbuffer, internalformat, width, height);
+    }
+
     public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) {
         final int previous = swapDrawFramebuffer(framebuffer);
         glFramebufferRenderbuffer(GL30.GL_DRAW_FRAMEBUFFER, attachment, renderbuffertarget, renderbuffer);
