@@ -105,6 +105,18 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void captureWindowCensusCountsSuppressedFlips() {
+        // Item 18 (q-1134): the leg reads captureFlipSuppressed to prove the back-face guard
+        // fired; a zero there with a displaced hotbar moves the seat elsewhere.
+        HudCacheRuntime.noteCaptureWindow(true);
+        HudCacheRuntime.noteCaptureWindow(false);
+        HudCacheRuntime.noteCaptureWindow(true);
+        String line = HudCacheRuntime.hudCacheLine();
+        assertTrue(line.contains("captureWindows=3"), line);
+        assertTrue(line.contains("captureFlipSuppressed=2"), line);
+    }
+
+    @Test
     void refreshDuringACycleDoesNotQueueAnotherCycleBehindIt() {
         // leg1071b: refresh re-pending mid-cycle restarted capture the frame after each flip,
         // so no HIT frame ever opened. The in-flight cycle is the fresh capture.
