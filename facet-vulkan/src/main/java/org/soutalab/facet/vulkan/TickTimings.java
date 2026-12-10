@@ -151,6 +151,20 @@ public final class TickTimings {
     public static int currentTickIndex() {
         return tickIndex;
     }
+
+    /**
+     * The most recently completed tick's total, in this instrument's own clock (wall, or the thread
+     * CPU clock when its {@code cpuClock} switch is on); -1 while no tick has been measured. Filed by
+     * {@link #endTick} for {@link FrameSlowTimings}, whose slow-frame line carries it as a memo: the
+     * tick a slow frame followed is the first suspect the loop span's outside interval names, and the
+     * window reports cannot tie it to the individual frame.
+     */
+    private static long lastTickTotalNanos = -1L;
+
+    /** {@return the last measured tick's total in nanoseconds}, or -1 when none has been measured. */
+    public static long lastTickTotalNanos() {
+        return lastTickTotalNanos;
+    }
     private static long tickStart;
     private static int recorded;
     private static boolean reported;
@@ -304,6 +318,7 @@ public final class TickTimings {
         // after ensure() allocated the rows (see the CAPACITY field note).
         if (recorded < totals.length) {
             totals[recorded] = total;
+            lastTickTotalNanos = total;
             for (int i = 0; i < current.length; i++) {
                 sums[i][recorded] = current[i];
             }

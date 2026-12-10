@@ -537,6 +537,25 @@ public final class FrameBudgetTimings {
     }
 
     /**
+     * {@return the loop span's most recently filed outside sample and its parts}, in this order:
+     * total, pacing, events, display, rest - or all -1 when no outside sample has been filed yet.
+     * <p>
+     * Read by {@link FrameSlowTimings} at a frame's filing: the sample a boundary files is the
+     * outside interval that precedes that boundary's frame, so the slow-frame line can carry the
+     * individual outside sample and its parts instead of the window means the loop span prints.
+     * The phase offset the parts carry is the one the rings' comment states (a sample's event pump
+     * is the pump of the present that opened it).
+     */
+    static long[] lastOutsideParts() {
+        if (loopOutsideSamples <= 0) {
+            return new long[] {-1L, -1L, -1L, -1L, -1L};
+        }
+        int slot = (loopOutsideSamples - 1) % CAPACITY;
+        return new long[] {loopOutsideRing[slot], loopOutsidePacingRing[slot], loopOutsideEventsRing[slot],
+                loopOutsideDisplayRing[slot], loopOutsideRestRing[slot]};
+    }
+
+    /**
      * Pairs a frame boundary with the present that preceded it: the interval between them is one outside
      * sample. A present with no boundary after it (a menu frame) is not lost - it stays the anchor until a
      * boundary arrives, because the time it spans is outside the renderer's frame either way. Only the most
@@ -688,6 +707,16 @@ public final class FrameBudgetTimings {
         terrainGpuRing[slot] = currentTerrainGpu;
         otherRing[slot] = sample[11];
         written++;
+        if (FrameSlowTimings.armed()) {
+            // The tail instrument files against this frame's own accumulators, so it reads them
+            // here, after the rings take their copies and before the resets below clear them.
+            String tailLine = FrameSlowTimings.noteFrame(written, TickTimings.currentTickIndex(),
+                    frameNanos, sample, currentWinHeadWorst, lastOutsideParts(),
+                    TickTimings.lastTickTotalNanos());
+            if (tailLine != null) {
+                System.out.println(tailLine);
+            }
+        }
         currentRecord = 0L;
         currentBatch = 0L;
         currentSubmit = 0L;
