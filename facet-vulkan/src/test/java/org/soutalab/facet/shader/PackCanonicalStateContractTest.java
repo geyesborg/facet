@@ -144,6 +144,11 @@ class PackCanonicalStateContractTest {
         Files.writeString(shaders.resolve("gbuffers_textured.fsh"), TEXTURED_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_armor_glint.vsh"), TEXTURED_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_armor_glint.fsh"), TEXTURED_FSH, StandardCharsets.UTF_8);
+        // Skytextured as its own program, as real packs ship it: a blend
+        // declaration for the name only attaches when the program's own
+        // source carries it (the fallback form inherits textured's).
+        Files.writeString(shaders.resolve("gbuffers_skytextured.vsh"), TEXTURED_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_skytextured.fsh"), TEXTURED_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
         return shaders;
@@ -206,7 +211,7 @@ class PackCanonicalStateContractTest {
         try (CompiledShaderPack pack = compile(writePack(tempDir, null))) {
             NonTerrainProgramCatalog.ProgramSpec sky = pack.nonTerrainPrograms()
                     .program("gbuffers_skytextured").orElseThrow(
-                            () -> new AssertionError("skytextured resolves through the textured fallback"));
+                            () -> new AssertionError("the pack's skytextured program must compile"));
 
             AttachmentBlendSpec blend = sky.blendSpec().forAttachment(0);
             assertTrue(blend.blendEnabled(), "the celestial quads blend");
