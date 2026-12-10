@@ -2387,6 +2387,14 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            if ("(FZ)V".equals(descriptor) && name.endsWith("glSampleCoverage")) {
+                method.visitVarInsn(Opcodes.FLOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glSampleCoverage", "(FZ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(F)V".equals(descriptor) && name.endsWith("glLineWidth")) {
                 method.visitVarInsn(Opcodes.FLOAD, 0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",

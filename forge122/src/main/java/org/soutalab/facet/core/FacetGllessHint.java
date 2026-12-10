@@ -790,6 +790,11 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.GlsmImmediateState.current().pointSize(size);
     }
 
+    /** Raw {@code glSampleCoverage}: recorded in the GLSM sample-coverage seat. */
+    public static void glSampleCoverage(float value, boolean invert) {
+        org.soutalab.facet.vulkan.NativeRasterState.glSampleCoverage(value, invert);
+    }
+
     /** Raw {@code glLineWidth}: recorded so the narrowing report knows what the caller asked for. */
     public static void glLineWidth(float width) {
         org.soutalab.facet.vulkan.GlsmImmediateState.current().lineWidth(width);

@@ -187,6 +187,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
     public static final int SEM_IS_ENABLED_I = 91;   // (cap,index) -> recorded indexed enable bit
+    // 92 is taken by in-flight PR #989 (SEM_BLEND_COLOR); 93-94 left for q-1182 (e85).
+    public static final int SEM_POINT_SIZE = 95;     // (size) float bits -> the point-size seat (e86)
+    public static final int SEM_SAMPLE_COVERAGE = 96; // (value,invert) -> the sample-coverage seat (e86)
 
     /** Shared by every unresolved name: the dispatch path must not allocate an empty array per unknown symbol. */
     private static final byte[] EMPTY_ARGS = new byte[0];
@@ -954,6 +957,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 } else {
                     PixelUnpackState.current().pixelStore((int) c[0], (int) c[1]);
                 }
+                return 0L;
+            case SEM_POINT_SIZE:
+                // Was a no-op row (e86): a raw glPointSize never reached the GLSM seat,
+                // so the point-size query and the sink's size push kept the initial 1.0.
+                GLSMRasterizer.glPointSize(f(c[0]));
+                return 0L;
+            case SEM_SAMPLE_COVERAGE:
+                // Was a no-op row (e86): a raw glSampleCoverage never reached the GLSM
+                // seat, so GL_SAMPLE_COVERAGE_VALUE/INVERT answered the initial values.
+                GLSMRasterizer.glSampleCoverage(f(c[0]), c[1] != 0L);
                 return 0L;
             case SEM_VIEWPORT:
                 FramebufferViewportState.current().set((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
