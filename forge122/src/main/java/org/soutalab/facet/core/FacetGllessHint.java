@@ -3138,6 +3138,57 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
     }
 
+    /** A raw {@code GL11.glClearAccum}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glClearAccum(float red, float green, float blue, float alpha) {
+        org.soutalab.facet.glcompat.GLSMDraws.glClearAccum(red, green, blue, alpha);
+    }
+
+    /** A raw {@code GL11.glPixelZoom}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelZoom(float xfactor, float yfactor) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelZoom(xfactor, yfactor);
+    }
+
+    /** A raw {@code GL11.glPixelMapfv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapfv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapfv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glPixelMapuiv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapuiv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapuiv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glPixelMapusv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapusv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapusv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glCopyPixels}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glCopyPixels(int x, int y, int width, int height, int type) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyPixels(x, y, width, height, type);
+    }
+
+    /** A raw {@code GL11.glDrawPixels}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glDrawPixels(int width, int height, int format, int type, long pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    /** A raw {@code GL11.glBitmap}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glBitmap(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, long bitmap) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+    }
+
+    /** A raw {@code EXTCompiledVertexArray.glLockArraysEXT}: routed to the guard seat. */
+    public static void glLockArraysEXT(int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glLockArraysEXT(first, count);
+    }
+
+    /** A raw {@code EXTCompiledVertexArray.glUnlockArraysEXT}: routed to the guard seat. */
+    public static void glUnlockArraysEXT() {
+        org.soutalab.facet.glcompat.GLSMDraws.glUnlockArraysEXT();
+    }
+
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
     public static void glDrawBuffersPtr(int count, long bufs) {
         if (count <= 0 || bufs == 0L) return;

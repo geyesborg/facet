@@ -826,6 +826,52 @@ public final class GLSMDraws {
             guardUnsupportedFFP("glAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
         }
 
+    // The pixel/accumulation remainder (e173): these had no seat at all, so a raw
+    // GL11 call fell into the transformer's counted fallback and vanished silently,
+    // unlike glAccum/glPixelTransfer above which at least guard. Same guard form:
+    // none of these exist in GL 3.3 core, and a mod relying on them must hear so
+    // once instead of drawing into the void.
+    public static void glClearAccum(float red, float green, float blue, float alpha) {
+            guardUnsupportedFFP("glClearAccum", "The accumulation buffer is not available in GL 3.3 core profile.");
+        }
+
+    public static void glPixelZoom(float xfactor, float yfactor) {
+            guardUnsupportedFFP("glPixelZoom", PIXELTRANSFER_MSG);
+        }
+
+    public static void glPixelMapfv(int map, int mapsize, long values) {
+            guardUnsupportedFFP("glPixelMap", PIXELTRANSFER_MSG);
+        }
+
+    public static void glPixelMapuiv(int map, int mapsize, long values) {
+            guardUnsupportedFFP("glPixelMap", PIXELTRANSFER_MSG);
+        }
+
+    public static void glPixelMapusv(int map, int mapsize, long values) {
+            guardUnsupportedFFP("glPixelMap", PIXELTRANSFER_MSG);
+        }
+
+    public static void glCopyPixels(int x, int y, int width, int height, int type) {
+            guardUnsupportedFFP("glCopyPixels", "glCopyPixels is not available in GL 3.3 core profile.");
+        }
+
+    public static void glDrawPixels(int width, int height, int format, int type, long pixels) {
+            guardUnsupportedFFP("glDrawPixels", "glDrawPixels is not available in GL 3.3 core profile.");
+        }
+
+    public static void glBitmap(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, long bitmap) {
+            guardUnsupportedFFP("glBitmap", "glBitmap is not available in GL 3.3 core profile.");
+        }
+
+    public static void glLockArraysEXT(int first, int count) {
+            guardUnsupportedFFP("glLockArraysEXT", "EXT_compiled_vertex_array is not available in GL 3.3 core profile.");
+        }
+
+    public static void glUnlockArraysEXT() {
+            guardUnsupportedFFP("glUnlockArraysEXT", "EXT_compiled_vertex_array is not available in GL 3.3 core profile.");
+        }
+
     public static void glFeedbackBuffer(int type, FloatBuffer buffer) {
         rejectExitCapture();
             FeedbackManager.glFeedbackBuffer(type, buffer);

@@ -214,6 +214,60 @@ class FacetGllessSurfaceNoopTest {
                 "glAlphaFunc has an explicit route and must not be listed in the no-op set");
     }
 
+    /**
+     * Raw pixel/accumulation remainder and compiled-vertex-array lock are routed to
+     * GLSMDraws guard seats, not dropped into the counted fallback: neither seat nor
+     * route existed, so these GL11 names vanished silently where glAccum at least
+     * warns once. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void pixelAccumRemainderIsRoutedToGuardSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String draws = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        String[][] routes = {
+                {"glClearAccum", "(FFFF)V", "glClearAccum",
+                        "GLSMDraws.glClearAccum(red, green, blue, alpha)"},
+                {"glPixelZoom", "(FF)V", "glPixelZoom", "GLSMDraws.glPixelZoom(xfactor, yfactor)"},
+                {"glPixelMapfv", "(IIJ)V", "glPixelMapfv", "GLSMDraws.glPixelMapfv(map, mapsize, values)"},
+                {"nglPixelMapfv", "(IIJ)V", "glPixelMapfv", "GLSMDraws.glPixelMapfv(map, mapsize, values)"},
+                {"glPixelMapuiv", "(IIJ)V", "glPixelMapuiv", "GLSMDraws.glPixelMapuiv(map, mapsize, values)"},
+                {"nglPixelMapuiv", "(IIJ)V", "glPixelMapuiv", "GLSMDraws.glPixelMapuiv(map, mapsize, values)"},
+                {"glPixelMapusv", "(IIJ)V", "glPixelMapusv", "GLSMDraws.glPixelMapusv(map, mapsize, values)"},
+                {"nglPixelMapusv", "(IIJ)V", "glPixelMapusv", "GLSMDraws.glPixelMapusv(map, mapsize, values)"},
+                {"glCopyPixels", "(IIIII)V", "glCopyPixels",
+                        "GLSMDraws.glCopyPixels(x, y, width, height, type)"},
+                {"glDrawPixels", "(IIIIJ)V", "glDrawPixels",
+                        "GLSMDraws.glDrawPixels(width, height, format, type, pixels)"},
+                {"nglDrawPixels", "(IIIIJ)V", "glDrawPixels",
+                        "GLSMDraws.glDrawPixels(width, height, format, type, pixels)"},
+                {"glBitmap", "(IIFFFFJ)V", "glBitmap",
+                        "GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap)"},
+                {"nglBitmap", "(IIFFFFJ)V", "glBitmap",
+                        "GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap)"},
+                {"glLockArraysEXT", "(II)V", "glLockArraysEXT", "GLSMDraws.glLockArraysEXT(first, count)"},
+                {"glUnlockArraysEXT", "()V", "glUnlockArraysEXT", "GLSMDraws.glUnlockArraysEXT()"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+            assertTrue(draws.contains("public static void " + route[2] + "("),
+                    "the GLSMDraws guard seat for " + route[0] + " exists");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
