@@ -77,6 +77,17 @@ public final class ImmediateGroup {
      * seat reads it to print which window and depth image the bracket's groups actually drew into.
      */
     public int jmSeq;
+    /**
+     * Issue #955 discrimination stamps, written at close from the open group's offer-time state:
+     * whether the group's vertices were pre-transformed (rotation baked on append, recorded
+     * modelView identity by design), and how many of its batches were offered under a
+     * non-identity glModelView. Together they separate "the mirror never saw the rotation"
+     * (preTransformed with zero non-identity offers) from "the bake ran and presentation is
+     * at fault" - the stored {@link #modelView} alone cannot, since identity is its designed
+     * value for a pre-transformed group. -1 when the group did not come through the accept path.
+     */
+    public boolean preTransformed;
+    public int offerMvNonIdentityBatches = -1;
     /** The pipeline-state key the group was accepted under. */
     public long stateKey;
     /** The decoded GL state (blend, depth, cull and friends) used to build the push block. */

@@ -55,6 +55,50 @@ final class PixelSignatures {
     }
 
     /**
+     * The axis-aligned bounds of a group's baked vertex positions (first three floats of each vertex).
+     * <p>
+     * Issue #955's discriminator: a panorama face whose rotation was baked on append has bounds spread
+     * across the cube (z varying, x/y reaching the panel extents), while a face offered under an identity
+     * modelView - the mirror never receiving the rotate - keeps the unrotated tile rectangle (one axis
+     * constant). The stored modelView cannot say this, since identity is its designed value for a
+     * pre-transformed group. Bounded: at most 8192 vertices are read, strided over the mesh, and the
+     * caller is the capped menu census, so the scan never runs on the steady-state path.
+     */
+    static String facet$meshPositionBounds(VulkanDynamicMesh mesh) {
+        if (mesh == null || mesh.isEmpty()) {
+            return "bounds=none";
+        }
+        long base = mesh.vertexAddress();
+        int stride = mesh.layout() == null ? 0 : mesh.layout().stride;
+        int count = mesh.vertexCount();
+        if (base == 0L || stride < 12 || count <= 0) {
+            return "bounds=none";
+        }
+        int step = Math.max(1, count / 8192);
+        float minX = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY;
+        float maxY = Float.NEGATIVE_INFINITY;
+        float minZ = Float.POSITIVE_INFINITY;
+        float maxZ = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < count; i += step) {
+            long at = base + (long) i * stride;
+            float x = org.lwjgl.system.MemoryUtil.memGetFloat(at);
+            float y = org.lwjgl.system.MemoryUtil.memGetFloat(at + 4L);
+            float z = org.lwjgl.system.MemoryUtil.memGetFloat(at + 8L);
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
+        }
+        return "bounds=[" + Lane2ImmediateRecorder.round3(minX) + ".." + Lane2ImmediateRecorder.round3(maxX)
+                + "," + Lane2ImmediateRecorder.round3(minY) + ".." + Lane2ImmediateRecorder.round3(maxY)
+                + "," + Lane2ImmediateRecorder.round3(minZ) + ".." + Lane2ImmediateRecorder.round3(maxZ) + "]";
+    }
+
+    /**
      * The sky band of a read-back frame image, as the mean of the picture's top rows and of two rows further down.
      * <p>
      * The band is where the two frames of a still scene differ, and its shape is the whole question: a gradient from the
