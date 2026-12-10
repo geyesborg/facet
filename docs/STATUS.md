@@ -4638,3 +4638,28 @@ focus on integrated and dedicated GPUs, not the CPU adapter.
   done, because sleep granularity on Windows can cost latency and that needs
   measuring first. Mods that do per-frame work in RenderTickEvent now get the
   display refresh rate, not the loop rate.
+
+### Honest fps figures (2026-12-09 night)
+
+Matthew: "so the fps number is kind of lying". It was: with pacing, the number
+labelled fps counted game-loop passes, almost all without a render.
+
+- Title and log now lead with **fps = frames shown** (presents per second),
+  then interval and latency p50/p90/p95, then
+  `frame cost X ms (~N fps uncapped)`: the p50 of render start to present, and
+  its reciprocal as an estimate of the uncapped rate. The loop rate is still
+  shown, labelled `loop N/s`.
+- Check of the estimate: entity platform, RTX 4080: frame cost 1.90 ms, about
+  526 fps uncapped; the same scene measured about 550 fps when every pass
+  really rendered (before pacing). On a GPU-bound adapter the cost includes
+  the wait for the GPU, so the estimate covers that case too.
+- F3 and `Minecraft.getDebugFPS()` count rendered frames only: the pacer takes
+  a skipped pass back out of vanilla's `fpsCounter` (`MinecraftAccessor`).
+- A first version used `@Shadow private int fpsCounter` in `MinecraftMixin`:
+  the refmap got no entry for it and the game failed to launch ("@Shadow field
+  fpsCounter was not located"). `@Accessor` fields do get refmap entries in
+  this build; use accessors for Minecraft fields.
+- For comparing with the old Rust-renderer figures (9-17k "game fps"): those
+  were loop passes too, each doing the capture work while Rust presented on
+  its own thread. The like-for-like figure today is the uncapped estimate, or
+  a run with `-Drustvulkan.pace=false`.

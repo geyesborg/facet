@@ -140,15 +140,18 @@ public final class JavaPerf {
         double seconds = (now - titleStartNanos) / 1e9;
         double low = TITLE_FRAMES.quantileMs(0.99);
         Runtime runtime = Runtime.getRuntime();
-        // Loop iterations per second first (how fast the game loop spins),
-        // then what reaches the screen: presents, their spacing, and how old
-        // a frame is when it is presented (render start to present).
+        // "fps" is frames shown: presents per second. The frame cost (render
+        // start to present, p50) says what the renderer could do if nothing
+        // capped it; the loop rate is how often the game loop spins, mostly
+        // without rendering, and is not a frame rate.
+        double cost = TITLE_LATENCY.quantileMs(0.50);
         String figures = String.format(Locale.ROOT,
-                "%.0f fps | %.0f presents/s, interval ms p50/p90/p95 %.2f/%.2f/%.2f"
-                        + " | latency ms p50/p90/p95 %.2f/%.2f/%.2f | heap %d/%d MiB",
-                TITLE_FRAMES.samples / seconds, titlePresents / seconds, TITLE_PRESENTS.quantileMs(0.50),
-                TITLE_PRESENTS.quantileMs(0.90), TITLE_PRESENTS.quantileMs(0.95), TITLE_LATENCY.quantileMs(0.50),
-                TITLE_LATENCY.quantileMs(0.90), TITLE_LATENCY.quantileMs(0.95),
+                "%.0f fps | interval ms p50/p90/p95 %.2f/%.2f/%.2f | latency ms p50/p90/p95 %.2f/%.2f/%.2f"
+                        + " | frame cost %.2f ms (~%.0f fps uncapped) | loop %.0f/s | heap %d/%d MiB",
+                titlePresents / seconds, TITLE_PRESENTS.quantileMs(0.50),
+                TITLE_PRESENTS.quantileMs(0.90), TITLE_PRESENTS.quantileMs(0.95), cost,
+                TITLE_LATENCY.quantileMs(0.90), TITLE_LATENCY.quantileMs(0.95), cost,
+                cost > 0 ? 1000.0 / cost : 0.0, TITLE_FRAMES.samples / seconds,
                 (runtime.totalMemory() - runtime.freeMemory()) >> 20, runtime.maxMemory() >> 20);
         TITLE_PRESENTS.reset();
         TITLE_LATENCY.reset();
@@ -297,11 +300,9 @@ public final class JavaPerf {
                 : String.format(Locale.ROOT, "%.1f", (windowAllocated - allocatedBefore) / 1048576.0 / seconds);
         double fps = FRAMES.samples / seconds;
         double low = FRAMES.quantileMs(0.99);
-        String frames = String.format(Locale.ROOT, "%.0f fps (1%% low %.0f), frame ms p50/p95/p99/max %.2f/%.2f/%.2f/%.2f",
-                fps, low > 0 ? 1000.0 / low : 0.0, FRAMES.quantileMs(0.50), FRAMES.quantileMs(0.95), low,
-                FRAMES.max / 1e6);
+        String frames = String.format(Locale.ROOT, "loop %.0f/s", fps);
         String presents = String.format(Locale.ROOT,
-                "%.0f presents/s, interval ms p50/p90/p95/p99/max %.2f/%.2f/%.2f/%.2f/%.2f,"
+                "%.0f fps shown, interval ms p50/p90/p95/p99/max %.2f/%.2f/%.2f/%.2f/%.2f,"
                         + " latency ms p50/p90/p95/p99 %.2f/%.2f/%.2f/%.2f, render cpu ms p50/p95/p99 %.2f/%.2f/%.2f",
                 PRESENTS.samples / seconds, PRESENTS.quantileMs(0.50), PRESENTS.quantileMs(0.90),
                 PRESENTS.quantileMs(0.95), PRESENTS.quantileMs(0.99), PRESENTS.max / 1e6,

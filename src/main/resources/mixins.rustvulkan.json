@@ -54,6 +54,7 @@
 		"VboRenderListMixin",
 		"GlStateManagerTexGenMixin",
 		"GuiScreenClickMixin",
+		"MinecraftAccessor",
 		"LoadingTrackerMixin",
 		"ViewFrustumAccessor",
 		"RenderAccessor",

@@ -152,6 +152,11 @@ public abstract class MinecraftMixin {
         if (rvSkippedRender) {
             rvSkippedRender = false;
             ((Minecraft) (Object) this).skipRenderWorld = false;
+            // Vanilla counts every loop pass as a frame. A pass that rendered
+            // nothing is not one: F3 and Minecraft.getDebugFPS() report the
+            // frames actually rendered.
+            MinecraftAccessor counter = (MinecraftAccessor) this;
+            counter.rvFpsCounter(counter.rvFpsCounter() - 1);
         }
     }
 
