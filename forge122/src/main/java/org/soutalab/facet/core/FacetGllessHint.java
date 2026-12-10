@@ -3050,7 +3050,7 @@ public final class FacetGllessHint {
     /**
      * Raw current-attribute setters with no vertex-format consumer here ({@code glIndex*},
      * {@code glFogCoord*}): the GLSM seat tracks the values so the matching queries answer what the
-     * mod set instead of the initial 0 the VOID_NOOPS answer left behind.
+     * mod set instead of the initial value the VOID_NOOPS answer left behind.
      */
     public static void glIndexd(double index) {
         org.soutalab.facet.glcompat.GLSMCurrentAttribs.glIndexd(index);
@@ -3078,6 +3078,36 @@ public final class FacetGllessHint {
 
     public static void glFogCoordd(double coord) {
         org.soutalab.facet.glcompat.GLSMCurrentAttribs.glFogCoordd(coord);
+    }
+
+    // Buffer (ngl pointer) spellings of the same setters (e109 union): read the single value and
+    // forward to the scalar seat above.
+    public static void glFogCoordfv(long address) {
+        if (address != 0L) glFogCoordf(org.lwjgl.system.MemoryUtil.memGetFloat(address));
+    }
+
+    public static void glFogCoorddv(long address) {
+        if (address != 0L) glFogCoordd(org.lwjgl.system.MemoryUtil.memGetDouble(address));
+    }
+
+    public static void glIndexfv(long address) {
+        if (address != 0L) glIndexf(org.lwjgl.system.MemoryUtil.memGetFloat(address));
+    }
+
+    public static void glIndexdv(long address) {
+        if (address != 0L) glIndexd(org.lwjgl.system.MemoryUtil.memGetDouble(address));
+    }
+
+    public static void glIndexiv(long address) {
+        if (address != 0L) glIndexi(org.lwjgl.system.MemoryUtil.memGetInt(address));
+    }
+
+    public static void glIndexsv(long address) {
+        if (address != 0L) glIndexs(org.lwjgl.system.MemoryUtil.memGetShort(address));
+    }
+
+    public static void glIndexubv(long address) {
+        if (address != 0L) glIndexub(org.lwjgl.system.MemoryUtil.memGetByte(address));
     }
 
     /**

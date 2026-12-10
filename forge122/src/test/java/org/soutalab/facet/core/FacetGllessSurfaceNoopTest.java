@@ -217,6 +217,9 @@ class FacetGllessSurfaceNoopTest {
                 "{\"glIndexub\", \"(B)V\", \"glIndexub\"}",
                 "{\"glFogCoordf\", \"(F)V\", \"glFogCoordf\"}",
                 "{\"glFogCoordd\", \"(D)V\", \"glFogCoordd\"}",
+                "{\"nglFogCoordfv\", \"(J)V\", \"glFogCoordfv\"}",
+                "{\"nglIndexiv\", \"(J)V\", \"glIndexiv\"}",
+                "{\"nglIndexubv\", \"(J)V\", \"glIndexubv\"}",
                 "{\"glRasterPos2i\", \"(II)V\", \"glRasterPos2i\"}",
                 "{\"glRasterPos4f\", \"(FFFF)V\", \"glRasterPos4f\"}"}) {
             assertTrue(transformer.contains(route), "route row exists: " + route);
