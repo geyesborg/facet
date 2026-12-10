@@ -128,7 +128,9 @@ class Lane2PerDrawReductionContractTest {
     @DisplayName("tryDraw resolves session facts once, reuses constants, memoizes pipelineHandle")
     void tryDrawResolvesFactsOnceAndMemoizesPipeline() throws IOException {
         String body = methodBody(readSource(WINDOWS), "private Lane2CaptureLedger.SkipReason tryDraw(");
-        assertEquals(1, body.split("session.resolveInputFacts(input.id(), drawFacts)", -1).length - 1,
+        String resolveCall = "session.resolveInputFacts(input.id(), drawFacts)";
+        assertTrue(body.indexOf(resolveCall) >= 0
+                        && body.indexOf(resolveCall) == body.lastIndexOf(resolveCall),
                 "tryDraw must resolve the session store exactly once per draw");
         assertFalse(body.contains("session.inputConstants("),
                 "tryDraw must not re-acquire inputConstants; srcConstants is reused");
