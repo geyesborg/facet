@@ -21,7 +21,20 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 81 registered keys -> ceil(81 / 16) * 16 + 16 = 112.
+     * Current basis: 96 registered keys -> ceil(96 / 16) * 16 + 16 = 112.
+     * (The Lane 4 item-3 keys {@code facet.debug.lane4DisableOverlapCullSkip} /
+     * {@code facet.debug.lane4DisableOverlapFragmentDiscard} /
+     * {@code facet.debug.lane4LightDebug} followed, q-facet-v040-1094, taking it
+     * 93 -&gt; 96 without moving the ceiling.)
+     * (92nd key: {@code facet.debug.lane4DumpTiles}, added by q-facet-v040-1079's
+     * tile disposition dump but left unregistered there, which turned main's
+     * contract test red; registered by q-facet-v040-1091 without moving the ceiling.)
+     * (The 81 figure previously recorded here had gone stale; the actual count was 88
+     * when the flicker sampling keys {@code facet.debug.flickerEvery} /
+     * {@code facet.debug.flickerFrom} / {@code facet.debug.flickerPairs} were registered,
+     * q-facet-v040-1082, taking it to 91 without moving the ceiling. The
+     * sampler-resolve readout key {@code facet.debug.samplerResolve} followed,
+     * q-facet-v040-1084, taking it to 93, still without moving the ceiling.)
      * (History: pinned at 70 at the measured tree state of 2026-12-05 (G5 Phase 7),
      * then hand-raised to 72 the same day for the quickbench corpus capture switches,
      * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
@@ -74,6 +87,9 @@ public final class FacetDebugFlags {
             "facet.debug.faceTableWatch",
             "facet.debug.flickerArm",
             "facet.debug.flickerDump",
+            "facet.debug.flickerEvery",
+            "facet.debug.flickerFrom",
+            "facet.debug.flickerPairs",
             "facet.debug.flickerSample",
             "facet.debug.glprobeDrawUv",
             "facet.debug.groupCensus",
@@ -98,6 +114,7 @@ public final class FacetDebugFlags {
             "facet.debug.perfSampler",
             "facet.debug.periodicLogs",
             "facet.debug.quadCensusSections",
+            "facet.debug.samplerResolve",
             "facet.quickbench.capture",
             "facet.quickbench.captureMax",
             "facet.debug.skipDrawCalls",
@@ -121,7 +138,11 @@ public final class FacetDebugFlags {
             "facet.debug.atlasPoisonRepeat",
             "facet.debug.lane1SinkTrace",
             "facet.debug.lane4DisableBayerFade",
+            "facet.debug.lane4DisableOverlapCullSkip",
             "facet.debug.lane4DisableOverlapDiscard",
+            "facet.debug.lane4DisableOverlapFragmentDiscard",
+            "facet.debug.lane4DumpTiles",
+            "facet.debug.lane4LightDebug",
             "facet.debug.ltCacheProbe",
             "facet.debug.packRepackGrowthLog",
             "facet.debug.sampledTexelCapture",

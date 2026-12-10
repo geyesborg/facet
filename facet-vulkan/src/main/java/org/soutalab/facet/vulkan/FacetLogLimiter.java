@@ -79,7 +79,11 @@ public final class FacetLogLimiter extends PrintStream {
      * distinct state, so the finite pair (recorder cap, tag limit) is the bound, and
      * raising the recorder cap without raising this re-creates the cut.
      */
-    private static final Map<String, Integer> RAISED_TAG_LIMITS = Map.of("FACET_MENU_GROUP", 512);
+    // FACET_MIRROR_DRAW joins for the same reason at its own bound: one line per distinct
+    // group texture, capped at 64 in the recorder (MIRROR_DRAW_LOG_LIMIT's default), which
+    // the global limit of 16 would cut before a menu's texture set is named.
+    private static final Map<String, Integer> RAISED_TAG_LIMITS =
+            Map.of("FACET_MENU_GROUP", 512, "FACET_MIRROR_DRAW", 64);
 
     /** {@return the line limit in force for one tag}: the global limit, or its raised limit where {@link #RAISED_TAG_LIMITS} names one. */
     static int limitFor(String tag) {

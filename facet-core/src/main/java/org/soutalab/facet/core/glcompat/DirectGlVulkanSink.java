@@ -42,6 +42,19 @@ public interface DirectGlVulkanSink {
     }
 
     /**
+     * Which path filled the capture mirror for one guest GL texture name, and at
+     * what size ({@code source@WxH} / {@code unfilled@WxH} / {@code no-entry} /
+     * {@code published-image@WxH}) - the draw-time registry census the
+     * sampler-resolve readout carries beside each sampler's branch bit
+     * (q-facet-v040-1084). Read-only; the pixel content itself is summarised at
+     * fill time and is not kept for this query. The default serves nothing, for
+     * sinks with no capture registry of their own.
+     */
+    default String facet$mirrorSourceFor(int glTextureId) {
+        return "no-entry";
+    }
+
+    /**
      * Pushes the converter's current extended fixed state (called when any field changes): the
      * fixed-function parameters finer than the {@code RenderStateKey} - blend factors, depth and
      * stencil functions, viewport and scissor rectangles. The sink folds them into its pipeline

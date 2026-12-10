@@ -574,7 +574,35 @@ public final class ValidationClient {
          * {@code entityEffectPair} only) has been measured and its numbers written into
          * {@link #facet$entityGate()}; see that method for the margin rule the floors will follow.
          */
-        ENTITY("entities", false, false);
+        ENTITY("entities", false, false),
+        /**
+         * The door scene (items 8 and 27, q-facet-v040-0847): the fixture's own flat world at the terrain
+         * pose, with one oak door the stage places ten blocks ahead of the player and the harness knob
+         * {@code doorStone} (0, 1 or 2) stacking that many stone blocks in the cell the door's wide face
+         * looks into. It exists because the two reports it discriminates - a door's face going uniformly
+         * black where a block stands against it (item 27) and a door staying dark on its own (item 8) -
+         * are pictures of one placed door under controlled neighbours, which no generated-world scene
+         * guarantees. The stage follows the entity scene's precedent of placing real blocks with
+         * {@code setBlockState} at spawn time (see {@link #facet$buildDoorStage}). Uncalibrated until a
+         * reference run of this scene at this pose has been measured: no other scene's floors describe a
+         * picture whose content is one door and up to two stone blocks.
+         */
+        DOOR("door", false, false),
+        /**
+         * The ProjectRed scene (item 31, q-facet-v040-0849): the fixture's own flat world at a low pose,
+         * holding one row the stage places on the server thread - one ordinary ProjectRed block, a run of
+         * red alloy wire parts, one ForgeMultipart face microblock and one Illumination lamp. It exists
+         * because the report it discriminates - ProjectRed blocks presenting transparent - names four
+         * different producers (a baked-model block, a multipart face part, a microblock and a TESR lamp)
+         * that no generated-world scene places side by side under a fixed camera, and the multipart kinds
+         * cannot be placed with {@code setBlockState} at all: they go through the multipart part API, and
+         * the stage records per-kind whether the placement actually happened, so a kind that could not be
+         * placed reads as "not placed" in the report rather than as "not transparent". The stage follows
+         * the GregTech scene's server-thread placement (see {@link #facet$buildProjectRedStage}) and
+         * reaches the mod's classes by name only, so this harness still loads in environments without
+         * ProjectRed. Uncalibrated until a reference run of this scene at this pose has been measured.
+         */
+        PROJECTRED("projectred", false, false);
 
         final String name;
         /** Whether this scene drives a GUI screen and takes a second capture with it open. */
@@ -1407,11 +1435,26 @@ public final class ValidationClient {
             // the plants, the water, the item frames and the command-block contraption are all in view at once.
             return new CameraPose(217.5D, 48.0D, 217.5D, 180.0F, 10.0F);
         }
+        if (scene == Scene.DOOR) {
+            // The terrain pose itself: the door stage places the door ten blocks ahead at the ground the
+            // real-surface scan finds there, and pitch 20 down from the eye at y~13.6 puts a two-block door
+            // standing on the flat world's surface (top block y~4, door at y 5..6) about 39 degrees below
+            // horizontal - inside the 70-degree vertical field of view, the same arithmetic the entity
+            // scene's eight-to-twelve-blocks-ahead spawns use. A pose of its own would need its own
+            // reference anyway, and this scene is uncalibrated until one is measured at this pose.
+            return new CameraPose(0.5D, 12.0D, 0.5D, 180.0F, 20.0F);
+        }
         if (scene == Scene.GREGTECH) {
             // Standing two blocks above the clean flat world's grass (surface y=3, blocks at y=4) and looking down 15
             // degrees at the showcase rows the stage builds at z=-6..-10: the front row (cables and pipes) is 6.5
             // blocks out, the machine row 8.5, and the raised casing row 10.5, so all three sit inside the 70-degree
             // vertical field of view instead of the back rows hiding behind the front ones.
+            return new CameraPose(0.5D, 6.0D, 0.5D, 180.0F, 15.0F);
+        }
+        if (scene == Scene.PROJECTRED) {
+            // The GregTech pose: the stage's row stands on the flat world's surface at z=-8, and the eye
+            // two blocks above that surface looking down 15 degrees centres a one-block row 8.5 blocks
+            // out instead of dropping it below the frame the way the terrain pose's higher eye would.
             return new CameraPose(0.5D, 6.0D, 0.5D, 180.0F, 15.0F);
         }
         return new CameraPose(0.5D, 12.0D, 0.5D, 180.0F, 20.0F);
@@ -1488,6 +1531,8 @@ public final class ValidationClient {
                 return facet$entityGate();
             case END:
             case OTHER_DIMENSION:
+            case DOOR:
+            case PROJECTRED:
                 return facet$uncalibratedGate(scene);
             case TERRAIN:
             default:
@@ -1890,7 +1935,18 @@ public final class ValidationClient {
         if (HarnessConfig.bool("gvcA4Probe", false)) key.append(" gvcA4Probe=true");
         if (!HarnessConfig.string("entityType", "").isEmpty())
             key.append(" entityType=").append(HarnessConfig.string("entityType", null));
+        if (scene == Scene.DOOR) key.append(" doorStone=").append(facet$doorStone());
         return key.toString();
+    }
+
+    /**
+     * The door scene's stone count: the harness knob {@code doorStone}, clamped to the three arms the
+     * scene defines (0 = the door alone, 1 = one stone block at the lower half's height in the cell the
+     * wide face looks into, 2 = two stacked). A value outside the arms is not a fourth arm, so it is
+     * clamped rather than honoured, and the report carries the clamped value the picture was taken with.
+     */
+    private static int facet$doorStone() {
+        return Math.max(0, Math.min(2, HarnessConfig.integer("doorStone", 0)));
     }
 
     /**
@@ -2206,6 +2262,22 @@ public final class ValidationClient {
     /** Whether the fixture had to place the subject block, because the crosshair reached no block. */
     private boolean facet$breakSubjectPlaced;
     private int facet$breakProgressCalls;
+    /**
+     * The use-item subject: whether the fixture fired the held item's own right-click path, what it answered, and
+     * how the placed target blocks and the held stack's damage read around the firing. Reported so "the item never
+     * fired" can be told from "it fired and the world did not change" (q-facet-v040-1069).
+     */
+    private boolean facet$useItemFired;
+    private String facet$useItemResult = "not fired";
+    private int facet$useItemTargetBefore = -1;
+    private int facet$useItemDamageBefore = -1;
+    /** Whether the configured pre-placement ran; the positions it placed are the survival read's target set. */
+    private boolean facet$placeStageBuilt;
+    private net.minecraft.block.Block facet$placedBlock;
+    private String facet$placeBlockId = "none";
+    private String facet$placeBlockResult = "not built";
+    private final java.util.List<net.minecraft.util.math.BlockPos> facet$placedBlockPositions =
+            new java.util.ArrayList<net.minecraft.util.math.BlockPos>();
     private boolean facet$interopChecked;
     /** Set once the named-screen knob has been acted on, so the screen is opened once per leg. */
     private boolean facet$namedScreenOpened;
@@ -3792,6 +3864,46 @@ public final class ValidationClient {
             if (worldTicks >= 60 && !facet$gregtechStageBuilt && facet$scene == Scene.GREGTECH) {
                 facet$gregtechStageBuilt = true;
                 facet$buildGregtechStage(mc);
+            }
+            if (worldTicks >= 60 && !facet$doorStageBuilt && facet$scene == Scene.DOOR) {
+                facet$doorStageBuilt = true;
+                facet$buildDoorStage(mc);
+            }
+            if (worldTicks >= 60 && !facet$projectredStageBuilt && facet$scene == Scene.PROJECTRED) {
+                facet$projectredStageBuilt = true;
+                facet$buildProjectRedStage(mc);
+            }
+            if (facet$projectredStageBuilt && worldTicks == 70) {
+                // The stage is placed on the server thread; its counters are read here, on the client
+                // tick, on the same tick the GregTech stage reads its own.
+                report.addProperty("projectredStage", facet$projectredStageResult);
+                report.addProperty("projectredStageBlock", facet$projectredBlockName);
+                report.addProperty("projectredStageBlockPlaced", Integer.valueOf(facet$projectredBlockPlaced));
+                report.addProperty("projectredStageWireItem", facet$projectredWireItem);
+                report.addProperty("projectredStageWireParts", Integer.valueOf(facet$projectredWireParts));
+                report.addProperty("projectredStageMicroPlaced", Integer.valueOf(facet$projectredMicroPlaced));
+                report.addProperty("projectredStageLamp", facet$projectredLampName);
+                report.addProperty("projectredStageLampPlaced", Integer.valueOf(facet$projectredLampPlaced));
+            }
+            if (facet$doorStageBuilt && worldTicks == 70) {
+                // The stage is placed on this thread at tick 60 and its counters are read here, on the same
+                // tick the gregtech stage reads its own, so the report is written by one thread. A run that
+                // never reaches tick 70 still says the stage was requested via doorStageBuilt's absence.
+                report.addProperty("doorStage", facet$doorStageResult);
+                report.addProperty("doorStagePlaced", Integer.valueOf(facet$doorPlaced));
+                report.addProperty("doorStone", Integer.valueOf(facet$doorStone()));
+            }
+            if (worldTicks >= 60 && !facet$placeStageBuilt
+                    && HarnessConfig.string("placeBlock", null) != null) {
+                facet$placeStageBuilt = true;
+                facet$placeConfiguredBlocks(mc);
+            }
+            if (facet$placeStageBuilt && worldTicks == 70) {
+                // Read on the same tick as the other stage reports, so the report is written by one thread.
+                report.addProperty("placeBlockResolved", facet$placeBlockId);
+                report.addProperty("placeBlockResult", facet$placeBlockResult);
+                report.addProperty("placeBlockPlaced", Integer.valueOf(facet$placedBlockPositions.size()));
+                report.addProperty("placeBlockPositions", String.valueOf(facet$placedBlockPositions));
             }
             if (facet$gregtechStageBuilt && worldTicks == 70) {
                 // The stage is placed on the server thread; its counters are read here, on the client tick, so the
@@ -6943,6 +7055,25 @@ public final class ValidationClient {
                 // with the light-map unit disabled - so this value is what makes "a chest in the hotbar darkens in a
                 // dark place" measurable instead of source-derived.
                 inHand = new net.minecraft.item.ItemStack(net.minecraft.init.Blocks.CHEST);
+            } else if (held.indexOf(':') >= 0) {
+                // Arbitrary registry id (q-facet-v040-1048, item 32's prerequisite): a mod item or block item
+                // named as "modid:path" resolves through the item registry - block items are registered there
+                // too, so a mod's transparent block can be held exactly as the reporting environment held it.
+                // Before this branch every unrecognised value silently fell through to APPLE, so a leg naming
+                // the real item could never reproduce the held-item condition it claimed to stage. An unknown
+                // id is reported, never silently replaced.
+                try {
+                    net.minecraft.item.Item resolved = net.minecraft.item.Item.REGISTRY.getObject(
+                            new net.minecraft.util.ResourceLocation(held));
+                    if (resolved == null) {
+                        report.addProperty("heldItemRegistryError", "unknown item id: " + held);
+                    } else {
+                        inHand = new net.minecraft.item.ItemStack(resolved);
+                        report.addProperty("heldItemResolved", String.valueOf(resolved.getRegistryName()));
+                    }
+                } catch (Throwable error) {
+                    report.addProperty("heldItemRegistryError", String.valueOf(error));
+                }
             } else {
                 inHand = new net.minecraft.item.ItemStack(net.minecraft.init.Items.APPLE);
                 if ("enchanted".equals(held)) {
@@ -7618,6 +7749,30 @@ public final class ValidationClient {
                 facet$breakSubjectPos = target;
             }
         }
+        // Use-item coverage: the held item is fired through the game's own right-click entry
+        // (PlayerControllerMP.processRightClick, the call Minecraft.processRightClickMouse makes), so an item
+        // whose behaviour lives in onItemRightClick - the Frozen Pearl's invisible-light sweep is one - runs its
+        // real path. Nothing is invoked on the item directly. The reads around the firing (placed targets alive,
+        // held stack damage) are what the report at tick 199 compares.
+        if (HarnessConfig.bool("useItem", false) && !facet$useItemFired
+                && worldTicks >= HarnessConfig.integer("useItemAtTick", 180)) {
+            if (mc.playerController == null || mc.player == null) {
+                facet$useItemResult = "no playerController";
+            } else {
+                facet$useItemFired = true;
+                facet$useItemTargetBefore = facet$countPlacedBlocks(mc);
+                net.minecraft.item.ItemStack heldBefore = mc.player.getHeldItemMainhand();
+                facet$useItemDamageBefore = heldBefore.isEmpty() ? -1 : heldBefore.getItemDamage();
+                try {
+                    net.minecraft.util.EnumActionResult result =
+                            mc.playerController.processRightClick(mc.player, mc.world,
+                                    net.minecraft.util.EnumHand.MAIN_HAND);
+                    facet$useItemResult = String.valueOf(result);
+                } catch (Throwable error) {
+                    facet$useItemResult = "failed: " + error;
+                }
+            }
+        }
         if (worldTicks >= 199 && HarnessConfig.bool("breakBlock", false)) {
             report.addProperty("breakTarget", String.valueOf(
                     mc.objectMouseOver == null ? "no target" : mc.objectMouseOver.getBlockPos()));
@@ -7626,6 +7781,17 @@ public final class ValidationClient {
             report.addProperty("breakSubjectSource", facet$breakSubjectSource);
             report.addProperty("breakSubjectDrawable", Boolean.valueOf(facet$breakSubjectDrawable));
             report.addProperty("breakProgressCalls", Integer.valueOf(facet$breakProgressCalls));
+        }
+        if (worldTicks >= 199 && HarnessConfig.bool("useItem", false)) {
+            report.addProperty("useItemFired", Boolean.valueOf(facet$useItemFired));
+            report.addProperty("useItemResult", facet$useItemResult);
+            report.addProperty("useItemTargetBlock", facet$placeBlockId);
+            report.addProperty("useItemTargetBefore", Integer.valueOf(facet$useItemTargetBefore));
+            report.addProperty("useItemTargetAfter", Integer.valueOf(facet$countPlacedBlocks(mc)));
+            report.addProperty("useItemDamageBefore", Integer.valueOf(facet$useItemDamageBefore));
+            net.minecraft.item.ItemStack heldAfter = mc.player == null ? null : mc.player.getHeldItemMainhand();
+            report.addProperty("useItemDamageAfter",
+                    Integer.valueOf(heldAfter == null || heldAfter.isEmpty() ? -1 : heldAfter.getItemDamage()));
         }
         if (worldTicks >= 199 && HarnessConfig.bool("weather", false)) {
             // Read at capture time, not when the rain was requested: the client's rain strength ramps in over ticks, so
@@ -15278,6 +15444,22 @@ public final class ValidationClient {
 
     /** Whether the GTCEu showcase stage has been requested; the placement itself runs on the server thread. */
     private boolean facet$gregtechStageBuilt;
+    private boolean facet$doorStageBuilt;
+    /** Whether the ProjectRed stage has been requested; the placement itself runs on the server thread. */
+    private boolean facet$projectredStageBuilt;
+    /** What the ProjectRed stage's server-side placement did, per kind, read by the client tick. A kind
+     *  whose placement failed keeps its counter at zero and its name at "none", so the report separates
+     *  "placed and transparent" from "never placed" instead of merging them. */
+    private String facet$projectredStageResult = "not built";
+    private String facet$projectredBlockName = "none";
+    private int facet$projectredBlockPlaced;
+    private String facet$projectredWireItem = "none";
+    private int facet$projectredWireParts;
+    private int facet$projectredMicroPlaced;
+    private String facet$projectredLampName = "none";
+    private int facet$projectredLampPlaced;
+    private String facet$doorStageResult = "not built";
+    private int facet$doorPlaced;
     /** What the server-side placement did, read by the client tick and written into the report. */
     private String facet$gregtechStageResult = "not built";
     private int facet$gregtechPlaced;
@@ -15341,6 +15523,405 @@ public final class ValidationClient {
     private int facet$machineGuiAttempts;
     /** The screen class the verdict requires at the capture: GTCEu's ModularUI screen. */
     private static final String facet$MACHINE_GUI_CLASS = "gregtech.api.gui.impl.ModularUIGui";
+
+    /**
+     * Builds the door scene's stage: one oak door standing on the flat world ten blocks ahead of the
+     * player, and the {@code doorStone} knob's stone blocks in the cell its wide face looks into.
+     * <p>
+     * The placement follows the entity scene's precedent - real blocks placed with
+     * {@code mc.world.setBlockState} on the client tick - rather than the gregtech stage's server-thread
+     * placement: a door and a stone carry their whole identity in their block states, no tile entity
+     * names anything here, and the entity scene's chest, sign and stone have been placed this way since
+     * that scene was built. The lower half is placed before the upper half, the order a door's own
+     * placement takes, so the upper half's support check sees the lower half already there.
+     * <p>
+     * The door faces south ({@code EnumFacing.SOUTH}): its panel spans the X axis and its wide faces look
+     * along +/-Z, so the face the camera sees is the +Z one and the cell that face looks into - the cell
+     * whose stored light the item-27 seat is about - is one block nearer the camera at {@code doorZ + 1}.
+     * The stone arms stack from the door's ground level: one block stands against the lower half, two
+     * against both halves, which is the report's shape (stone at the lower half blackens the lower half;
+     * two high blackens the full height).
+     * <p>
+     * Nothing is asserted about the result: the report carries the placed count, the door's position and
+     * the stone count, and the picture is read by eye against the other arms of the same scene.
+     */
+    private void facet$buildDoorStage(net.minecraft.client.Minecraft mc) {
+        if (mc.world == null || mc.player == null) {
+            facet$doorStageResult = "no world or player";
+            return;
+        }
+        int px = (int) Math.floor(mc.player.posX);
+        int pz = (int) Math.floor(mc.player.posZ);
+        int doorZ = pz - 10;
+        int groundY = facet$realSurfaceY(mc, px, doorZ);
+        net.minecraft.block.state.IBlockState lower = net.minecraft.init.Blocks.OAK_DOOR.getDefaultState()
+                .withProperty(net.minecraft.block.BlockDoor.FACING, net.minecraft.util.EnumFacing.SOUTH)
+                .withProperty(net.minecraft.block.BlockDoor.HALF,
+                        net.minecraft.block.BlockDoor.EnumDoorHalf.LOWER);
+        net.minecraft.block.state.IBlockState upper = net.minecraft.init.Blocks.OAK_DOOR.getDefaultState()
+                .withProperty(net.minecraft.block.BlockDoor.FACING, net.minecraft.util.EnumFacing.SOUTH)
+                .withProperty(net.minecraft.block.BlockDoor.HALF,
+                        net.minecraft.block.BlockDoor.EnumDoorHalf.UPPER);
+        int placed = 0;
+        if (mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px, groundY, doorZ), lower, 3)) {
+            placed++;
+        }
+        if (mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px, groundY + 1, doorZ), upper, 3)) {
+            placed++;
+        }
+        int stone = facet$doorStone();
+        for (int i = 0; i < stone; i++) {
+            if (mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px, groundY + i, doorZ + 1),
+                    net.minecraft.init.Blocks.STONE.getDefaultState(), 3)) {
+                placed++;
+            }
+        }
+        facet$doorPlaced = placed;
+        facet$doorStageResult = "placed=" + placed + " doorAt=" + px + "," + groundY + "," + doorZ
+                + " facing=SOUTH stone=" + stone + " stoneCell=" + px + "," + groundY + "," + (doorZ + 1);
+        System.out.println("[Facet] FACET_DOOR_STAGE " + facet$doorStageResult);
+    }
+
+    /**
+     * Places the block the {@code placeBlock} knob names, so a leg can put a mod block the flat scene never
+     * contains in front of the player and then act on it - the invisible light the Frozen Pearl sweeps is the
+     * first subject. The id is resolved through the block registry itself; an id that does not resolve is
+     * reported as unresolved and nothing is substituted for it, the same rule the held-item seat follows.
+     * <p>
+     * The row sits at eye height, centred {@code placeBlockAhead} blocks along the player's horizontal look
+     * direction and spread sideways, so the whole row is inside the item's own effect range. The placed
+     * positions are kept: they are the target set the survival read counts after the item fires.
+     */
+    private void facet$placeConfiguredBlocks(net.minecraft.client.Minecraft mc) {
+        String id = HarnessConfig.string("placeBlock", null);
+        facet$placeBlockId = id == null ? "none" : id;
+        if (mc.world == null || mc.player == null || id == null) {
+            facet$placeBlockResult = "no world or player";
+            return;
+        }
+        net.minecraft.block.Block block =
+                net.minecraft.block.Block.REGISTRY.getObject(new net.minecraft.util.ResourceLocation(id));
+        if (block == null) {
+            facet$placeBlockResult = "unresolved: " + id;
+            return;
+        }
+        facet$placedBlock = block;
+        int ahead = HarnessConfig.integer("placeBlockAhead", 3);
+        int count = Math.max(1, HarnessConfig.integer("placeBlockCount", 3));
+        double yawRad = Math.toRadians(mc.player.rotationYaw);
+        double fx = -Math.sin(yawRad);
+        double fz = Math.cos(yawRad);
+        int cx = (int) Math.floor(mc.player.posX + fx * ahead);
+        int cz = (int) Math.floor(mc.player.posZ + fz * ahead);
+        int cy = (int) Math.floor(mc.player.posY) + 1;
+        int placed = 0;
+        for (int i = 0; i < count; i++) {
+            int offset = i - (count - 1) / 2;
+            int bx = cx + (int) Math.round(-fz * offset);
+            int bz = cz + (int) Math.round(fx * offset);
+            net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(bx, cy, bz);
+            if (mc.world.setBlockState(pos, block.getDefaultState(), 3)) {
+                facet$placedBlockPositions.add(pos);
+                placed++;
+            }
+        }
+        facet$placeBlockResult = "placed=" + placed + " of " + count + " id=" + id;
+        System.out.println("[Facet] FACET_PLACE_BLOCK " + facet$placeBlockResult
+                + " at=" + facet$placedBlockPositions);
+    }
+
+    /** How many of the pre-placed positions still hold the placed block. */
+    private int facet$countPlacedBlocks(net.minecraft.client.Minecraft mc) {
+        if (mc.world == null || facet$placedBlock == null) {
+            return 0;
+        }
+        int alive = 0;
+        for (net.minecraft.util.math.BlockPos pos : facet$placedBlockPositions) {
+            if (mc.world.getBlockState(pos).getBlock() == facet$placedBlock) {
+                alive++;
+            }
+        }
+        return alive;
+    }
+
+    /**
+     * Builds the ProjectRed stage: one row holding the four producers item 31 names, placed on the
+     * <b>server</b> thread in the GregTech scene's form.
+     * <p>
+     * The row is (a) one ordinary ProjectRed block (the World module's decorative stone when that module
+     * is present - the Core jar ships no blocks at all, which the candidate list in the stage result
+     * shows), (b) a three-cell run of red alloy wire, (c) one ForgeMultipart face microblock (a stone
+     * cover), and (d) one Illumination lamp. Kinds (b) and (c) are multipart parts: they cannot be placed
+     * with {@code setBlockState}, so they go through the part API - the wire through its own item's
+     * {@code newPart} factory, the cover through the microblock factory - and both are reached by
+     * reflection, by class name, so this harness class neither links against ProjectRed nor fails to load
+     * where the mod is absent.
+     * <p>
+     * Nothing is asserted about the result: the report carries the per-kind placed counters and the
+     * names of what was placed, and the picture is read by eye. A kind whose placement failed reads as
+     * not placed, never as not transparent.
+     */
+    private void facet$buildProjectRedStage(final net.minecraft.client.Minecraft mc) {
+        final net.minecraft.server.integrated.IntegratedServer server = mc.getIntegratedServer();
+        if (server == null || mc.player == null) {
+            facet$projectredStageResult = "no integrated server";
+            return;
+        }
+        final java.util.UUID playerId = mc.player.getUniqueID();
+        final int px = (int) Math.floor(mc.player.posX);
+        final int pz = (int) Math.floor(mc.player.posZ);
+        try {
+            server.addScheduledTask(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        facet$placeProjectRedStage(server, playerId, px, pz);
+                    } catch (Throwable error) {
+                        facet$projectredStageResult = "failed: " + error;
+                    }
+                }
+            });
+        } catch (Throwable error) {
+            facet$projectredStageResult = "could not schedule the placement: " + error;
+        }
+    }
+
+    /** The server-thread half of {@link #facet$buildProjectRedStage}: place the row and record what happened. */
+    private void facet$placeProjectRedStage(net.minecraft.server.MinecraftServer server, java.util.UUID playerId,
+            int px, int pz) {
+        net.minecraft.world.WorldServer world = server.worlds[0];
+        net.minecraft.entity.player.EntityPlayerMP placer = server.getPlayerList().getPlayerByUUID(playerId);
+        int groundY = world.getHeight(px, pz - 8);
+        int z = pz - 8;
+        StringBuilder detail = new StringBuilder();
+        // The candidate list is part of the evidence: which ProjectRed blocks this environment registered
+        // at all decides what "an ordinary ProjectRed block" can mean here, and the leg reads it instead
+        // of guessing from the module jars' names.
+        StringBuilder candidates = new StringBuilder();
+        int candidateCount = 0;
+        for (net.minecraft.block.Block block : net.minecraft.block.Block.REGISTRY) {
+            if (block == null) {
+                continue;
+            }
+            net.minecraft.util.ResourceLocation name = block.getRegistryName();
+            if (name != null && name.getNamespace().startsWith("projectred")) {
+                candidateCount++;
+                if (candidateCount <= 12) {
+                    if (candidates.length() > 0) {
+                        candidates.append(',');
+                    }
+                    candidates.append(name.toString());
+                }
+            }
+        }
+        detail.append(" candidates=").append(candidateCount).append('[').append(candidates).append(']');
+        // (a) The ordinary block: a baked-model cube, placed the way any block is placed.
+        net.minecraft.block.Block block = facet$projectRedBlock();
+        if (block != null) {
+            facet$projectredBlockName = facet$blockName(block);
+            net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(px - 4, groundY, z);
+            try {
+                net.minecraft.block.state.IBlockState state = block.getStateFromMeta(0);
+                if (world.setBlockState(pos, state, 3)) {
+                    facet$projectredBlockPlaced = 1;
+                    if (placer != null) {
+                        block.onBlockPlacedBy(world, pos, state, placer, new net.minecraft.item.ItemStack(
+                                net.minecraft.item.Item.getItemFromBlock(block), 1, 0));
+                    }
+                }
+            } catch (Throwable error) {
+                detail.append(" blockError=").append(error);
+            }
+        } else {
+            detail.append(" blockError=no ordinary ProjectRed block registered");
+        }
+        // (b) The wire run and (c) the microblock: multipart parts, through the part API.
+        facet$projectredWireParts = facet$placeProjectRedWires(world, placer, px, groundY, z, detail);
+        facet$projectredMicroPlaced = facet$placeProjectRedMicroblock(world, px + 3, groundY, z, detail) ? 1 : 0;
+        // (d) The lamp: a block with its own tile entity and renderer, placed like the block it is.
+        net.minecraft.block.Block lamp = facet$projectRedLamp();
+        if (lamp != null) {
+            facet$projectredLampName = facet$blockName(lamp);
+            net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(px + 5, groundY, z);
+            try {
+                net.minecraft.block.state.IBlockState state = lamp.getStateFromMeta(0);
+                if (world.setBlockState(pos, state, 3)) {
+                    facet$projectredLampPlaced = 1;
+                    if (placer != null) {
+                        lamp.onBlockPlacedBy(world, pos, state, placer, new net.minecraft.item.ItemStack(
+                                net.minecraft.item.Item.getItemFromBlock(lamp), 1, 0));
+                    }
+                }
+            } catch (Throwable error) {
+                detail.append(" lampError=").append(error);
+            }
+        } else {
+            detail.append(" lampError=no Illumination lamp registered");
+        }
+        facet$projectredStageResult = "block=" + facet$projectredBlockPlaced + " (" + facet$projectredBlockName
+                + ") wire=" + facet$projectredWireParts + "/3 (" + facet$projectredWireItem + ") micro="
+                + facet$projectredMicroPlaced + " lamp=" + facet$projectredLampPlaced + " ("
+                + facet$projectredLampName + ") groundY=" + groundY + " at=" + px + "," + pz + detail;
+        System.out.println("[Facet] FACET_PROJECTRED_STAGE " + facet$projectredStageResult);
+    }
+
+    /**
+     * The ordinary ProjectRed block for the stage's first cell: the World module's decorative stone when
+     * it is registered (the marble/basalt family the item's report is about), otherwise any decorative
+     * ProjectRed block, otherwise none - the Core jar registers no blocks, so in a Core-only environment
+     * this returns null and the stage says so.
+     */
+    private net.minecraft.block.Block facet$projectRedBlock() {
+        net.minecraft.block.Block decorative = null;
+        for (net.minecraft.block.Block block : net.minecraft.block.Block.REGISTRY) {
+            if (block == null) {
+                continue;
+            }
+            net.minecraft.util.ResourceLocation name = block.getRegistryName();
+            if (name == null || !name.getNamespace().startsWith("projectred")) {
+                continue;
+            }
+            String cls = block.getClass().getName();
+            if ("mrtjp.projectred.exploration.BlockDecorativeStone".equals(cls)) {
+                return block;
+            }
+            if (decorative == null && cls.contains("BlockDecorative")) {
+                decorative = block;
+            }
+        }
+        return decorative;
+    }
+
+    /** The Illumination lamp block, found by its class the same way the GregTech scene finds its families. */
+    private net.minecraft.block.Block facet$projectRedLamp() {
+        for (net.minecraft.block.Block block : net.minecraft.block.Block.REGISTRY) {
+            if (block == null) {
+                continue;
+            }
+            net.minecraft.util.ResourceLocation name = block.getRegistryName();
+            if (name != null && "projectred-illumination".equals(name.getNamespace())
+                    && "mrtjp.projectred.illumination.BlockLamp".equals(block.getClass().getName())) {
+                return block;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The wire run: three red alloy wire parts in a line on the floor of their cells, so the middle part
+     * has neighbours to connect to and the run reads as wire rather than as three isolated stubs.
+     * <p>
+     * The wire item is found by what it creates, not by its registry name: every {@code ItemPartWire}
+     * instance is asked for a part, and the item whose part is a {@code RedAlloyWirePart} is the red alloy
+     * wire - the insulated and bundled families are other classes and are passed over. The chosen item's
+     * registry name is recorded, so a wrong pick would be visible in the report rather than silent.
+     */
+    private int facet$placeProjectRedWires(net.minecraft.world.WorldServer world,
+            net.minecraft.entity.player.EntityPlayerMP placer, int px, int groundY, int z, StringBuilder detail) {
+        int placed = 0;
+        try {
+            Class<?> itemClass = Class.forName("mrtjp.projectred.transmission.ItemPartWire");
+            Class<?> vectorClass = Class.forName("codechicken.lib.vec.Vector3");
+            Class<?> partClass = Class.forName("codechicken.multipart.TMultiPart");
+            Class<?> tileClass = Class.forName("codechicken.multipart.TileMultipart");
+            java.lang.reflect.Method newPart = itemClass.getMethod("newPart", net.minecraft.item.ItemStack.class,
+                    net.minecraft.entity.player.EntityPlayer.class, net.minecraft.world.World.class,
+                    net.minecraft.util.math.BlockPos.class, int.class, vectorClass);
+            java.lang.reflect.Method addPart = tileClass.getMethod("addPart", net.minecraft.world.World.class,
+                    net.minecraft.util.math.BlockPos.class, partClass);
+            Object hit = vectorClass.getConstructor(double.class, double.class, double.class)
+                    .newInstance(Double.valueOf(0.5D), Double.valueOf(0.0D), Double.valueOf(0.5D));
+            for (net.minecraft.item.Item item : net.minecraft.item.Item.REGISTRY) {
+                if (item == null || !itemClass.isInstance(item)) {
+                    continue;
+                }
+                net.minecraft.item.ItemStack stack = new net.minecraft.item.ItemStack(item, 1, 0);
+                net.minecraft.util.math.BlockPos first = new net.minecraft.util.math.BlockPos(px - 1, groundY, z);
+                Object part = newPart.invoke(item, stack, placer, world, first, Integer.valueOf(0), hit);
+                if (part == null || !"mrtjp.projectred.transmission.RedAlloyWirePart".equals(part.getClass().getName())) {
+                    continue;
+                }
+                facet$projectredWireItem = item.getRegistryName() == null ? item.getClass().getName()
+                        : item.getRegistryName().toString();
+                if (addPart.invoke(null, world, first, part) != null) {
+                    placed++;
+                }
+                for (int x = 0; x <= 1; x++) {
+                    net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(px + x, groundY, z);
+                    Object next = newPart.invoke(item, stack, placer, world, pos, Integer.valueOf(0), hit);
+                    if (next != null && addPart.invoke(null, world, pos, next) != null) {
+                        placed++;
+                    }
+                }
+                break;
+            }
+            if (placed == 0) {
+                detail.append(" wireError=no red alloy wire item produced a part");
+            }
+        } catch (Throwable error) {
+            detail.append(" wireError=").append(error);
+        }
+        return placed;
+    }
+
+    /**
+     * The microblock: one stone face cover on the floor of its cell, created through the microblock
+     * factory and added through the same part API as the wire. The material is resolved by name and the
+     * name that resolved is recorded in the stage detail, because the material registry's names are the
+     * registry's own and a name that does not resolve must not read as a placed cover.
+     */
+    private boolean facet$placeProjectRedMicroblock(net.minecraft.world.WorldServer world, int x, int groundY,
+            int z, StringBuilder detail) {
+        try {
+            Class<?> materialRegistry = Class.forName("codechicken.microblock.MicroMaterialRegistry");
+            java.lang.reflect.Method materialId = materialRegistry.getMethod("materialID", String.class);
+            int material = -1;
+            String materialName = "none";
+            for (String candidate : new String[] {"minecraft:stone", "tile.stone", "stone"}) {
+                Object id = materialId.invoke(null, candidate);
+                if (id instanceof Integer && ((Integer) id).intValue() >= 0) {
+                    material = ((Integer) id).intValue();
+                    materialName = candidate;
+                    break;
+                }
+            }
+            if (material < 0) {
+                detail.append(" microError=no stone material registered");
+                return false;
+            }
+            Class<?> factoryBase = Class.forName("codechicken.microblock.CommonMicroFactory");
+            Object[] factories = (Object[]) factoryBase.getMethod("factories").invoke(null);
+            Object faceFactory = null;
+            for (Object factory : factories) {
+                if (factory != null && factory.getClass().getName().contains("FaceMicroFactory")) {
+                    faceFactory = factory;
+                    break;
+                }
+            }
+            if (faceFactory == null) {
+                detail.append(" microError=no face microblock factory");
+                return false;
+            }
+            Object micro = faceFactory.getClass().getMethod("create", boolean.class, int.class)
+                    .invoke(faceFactory, Boolean.FALSE, Integer.valueOf(material));
+            if (micro == null) {
+                detail.append(" microError=factory returned no part");
+                return false;
+            }
+            // Shape slot 0 is the cell's floor face; size 2 is a cover's quarter-block thickness.
+            micro.getClass().getMethod("setShape", int.class, int.class).invoke(micro, Integer.valueOf(0),
+                    Integer.valueOf(2));
+            Class<?> tileClass = Class.forName("codechicken.multipart.TileMultipart");
+            Object tile = tileClass.getMethod("addPart", net.minecraft.world.World.class,
+                    net.minecraft.util.math.BlockPos.class, Class.forName("codechicken.multipart.TMultiPart"))
+                    .invoke(null, world, new net.minecraft.util.math.BlockPos(x, groundY, z), micro);
+            detail.append(" microMaterial=").append(materialName).append('/').append(material);
+            return tile != null;
+        } catch (Throwable error) {
+            detail.append(" microError=").append(error);
+            return false;
+        }
+    }
 
     /**
      * Builds the GTCEu showcase: the blocks a GregTech pack draws through paths the flat scene never reaches.

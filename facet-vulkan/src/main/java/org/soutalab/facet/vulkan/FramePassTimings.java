@@ -1373,6 +1373,25 @@ public final class FramePassTimings {
     }
 
     /**
+     * Prints the session's final split, for a fixture that is about to end the run: the same three lines
+     * {@link #maybeReport()} prints every 200 frames, but without the 200-frame floor - a short leg (a
+     * 181-frame discrimination leg, q-facet-v040-0846) otherwise leaves no {@code FACET_FRAME_PASS_SPLIT}
+     * line at all and its gui p50 is unreadable. Prints only when there is unreported data: when the
+     * last 200-frame window closed exactly at the final frame the periodic line already carries the
+     * identical cumulative content, so printing again would only duplicate it. Called from
+     * {@link VulkanBackendAdapter#printCounterSummaryNow(String)} beside the other final summaries;
+     * an acceptance reads the LAST split line.
+     */
+    public static void printFinalSummary() {
+        if (!enabled() || written == 0 || written == lastReportedFrames) {
+            return;
+        }
+        System.out.println("[Facet] FACET_FRAME_PASS_SPLIT " + summary());
+        System.out.println("[Facet] FACET_FRAME_PASS_SPLIT_INSIDE " + insideSummary());
+        System.out.println("[Facet] FACET_FRAME_PASS_SPLIT_TICK " + tickSplitSummary());
+    }
+
+    /**
      * The flight-c4 accept-flush census (flight-c3-desk section 4): the harness's {@code acceptFlush=true}.
      * <p>
      * The desk's elimination put cloudAccept's unexplained ~1.45 ms in exactly one code home - the

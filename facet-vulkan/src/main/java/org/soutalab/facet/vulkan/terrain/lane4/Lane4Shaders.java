@@ -216,7 +216,7 @@ public final class Lane4Shaders {
 
             """;
 
-    private static final String LOD_FRAGMENT_VANILLA_AFTER_OVERLAP = """
+    private static final String LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD = """
                 // Bayer 4x4 boundary fade over [R_near - 16m .. R_near]
                 float nearFade = pc.cameraPos.w;
                 if (nearFade > 0.0 && vCamDist < nearFade) {
@@ -226,6 +226,9 @@ public final class Lane4Shaders {
                     }
                 }
 
+            """;
+
+    private static final String LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_TAIL = """
                 vec3 light = isEmissive ? vec3(1.0) : texture(lightmapTex, vLightUv).rgb;
                 float noise = isWater ? 1.0 : microNoise3(vWorldPos);
                 vec3 rgb = vColor.rgb * light * noise;
@@ -249,6 +252,49 @@ public final class Lane4Shaders {
             }
             """;
 
+    // Light debug tails (item 3 instrument 4, q-facet-v040-1094; spec ITEM3-NEXT §4).
+    // Mode 1 forces the light term to white so a black wedge that survives it is not a
+    // light-feed defect; mode 2 outputs the sampled light term itself (fog bypassed, so
+    // the reading is the lightmap value at vLightUv, unmixed); mode 3 outputs vColor
+    // alone (albedo x AO, fog bypassed) so colour-side defects separate from light.
+    private static final String LOD_FRAGMENT_VANILLA_TAIL_LIGHT_WHITE = """
+                vec3 light = vec3(1.0);
+                float noise = isWater ? 1.0 : microNoise3(vWorldPos);
+                vec3 rgb = vColor.rgb * light * noise;
+
+                // Vanilla atmospheric fog match (L4-3)
+                int fogMode = int(pc.fogColor.a + 0.5);
+                if (fogMode > 0) {
+                    float fogFactor = 1.0;
+                    if (fogMode == 1) {
+                        fogFactor = clamp((pc.fogParams.y - vCamDist) / max(1.0, pc.fogParams.y - pc.fogParams.x), 0.0, 1.0);
+                    } else if (fogMode == 2) {
+                        fogFactor = clamp(exp(-pc.fogParams.z * vCamDist), 0.0, 1.0);
+                    } else if (fogMode == 3) {
+                        float d = pc.fogParams.z * vCamDist;
+                        fogFactor = clamp(exp(-(d * d)), 0.0, 1.0);
+                    }
+                    rgb = mix(pc.fogColor.rgb, rgb, fogFactor);
+                }
+
+                outColor = vec4(rgb, vColor.a);
+            }
+            """;
+
+    private static final String LOD_FRAGMENT_VANILLA_TAIL_LIGHT_ONLY = """
+                vec3 light = isEmissive ? vec3(1.0) : texture(lightmapTex, vLightUv).rgb;
+                outColor = vec4(light, 1.0);
+            }
+            """;
+
+    private static final String LOD_FRAGMENT_VANILLA_TAIL_COLOR_ONLY = """
+                outColor = vec4(vColor.rgb, vColor.a);
+            }
+            """;
+
+    private static final String LOD_FRAGMENT_VANILLA_AFTER_OVERLAP =
+            LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD + LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_TAIL;
+
     public static final String LOD_FRAGMENT_VANILLA = LOD_FRAGMENT_VANILLA_BEFORE_OVERLAP
             + LOD_FRAGMENT_VANILLA_OVERLAP_DISCARD
             + LOD_FRAGMENT_VANILLA_AFTER_OVERLAP;
@@ -259,9 +305,29 @@ public final class Lane4Shaders {
      * SPIR-V and presentation are bit-identical.
      */
     public static String vanillaFragmentSource(boolean disableOverlapDiscard) {
-        return disableOverlapDiscard
-                ? (LOD_FRAGMENT_VANILLA_BEFORE_OVERLAP + LOD_FRAGMENT_VANILLA_AFTER_OVERLAP)
-                : LOD_FRAGMENT_VANILLA;
+        return vanillaFragmentSource(disableOverlapDiscard, 0);
+    }
+
+    /**
+     * Option A fragment source with the light debug view (item 3 instrument 4,
+     * q-facet-v040-1094): {@code lightDebug} 0 = normal, 1 = light forced to white,
+     * 2 = sampled light term only, 3 = vColor only. Out-of-range values resolve to 0.
+     * The (false, 0) form returns {@link #LOD_FRAGMENT_VANILLA} itself, bit-identical.
+     */
+    public static String vanillaFragmentSource(boolean disableOverlapDiscard, int lightDebug) {
+        String tail = switch (lightDebug) {
+            case 1 -> LOD_FRAGMENT_VANILLA_TAIL_LIGHT_WHITE;
+            case 2 -> LOD_FRAGMENT_VANILLA_TAIL_LIGHT_ONLY;
+            case 3 -> LOD_FRAGMENT_VANILLA_TAIL_COLOR_ONLY;
+            default -> LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_TAIL;
+        };
+        if (!disableOverlapDiscard && tail == LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_TAIL) {
+            return LOD_FRAGMENT_VANILLA;
+        }
+        return LOD_FRAGMENT_VANILLA_BEFORE_OVERLAP
+                + (disableOverlapDiscard ? "" : LOD_FRAGMENT_VANILLA_OVERLAP_DISCARD)
+                + LOD_FRAGMENT_VANILLA_AFTER_OVERLAP_HEAD
+                + tail;
     }
 
     public static final String LOD_FRAGMENT_PACK = "#version 450\n"

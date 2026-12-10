@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.objects.Reference2ReferenceMap;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import org.soutalab.facet.harness.HarnessConfig;
 import org.soutalab.facet.vulkan.DynamicLightService;
+import org.soutalab.facet.vulkan.hud.HudCacheRuntime;
 import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
@@ -590,8 +591,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     @Override
+    public boolean facet$lane1SectionPresented(int x, int y, int z) {
+        return this.lane1 != null && this.lane1.isSectionMainVisible(x, y, z);
+    }
+
+    @Override
     public int facet$lane1SectionCount() {
         return this.lane1 == null ? 0 : this.lane1.sectionCount();
+    }
+
+    @Override
+    public int facet$lane1MainVisibleCount() {
+        return this.lane1 == null ? -1 : this.lane1.mainVisibleCount();
     }
 
     @Override
@@ -947,7 +958,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                             this.frameCoordinator.frameSlot,
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
                             this.atlasTexture.width(), this.atlasTexture.height(), this.atlasTexture.samplerMaxLod(),
-                            this.atlasTexture.key(), this.atlasTexture.effectiveAnisotropy());
+                            this.atlasTexture.key(), this.atlasTexture.effectiveAnisotropy(),
+                            this.funnel.lightmapTexture.key());
                     if (this.funnel.selectionMatrixDump != null
                             && kind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID) {
                         this.funnel.selectionMatrixDump.noteTerrain(this.frameCoordinator.frameId,
@@ -1434,11 +1446,23 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // read frames=0 while the periodic lines in the same log reached frames=960. The fixture is the component
         // that knows the run is ending while the log is alive, so the last summary is the one it asks for.
         FrameBudgetTimings.printSummary();
+        // The pass split's final line, for the same reason: the 200-frame cadence never fires on a
+        // short leg (q-facet-v040-0846: 181 frames, no FACET_FRAME_PASS_SPLIT line at all), so the
+        // fixture-end print is the only place its gui p50 can be read.
+        FramePassTimings.printFinalSummary();
         // The HUD census' final line, printed with the other summaries for the same reason: its
         // periodic lines stop at the frame bound, and a leg that ends before the bound still has a
         // census to read.
         if (HudCensus.enabled()) {
             System.out.println("[Facet] " + HudCensus.summary());
+        }
+        // The HUD cache's final line, for the same reason as the split above: its periodic line
+        // prints at most once per 60 gui frames, so a short leg may end with no FACET_HUD_CACHE
+        // line at all - and the cache's cycle counters (cyclesCompleted, postAllSkipped) are the
+        // re-measurement leg's main evidence for the 10 Hz ruling, so they must be readable at
+        // fixture end even when the periodic cadence never fired.
+        if (HudCacheRuntime.snapshot().enabled()) {
+            System.out.println("[Facet] " + HudCacheRuntime.hudCacheLine());
         }
         return true;
     }

@@ -4543,11 +4543,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Format-2 groups sampling a mirror filled by the int[] announcement path (the splash's own canvas). */
 
-    /** Bounded lines of {@code FACET_MIRROR_DRAW} (the panorama's descriptor/mirror line). */
+    /**
+     * Bounded lines of {@code FACET_MIRROR_DRAW} (the panorama's descriptor/mirror line).
+     * One line per distinct group texture, not per draw: the previous per-draw cap of 8 was
+     * spent entirely inside the loading phase of the item 14-kei leg (q-facet-v040-1064),
+     * so the menu-phase draws the line exists to name never reached the log - the same
+     * exhaustion the menu census below already suffered twice. Distinct textures are the
+     * bound, and 64 of them cover a menu's whole texture set.
+     */
     static final int MIRROR_DRAW_LOG_LIMIT =
-            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorDrawLog", 8).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorDrawLog", 64).intValue();
 
     int mirrorDrawLogs;
+    /** Group textures already named by {@code FACET_MIRROR_DRAW}; see {@link #MIRROR_DRAW_LOG_LIMIT}. */
+    final it.unimi.dsi.fastutil.ints.IntOpenHashSet mirrorDrawLoggedTextures =
+            new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
 
 
     /** Bounded lines of {@code FACET_CHAIN_CLEAR}. */
@@ -8506,7 +8516,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     // drawing path. Every group closed inside the gui bracket is classified by the cache's own
     // gate (HudGroupClass, the same rules the census counts) and the finished frame's group count
     // becomes the next frame's scheduler hint, because a frame's group sequence is only known
-    // once it has been drawn. The runtime line prints at most once per 300 frames, and only while
+    // once it has been drawn. The runtime line prints at most once per 60 frames, and only while
     // the cache is enabled, so an OFF session pays two field reads per closed gui group.
     long hudCacheFrameId = -1L;
     int hudCacheFrameGroups;
@@ -8651,7 +8661,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (this.hudCacheFrameId >= 0L) {
                 org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiFrameGroups(this.hudCacheFrameGroups);
                 this.hudCacheLineFrames++;
-                if (this.hudCacheLineFrames % 300L == 0L
+                if (this.hudCacheLineFrames % 60L == 0L
                         && org.soutalab.facet.vulkan.hud.HudCacheRuntime.snapshot().enabled()) {
                     System.out.println("[Facet] "
                             + org.soutalab.facet.vulkan.hud.HudCacheRuntime.hudCacheLine());
@@ -13118,13 +13128,45 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         long textureView = 0L;
         long textureSampler = 0L;
-        int boundTexture = boundTextureName;
+        // q-facet-v040-1052 (leg1046): a draw taken with texturing disabled must
+        // not carry the texture that happens to be bound into the pack replay.
+        // GL defines such a draw as untextured, but the window seat binds the
+        // captured view into the program's material set unconditionally, so the
+        // sky dome (POSITION only, texturing off) replayed under BSL sampled
+        // the stale block atlas left bound on the unit and presented it as a
+        // plate on the dome's top face. The fixed-path seat makes the same
+        // substitution (see the white stand-in at the immediate group seat):
+        // the 1x1 white texture is the faithful form of "no texture", leaving
+        // the vertex colours as they are. The ledger keeps the raw bound name
+        // beside this, so classification readings are unchanged.
+        int boundTexture = texture2dEnabled ? boundTextureName : whiteTextureId();
         if (boundTexture != 0) {
             if (this.textureRegistry == null) {
                 this.textureRegistry = this.owner.facet$registry();
             }
             VulkanGlTexture texture = this.textureRegistry != null
                     ? this.textureRegistry.existing(boundTexture) : null;
+            if (texture == null && samplesTexture && this.textureRegistry != null
+                    && facet$supplyMirror(boundTexture, null)) {
+                // q-facet-v040-1076 (item 6-kei, resplit ITEM6KEI-RESPLIT): a
+                // sampling draw whose bound texture has no mirror yet must not
+                // be recorded with view 0. existing() only ever returns a
+                // mirror some other seat created, and a texture drawn solely
+                // inside the capture zone - the sun and moon, whose only draws
+                // are renderSky's celestial quads - never gets one: in an
+                // exclusive frame the fixed path returns before any supply
+                // seat runs for the batch. The window seat reads view 0 as
+                // "no captured texture" and resolves the material to the
+                // frame's own atlas, so the sun quad's (0,0)-(1,1) UVs
+                // presented the whole block atlas at the zenith. Supply the
+                // mirror here, at the capture seat, through the same lazy
+                // supply the model seat uses (serial-gated, once per content
+                // change), and record the supplied view. The condition is on
+                // sampling alone, not on the input kind, so any other
+                // capture-only texture (the cloud texture among them) is
+                // covered by the same form.
+                texture = this.textureRegistry.existing(boundTexture);
+            }
             if (texture != null) {
                 textureView = texture.view();
                 textureSampler = texture.sampler();
@@ -16439,8 +16481,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 this.wsMark = System.nanoTime();
                             }
                             if (gllessTarget != null) {
-                                gllessTarget.recordReleaseBarriers(this.frame.commandBuffer,
-                                        this.frame.windowFrameImageAttached);
+                                // W2-16 deferred release (q-facet-v040-1032): on the unified-buffer
+                                // path the release is owed to the frame boundary instead of recorded
+                                // per window; FrameCoordinator.facet$finishFrameBuffer discharges it,
+                                // and any earlier re-acquire discharges it first. The direct path
+                                // (frameBufferOpen false) submits right after this window, so there
+                                // is no later seat and the release stays immediate there.
+                                if (this.frame.frameBufferOpen) {
+                                    gllessTarget.deferReleaseBarriers(this.frame.windowFrameImageAttached);
+                                } else {
+                                    gllessTarget.recordReleaseBarriers(this.frame.commandBuffer,
+                                            this.frame.windowFrameImageAttached);
+                                }
                             } else {
                                 this.frameTarget.recordReleaseBarriers(this.frame.commandBuffer);
                             }
@@ -21149,12 +21201,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * census exists for - was ever printed. {@code FacetLogLimiter} raises the tag's
      * per-tag limit to this same value; the pair is the bound, and raising one without
      * the other re-creates the cut.
+     * <p>
+     * The cap counts distinct (texture, format) pairs, not groups: raising it to 512 was
+     * not enough, because the item 14-kei leg (q-facet-v040-1064) spent 510 of the 512
+     * lines on one loading-phase atlas texture and again printed no menu-phase line.
+     * One line per pair is also the census's actual question - which texture each kind of
+     * group recorded - so repetition carried no information worth the budget.
      */
     static final int MENU_GROUP_CENSUS_LIMIT = 512;
 
 
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
+    /** (texture, format) pairs already named by {@code FACET_MENU_GROUP}; see {@link #MENU_GROUP_CENSUS_LIMIT}. */
+    final it.unimi.dsi.fastutil.longs.LongOpenHashSet menuGroupCensusSeen =
+            new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
 
 
     /**
@@ -24213,16 +24274,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " verts=" + mesh.vertexCount() + " target=" + group.target
                             + " worldPass=" + this.worldPassActive);
                 }
-                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive) {
+                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive
+                        && this.menuGroupCensusSeen.add(((long) group.texture << 8) | (group.formatId & 0xFFL))) {
                     this.menuGroupCensus++;
                     System.out.println("[Facet] FACET_MENU_GROUP frame=" + this.frame.frameId
                             + " texture=" + group.texture + " format=" + group.formatId
                             + " batches=" + group.batches + " verts=" + mesh.vertexCount()
-                            + " mirrorBound=" + this.immediateState.boundTextureName()
+                            // boundAtReplay is the last bind left in GL state at replay time, NOT this
+                            // group's descriptor binding (issue #955 was misread exactly that way);
+                            // mvIdentity=1 is likewise expected for a pre-transformed group, whose
+                            // rotation is baked into vertices on append, not carried in modelView.
+                            + " boundAtReplay=" + this.immediateState.boundTextureName()
+                            + " mvIdentity=" + (group.modelView != null && group.modelView.length >= 16
+                                    && group.modelView[0] == 1.0f && group.modelView[5] == 1.0f
+                                    && group.modelView[10] == 1.0f && group.modelView[12] == 0.0f
+                                    && group.modelView[13] == 0.0f && group.modelView[14] == 0.0f ? 1 : 0)
                             + " target=" + group.target
                             + " mirrorSource=" + this.owner.facet$registry().facet$mirrorSourceFor(group.texture));
                 }
-                if (group.formatId == 2 && this.mirrorDrawLogs < MIRROR_DRAW_LOG_LIMIT) {
+                if (group.formatId == 2 && this.mirrorDrawLogs < MIRROR_DRAW_LOG_LIMIT
+                        && this.mirrorDrawLoggedTextures.add(group.texture)) {
                     this.mirrorDrawLogs++;
                     VulkanGlTexture bound = this.owner.facet$registry().get(group.texture);
                     System.out.println("[Facet] FACET_MIRROR_DRAW frame=" + this.frame.frameId

@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.lwjgl.vulkan.VK10;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
+import org.soutalab.facet.core.shader.BlendFactor;
+import org.soutalab.facet.core.shader.BlendOp;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.facet.core.shader.TerrainPassKind;
@@ -693,15 +695,19 @@ class PackDrawBufferSlotContractTest {
         // program over the opaque default, so a pack that does not spell
         // blend.* drew its translucent catalog programs - rain, snow,
         // clouds, translucent entities and blocks, the water programs -
-        // as opaque rectangles, and the textured sky's sun/moon quads
-        // overwrote the sky. The translucent stages now default to alpha
-        // blending, as the translucent terrain kinds already did.
+        // as opaque rectangles. The translucent stages now default to alpha
+        // blending, as the translucent terrain kinds already did. The
+        // textured sky is the one exception (item 6-継, q-facet-v040-1095):
+        // the sun/moon textures have no alpha, so their quads take vanilla
+        // renderSky's additive blend as a built-in, not the alpha default -
+        // under alpha blending the texture ground painted a dark plate
+        // around the sun.
         FacetPackCompiler compiler = new FacetPackCompiler();
         try (CompiledShaderPack compiled = compiler.compile(
                 blendDefaultFixture(tempDir.resolve("plain"), false), Map.of(),
                 PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             for (String name : new String[]{
-                    "gbuffers_skytextured", "gbuffers_clouds", "gbuffers_weather",
+                    "gbuffers_clouds", "gbuffers_weather",
                     "gbuffers_water", "gbuffers_hand_water", "gbuffers_block_translucent",
                     "gbuffers_entities_translucent", "gbuffers_particles_translucent"}) {
                 NonTerrainProgramCatalog.ProgramSpec spec = compiled.nonTerrainPrograms()
@@ -710,6 +716,13 @@ class PackDrawBufferSlotContractTest {
                         spec.blendSpec().forAttachment(0),
                         name + " defaults to alpha blending");
             }
+            assertEquals(new AttachmentBlendSpec(true,
+                            BlendFactor.SRC_ALPHA, BlendFactor.ONE, BlendOp.ADD,
+                            BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
+                            AttachmentBlendSpec.WRITE_RGBA),
+                    compiled.nonTerrainPrograms().program("gbuffers_skytextured")
+                            .orElseThrow().blendSpec().forAttachment(0),
+                    "gbuffers_skytextured defaults to vanilla's additive celestial blend");
             // The opaque stages keep the overwrite default.
             for (String name : new String[]{"gbuffers_skybasic", "gbuffers_entities"}) {
                 NonTerrainProgramCatalog.ProgramSpec spec = compiled.nonTerrainPrograms()

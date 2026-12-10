@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/souta-lab/facet/releases"><img alt="Release" src="https://img.shields.io/github/v/release/souta-lab/facet?include_prereleases&style=for-the-badge&logo=github&label=release&color=24292f"></a>
+  <a href="https://jitpack.io/#souta-lab/facet"><img alt="JitPack" src="https://img.shields.io/jitpack/version/com.github.souta-lab/facet?style=for-the-badge&logo=jitpack&logoColor=white"></a>
   <a href="#requirements"><img alt="Minecraft 1.12.2" src="https://img.shields.io/badge/Minecraft-1.12.2-3C8527?style=for-the-badge&logo=minecraft&logoColor=white"></a>
   <a href="#requirements"><img alt="CleanroomMC 0.7+" src="https://img.shields.io/badge/CleanroomMC-0.7%2B-7B42BC?style=for-the-badge"></a>
   <a href="#requirements"><img alt="Vulkan 1.3" src="https://img.shields.io/badge/Vulkan-1.3-AC162C?style=for-the-badge&logo=vulkan&logoColor=white"></a>
@@ -121,6 +122,22 @@ python3 scripts/instrument-index.py --check
 ```
 
 For development setup and GPU verification procedures, see [docs/development.md](docs/development.md).
+
+## JitPack
+
+Add JitPack as a Maven repository and depend on a release tag (for example, `0.4.0`):
+
+```kotlin
+repositories {
+    maven("https://jitpack.io")
+}
+
+dependencies {
+    implementation("com.github.souta-lab.facet:forge122:0.4.0")
+}
+```
+
+JitPack builds the `forge122` subproject with JDK 25. Its Maven publication uses the artifact ID `facet-forge-mc1.12.2`.
 
 ## Performance
 

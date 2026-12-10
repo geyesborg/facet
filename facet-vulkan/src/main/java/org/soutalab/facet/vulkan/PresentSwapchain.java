@@ -355,6 +355,21 @@ final class PresentSwapchain {
                         + reasons);
                 return false;
             }
+            if (creationOutcome.surfaceLost) {
+                // A wait, not a refused creation (issue #950): vkCreateSwapchainKHR answered
+                // SURFACE_LOST even after create()'s pump-and-recreate retry, so the compositor is
+                // still replacing the window's surface. The state clears by itself; feeding it to
+                // the escalation would crash a session whose window is about to come back. Retry on
+                // the next present, escalation untouched - the awaitingSurfaceSize shape.
+                funnel.presentSkipReason = "surface lost at swapchain creation";
+                if (!funnel.pendingPresentedDumps.isEmpty()) {
+                    frame.reports.record("presented-image dump held while swapchain creation waits out "
+                            + "the surface loss: " + funnel.pendingPresentedDumps + " (" + reasons + ")");
+                }
+                frame.reports.record("swapchain creation waiting: the surface was lost at creation: " + reasons);
+                System.out.println("[Facet] FACET_SWAPCHAIN_SURFACE_LOST_WAIT " + reasons);
+                return false;
+            }
             if (creationOutcome.awaitingSurfaceSize) {
                 // A wait, not a refused creation: the surface pins a 0x0 extent (a minimised window, or one
                 // mid-resize), so no caller could have created a swapchain against it and nothing about the

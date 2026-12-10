@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -233,6 +234,65 @@ class TextureUploadServiceTest {
                 org.lwjgl.system.MemoryUtil.nmemFree(source);
             }
         }
+    }
+
+    @Test
+    void cancelDropsOnlyTheNamedImagesRequestsAndKeepsFifoOrder() {
+        // q-facet-v040-1086/1089: the destroy seat cancels its own image's queued
+        // requests before draining, because a queued request freezes the raw VkImage
+        // handle it was enqueued with and the drain's early exits can leave it queued
+        // past the handle's retirement. Other images' requests are untouched and keep
+        // their FIFO order.
+        TextureUploadService service = new TextureUploadService(4096L, 1L);
+        FakeSubmitter submitter = new FakeSubmitter();
+        service.enqueue(request(11L, 16L, TextureUploadService.Urgency.DEFERRABLE));
+        service.enqueue(request(22L, 32L, TextureUploadService.Urgency.DEFERRABLE));
+        service.enqueue(request(11L, 64L, TextureUploadService.Urgency.DEFERRABLE));
+        service.enqueue(request(33L, 128L, TextureUploadService.Urgency.DEFERRABLE));
+
+        assertEquals(2, service.cancelRequestsFor(11L), "both of image 11's requests drop");
+        assertEquals(2, service.pendingRequests());
+        assertEquals(160L, service.pendingBytes(), "only the survivors' bytes stay pending");
+        assertEquals(2L, service.cancelledRequests());
+
+        TextureUploadService.FlushResult result = service.flush(0L, submitter);
+        assertEquals(2, result.requestsSubmitted(), "the cancelled requests are never submitted");
+        assertEquals(22L, submitter.batches.get(0).get(0).request.image);
+        assertEquals(33L, submitter.batches.get(0).get(1).request.image);
+        assertEquals(0, service.pendingRequests());
+    }
+
+    @Test
+    void cancelReleasesTheDroppedRequestsOwnedSnapshot() {
+        long source = org.lwjgl.system.MemoryUtil.nmemAlloc(64L);
+        assertTrue(source != 0L);
+        try {
+            TextureUploadService service = new TextureUploadService(4096L, 1L);
+            TextureUploadService.UploadRequest request = new TextureUploadService.UploadRequest(
+                    11L, 0, 7, false, TextureUploadService.Urgency.DEFERRABLE,
+                    new TextureUploadService.Region(0, 0, 1, 0, 0, 0, 1, 1, 1), source, 64L);
+            service.enqueue(request);
+            assertTrue(service.snapshotQueuedSource(request));
+            assertTrue(request.hasOwnedSource(), "the queued request holds its snapshot");
+
+            assertEquals(1, service.cancelRequestsFor(11L));
+            assertFalse(request.hasOwnedSource(),
+                    "cancelling frees the dropped request's owned source copy");
+            assertEquals(0, service.pendingRequests());
+            assertEquals(0L, service.pendingBytes());
+        } finally {
+            org.lwjgl.system.MemoryUtil.nmemFree(source);
+        }
+    }
+
+    @Test
+    void cancelOfAnAbsentImageChangesNothing() {
+        TextureUploadService service = new TextureUploadService(4096L, 1L);
+        service.enqueue(request(11L, 16L, TextureUploadService.Urgency.DEFERRABLE));
+        assertEquals(0, service.cancelRequestsFor(99L));
+        assertEquals(1, service.pendingRequests());
+        assertEquals(16L, service.pendingBytes());
+        assertEquals(0L, service.cancelledRequests());
     }
 
     @Test

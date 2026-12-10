@@ -97,9 +97,32 @@ public interface FacetBackend {
         return false;
     }
 
+    /**
+     * {@return whether Lane 1 actually presents the section (selected by the last
+     * main-view visibility query), not merely holds it}. Residency alone overclaims
+     * coverage when the visibility BFS selects almost nothing (leg1080/1099:
+     * 422 resident, 14 visible), so geometry-suppression consumers (the LOD
+     * near-overlap mask, q-facet-v040-1105) must ask this, not
+     * {@link #facet$lane1HasSection}. Default: residency, for backends with no
+     * visibility selection.
+     */
+    default boolean facet$lane1SectionPresented(int x, int y, int z) {
+        return facet$lane1HasSection(x, y, z);
+    }
+
     /** {@return how many sections the Lane 1 store currently holds}. */
     default int facet$lane1SectionCount() {
         return 0;
+    }
+
+    /**
+     * {@return how many sections the visibility graph selected for the last main-view
+     * query, or -1 when no Lane 1 frontend is running}. The census/F3 visible count:
+     * resident-but-not-visible is the S4 (BFS exhaustion) signature, so this must never
+     * be faked from the resident count (q-facet-v040-0768).
+     */
+    default int facet$lane1MainVisibleCount() {
+        return -1;
     }
 
     /**

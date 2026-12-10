@@ -86,6 +86,22 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void mirrorDrawPassesUpToItsRaisedLimit() {
+        // One FACET_MIRROR_DRAW line per distinct group texture, capped at 64 in the
+        // recorder; the global per-tag limit of 16 would cut it before a menu's texture
+        // set is named (item 14-kei leg q-facet-v040-1064 printed no menu-phase line).
+        int raised = FacetLogLimiter.limitFor("FACET_MIRROR_DRAW");
+        assertTrue(raised > FacetLogLimiter.LIMIT);
+        int admitted = 0;
+        for (int i = 0; i < raised + 50; i++) {
+            if (FacetLogLimiter.admit("[Facet] FACET_MIRROR_DRAW frame=0 groupTexture=" + i)) {
+                admitted++;
+            }
+        }
+        assertEquals(raised, admitted);
+    }
+
+    @Test
     void eachTagPassesItsLimitAndNoMore() {
         String line = "[Facet] FACET_LIMITER_TEST_TAG n";
         int admitted = 0;

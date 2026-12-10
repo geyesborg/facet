@@ -49,6 +49,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       {@link DepthCompareOp#LESS_OR_EQUAL} explicitly, the vanilla terrain
  *       state (GL_LEQUAL 515, set by Minecraft at startup;
  *       NEON-R363-DUAL-SPRITE-2026-12-02 ruling, R-363);</li>
+ *   <li>the celestial quads resolve to vanilla {@code RenderGlobal.renderSky}'s
+ *       additive state - blendFuncSeparate(SRC_ALPHA, ONE, ONE, ZERO). The sun
+ *       and moon textures have no alpha (RGB, near-black ground), so under the
+ *       classic alpha blend the ground overwrote the sky as a dark plate
+ *       around the sun (item 6-継, q-facet-v040-1095);</li>
  *   <li>a pack declaration still wins over the built-in default.</li>
  * </ul>
  */
@@ -139,6 +144,11 @@ class PackCanonicalStateContractTest {
         Files.writeString(shaders.resolve("gbuffers_textured.fsh"), TEXTURED_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_armor_glint.vsh"), TEXTURED_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_armor_glint.fsh"), TEXTURED_FSH, StandardCharsets.UTF_8);
+        // Skytextured as its own program, as real packs ship it: a blend
+        // declaration for the name only attaches when the program's own
+        // source carries it (the fallback form inherits textured's).
+        Files.writeString(shaders.resolve("gbuffers_skytextured.vsh"), TEXTURED_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_skytextured.fsh"), TEXTURED_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
         return shaders;
@@ -193,6 +203,40 @@ class PackCanonicalStateContractTest {
             assertEquals(DepthCompareOp.LESS, eyes.depthCompareOp(),
                     "the spider eyes declare no depth comparison of their own");
             assertTrue(eyes.depthWrite(), "the spider eyes keep the opaque depth rule");
+        }
+    }
+
+    @Test
+    void celestialQuadsResolveToVanillaAdditiveBlend(@TempDir Path tempDir) throws IOException {
+        try (CompiledShaderPack pack = compile(writePack(tempDir, null))) {
+            NonTerrainProgramCatalog.ProgramSpec sky = pack.nonTerrainPrograms()
+                    .program("gbuffers_skytextured").orElseThrow(
+                            () -> new AssertionError("the pack's skytextured program must compile"));
+
+            AttachmentBlendSpec blend = sky.blendSpec().forAttachment(0);
+            assertTrue(blend.blendEnabled(), "the celestial quads blend");
+            assertEquals(BlendFactor.SRC_ALPHA, blend.srcColorFactor());
+            assertEquals(BlendFactor.ONE, blend.dstColorFactor(),
+                    "additive: the alpha-less sun/moon texture ground must add black, "
+                            + "not overwrite the sky (item 6-継)");
+            assertEquals(BlendOp.ADD, blend.colorOp());
+            assertEquals(BlendFactor.ONE, blend.srcAlphaFactor());
+            assertEquals(BlendFactor.ZERO, blend.dstAlphaFactor());
+            assertEquals(BlendOp.ADD, blend.alphaOp());
+            assertEquals(AttachmentBlendSpec.WRITE_RGBA, blend.colorWriteMask());
+            assertFalse(sky.depthWrite(), "the sky programs write no depth");
+        }
+    }
+
+    @Test
+    void aPackBlendDeclarationOverridesTheCelestialBuiltIn(@TempDir Path tempDir) throws IOException {
+        try (CompiledShaderPack pack = compile(writePack(tempDir,
+                "blend.gbuffers_skytextured = off\n"))) {
+            NonTerrainProgramCatalog.ProgramSpec sky = pack.nonTerrainPrograms()
+                    .program("gbuffers_skytextured").orElseThrow();
+
+            assertFalse(sky.blendSpec().forAttachment(0).blendEnabled(),
+                    "the pack's own blend declaration wins over the built-in default");
         }
     }
 

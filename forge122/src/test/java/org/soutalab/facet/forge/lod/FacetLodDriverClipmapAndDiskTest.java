@@ -92,6 +92,80 @@ class FacetLodDriverClipmapAndDiskTest {
         }
     }
 
+    @Test
+    void nearOverlapMaskRequiresUnanimousSurfaceCoverage(@TempDir Path tmp) throws Exception {
+        // q-facet-v040-1094: the majority form discarded the uncovered half of a chunk
+        // with the covered half (leg1080 hole). Half the columns surface at sy=2, the
+        // other half at sy=3; residency of sy=2 alone must not mask the chunk.
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        int w = 8;
+        int h = 64;
+        int[] mats = new int[w * h * w];
+        for (int z = 0; z < w; z++) {
+            for (int x = 0; x < w; x++) {
+                int layerY = x < w / 2 ? 32 : 48;
+                mats[(layerY * w + z) * w + x] = stone;
+            }
+        }
+        LodDiskStore writer = new LodDiskStore(tmp);
+        writer.writeChunk(0, 0, 0,
+                LodColumnIngester.ingestDenseGrid(w, h, mats, null, null, null, palette), palette);
+
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0, new SectionStubBackend(2)),
+                    "half-covered surface (sy=2 resident, sy=3 not) must not mask");
+            assertEquals(1, driver.computeNearOverlapMask16(0, 0, 0, new SectionStubBackend(2, 3)),
+                    "every surface column's section resident masks chunk (0,0) = bit 0");
+        }
+    }
+
+    /** Backend whose surface section is resident but not presented (BFS selected nothing). */
+    private static final class ResidentNotPresentedBackend extends SectionStubBackend {
+        ResidentNotPresentedBackend(int... syValues) {
+            super(syValues);
+        }
+
+        @Override
+        public boolean facet$lane1SectionPresented(int x, int y, int z) {
+            return false;
+        }
+    }
+
+    @Test
+    void nearOverlapMaskRequiresPresentationNotResidency(@TempDir Path tmp) throws Exception {
+        // q-facet-v040-1105: leg1080/1099 scene — every near surface section resident
+        // (mask FFFF) while the visibility BFS presented 14 of 422 sections, so the
+        // mask suppressed LOD behind a Lane 1 surface that was never drawn.
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        LodDiskStore writer = new LodDiskStore(tmp);
+        writer.writeChunk(0, 0, 0, chunkGridAtLayer(palette, stone, 32, 48), palette);
+
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0,
+                            new ResidentNotPresentedBackend(2)),
+                    "surface section resident but not presented must not mask");
+            assertEquals(1, driver.computeNearOverlapMask16(0, 0, 0,
+                            new SectionStubBackend(2)),
+                    "surface section presented (default: resident) masks chunk (0,0)");
+        }
+    }
+
+    @Test
+    void nearOverlapMaskWithoutGridNeverClaimsCoverage(@TempDir Path tmp) throws Exception {
+        // q-facet-v040-1094: no columnar grid on disk, so coverage is unprovable; the
+        // retired any-section fallback claimed it from underground residency alone.
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0,
+                            new SectionStubBackend(0, 1, 2, 3, 4, 5, 6, 7,
+                                    8, 9, 10, 11, 12, 13, 14, 15)),
+                    "full residency without a grid must not mask");
+        }
+    }
+
     /** Backend recording every near-overlap / inner-coverage mask update it receives. */
     private static final class MaskRecordingBackend extends StubBackend {
         final java.util.Map<String, Integer> masks = new java.util.HashMap<>();

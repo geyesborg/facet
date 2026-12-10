@@ -1667,6 +1667,10 @@ final class CopyReadSide {
                 // the skip arms read). The refresh's own promise is per-frame content, so
                 // the owner's current pixels are re-supplied here, unconditionally.
                 funnel.facet$refreshLightmapContent();
+                if (LightmapDeviceReadback.enabled()) {
+                    LightmapDeviceReadback.noteRefresh(funnel.lightmapTexture);
+                    DrawSampleAudit.noteMirror(funnel.lightmapTexture);
+                }
                 funnel.lightmapSourceGlId = lightmapId;
                 int[] lightmapSize = textureSize(lightmapId);
                 // Record on identity/size change only (prodwave26 candidate 8): this

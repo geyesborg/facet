@@ -31,7 +31,7 @@ package org.soutalab.facet.vulkan;
  *   <li>{@code VulkanGlTexture} enqueues its whole-image (level 0, with mip regeneration) and
  *   single-level uploads through {@link #enqueue}, as {@link Urgency#DEFERRABLE}, when no
  *   write-time transform is armed and the upload fits the pool.</li>
- *   <li>The three counters below are read by {@code BackendDiagnostics}' texture upload
+ *   <li>The four counters below are read by {@code BackendDiagnostics}' texture upload
  *   summary, which prints unconditionally.</li>
  *   <li>Every production enqueue today is {@link Urgency#DEFERRABLE}: the {@link
  *   Urgency#IMMEDIATE} class is implemented in the flush policy below and in the owner's
@@ -304,6 +304,7 @@ public final class TextureUploadService {
     private long submits;
     private long uploadedBytes;
     private long deferredBytesTotal;
+    private long cancelledRequestsTotal;
 
     /**
      * @param stagingCapacityBytes the shared staging pool's fixed size
@@ -363,6 +364,38 @@ public final class TextureUploadService {
             return false;
         }
         return request.snapshotSource();
+    }
+
+    /**
+     * Drops every queued request naming {@code image}, releasing each dropped request's
+     * owned source snapshot. The destroy seat ({@code VulkanGlTexture.destroyImageResources})
+     * calls this for its own image before draining: a queued request freezes the raw
+     * {@code VkImage} handle it was enqueued with, and the drain that otherwise protects the
+     * destroy has early exits (the frame-riding yield, the re-entrant no-op) that can leave
+     * the queue non-empty - a request left behind would later be recorded against an image
+     * the destroy already retired (q-facet-v040-1086). Dropping the requests here makes the
+     * invariant "no queued request names a retired handle" independent of the drain's
+     * completeness. The drop loses no content: a pending upload to an image being destroyed
+     * would land in storage the destroy is erasing anyway, and the texture re-uploads
+     * against its new image if it is recreated. The surviving requests keep their FIFO
+     * order.
+     *
+     * @return how many requests were dropped
+     */
+    public int cancelRequestsFor(long image) {
+        int removed = 0;
+        java.util.Iterator<UploadRequest> it = this.queue.iterator();
+        while (it.hasNext()) {
+            UploadRequest request = it.next();
+            if (request.image == image) {
+                it.remove();
+                this.pendingBytes -= request.byteCount;
+                request.releaseOwnedSource();
+                removed++;
+            }
+        }
+        this.cancelledRequestsTotal += removed;
+        return removed;
     }
 
     /** Frees the source snapshots of every still-queued request (teardown abandon). */
@@ -495,5 +528,15 @@ public final class TextureUploadService {
      */
     public long deferredBytesTotal() {
         return this.deferredBytesTotal;
+    }
+
+    /**
+     * {@return requests dropped by {@link #cancelRequestsFor(long)} since creation - the
+     * {@code textureUploadCancelled} instrument}. It exists so a leg can read, after the
+     * fact, how many requests a destroy had to cancel past the drain's early exits; it is
+     * not part of the fix's own verdict.
+     */
+    public long cancelledRequests() {
+        return this.cancelledRequestsTotal;
     }
 }

@@ -975,6 +975,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     @Override
+    public String facet$mirrorSourceFor(int glTextureId) {
+        // The registry's own read-only census, reached through the sink seat so
+        // the assembler's sampler-resolve readout can state what filled the
+        // guest name's mirror beside the sink/guest branch bit (q-facet-v040-1084).
+        return this.textures.facet$mirrorSourceFor(glTextureId);
+    }
+
+    @Override
     public void memoryBarrier(int barrierBits) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BARRIER);
         if (barrierBits == 0) {

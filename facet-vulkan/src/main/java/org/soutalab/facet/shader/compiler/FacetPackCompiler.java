@@ -4158,14 +4158,17 @@ public final class FacetPackCompiler {
      * terrain kinds do, instead of overwriting opaquely (shadow hunt 2,
      * O-5: rain, snow, particles, translucent entities and translucent
      * blocks drew as opaque rectangles whenever a pack did not spell
-     * {@code blend.*}). SkyTextured joins them here - the sun and moon
-     * are alpha draws over the sky - though it is not a translucent stage
-     * for the depth-write derivation. A declared override
+     * {@code blend.*}). SkyTextured is deliberately not here: the sun and
+     * moon textures have no alpha (RGB, near-black ground), so the
+     * celestial quads are additive draws, not alpha draws - that state is
+     * the program id's built-in blend override (item 6-継,
+     * q-facet-v040-1095), and an alpha-blend default here painted the
+     * texture ground over the sky as a dark plate. A declared override
      * (shaders.properties, or the program's built-in default) still wins
      * over this default inside {@code buildBlendSpec}.
      */
     private static AttachmentBlendSpec defaultBlendOf(ProgramId id) {
-        return isTranslucentStage(id) || id == ProgramId.SkyTextured
+        return isTranslucentStage(id)
                 ? AttachmentBlendSpec.alphaBlend()
                 : AttachmentBlendSpec.opaque();
     }

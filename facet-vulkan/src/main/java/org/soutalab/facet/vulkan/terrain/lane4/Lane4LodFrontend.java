@@ -85,6 +85,26 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     public static final String DISABLE_BAYER_FADE_PROPERTY = "facet.debug.lane4DisableBayerFade";
     /** Disables Option A (Pack OFF) nearOverlapMask16 CPU cull and fragment discard for flicker discrimination (q-0479). */
     public static final String DISABLE_OVERLAP_DISCARD_PROPERTY = "facet.debug.lane4DisableOverlapDiscard";
+    /**
+     * Disables only the CPU cull full-overlap skip (H1), leaving the fragment discard
+     * armed — the H1/H2 split leg1080 could not run because the combined knob above
+     * cuts both seats at once (q-facet-v040-1094).
+     */
+    public static final String DISABLE_OVERLAP_CULL_SKIP_PROPERTY = "facet.debug.lane4DisableOverlapCullSkip";
+    /**
+     * Disables only the fragment overlap discard (H2), leaving the CPU cull
+     * full-overlap skip armed (q-facet-v040-1094).
+     */
+    public static final String DISABLE_OVERLAP_FRAGMENT_DISCARD_PROPERTY =
+            "facet.debug.lane4DisableOverlapFragmentDiscard";
+    /** Dumps every tested tile's cull disposition at each census (item 3 discrimination, q-facet-v040-1079; non-consuming since q-facet-v040-1094). */
+    public static final String DUMP_TILES_PROPERTY = "facet.debug.lane4DumpTiles";
+    /**
+     * Light debug view (item 3 instrument 4, q-facet-v040-1094): 0 = normal,
+     * 1 = light forced white, 2 = sampled light term only, 3 = vColor only.
+     * Read once at frontend construction; the value rides the debug-knobs line.
+     */
+    public static final String LIGHT_DEBUG_PROPERTY = "facet.debug.lane4LightDebug";
     private static final int FRAME_SLOTS = FrameSubmissionScheduler.FRAME_SLOTS;
     private static final int MAX_INDIRECT_COMMANDS = 2048;
     private static final long INDIRECT_BYTES = (long) MAX_INDIRECT_COMMANDS * LodDrawStage.COMMAND_STRIDE;
@@ -131,6 +151,10 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final long fragPackModule;
     private final boolean disableBayerFade;
     private final boolean disableOverlapDiscard;
+    private final boolean disableOverlapCullSkip;
+    private final boolean disableOverlapFragmentDiscard;
+    private final boolean dumpTiles;
+    private final int lightDebug;
 
     private record VanillaPipelineKey(int colorFormat, int depthFormat, boolean translucent, boolean reversedDepth) {}
     private record PackPipelineKey(int colorFormat, boolean translucent) {}
@@ -163,6 +187,12 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private long lastVisibleTilesL3;
     private long lastOpaqueQuads;
     private long lastTranslucentQuads;
+    private long lastInactiveTiles;
+    private long lastSkippedFullOverlap;
+    private long lastFrustumCulled;
+    private long lastPartialMaskTiles;
+    private long lastMaskedSubChunksInVisible;
+    private long lastDarkQuadsVisible;
     private boolean lastBoundLightmapIsReal;
     /** noteVisibleSet calls so far; drives the FACET_LANE4_CENSUS print cadence. */
     private long censusCalls;
@@ -203,13 +233,22 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
 
         this.disableBayerFade = isBayerFadeDisabled();
         this.disableOverlapDiscard = isOverlapDiscardDisabled();
-        if (this.disableBayerFade || this.disableOverlapDiscard) {
-            System.out.println(debugKnobsLine(this.disableBayerFade, this.disableOverlapDiscard));
+        this.disableOverlapCullSkip = isOverlapCullSkipDisabled();
+        this.disableOverlapFragmentDiscard = isOverlapFragmentDiscardDisabled();
+        this.dumpTiles = isDumpTilesEnabled();
+        this.lightDebug = lightDebugMode();
+        if (this.disableBayerFade || this.disableOverlapDiscard || this.disableOverlapCullSkip
+                || this.disableOverlapFragmentDiscard || this.dumpTiles || this.lightDebug != 0) {
+            System.out.println(debugKnobsLine(this.disableBayerFade, this.disableOverlapDiscard,
+                    this.disableOverlapCullSkip, this.disableOverlapFragmentDiscard,
+                    this.dumpTiles, this.lightDebug));
         }
 
         this.vertModule = createShaderModule(ModShaderCompiler.compile(Lane4Shaders.LOD_VERTEX, true));
         this.fragVanillaModule = createShaderModule(ModShaderCompiler.compile(
-                Lane4Shaders.vanillaFragmentSource(this.disableOverlapDiscard), false));
+                Lane4Shaders.vanillaFragmentSource(
+                        this.disableOverlapDiscard || this.disableOverlapFragmentDiscard,
+                        this.lightDebug), false));
         this.fragPackModule = createShaderModule(ModShaderCompiler.compile(Lane4Shaders.LOD_FRAGMENT_PACK, false));
     }
 
@@ -223,13 +262,53 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 || FacetDebugFlags.probeBool(DISABLE_OVERLAP_DISCARD_PROPERTY);
     }
 
+    static boolean isOverlapCullSkipDisabled() {
+        return DebugProps.bool(DISABLE_OVERLAP_CULL_SKIP_PROPERTY)
+                || FacetDebugFlags.probeBool(DISABLE_OVERLAP_CULL_SKIP_PROPERTY);
+    }
+
+    static boolean isOverlapFragmentDiscardDisabled() {
+        return DebugProps.bool(DISABLE_OVERLAP_FRAGMENT_DISCARD_PROPERTY)
+                || FacetDebugFlags.probeBool(DISABLE_OVERLAP_FRAGMENT_DISCARD_PROPERTY);
+    }
+
+    static boolean isDumpTilesEnabled() {
+        return DebugProps.bool(DUMP_TILES_PROPERTY)
+                || FacetDebugFlags.probeBool(DUMP_TILES_PROPERTY);
+    }
+
+    /** Light debug mode from the direct property, falling back to the probes token. */
+    static int lightDebugMode() {
+        int direct = Integer.getInteger(LIGHT_DEBUG_PROPERTY, 0);
+        if (direct != 0) {
+            return clampLightDebug(direct);
+        }
+        Integer probe = FacetDebugFlags.probeInt(LIGHT_DEBUG_PROPERTY);
+        return probe == null ? 0 : clampLightDebug(probe);
+    }
+
+    static int clampLightDebug(int mode) {
+        return mode < 0 || mode > 3 ? 0 : mode;
+    }
+
     static float effectiveNearFade(float nearFadeRadius, boolean disableBayerFade) {
         return disableBayerFade ? 0.0f : nearFadeRadius;
     }
 
     static String debugKnobsLine(boolean disableBayerFade, boolean disableOverlapDiscard) {
+        return debugKnobsLine(disableBayerFade, disableOverlapDiscard, false, false, false, 0);
+    }
+
+    static String debugKnobsLine(boolean disableBayerFade, boolean disableOverlapDiscard,
+                                 boolean disableOverlapCullSkip,
+                                 boolean disableOverlapFragmentDiscard,
+                                 boolean dumpTiles, int lightDebug) {
         return "[Facet] FACET_LANE4_DEBUG_KNOBS disableBayerFade=" + disableBayerFade
-                + " disableOverlapDiscard=" + disableOverlapDiscard;
+                + " disableOverlapDiscard=" + disableOverlapDiscard
+                + " disableOverlapCullSkip=" + disableOverlapCullSkip
+                + " disableOverlapFragmentDiscard=" + disableOverlapFragmentDiscard
+                + " dumpTiles=" + dumpTiles
+                + " lightDebug=" + lightDebug;
     }
 
     public void setEnabled(boolean enabled) {
@@ -335,7 +414,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         // LodCullStage tests planes 0..4 (LEFT..NEAR) and intentionally ignores FAR.
         FrustumPlanes optionAFrustum = extractFarFrustum(mvpFloats);
         LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, optionAFrustum, visibleSet,
-                !disableOverlapDiscard);
+                !(disableOverlapDiscard || disableOverlapCullSkip));
         noteVisibleSet();
         if (visibleSet.opaqueCount == 0 && visibleSet.translucentCount == 0) {
             return false;
@@ -637,13 +716,74 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         this.lastVisibleTilesL3 = visibleSet.visibleTilesL3;
         this.lastOpaqueQuads = visibleSet.opaqueQuads;
         this.lastTranslucentQuads = visibleSet.translucentQuads;
+        this.lastInactiveTiles = visibleSet.inactiveTiles;
+        this.lastSkippedFullOverlap = visibleSet.skippedFullOverlap;
+        this.lastFrustumCulled = visibleSet.frustumCulled;
+        this.lastPartialMaskTiles = visibleSet.partialMaskTiles;
+        this.lastMaskedSubChunksInVisible = visibleSet.maskedSubChunksInVisible;
+        long darkVisible = 0L;
+        for (int i = 0; i < visibleSet.opaqueCount; i++) {
+            darkVisible += store.darkOpaqueQuadsAt(visibleSet.opaqueSlots[i]);
+        }
+        this.lastDarkQuadsVisible = darkVisible;
         long call = ++this.censusCalls;
         if (censusDue(call)) {
             System.out.println(censusLine(enabled, framesDrawn, store.tileCount(),
                     lastVisibleTiles, lastVisibleTilesL1, lastVisibleTilesL2, lastVisibleTilesL3,
                     lastOpaqueQuads, lastTranslucentQuads, lastTestedTiles, lastCulledByFarPlane,
-                    lastBoundLightmapIsReal, store.refusalCount()));
+                    lastBoundLightmapIsReal, store.refusalCount(),
+                    lastInactiveTiles, lastSkippedFullOverlap, lastFrustumCulled,
+                    lastPartialMaskTiles, lastMaskedSubChunksInVisible, lastDarkQuadsVisible));
+            if (dumpTiles && tileDumpDue(call) && visibleSet.dispositionTiles > 0) {
+                // Non-consuming since q-facet-v040-1094: leg1080's dump fired once at the
+                // first census-due (frames=0, tiles=2) and was gone by the final state
+                // (tiles=118) the leg actually needed to read. The dump now repeats at
+                // every census-due under a header carrying call/frames, so the last dump
+                // in the log is the final-state reading; the startup dump stays as the
+                // early-state contrast. Bounded by the census cadence (600 calls).
+                int n = Math.min(visibleSet.dispositionTiles, snapshotTileCount);
+                System.out.println(tileDumpHeaderLine(call, framesDrawn, n));
+                for (int slot = 0; slot < n; slot++) {
+                    LodTileDesc d = cpuDescs[slot];
+                    if (d == null) {
+                        continue;
+                    }
+                    System.out.println(tileDumpLine(slot, d.lodLevel(), d.tileOriginX(),
+                            d.tileOriginZ(), d.nearOverlapMask16(), visibleSet.disposition(slot),
+                            d.opaqueQuadCount(), store.darkOpaqueQuadsAt(slot)));
+                }
+            }
         }
+    }
+
+    /**
+     * One FACET_LANE4_TILE dump line (knob {@code facet.debug.lane4DumpTiles}, item 3
+     * discrimination q-facet-v040-1079): the cull disposition and dark-quad count of one
+     * tested tile, so a leg can read the tile under a hole or black wedge directly
+     * instead of inferring it from aggregate counters.
+     */
+    /**
+     * Whether the tile disposition dump fires at this noteVisibleSet call: every
+     * census-due, never consumed (q-facet-v040-1094). The final-state reading is the
+     * last dump in the log, identified by its header's call/frames.
+     */
+    static boolean tileDumpDue(long callIndex) {
+        return censusDue(callIndex);
+    }
+
+    /** Header line opening one tile disposition dump block. */
+    static String tileDumpHeaderLine(long call, long framesDrawn, int tiles) {
+        return "[Facet] FACET_LANE4_TILE_DUMP call=" + call
+                + " frames=" + framesDrawn + " tiles=" + tiles;
+    }
+
+    static String tileDumpLine(int slot, int level, int originX, int originZ, int mask16,
+                               byte disp, int opaqueQuads, int darkOpaqueQuads) {
+        return String.format(java.util.Locale.ROOT,
+                "[Facet] FACET_LANE4_TILE slot=%d level=%d originX=%d originZ=%d"
+                        + " mask=0x%04X disp=%s opaqueQuads=%d darkOpaqueQuads=%d",
+                slot, level, originX, originZ, mask16 & 0xFFFF,
+                LodCullStage.dispositionName(disp), opaqueQuads, darkOpaqueQuads);
     }
 
     /** Prints the FACET_LOD_FOG line when the effective fog tuple changes. */
@@ -698,15 +838,22 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                              long visibleTiles, long visibleTilesL1, long visibleTilesL2,
                              long visibleTilesL3, long opaqueQuads, long translucentQuads,
                              long testedTiles, long culledByFarPlane,
-                             boolean boundLightmapIsReal, long uploadRefusals) {
+                             boolean boundLightmapIsReal, long uploadRefusals,
+                             long inactiveTiles, long skippedFullOverlap, long frustumCulled,
+                             long partialMaskTiles, long maskedSubChunksInVisible,
+                             long darkQuadsVisible) {
         return String.format(java.util.Locale.ROOT,
                 "[Facet] FACET_LANE4_CENSUS enabled=%b frames=%d tiles=%d visibleTiles=%d"
                         + " visibleTilesL1=%d visibleTilesL2=%d visibleTilesL3=%d"
                         + " opaqueQuads=%d translucentQuads=%d testedTiles=%d"
-                        + " culledByFarPlane=%d boundLightmapIsReal=%b uploadRefusals=%d",
+                        + " culledByFarPlane=%d boundLightmapIsReal=%b uploadRefusals=%d"
+                        + " inactiveTiles=%d skippedFullOverlap=%d frustumCulled=%d"
+                        + " partialMaskTiles=%d maskedSubChunksInVisible=%d darkQuadsVisible=%d",
                 enabled, framesDrawn, tiles, visibleTiles, visibleTilesL1, visibleTilesL2,
                 visibleTilesL3, opaqueQuads, translucentQuads, testedTiles, culledByFarPlane,
-                boundLightmapIsReal, uploadRefusals);
+                boundLightmapIsReal, uploadRefusals,
+                inactiveTiles, skippedFullOverlap, frustumCulled,
+                partialMaskTiles, maskedSubChunksInVisible, darkQuadsVisible);
     }
 
     @Override
@@ -717,7 +864,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 "Lane 4: %s RD=%d tiles=%d (vis=%d) quads=%dk slab=%.1f/%.0fMiB (1BO) frames=%d"
                         + " testedTiles=%d culledByFarPlane=%d visibleTilesL1=%d visibleTilesL2=%d"
                         + " visibleTilesL3=%d opaqueQuads=%d translucentQuads=%d boundLightmapIsReal=%b"
-                        + " uploadRefusals=%d",
+                        + " uploadRefusals=%d darkOpaqueQuadsTotal=%d",
                 enabled ? "ON" : "OFF",
                 lodDistanceChunks,
                 store.tileCount(),
@@ -734,7 +881,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 lastOpaqueQuads,
                 lastTranslucentQuads,
                 lastBoundLightmapIsReal,
-                store.refusalCount());
+                store.refusalCount(),
+                store.totalDarkOpaqueQuads());
     }
 
     private void syncSlotDescriptors(int slot, long lightmapView, long depthView, long depthSampler) {

@@ -119,6 +119,8 @@ public final class VulkanSwapchain {
      * deleted on that path, so the flag cannot travel on it.
      */
     private boolean creationAwaitingSurfaceSize;
+    /** Whether the latest creation attempt met VK_ERROR_SURFACE_LOST_KHR from vkCreateSwapchainKHR (issue #950). */
+    private boolean creationSurfaceLost;
     /** What the surface reported at the last creation attempt, and how the request differs from it (BH-18). */
     private String surfaceOffer = "surface-offer: not queried";
     /** The present modes the surface offered at that attempt, by name. */
@@ -554,12 +556,37 @@ public final class VulkanSwapchain {
     /** {@code -Dfacet.debug.flickerDump=true}: write the two frames the flicker count compares. */
     private static final boolean FLICKER_DUMP = DebugProps.bool("facet.debug.flickerDump");
     /** The present after which flicker pairs are sampled ({@code -Dfacet.debug.flickerFrom}, default 150). */
-    private static final int FLICKER_FROM = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.flickerFrom", 150).intValue();
-    /** How many consecutive-frame pairs are compared ({@code -Dfacet.debug.flickerPairs}, default 1). */
-    private static final int FLICKER_PAIRS = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.flickerPairs", 1).intValue();
+    private static final int FLICKER_FROM = Integer.getInteger("facet.debug.flickerFrom", 150);
+    /**
+     * How many consecutive-frame pairs are compared ({@code -Dfacet.debug.flickerPairs}, default 1).
+     * Read as a direct property like the other sizing keys: these three were previously routed
+     * through {@code FacetDebugFlags.probeInt}, which only looks inside
+     * {@code -Dfacet.debug.probes}, so the direct {@code -Dfacet.debug.flicker*} spellings a leg
+     * passes never reached here and the sampler silently kept the defaults (1 pair) - the
+     * instrument ceiling recorded by leg q-facet-v040-1039 and removed by q-facet-v040-1082.
+     */
+    private static final int FLICKER_PAIRS = Integer.getInteger("facet.debug.flickerPairs", 1);
     /** Presents between sampled pairs ({@code -Dfacet.debug.flickerEvery}, default 30). */
-    private static final int FLICKER_EVERY = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.flickerEvery", 30).intValue();
+    private static final int FLICKER_EVERY = Integer.getInteger("facet.debug.flickerEvery", 30);
     private long flickerWorstChanged = -1L;
+    /** Whether the one-time flicker configuration line has printed (see {@link #facet$presentDiagnostics}). */
+    private boolean flickerConfigLogged;
+    /** How many due flicker readbacks returned no pixels; reported, never silently dropped. */
+    private int flickerReadbackNulls;
+
+    /**
+     * Whether the present-count rule samples on this present: past {@code from}, a pair starts every
+     * {@code every} presents and its second frame is the very next present. The start test is
+     * {@code (seen - from - 1) % every == 0}, not {@code (seen - from) % every == 1}: the two agree
+     * for {@code every > 1}, but at {@code every == 1} (sample consecutive presents, the spelling a
+     * leg reaches for) the latter is {@code x % 1 == 1}, which is never true, so the first frame of
+     * the first pair was never taken and the instrument produced no output at all on a run whose
+     * prerequisites were complete (leg q-facet-v040-1070 arm1-r5; the armed path in
+     * q-facet-v040-1091 bypassed this rule, which is why the same jar sampled there).
+     */
+    static boolean flickerPairDue(int seen, int from, int every, boolean hasPrevious) {
+        return seen > from && (hasPrevious || (seen - from - 1) % Math.max(1, every) == 0);
+    }
 
     /**
      * {@return the mean colour of one row of a presented frame}, in picture order (row 0 is the top).
@@ -731,7 +758,7 @@ public final class VulkanSwapchain {
     }
 
     /** Writes the image the present just handed over, while it is still ours to read. */
-    private boolean writePresentedImage(java.nio.file.Path path, long image) {
+    private boolean writePresentedImage(java.nio.file.Path path, long image, int imageIndex) {
         // The window can be resized between the last present and this read: the fields below are written when the
         // swapchain is created, and a resize that the driver never reports as OUT_OF_DATE leaves them stale, which is
         // how a 1280x720 dump came out of a window that had already become 1024x640. Ask the surface what the size is
@@ -763,8 +790,22 @@ public final class VulkanSwapchain {
                 dumpHeight);
         presentDumpWrites++;
         if (presentDumpWrites <= 12 || presentDumpWrites % 50 == 0) {
+            // alphaZero separates an untouched swapchain image (every pixel 0x00000000, q-1104) from a
+            // frame that rendered black (alpha 255): the two need opposite fixes and the PNG alone,
+            // read as RGB, cannot tell them apart.
+            long alphaZero = -1L;
+            if (pixels != null) {
+                alphaZero = 0L;
+                for (int pixel : pixels) {
+                    if ((pixel >>> 24) == 0) {
+                        alphaZero++;
+                    }
+                }
+            }
             System.out.println("[Facet] FACET_DUMP_WRITE count=" + presentDumpWrites
                     + " path=" + path.getFileName()
+                    + " imageIndex=" + imageIndex
+                    + " alphaZero=" + alphaZero + "/" + (pixels == null ? 0 : pixels.length)
                     + " readbackMillis=" + ((System.nanoTime() - writeStartedNanos) / 1_000_000L));
         }
         if (pixels == null) {
@@ -1007,6 +1048,41 @@ public final class VulkanSwapchain {
         public boolean awaitingSurfaceSize;
         /** Set when the attempt stopped because the window is still in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR). */
         public boolean windowInUse;
+        /**
+         * Set when vkCreateSwapchainKHR answered VK_ERROR_SURFACE_LOST_KHR (issue #950: Wayland/NVIDIA,
+         * the compositor replaced the wl_surface under fractional scaling). A wait, not a refusal: the
+         * surface the attempt built on is dead, but the window is not - re-reading the native handles
+         * after an event pump and recreating is the recovery, so this must not feed the escalation.
+         */
+        public boolean surfaceLost;
+        /**
+         * Set when the chosen queue family reported supported=0 for the freshly built surface. On its
+         * own that is the BH-19 refusal; directly after a surface loss it is the same dead-surface state
+         * read through the support query (issue #950's 19 retries), so {@link #create} retries it once
+         * against re-read handles before letting it stand as a refusal.
+         */
+        public boolean presentUnsupported;
+    }
+
+    /**
+     * {@return whether a failed creation attempt is retried once against re-read native handles}:
+     * only the two dead-surface readings (SURFACE_LOST at creation, supported=0 on the rebuilt
+     * surface), and only for the first attempt - a second identical answer is a refusal the
+     * escalation exists to catch, not a state to spin on inside one present.
+     */
+    static boolean creationRetriesAfterSurfaceLoss(boolean surfaceLost, boolean presentUnsupported, int attempt) {
+        return attempt == 0 && (surfaceLost || presentUnsupported);
+    }
+
+    /**
+     * {@return the wl_surface to build on}: the loader wrapper's current native handle when it
+     * disagrees with SDL's window property. The property is read after an event pump, but SDL can
+     * still report the pre-replacement wl_surface while the wrapper already names the live one
+     * (issue #950); building on the stale pointer is what answered supported=0 forever. When the
+     * wrapper has nothing (0) or agrees, the property stands.
+     */
+    static long chooseWaylandSurface(long propertySurface, long nativeHandle) {
+        return nativeHandle != 0L && nativeHandle != propertySurface ? nativeHandle : propertySurface;
     }
 
     /**
@@ -1062,11 +1138,32 @@ public final class VulkanSwapchain {
             // be re-initialised against.
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
-        if (attempt == null) {
-            return null;
+        for (int attemptIndex = 0; ; attemptIndex++) {
+            SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
+            if (attempt == null) {
+                return null;
+            }
+            VulkanSwapchain built = buildForSurface(context, window, attempt.surface, attempt.platform,
+                    width, height, reasons, outcome);
+            if (built != null) {
+                return built;
+            }
+            // Issue #950: the first creation met SURFACE_LOST (the compositor had replaced the
+            // wl_surface) and every rebuild from the same pointers then read supported=0, so the
+            // window froze at presented=0. The recovery is one retry inside this same present:
+            // pump SDL's event queue so its stored window state catches up with the compositor,
+            // then re-read the native handles and recreate surface and swapchain from the live
+            // ones. A second identical answer stands as the refusal it is.
+            if (!creationRetriesAfterSurfaceLoss(outcome.surfaceLost, outcome.presentUnsupported, attemptIndex)) {
+                return null;
+            }
+            System.out.println("[Facet] FACET_SWAPCHAIN_SURFACE_LOST_RETRY surfaceLost=" + outcome.surfaceLost
+                    + " presentUnsupported=" + outcome.presentUnsupported
+                    + " - pumping events and recreating from re-read native handles (issue #950)");
+            FacetWindow.sdlPumpEvents();
+            outcome.surfaceLost = false;
+            outcome.presentUnsupported = false;
         }
-        return buildForSurface(context, window, attempt.surface, attempt.platform, width, height, reasons, outcome);
     }
 
     /** A created surface and the platform name diagnostics call it by; the swapchain is built from it separately. */
@@ -1190,6 +1287,10 @@ public final class VulkanSwapchain {
                 long waylandDisplay = 0L;
                 long waylandSurface = 0L;
                 if (compositor != null && compositor.toLowerCase(java.util.Locale.ROOT).contains("wayland")) {
+                    // Issue #950: SDL's stored wl_surface only follows a compositor-side replacement
+                    // (fractional-scale mapping) once its event queue is pumped; reading the property
+                    // before that hands back the dead pointer. Pump first, then read.
+                    FacetWindow.sdlPumpEvents();
                     int properties = org.lwjgl.sdl.SDLVideo.SDL_GetWindowProperties(sdlWindow);
                     if (properties != 0) {
                         waylandDisplay = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
@@ -1200,11 +1301,18 @@ public final class VulkanSwapchain {
                 }
                 if (waylandDisplay != 0L || waylandSurface != 0L) {
                     // Which surface is the window's: SDL's own report and the property must agree, otherwise the
-                    // swapchain is presenting to a surface the compositor never mapped.
+                    // swapchain is presenting to a surface the compositor never mapped. Issue #950 is
+                    // exactly that disagreement left unacted-on: the property named the replaced
+                    // wl_surface and every rebuild answered supported=0. When they disagree, the
+                    // wrapper's current native handle is the live one - build on it.
+                    long nativeHandle = FacetWindow.sdlNativeHandle();
+                    long chosen = chooseWaylandSurface(waylandSurface, nativeHandle);
                     System.out.println("[Facet] FACET_SURFACE_WAYLAND display=0x"
                             + Long.toHexString(waylandDisplay) + " surface=0x" + Long.toHexString(waylandSurface)
-                            + " sdlNative=0x" + Long.toHexString(FacetWindow.sdlNativeHandle())
+                            + " sdlNative=0x" + Long.toHexString(nativeHandle)
+                            + " chosen=0x" + Long.toHexString(chosen)
                             + " window=0x" + Long.toHexString(sdlWindow));
+                    waylandSurface = chosen;
                 }
                 if (waylandDisplay != 0L && waylandSurface != 0L
                         && context.hasInstanceExtension("VK_KHR_wayland_surface")) {
@@ -1545,6 +1653,9 @@ public final class VulkanSwapchain {
                 // (present unsupported on the chosen queue family), which is also the path BH-19 will make reachable
                 // when another candidate is considered. Released here so the next candidate starts clean.
                 vkDestroySurfaceKHR(context.instance(), surface, null);
+                if (!forcedUnsupported) {
+                    outcome.presentUnsupported = true;
+                }
                 return null;
             }
         }
@@ -1554,6 +1665,9 @@ public final class VulkanSwapchain {
             if (!swapchain.createSwapchain(width, height, reasons)) {
                 if (swapchain.creationAwaitingSurfaceSize) {
                     outcome.awaitingSurfaceSize = true;
+                }
+                if (swapchain.creationSurfaceLost) {
+                    outcome.surfaceLost = true;
                 }
                 swapchain.delete();
                 return null;
@@ -2563,6 +2677,13 @@ public final class VulkanSwapchain {
             // Consume-on-read: the semaphore comes back only when the frame's submissions did not already
             // wait the borrow's acquire, in which case the fallback transition submission takes the wait.
             long unconsumedAcquire = target.presentAcquireSemaphore();
+            if (unconsumedAcquire != VK_NULL_HANDLE && !this.pendingDumpPaths.isEmpty()) {
+                // No frame submission waited the borrow's acquire: this present hands over an image the
+                // frame never touched, so a dump served here reads undefined (measured all-zero, q-1104)
+                // content. Named only on dump presents, where the distinction decides the verdict.
+                System.out.println("[Facet] FACET_PRESENT_UNTOUCHED imageIndex=" + imageIndex
+                        + " restingLayout=" + restingLayout);
+            }
             boolean foldedIntoFrame = restingLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
                     && unconsumedAcquire == VK_NULL_HANDLE
                     && this.context.facet$attachPresentSignalToLastPending(renderFinished);
@@ -2736,6 +2857,15 @@ public final class VulkanSwapchain {
         // The fixture therefore arms the pair at a world tick it chooses (`-Dfacet.debug.flickerArm`, set from
         // the tick handler), and the next two presents are the pair. The property is read once per present, not
         // per offer, and only while the switch is on; without it the present-count rule above is unchanged.
+        // One line stating the resolved configuration, so a run with no FACET_FLICKER lines says why
+        // from its own log (arm-only and never armed, from past the run's presents, pairs exhausted)
+        // instead of leaving the next leg to re-derive it (q-facet-v040-1101).
+        if (FLICKER_SAMPLE && !this.flickerConfigLogged) {
+            this.flickerConfigLogged = true;
+            System.out.println("[Facet] FACET_FLICKER_CONFIG armOnly=" + FLICKER_ARM_ONLY
+                    + " from=" + FLICKER_FROM + " pairs=" + FLICKER_PAIRS + " every=" + FLICKER_EVERY
+                    + " dump=" + FLICKER_DUMP);
+        }
         if (FLICKER_SAMPLE && !this.flickerArmed && DebugProps.bool("facet.debug.flickerArm")) {
             this.flickerArmed = true;
             this.flickerSeen = 0;
@@ -2750,13 +2880,20 @@ public final class VulkanSwapchain {
         boolean flickerDue = FLICKER_SAMPLE && this.flickerSamples < 2 * FLICKER_PAIRS
                 && (FLICKER_ARM_ONLY
                         ? this.flickerArmed
-                        : this.flickerArmed || (++this.flickerSeen > FLICKER_FROM
-                                && (this.flickerPrevious != null
-                                        || (this.flickerSeen - FLICKER_FROM) % Math.max(1, FLICKER_EVERY) == 1)));
+                        : this.flickerArmed || flickerPairDue(++this.flickerSeen, FLICKER_FROM, FLICKER_EVERY,
+                                this.flickerPrevious != null));
         if (flickerDue) {
             int[] pixels = readBackBlock(this.context, image, this.format, this.width, this.height, 0, 0,
                     this.width, this.height);
-            if (pixels != null) {
+            if (pixels == null) {
+                // A due sample whose readback failed is a missing measurement, not a quiet frame:
+                // count it and say so (first, then every 64th) instead of dropping it silently.
+                this.flickerReadbackNulls++;
+                if (this.flickerReadbackNulls == 1 || this.flickerReadbackNulls % 64 == 0) {
+                    System.out.println("[Facet] FACET_FLICKER_READBACK_NULL present=" + this.flickerSeen
+                            + " nulls=" + this.flickerReadbackNulls);
+                }
+            } else {
                 this.flickerSamples++;
                 if (this.flickerPrevious == null) {
                     this.flickerPrevious = pixels;
@@ -2811,7 +2948,7 @@ public final class VulkanSwapchain {
             java.util.List<java.nio.file.Path> failedPaths = new java.util.ArrayList<>();
             for (java.nio.file.Path path : pendingPaths) {
                 long writeStartedNanos = System.nanoTime();
-                boolean wrote = writePresentedImage(path, image);
+                boolean wrote = writePresentedImage(path, image, imageIndex);
                 presentDumpWriteNanos += System.nanoTime() - writeStartedNanos;
                 if (wrote) {
                     anyWritten = true;
@@ -2847,7 +2984,7 @@ public final class VulkanSwapchain {
                 java.util.List<java.nio.file.Path> failed = new java.util.ArrayList<>();
                 for (java.nio.file.Path path : paths) {
                     long writeStartedNanos = System.nanoTime();
-                    boolean wrote = writePresentedImage(path, image);
+                    boolean wrote = writePresentedImage(path, image, imageIndex);
                     presentDumpWriteNanos += System.nanoTime() - writeStartedNanos;
                     if (wrote) {
                         written = true;
@@ -4089,6 +4226,11 @@ public final class VulkanSwapchain {
             System.out.println("[Facet] FACET_SWAPCHAIN " + offeredVersusRequested()
                     + " | " + this.argumentSummary + " semaphorePoolRollbacks=" + semaphorePoolRollbacks);
             result = vkCreateSwapchainKHR(this.context.device(), create, null, handle);
+            if (result == VK_ERROR_SURFACE_LOST_KHR) {
+                // Issue #950: classified on the outcome so create() retries once from re-read
+                // native handles and the backend treats a repeat as a wait, not a refusal.
+                this.creationSurfaceLost = true;
+            }
             if (result != VK_SUCCESS) {
                 reasons.add("vkCreateSwapchainKHR returned " + result + " (formats " + availableFormats + ") ["
                         + this.argumentSummary + "]");
