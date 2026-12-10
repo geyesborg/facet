@@ -500,6 +500,12 @@ public final class GlFunctionTable {
                         A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
                 continue;
             }
+            if ("glSampleMaski".equals(name)) {
+                // q-1182: the sample mask word is recorded per index, not dropped; row stays in place.
+                DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_SAMPLE_MASK_I,
+                        A_INT, A_INT);
+                continue;
+            }
             if ("glTextureImage2DEXT".equals(name)) {
                 DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXIMAGE_NAMED_PIXELS,
                         A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
@@ -535,5 +541,12 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetSamplerParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetSamplerParameterIiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetSamplerParameterIuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        // Appended last (q-1182): indexed raster state had no rows at all, so the calls
+        // vanished as unknown symbols. glSampleMaski keeps its noop-list position above
+        // with real semantics; these four are new names and renumber nothing.
+        DirectGlCaptureEntry.fn("glViewportIndexedf", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_VIEWPORT_INDEXED, A_INT, A_FLOAT, A_FLOAT, A_FLOAT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glScissorIndexed", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_SCISSOR_INDEXED, A_INT, A_INT, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glDepthRangeIndexed", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_DEPTH_RANGE_INDEXED, A_INT, A_DOUBLE, A_DOUBLE);
+        DirectGlCaptureEntry.fn("glMinSampleShading", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_MIN_SAMPLE_SHADING, A_FLOAT);
     }
 }

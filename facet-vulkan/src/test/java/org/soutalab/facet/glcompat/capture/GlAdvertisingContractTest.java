@@ -53,23 +53,28 @@ class GlAdvertisingContractTest {
         java.util.List<GlFn> table = DirectGlCaptureEntry.table();
         int n = table.size();
         // GL45 advertising disposition (2026-11-30) rows remain unshifted before the 8 FBO rows
-        // appended on 2026-12-07 and the 5 sampler rows appended by e97 (registration order
-        // is id order - appending renumbers nothing).
-        assertEquals("glDispatchComputeIndirect", table.get(n - 15).name);
-        assertEquals("glClipControl", table.get(n - 14).name);
-        assertEquals("glFramebufferTexture1DEXT", table.get(n - 13).name);
-        assertEquals("glFramebufferTexture3DEXT", table.get(n - 12).name);
-        assertEquals("glFramebufferTexture1DARB", table.get(n - 11).name);
-        assertEquals("glFramebufferTexture3DARB", table.get(n - 10).name);
-        assertEquals("glGetFramebufferAttachmentParameterivEXT", table.get(n - 9).name);
-        assertEquals("glGetFramebufferAttachmentParameterivARB", table.get(n - 8).name);
-        assertEquals("glGetRenderbufferParameterivEXT", table.get(n - 7).name);
-        assertEquals("glGetRenderbufferParameterivARB", table.get(n - 6).name);
-        assertEquals("glSamplerParameterfv", table.get(n - 5).name);
-        assertEquals("glGetSamplerParameteriv", table.get(n - 4).name);
-        assertEquals("glGetSamplerParameterfv", table.get(n - 3).name);
-        assertEquals("glGetSamplerParameterIiv", table.get(n - 2).name);
-        assertEquals("glGetSamplerParameterIuiv", table.get(n - 1).name);
+        // appended on 2026-12-07, the 5 sampler rows appended by e97, and the 4
+        // indexed-raster rows appended on 2026-12-11 (registration order is id
+        // order - appending renumbers nothing).
+        assertEquals("glDispatchComputeIndirect", table.get(n - 19).name);
+        assertEquals("glClipControl", table.get(n - 18).name);
+        assertEquals("glFramebufferTexture1DEXT", table.get(n - 17).name);
+        assertEquals("glFramebufferTexture3DEXT", table.get(n - 16).name);
+        assertEquals("glFramebufferTexture1DARB", table.get(n - 15).name);
+        assertEquals("glFramebufferTexture3DARB", table.get(n - 14).name);
+        assertEquals("glGetFramebufferAttachmentParameterivEXT", table.get(n - 13).name);
+        assertEquals("glGetFramebufferAttachmentParameterivARB", table.get(n - 12).name);
+        assertEquals("glGetRenderbufferParameterivEXT", table.get(n - 11).name);
+        assertEquals("glGetRenderbufferParameterivARB", table.get(n - 10).name);
+        assertEquals("glSamplerParameterfv", table.get(n - 9).name);
+        assertEquals("glGetSamplerParameteriv", table.get(n - 8).name);
+        assertEquals("glGetSamplerParameterfv", table.get(n - 7).name);
+        assertEquals("glGetSamplerParameterIiv", table.get(n - 6).name);
+        assertEquals("glGetSamplerParameterIuiv", table.get(n - 5).name);
+        assertEquals("glViewportIndexedf", table.get(n - 4).name);
+        assertEquals("glScissorIndexed", table.get(n - 3).name);
+        assertEquals("glDepthRangeIndexed", table.get(n - 2).name);
+        assertEquals("glMinSampleShading", table.get(n - 1).name);
     }
 
     @Test
