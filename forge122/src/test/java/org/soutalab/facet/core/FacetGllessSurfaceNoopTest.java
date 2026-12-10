@@ -395,6 +395,42 @@ class FacetGllessSurfaceNoopTest {
         }
     }
 
+    /**
+     * Raw ARB/EXT spellings of glEnable/DisableVertexAttribArray, glBindRenderbuffer,
+     * glRenderbufferStorage and glGenerateMipmap are routed to the same seats as the core
+     * spellings, not dropped into the counted fallback: the capture seats already accept
+     * these names, only the transformer's raw routes matched the core spelling alone
+     * (endsWith(core) misses the ARB/EXT suffix). Source contract for the same classpath
+     * reason as the compile route above.
+     */
+    @Test
+    void arbExtAliasesAreRoutedToTheirCoreSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String[] aliases = {
+                "glEnableVertexAttribArrayARB", "glDisableVertexAttribArrayARB",
+                "glBindRenderbufferARB", "glBindRenderbufferEXT",
+                "glRenderbufferStorageARB", "glRenderbufferStorageEXT",
+                "glGenerateMipmapARB", "glGenerateMipmapEXT",
+        };
+        for (String alias : aliases) {
+            assertTrue(!noopSet.contains("\"" + alias + "\""),
+                    alias + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("\"" + alias + "\""),
+                    alias + " is named by an explicit raw route");
+        }
+        assertTrue(transformer.contains(
+                        "{\"glGenerateMipmapARB\", \"(I)V\", \"glGenerateMipmap\"}"),
+                "glGenerateMipmapARB is in the table-driven route set");
+        assertTrue(transformer.contains(
+                        "{\"glGenerateMipmapEXT\", \"(I)V\", \"glGenerateMipmap\"}"),
+                "glGenerateMipmapEXT is in the table-driven route set");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

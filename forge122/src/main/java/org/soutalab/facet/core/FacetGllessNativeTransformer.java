@@ -1078,6 +1078,11 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
             {"nglSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
+            // ARB/EXT spellings of the same call (e168 census): capture seats already accept
+            // these names, but the raw route only knew the core spelling, so a mod calling
+            // through ARBFramebufferObject/EXTFramebufferObject fell into the counted fallback.
+            {"glGenerateMipmapARB", "(I)V", "glGenerateMipmap"},
+            {"glGenerateMipmapEXT", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
             // Raw GL43 vertex-binding family and GL42 image-unit binding: seats in
@@ -2448,7 +2453,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 return;
             }
             if ("(I)V".equals(descriptor)
-                    && (name.endsWith("glEnableVertexAttribArray") || name.endsWith("glDisableVertexAttribArray"))) {
+                    && (name.endsWith("glEnableVertexAttribArray") || name.endsWith("glDisableVertexAttribArray")
+                            || name.endsWith("glEnableVertexAttribArrayARB")
+                            || name.endsWith("glDisableVertexAttribArrayARB"))) {
                 boolean enabled = name.contains("Enable");
                 method.visitVarInsn(Opcodes.ILOAD, 0);
                 method.visitInsn(enabled ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
@@ -2501,7 +2508,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(II)V".equals(descriptor) && name.endsWith("glBindRenderbuffer")) {
+            if ("(II)V".equals(descriptor) && (name.endsWith("glBindRenderbuffer")
+                    || name.endsWith("glBindRenderbufferARB") || name.endsWith("glBindRenderbufferEXT"))) {
                 method.visitVarInsn(Opcodes.ILOAD, 0);
                 method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
@@ -2509,7 +2517,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(IIII)V".equals(descriptor) && name.endsWith("glRenderbufferStorage")) {
+            if ("(IIII)V".equals(descriptor) && (name.endsWith("glRenderbufferStorage")
+                    || name.endsWith("glRenderbufferStorageARB")
+                    || name.endsWith("glRenderbufferStorageEXT"))) {
                 method.visitVarInsn(Opcodes.ILOAD, 2);
                 method.visitVarInsn(Opcodes.ILOAD, 3);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
