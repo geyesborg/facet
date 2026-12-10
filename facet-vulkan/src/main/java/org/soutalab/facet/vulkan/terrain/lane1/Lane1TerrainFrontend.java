@@ -485,6 +485,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final int[] fogTupleScratch = new int[11];
     private int[] c4PartitionScratch = new int[0];
     private byte[] c4BucketScratch = new byte[0];
+    private final long[] uploadedVisMaskEpoch = new long[FRAME_SLOTS];
+    private final int[] uploadedVisMaskWords = new int[FRAME_SLOTS];
+    private final long[] stagedTranslucentEpoch = new long[FRAME_SLOTS];
+    private final boolean[] stagedTranslucentGeneral = new boolean[FRAME_SLOTS];
+    private final int[] stagedTranslucentEnd = new int[FRAME_SLOTS];
+    private final int[] stagedTranslucentCmdCount = new int[FRAME_SLOTS];
+    private final long[] stagedTranslucentVertexSum = new long[FRAME_SLOTS];
+    private final int[] stagedTranslucentIdxCursor = new int[FRAME_SLOTS];
+    private final long[] stagedTranslucentSortedAddr = new long[FRAME_SLOTS];
+    private final long[] stagedTranslucentIndirectAddr = new long[FRAME_SLOTS];
+    {
+        java.util.Arrays.fill(uploadedVisMaskEpoch, -1L);
+    }
 
     /** The one C3-LUT buffer, shared by every set: its content is kind- and slot-independent. */
     private final VulkanHostBuffer lightLutBuffer;
@@ -1689,7 +1702,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         double c4CamY = c4Pose != null ? c4Pose.y() : 0.0;
         double c4CamZ = c4Pose != null ? c4Pose.z() : 0.0;
         double c4DistSqThreshold = context.deviceType() == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
-                ? 400.0 : 1024.0;
+                ? 256.0 : 1024.0;
         // Wave 3I: bucket MAIN_CUTOUT commands into 4 contiguous runs
         // (axis-near, axis-distant, general-near, general-distant) so C4 distant-opaque
         // never splits into dozens of alternating pipeline binds / indirect draws.
@@ -1811,15 +1824,41 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     sortedIndexSegments[slot] = sortedSeg;
                     sortedIndexSegmentAddresses[slot] = sortedAddr;
                 }
-                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
-                long[] coalescedResult = facet$stageCoalescedTranslucent(
-                        slot, general, packed, index, end, base, segment, sortedSeg);
-                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
-                if (coalescedResult != null) {
-                    count = (int) coalescedResult[0];
-                    vertexSum += coalescedResult[1];
+                long tEpoch = (index == 0 && base == 0 && sortedIndexCursor[slot] == 0)
+                        ? drawStage.mainTranslucentPackedEpoch() : 0L;
+                if (tEpoch > 0L && stagedTranslucentEpoch[slot] == tEpoch
+                        && stagedTranslucentGeneral[slot] == general
+                        && stagedTranslucentEnd[slot] == end
+                        && stagedTranslucentSortedAddr[slot] == sortedAddr
+                        && stagedTranslucentIndirectAddr[slot] == mappedAddr) {
+                    count = stagedTranslucentCmdCount[slot];
+                    vertexSum += stagedTranslucentVertexSum[slot];
+                    sortedIndexCursor[slot] = stagedTranslucentIdxCursor[slot];
                     consumedCommands = end - index;
                     usedSortedIndices = true;
+                } else {
+                    if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
+                    long[] coalescedResult = facet$stageCoalescedTranslucent(
+                            slot, general, packed, index, end, base, segment, sortedSeg);
+                    if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
+                    if (coalescedResult != null) {
+                        count = (int) coalescedResult[0];
+                        vertexSum += coalescedResult[1];
+                        consumedCommands = end - index;
+                        usedSortedIndices = true;
+                        if (tEpoch > 0L) {
+                            stagedTranslucentEpoch[slot] = tEpoch;
+                            stagedTranslucentGeneral[slot] = general;
+                            stagedTranslucentEnd[slot] = end;
+                            stagedTranslucentCmdCount[slot] = count;
+                            stagedTranslucentVertexSum[slot] = coalescedResult[1];
+                            stagedTranslucentIdxCursor[slot] = sortedIndexCursor[slot];
+                            stagedTranslucentSortedAddr[slot] = sortedAddr;
+                            stagedTranslucentIndirectAddr[slot] = mappedAddr;
+                        }
+                    } else {
+                        stagedTranslucentEpoch[slot] = 0L;
+                    }
                 }
             }
             if (!usedSortedIndices) {
@@ -3992,9 +4031,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int words = (descCount + 31) >>> 5;
         TerrainSectionStore.SlotView view = store.slotView();
         if (view.slotHighWater == descCount && pose != null && mainFrustum != null) {
-            int[] bits = drawStage.visibilityGraph().computeMainVisibility(view, pose, mainFrustum);
-            MemorySegment.copy(bits, 0, dst, ValueLayout.JAVA_INT, 0L, words);
+            SectionVisibilityGraph vg = drawStage.visibilityGraph();
+            int[] bits = vg.computeMainVisibility(view, pose, mainFrustum);
+            long epoch = vg.mainCacheEpoch();
+            if (uploadedVisMaskEpoch[slot] != epoch || uploadedVisMaskWords[slot] != words) {
+                MemorySegment.copy(bits, 0, dst, ValueLayout.JAVA_INT, 0L, words);
+                uploadedVisMaskEpoch[slot] = epoch;
+                uploadedVisMaskWords[slot] = words;
+            }
         } else {
+            uploadedVisMaskEpoch[slot] = -1L;
             for (int i = 0; i < words; i++) {
                 dst.set(ValueLayout.JAVA_INT, (long) i * Integer.BYTES, ~0);
             }
@@ -5157,7 +5203,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * handed in by the pass; 1.0 disables the filtering, which is the placeholder's form.
      */
     private long createAtlasSampler(int maxLod, float anisotropy) {
-        return createSampler(VK10.VK_FILTER_NEAREST, VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR,
+        int mipMode = context.deviceType() == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                ? VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST : VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        return createSampler(VK10.VK_FILTER_NEAREST, mipMode,
                 (float) maxLod, anisotropy);
     }
 

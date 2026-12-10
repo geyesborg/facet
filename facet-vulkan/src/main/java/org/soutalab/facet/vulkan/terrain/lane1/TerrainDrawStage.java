@@ -289,6 +289,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         double originY;
         double originZ;
         boolean originSet;
+        // Cached emitted packed command array for this translucent order (Wave 4A/4B).
+        int[] cachedPacked = new int[0];
+        int cachedCommandCount;
+        long cachedQuads;
+        boolean cachedPackedValid;
+        long cachedPackedEpoch;
         // Instrument: how many times this pass rebuilt its order (one re-sort plus one plan
         // rebuild), read by the contract tests and useful in a leg's census.
         long rebuilds;
@@ -296,6 +302,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     private final TranslucentOrder mainTranslucent = new TranslucentOrder();
     private final TranslucentOrder shadowTranslucent = new TranslucentOrder();
+
+    long mainTranslucentPackedEpoch() {
+        return mainTranslucent.cachedPackedValid ? mainTranslucent.cachedPackedEpoch : 0L;
+    }
     // The translucent fingerprint of the current visible cache: how many visible
     // sections carry translucent quads, and a hash of their (cache index, descriptor
     // slot) sequence in cache order. The order array indexes the cache, so skipping a
@@ -884,14 +894,25 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         FrustumPlanes mainFrustum = kind.isShadow() ? world.mainFrustum() : null;
         CameraPose mainPose = kind.isShadow() ? world.mainPose() : null;
         float shadowDistance = kind.isShadow() ? world.shadowDistance() : 0.0f;
-        if (!java.util.Objects.equals(cachedFrustum, frustum) || cachedShadow != kind.isShadow()
+        boolean translucentHysteresisHit = translucentOnly && !kind.isShadow()
+                && cachedTranslucentOnly && !cachedShadow
+                && cachedGeneration == generation
+                && cachedShadowGate == gate
+                && cachedPose != null && pose != null
+                && cachedFrustum != null && frustum != null
+                && (pose.x() - cachedPose.x()) * (pose.x() - cachedPose.x())
+                    + (pose.y() - cachedPose.y()) * (pose.y() - cachedPose.y())
+                    + (pose.z() - cachedPose.z()) * (pose.z() - cachedPose.z()) < 0.5625
+                && frustum.planesWithinTolerance(cachedFrustum, 0.002f, 0.75f);
+        if (!translucentHysteresisHit
+                && (!java.util.Objects.equals(cachedFrustum, frustum) || cachedShadow != kind.isShadow()
                 || (cachedTranslucentOnly && !translucentOnly)
                 || cachedGeneration != generation || cachedShadowGate != gate
                 || !java.util.Objects.equals(pose, cachedPose)
                 || !java.util.Objects.equals(culling, cachedCulling)
                 || cachedShadowDistance != shadowDistance
                 || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
-                || !java.util.Objects.equals(mainPose, cachedMainPose)) {
+                || !java.util.Objects.equals(mainPose, cachedMainPose))) {
             cacheRebuilt = true;
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsCacheBuild");
             // Read directly from the store's persistent stable slot table (zero array allocation).
@@ -1025,10 +1046,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                             continue;
                         }
                     }
-                    if (!frustum.intersectsSectionAabb(
-                            coords[cBase] * 16.0 - poseX,
-                            coords[cBase + 1] * 16.0 - poseY,
-                            coords[cBase + 2] * 16.0 - poseZ)) {
+                    boolean inFrustum = translucentOnly
+                            ? frustum.intersectsSectionAabbPadded(
+                                    coords[cBase] * 16.0 - poseX,
+                                    coords[cBase + 1] * 16.0 - poseY,
+                                    coords[cBase + 2] * 16.0 - poseZ, 1.0)
+                            : frustum.intersectsSectionAabb(
+                                    coords[cBase] * 16.0 - poseX,
+                                    coords[cBase + 1] * 16.0 - poseY,
+                                    coords[cBase + 2] * 16.0 - poseZ);
+                    if (!inFrustum) {
                         continue;
                     }
                     SectionDesc desc = descriptors[slot];
@@ -1289,7 +1316,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // per-pass whole-plan copy into packed (NEON-VANILLA-SEAT regression
         // 1, second half).
         int[] drawPacked = packed;
-        if (useOpaquePlan) {
+        boolean useTranslucentCache = translucent && !anyWatched && sort.cachedPackedValid;
+        if (useTranslucentCache) {
+            drawPacked = sort.cachedPacked;
+            count = sort.cachedCommandCount;
+            quads = sort.cachedQuads;
+        } else if (useOpaquePlan) {
             int planCommands = opaquePlanCommands[layer];
             drawPacked = opaquePlan[layer];
             count = planCommands;
@@ -1428,6 +1460,19 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 if (tdsBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsWalkGeneral");
             }
         }
+        }
+        if (translucent && !anyWatched && !useTranslucentCache) {
+            int wordsNeeded = count * 4;
+            if (sort.cachedPacked.length < wordsNeeded) {
+                sort.cachedPacked = new int[Math.max(wordsNeeded, 16)];
+            }
+            if (wordsNeeded > 0) {
+                System.arraycopy(packed, 0, sort.cachedPacked, 0, wordsNeeded);
+            }
+            sort.cachedCommandCount = count;
+            sort.cachedQuads = quads;
+            sort.cachedPackedValid = true;
+            sort.cachedPackedEpoch++;
         }
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitWalk");
         if (generalCount > 0) {
@@ -1779,6 +1824,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         state.sortedTranslucentGeneration = translucentGeneration;
         state.sortedVisibleCount = translucentVisibleCount;
         state.sortedVisibleHash = translucentVisibleHash;
+        state.cachedPackedValid = false;
         state.rebuilds++;
         buildTranslucentPlans(state, count);
     }
@@ -1831,7 +1877,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int axisCount = range.axisQuadCount();
             int quadCount = axisCount + range.generalQuadCount();
             float[] centroids = cacheCentroids[i];
-            if (quadCount < 2 || cacheCoplanar[i] || state.distances[e] > 2304.0
+            if (quadCount < 2 || cacheCoplanar[i] || state.distances[e] > 6400.0
                     || centroids == null || centroids.length < quadCount * 3) {
                 continue;
             }

@@ -1619,6 +1619,10 @@ final class CopyReadSide {
             funnel.lightmapRefreshCountdown--;
             return;
         }
+        if (funnel.lightmapTexture != null && lightmapId == funnel.lightmapGlId
+                && funnel.facet$isLightmapContentCurrent()) {
+            return;
+        }
         if (!(funnel.lightmapTexture == null || lightmapId != funnel.lightmapGlId
                 || funnel.lightmapRefreshCountdown <= 0)) {
             funnel.lightmapRefreshCountdown--;

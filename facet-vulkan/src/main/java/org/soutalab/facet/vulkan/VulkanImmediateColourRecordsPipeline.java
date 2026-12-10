@@ -419,14 +419,9 @@ public final class VulkanImmediateColourRecordsPipeline {
                                 ? stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
                                         VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH)
-                                : (this.context.pipelineFragmentShadingRateSupported()
-                                        ? stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
-                                                VK_DYNAMIC_STATE_DEPTH_BIAS,
-                                                org.lwjgl.vulkan.KHRFragmentShadingRate.VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR)
-                                        : stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-                                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
-                                                VK_DYNAMIC_STATE_DEPTH_BIAS)));
+                                : stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
+                                        VK_DYNAMIC_STATE_DEPTH_BIAS));
 
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default()

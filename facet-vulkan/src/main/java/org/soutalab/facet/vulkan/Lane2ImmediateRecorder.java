@@ -16820,6 +16820,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      *
      * @return whether the mirror now holds the owner's whole content
      */
+    private int[] lastUploadedLightmapPixels;
+    private long lastUploadedLightmapImageHandle;
+
+    boolean facet$isLightmapContentCurrent() {
+        if (this.lightmapTexture == null || !this.lightmapTexture.hasFullContent()
+                || this.lastUploadedLightmapPixels == null) {
+            return false;
+        }
+        int[] ownerPixels = LightmapIdSource.lightmapPixels();
+        return ownerPixels != null
+                && this.lightmapTexture.image() == this.lastUploadedLightmapImageHandle
+                && java.util.Arrays.equals(ownerPixels, this.lastUploadedLightmapPixels);
+    }
+
     boolean facet$refreshLightmapContent() {
         if (this.lightmapTexture == null || !this.lightmapTexture.hasFullContent()) {
             return false;
@@ -16842,12 +16856,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         boolean usable = image != null && side >= LightmapExtent.MINIMUM_SIDE
                 && image.width() == side && image.height() == side;
         if (usable) {
+            if (unconditional && image.image() == this.lastUploadedLightmapImageHandle
+                    && this.lastUploadedLightmapPixels != null
+                    && java.util.Arrays.equals(pixels, this.lastUploadedLightmapPixels)) {
+                return true;
+            }
             try {
                 if (unconditional) {
                     image.uploadFromImageUnconditional(side, side, facet$argbToRgba(pixels));
                 } else {
                     image.uploadFromImage(side, side, facet$argbToRgba(pixels));
                 }
+                if (this.lastUploadedLightmapPixels == null || this.lastUploadedLightmapPixels.length != pixels.length) {
+                    this.lastUploadedLightmapPixels = pixels.clone();
+                } else {
+                    System.arraycopy(pixels, 0, this.lastUploadedLightmapPixels, 0, pixels.length);
+                }
+                this.lastUploadedLightmapImageHandle = image.image();
             } catch (RuntimeException | LinkageError error) {
                 this.lastLightmapSupplyFailure = "the owner's light map pixels would not upload: " + error;
                 usable = false;
@@ -24558,9 +24583,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("grpPrep");
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcViewport");
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("grpDraw");
-                    boolean skyVrsActive = skyGroup && this.context.pipelineFragmentShadingRateSupported()
-                            && prepared.pipeline instanceof VulkanImmediateColourRecordsPipeline;
-                    batchCaptured = !skyVrsActive && facet$tryCaptureBatchGroup(group, mesh, prepared, push);
+                    batchCaptured = facet$tryCaptureBatchGroup(group, mesh, prepared, push);
                     boolean fallbackDrawn = false;
                     if (!batchCaptured) {
                         if (facet$flushBatchSegment()) {
@@ -24583,23 +24606,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             if (group.drawMode >= 0 && group.drawMode < this.nonQuadOfferedByMode.length) {
                                 this.nonQuadOfferedByMode[group.drawMode]++;
                             }
-                            if (skyVrsActive) {
-                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 2, 2);
-                            }
                             fallbackDrawn = facet$emitNonQuadGroup(group, mesh, prepared, push);
-                            if (skyVrsActive) {
-                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 1, 1);
-                            }
                         } else {
                             // The generalized one-group direct twin draw (Stage 5 stage 6): every
                             // family's fallback since the per-group forms were deleted.
-                            if (skyVrsActive) {
-                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 2, 2);
-                            }
                             fallbackDrawn = facet$drawGroupDirect(group, mesh, prepared, push);
-                            if (skyVrsActive) {
-                                VulkanContext.setFragmentShadingRate(this.frame.commandBuffer, 1, 1);
-                            }
                         }
                     }
                     if (this.selectionMatrixDump != null && fallbackDrawn

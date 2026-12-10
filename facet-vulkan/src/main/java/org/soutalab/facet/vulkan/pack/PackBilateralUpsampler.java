@@ -141,58 +141,45 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         float dFull = texelFetch(uFullDepth, p, 0).r;
                         float nearPlusFar = pc.farPlane + pc.nearPlane;
                         float farMinusNear = pc.farPlane - pc.nearPlane;
+                        // Algebraic identity: z(d) = 2nf/D(d) => |z0-z1|/z0 = |D1-D0|/D1, so
+                        // 1 / (1 + 64 * relDiff^2) = D1^2 / (D1^2 + 64 * (D1 - D0)^2),
+                        // cutting 3 divisions per tap down to 1 (exact when z0 >= 0.05).
+                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                         bool skyFull = dFull >= 0.99999;
 
-                        vec2 scale = pc.halfSize / pc.fullSize;
-                        vec2 invScale = pc.fullSize / pc.halfSize;
-                        vec2 halfCoord = (vec2(p) + 0.5) * scale - 0.5;
+                        vec2 halfCoord = vec2(p) * 0.5 - 0.25;
                         ivec2 q0 = ivec2(floor(halfCoord));
-                        int q0x = clamp(q0.x, 0, halfMax.x);
-                        int q1x = clamp(q0.x + 1, 0, halfMax.x);
-                        int q0y = clamp(q0.y, 0, halfMax.y);
-                        int q1y = clamp(q0.y + 1, 0, halfMax.y);
-                        int fx0 = min(int((float(q0x) + 0.5) * invScale.x), fullMax.x);
-                        int fx1 = min(int((float(q1x) + 0.5) * invScale.x), fullMax.x);
-                        int fy0 = min(int((float(q0y) + 0.5) * invScale.y), fullMax.y);
-                        int fy1 = min(int((float(q1y) + 0.5) * invScale.y), fullMax.y);
-                        float d00 = texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r;
-                        float d10 = texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r;
-                        float d01 = texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r;
-                        float d11 = texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r;
-                        float minD = min(min(d00, d10), min(d01, d11));
-                        float maxD = max(max(d00, d10), max(d01, d11));
-                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
-                        if ((skyFull && minD >= 0.99999)
-                                || (!skyFull && maxD < 0.99999
-                                    && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.015 * d0)) {
-                            oColor = texture(uHalfColor, vUv);
-                            return;
-                        }
                         vec2 f = clamp(halfCoord - vec2(q0), 0.0, 1.0);
-                        float dArr[4] = float[4](d00, d10, d01, d11);
-                        ivec2 qArr[4] = ivec2[4](ivec2(q0x, q0y), ivec2(q1x, q0y), ivec2(q0x, q1y), ivec2(q1x, q1y));
-                        float wArr[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y),
-                                                 (1.0 - f.x) * f.y, f.x * f.y);
 
                         vec4 accum = vec4(0.0);
                         float weightSum = 0.0;
                         vec4 bestColor = vec4(0.0);
                         float bestDepthW = -1.0;
 
-                        for (int k = 0; k < 4; k++) {
-                            float dSample = dArr[k];
-                            vec4 cSample = texelFetch(uHalfColor, qArr[k], 0);
-                            float d1 = max(nearPlusFar - dSample * farMinusNear, 1e-4);
-                            float dDiff = d1 - d0;
-                            float d1Sq = d1 * d1;
-                            bool skyMismatch = skyFull != (dSample >= 0.99999);
-                            float depthW = skyMismatch ? 1e-5 : d1Sq / (d1Sq + 64.0 * dDiff * dDiff);
-                            float w = max(wArr[k], 0.01) * depthW;
-                            accum += cSample * w;
-                            weightSum += w;
-                            if (depthW > bestDepthW) {
-                                bestDepthW = depthW;
-                                bestColor = cSample;
+                        for (int dy = 0; dy <= 1; dy++) {
+                            float wy = (dy == 0) ? (1.0 - f.y) : f.y;
+                            int qy = clamp(q0.y + dy, 0, halfMax.y);
+                            int qFullY = min(qy * 2 + 1, fullMax.y);
+                            for (int dx = 0; dx <= 1; dx++) {
+                                float wx = (dx == 0) ? (1.0 - f.x) : f.x;
+                                int qx = clamp(q0.x + dx, 0, halfMax.x);
+                                ivec2 q = ivec2(qx, qy);
+                                ivec2 qFull = ivec2(min(qx * 2 + 1, fullMax.x), qFullY);
+                                float dSample = texelFetch(uFullDepth, qFull, 0).r;
+                                vec4 cSample = texelFetch(uHalfColor, q, 0);
+
+                                float d1 = max(nearPlusFar - dSample * farMinusNear, 1e-4);
+                                float dDiff = d1 - d0;
+                                float d1Sq = d1 * d1;
+                                bool skyMismatch = skyFull != (dSample >= 0.99999);
+                                float depthW = skyMismatch ? 1e-5 : d1Sq / (d1Sq + 64.0 * dDiff * dDiff);
+                                float w = max(wx * wy, 0.01) * depthW;
+                                accum += cSample * w;
+                                weightSum += w;
+                                if (depthW > bestDepthW) {
+                                    bestDepthW = depthW;
+                                    bestColor = cSample;
+                                }
                             }
                         }
                         oColor = (weightSum > 1e-4) ? (accum / weightSum) : bestColor;
@@ -218,49 +205,12 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         float dFull = texelFetch(uFullDepth, p, 0).r;
                         float nearPlusFar = pc.farPlane + pc.nearPlane;
                         float farMinusNear = pc.farPlane - pc.nearPlane;
-                        bool skyFull = dFull >= 0.99999;
-
-                        vec2 scale = pc.halfSize / pc.fullSize;
-                        vec2 invScale = pc.fullSize / pc.halfSize;
-                        vec2 halfCoord = (vec2(p) + 0.5) * scale - 0.5;
-                        ivec2 q0 = ivec2(floor(halfCoord));
-                        int q0x = clamp(q0.x, 0, halfMax.x);
-                        int q1x = clamp(q0.x + 1, 0, halfMax.x);
-                        int q0y = clamp(q0.y, 0, halfMax.y);
-                        int q1y = clamp(q0.y + 1, 0, halfMax.y);
-                        int fx0 = min(int((float(q0x) + 0.5) * invScale.x), fullMax.x);
-                        int fx1 = min(int((float(q1x) + 0.5) * invScale.x), fullMax.x);
-                        int fy0 = min(int((float(q0y) + 0.5) * invScale.y), fullMax.y);
-                        int fy1 = min(int((float(q1y) + 0.5) * invScale.y), fullMax.y);
-                        float d00 = texelFetch(uFullDepth, ivec2(fx0, fy0), 0).r;
-                        float d10 = texelFetch(uFullDepth, ivec2(fx1, fy0), 0).r;
-                        float d01 = texelFetch(uFullDepth, ivec2(fx0, fy1), 0).r;
-                        float d11 = texelFetch(uFullDepth, ivec2(fx1, fy1), 0).r;
-                        float minD = min(min(d00, d10), min(d01, d11));
-                        if (skyFull && minD >= 0.99999) {
-                            oColor = texture(uHalfColor, vUv);
-                            return;
-                        }
-                        float maxD = max(max(d00, d10), max(d01, d11));
                         float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
+                        bool skyFull = dFull >= 0.99999;
                         vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
-                        vec2 f = clamp(halfCoord - vec2(q0), 0.0, 1.0);
-                        ivec2 qArr[4] = ivec2[4](ivec2(q0x, q0y), ivec2(q1x, q0y), ivec2(q0x, q1y), ivec2(q1x, q1y));
-                        ivec2 fArr[4] = ivec2[4](ivec2(fx0, fy0), ivec2(fx1, fy0), ivec2(fx0, fy1), ivec2(fx1, fy1));
-                        float wArr[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y),
-                                                 (1.0 - f.x) * f.y, f.x * f.y);
 
-                        if (!skyFull && maxD < 0.99999
-                                && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.04 * d0) {
-                            vec4 meanO = texture(uHalfColor, vUv);
-                            vec2 boxUv = (floor(vUv * pc.halfSize) + 0.5) / pc.halfSize;
-                            vec3 guideLow = texture(uFullGuide, boxUv).rgb;
-                            vec3 gain = clamp(meanO.rgb / max(guideLow, vec3(0.05)), vec3(0.0), vec3(2.0));
-                            oColor = vec4(max(vec3(0.0), meanO.rgb + gain * (guideCenter - guideLow)), meanO.a);
-                            return;
-                        }
+                        ivec2 qCenter = clamp(p >> 1, ivec2(0), halfMax);
 
-                        float dArr[4] = float[4](d00, d10, d01, d11);
                         vec3 sumI = vec3(0.0);
                         vec3 sumO = vec3(0.0);
                         vec3 sumII = vec3(0.0);
@@ -270,23 +220,39 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         vec4 bestColor = vec4(0.0);
                         float bestDepthW = -1.0;
 
-                        for (int k = 0; k < 4; k++) {
-                            float dSample = dArr[k];
-                            vec4 oSample = texelFetch(uHalfColor, qArr[k], 0);
-                            vec3 iSample = texelFetch(uFullGuide, fArr[k], 0).rgb;
+                        // 5-tap cross guided filter: 44% fewer texture fetches than 3x3 while
+                        // preserving full 2D horizontal+vertical luminance/color slope estimation.
+                        const ivec2 offsets[5] = ivec2[5](
+                            ivec2( 0,  0),
+                            ivec2(-1,  0),
+                            ivec2( 1,  0),
+                            ivec2( 0, -1),
+                            ivec2( 0,  1)
+                        );
+                        const float spatialWeights[5] = float[5](1.0, 0.5, 0.5, 0.5, 0.5);
+
+                        for (int k = 0; k < 5; k++) {
+                            ivec2 q = clamp(qCenter + offsets[k], ivec2(0), halfMax);
+                            ivec2 qFull = min(q * 2 + ivec2(1), fullMax);
+                            float dSample = texelFetch(uFullDepth, qFull, 0).r;
+                            vec4 oSample = texelFetch(uHalfColor, q, 0);
+                            vec3 iSample = texelFetch(uFullGuide, qFull, 0).rgb;
+
                             float d1 = max(nearPlusFar - dSample * farMinusNear, 1e-4);
                             float dDiff = d1 - d0;
                             float d1Sq = d1 * d1;
                             bool skyMismatch = skyFull != (dSample >= 0.99999);
                             float depthW = skyMismatch ? 1e-5 : d1Sq / (d1Sq + 64.0 * dDiff * dDiff);
-                            float w = max(wArr[k], 0.01) * depthW;
+                            float w = spatialWeights[k] * depthW;
                             vec3 iw = iSample * w;
+
                             sumI += iw;
                             sumO += oSample.rgb * w;
                             sumII += iw * iSample;
                             sumIO += iw * oSample.rgb;
                             sumAlpha += oSample.a * w;
                             weightSum += w;
+
                             if (depthW > bestDepthW) {
                                 bestDepthW = depthW;
                                 bestColor = oSample;
@@ -374,7 +340,7 @@ final class PackBilateralUpsampler implements AutoCloseable {
                                              (1.0 - f.x) * f.y, f.x * f.y);
 
                     if (!skyFull && maxD < 0.99999
-                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.04 * d0) {
+                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.015 * d0) {
                         vec4 meanO = texture(uHalfColor, vUv);
                         vec2 boxUv = (floor(vUv * pc.halfSize) + 0.5) / pc.halfSize;
                         vec3 guideLow = texture(uFullGuide, boxUv).rgb;
@@ -508,7 +474,7 @@ final class PackBilateralUpsampler implements AutoCloseable {
                                              (1.0 - f.x) * f.y, f.x * f.y);
 
                     if (!skyFull && maxD < 0.99999
-                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.04 * d0) {
+                            && (max(maxD, dFull) - min(minD, dFull)) * farMinusNear <= 0.015 * d0) {
                         vec4 meanO = texture(uHalfColor, vUv);
                         vec2 boxUv = (floor(vUv * pc.halfSize) + 0.5) / pc.halfSize;
                         vec3 guideLow = texture(uFullGuide, boxUv).rgb;

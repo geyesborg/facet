@@ -77,6 +77,27 @@ public final class FrustumPlanes {
         return intersectsAabb(minX, minY, minZ, minX + 16.0, minY + 16.0, minZ + 16.0);
     }
 
+    public boolean intersectsSectionAabbPadded(double minX, double minY, double minZ, double pad) {
+        return intersectsAabb(minX - pad, minY - pad, minZ - pad,
+                minX + 16.0 + pad, minY + 16.0 + pad, minZ + 16.0 + pad);
+    }
+
+    public boolean planesWithinTolerance(FrustumPlanes other, float normalEps, float distEps) {
+        if (other == this) return true;
+        if (other == null) return false;
+        float[] a = this.coefficients;
+        float[] b = other.coefficients;
+        for (int base = 0; base < FLOAT_COUNT; base += 4) {
+            if (Math.abs(a[base] - b[base]) > normalEps
+                    || Math.abs(a[base + 1] - b[base + 1]) > normalEps
+                    || Math.abs(a[base + 2] - b[base + 2]) > normalEps
+                    || Math.abs(a[base + 3] - b[base + 3]) > distEps) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * Conservative AABB/frustum intersection test for an arbitrary camera-relative box: the
      * p-vertex of the box against each plane. The box is culled only when its p-vertex - the

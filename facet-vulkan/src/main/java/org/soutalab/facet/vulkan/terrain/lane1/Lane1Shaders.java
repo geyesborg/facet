@@ -380,7 +380,7 @@ public final class Lane1Shaders {
                 // C4 (distant cutout -> opaque program): past 96 blocks, cutout texels sit
                 // at/below mip resolution, so drawing them with the SOLID program drops the
                 // alpha-test discard and restores early_fragment_tests on the far foliage tail.
-                const float CUTOUT_DISTANT_MIN_DIST2 = 4096.0;
+                const float CUTOUT_DISTANT_MIN_DIST2 = 1024.0;
                 uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u
                         : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u
                         : (dist2 < CUTOUT_DISTANT_MIN_DIST2 ? 9u : 11u));
@@ -1144,9 +1144,9 @@ public final class Lane1Shaders {
                 if (fragTiled > 0.5) {
                     // Per-block tiling: explicit gradients of UNWRAPPED local coordinate (S6 moire fix).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    vec2 du = dFdx(fragLocalUv) * 16.0;
-                    vec2 dv = dFdy(fragLocalUv) * 16.0;
-                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 1.0));
+                    vec2 du = dFdx(fragLocalUv);
+                    vec2 dv = dFdy(fragLocalUv);
+                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 0.00390625)) + 4.0;
                     texel = textureLod(atlas, uv, lod);
                 } else {
                     // Single cell: affine UV, implicit-derivative texture() avoids sample_d/dFdx/dFdy overhead.
@@ -1211,9 +1211,9 @@ public final class Lane1Shaders {
                     // Merged face: per-block tiling, explicit gradients of the
                     // UNWRAPPED local coordinate (the S6 moire fix, unchanged).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    vec2 du = dFdx(fragLocalUv) * 16.0;
-                    vec2 dv = dFdy(fragLocalUv) * 16.0;
-                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 1.0));
+                    vec2 du = dFdx(fragLocalUv);
+                    vec2 dv = dFdy(fragLocalUv);
+                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 0.00390625)) + 4.0;
                     texel = textureLod(atlas, uv, lod);
                 } else {
                     // Single cell: fract() is the identity across the face, so the
