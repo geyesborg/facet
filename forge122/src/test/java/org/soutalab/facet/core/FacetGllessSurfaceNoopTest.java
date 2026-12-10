@@ -192,7 +192,7 @@ class FacetGllessSurfaceNoopTest {
     }
 
     /**
-     * glIndex*/glFogCoord* are routed to their GLSM seats and glRasterPos* to the guard refusal, not
+     * glIndex-family/glFogCoord-family are routed to their GLSM seats and glRasterPos-family to the guard refusal, not
      * answered by the no-op set (e106): a mod setting the current index or fog coordinate raw had the
      * value dropped, so the matching query kept answering the initial value, and a raw raster position
      * vanished instead of receiving the refusal the mirrored path gives.
