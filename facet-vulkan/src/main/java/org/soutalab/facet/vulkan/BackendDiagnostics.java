@@ -151,6 +151,7 @@ final class BackendDiagnostics {
         return "textureUploadSubmits=" + (service == null ? 0L : service.submits())
                 + " textureUploadBytes=" + (service == null ? 0L : service.uploadedBytes())
                 + " textureUploadDeferredBytes=" + (service == null ? 0L : service.deferredBytesTotal())
+                + " textureUploadCancelled=" + (service == null ? 0L : service.cancelledRequests())
                 + " textureMipLevelWrites=[" + MipLevelWriteCensus.summary() + "]";
     }
 

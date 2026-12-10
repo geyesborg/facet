@@ -3992,10 +3992,22 @@ public final class VulkanGlTexture {
      */
     private void destroyImageResources() {
         // The shared upload service's queue names live image handles: a request still queued
-        // here would be recorded later against the image this method is about to retire. Drain
-        // it first (a no-op when nothing is queued), the same seat the patch batch's submit
-        // occupies in delete().
-        if (context.facet$textureUploadServiceOrNull() != null) {
+        // here would be recorded later against the image this method is about to retire. Drop
+        // this image's own requests first, then drain the rest (a no-op when nothing is
+        // queued), the same seat the patch batch's submit occupies in delete(). The cancel
+        // comes first on purpose: the drain has early exits (the frame-riding yield, the
+        // re-entrant no-op) that can leave the queue non-empty, and a queued request freezes
+        // the raw handle it was enqueued with, so a drain that yields would leave this
+        // image's requests pointing at a handle the destroy below retires (q-facet-v040-1086,
+        // the barrier recorded against a destroyed VkImage). A pending upload to an image
+        // being destroyed has no content worth preserving - the destroy erases the content
+        // facts anyway - so cancelling it loses nothing and makes the invariant independent
+        // of the drain's completeness. This runs before the ownsImage branch below: a
+        // foreign image's wrapper names the same handle value, so its queued requests are
+        // cancelled at this seat too.
+        TextureUploadService uploadService = context.facet$textureUploadServiceOrNull();
+        if (uploadService != null) {
+            uploadService.cancelRequestsFor(this.image);
             context.facet$drainTextureUploads();
         }
         if (!this.ownsImage) {
