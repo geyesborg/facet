@@ -159,6 +159,32 @@ final class DirectGlStateTracker {
                 org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit();
         this.shell.resourceStore.activeTextureUnit =
                 gameUnit <= 15 ? gameUnit : key.activeTextureUnit();
+        // The all-unit seed (q-0990, WHITEN0980B-SEAT §5): the filing below
+        // this block covers one slot only - the active unit's - but a draw's
+        // diffuse sampler reads a fixed unit (unit 0 for the FFP generated
+        // programs), not the active one. When the excursion is entered with
+        // a non-zero unit active (a lightmap bracket leaves one behind), the
+        // single-slot seed never filed unit 0, and the sampler resolved
+        // whatever an earlier excursion had left in that slot of the
+        // persistent store - a white leftover reads as a flat white shape
+        // (q-0633/q-0970: the Colt). The correct names were already in the
+        // dual-route ledger's per-unit slots at that moment (unit 0 held the
+        // Colt's texture 116 in the q-0633 reading); they simply never
+        // reached the store. Seed every unit the register key can publish
+        // (0..15) from that ledger, exactly: a unit whose ledger name is 0
+        // has its slot removed, extending the C-3 exact-seed discipline from
+        // the active slot to all units, so no unit keeps a leftover either.
+        org.soutalab.facet.vulkan.NativeTextureBindings bindings =
+                org.soutalab.facet.vulkan.NativeTextureBindings.current();
+        for (int unit = 0; unit < 16; unit++) {
+            int name = bindings.texture2d(unit);
+            long unitKey = DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D);
+            if (name != 0) {
+                this.shell.resourceStore.boundTextures.put(unitKey, name);
+            } else {
+                this.shell.resourceStore.boundTextures.remove(unitKey);
+            }
+        }
         int bound = register.boundTextureId();
         long boundKey = DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D);
         if (bound != 0) {

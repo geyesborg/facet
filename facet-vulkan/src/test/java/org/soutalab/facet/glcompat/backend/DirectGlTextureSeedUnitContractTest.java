@@ -68,6 +68,37 @@ class DirectGlTextureSeedUnitContractTest {
     }
 
     @Test
+    void seedFilesEveryUnitFromTheLedger() throws IOException {
+        String body = syncFromRegister();
+        assertTrue(body.contains("for (int unit = 0; unit < 16; unit++)"),
+                "the seed covers every unit the register key can publish"
+                        + " (0..15), not only the active unit's slot: a draw's"
+                        + " diffuse sampler reads a fixed unit, so a non-zero"
+                        + " active unit at entry must not leave unit 0 unseeded"
+                        + " (q-0990)");
+        assertTrue(body.contains("bindings.texture2d(unit)"),
+                "each unit's seed name is read from the dual-route ledger's"
+                        + " per-unit slot, the ledger that held the correct"
+                        + " name (unit 0 = texture 116) at the q-0633 reading");
+        assertTrue(body.contains(
+                        "boundTextures.put(unitKey, name)"),
+                "each unit's ledger name is filed into the converter store"
+                        + " under that unit's own texture key");
+    }
+
+    @Test
+    void seedRemovesSlotsWhoseLedgerNameIsZero() throws IOException {
+        String body = syncFromRegister();
+        assertTrue(body.contains(
+                        "boundTextures.remove(unitKey)"),
+                "the all-unit seed is exact, not additive: a unit whose"
+                        + " ledger name is 0 has its store slot removed, so a"
+                        + " previous excursion's leftover cannot survive on"
+                        + " any unit (the C-3 discipline, extended to all"
+                        + " units by q-0990)");
+    }
+
+    @Test
     void boundNameIsFiledUnderTheSeededUnit() throws IOException {
         String body = syncFromRegister();
         int assign = body.indexOf("this.shell.resourceStore.activeTextureUnit =");
