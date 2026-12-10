@@ -11933,6 +11933,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // read: this seat runs per batch, and the group seat notes the decision.
                 stateKey |= ITEM_LIGHTMAP_KEY_BIT;
             }
+            if (formatId == VulkanImmediateFormats.ITEM && LightmapMirrorCensus.enabled()
+                    && ITEM_OFFER_LINES++ < 256) {
+                float[] cap = this.owner.facet$lightmapForCapture();
+                System.out.println("[Facet] FACET_ITEM_OFFER state8=" + (state.length > 8 ? state[8] : -1)
+                        + " unit=" + (this.lightmapUnitEnabled ? 1 : 0)
+                        + " flag=" + ((stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0 ? 1 : 0)
+                        + " coords=" + (cap == null ? "null" : cap[0] + "," + cap[1])
+                        + " tex=" + boundTexture + " verts=" + vertexCount);
+            }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
             // full-screen passes with real programs, each of which mirrored its source texture - measured at 898
@@ -16910,6 +16919,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     private int[] lastUploadedLightmapPixels;
     private static int LIGHTMAP_IMAGE_LINES;
+    private static int ITEM_OFFER_LINES;
 
     private long lastUploadedLightmapImageHandle;
 
