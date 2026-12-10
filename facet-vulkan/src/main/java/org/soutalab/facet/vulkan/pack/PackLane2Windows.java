@@ -219,9 +219,25 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     // rejects on a byte[] segment (alignment 1) whatever the offset. The template
     // copy in and the commit copy out are byte-wise, so the staged bytes are
     // identical either way.
-    private final int[] drawRecordScratchWords =
-            new int[PackDrawData.STRIDE_BYTES / Integer.BYTES];
-    private final MemorySegment drawRecordScratch = MemorySegment.ofArray(drawRecordScratchWords);
+    private final MemorySegment drawRecordScratch = newDrawRecordScratch();
+
+    /**
+     * The draw-record scratch segment, backed by an {@code int[]} so the heap
+     * segment carries 4-byte alignment. {@code patchUniforms} patches the
+     * record through aligned {@code JAVA_INT} / {@code JAVA_FLOAT} accesses,
+     * which the FFM rejects on an alignment-1 ({@code byte[]}) segment
+     * whatever the offset - the frame-1 pack failure of 2026-12-10
+     * (writeInt at renderStage offset 320, segment byteSize 352) was exactly
+     * that rejection, and the {@code int[]} backing of 2efbe0396 is the fix.
+     * The segment retains its backing array, and the template copy in / the
+     * commit copy out are byte-wise, so the staged bytes are identical
+     * either way. Pinned behaviourally by
+     * {@code PackDrawRecordScratchAlignmentTest}.
+     */
+    static MemorySegment newDrawRecordScratch() {
+        return MemorySegment.ofArray(
+                new int[PackDrawData.STRIDE_BYTES / Integer.BYTES]);
+    }
 
     // Reusable L1-cached CPU staging for CPU vertex repack (C-12): PackVertexRepack writes
     // attribute-by-attribute with strided offsets, which causes write-combining churn when
