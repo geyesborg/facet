@@ -261,6 +261,12 @@ class FacetGllessSurfaceNoopTest {
      * straight through GL11/GL14 kept the last mirrored state. Source contract for the same
      * classpath reason as the sampler routes above.
     void rawRasterizerSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+     * The raw texgen family and the clamped/stipple polygon setters are routed to their seats,
+     * not dropped into the counted fallback: the seats existed (NativeTexGen rendering seat,
+     * GLSMTexEnvGen ledger seat, GLSMRasterizer), only the transformer's raw routes were
+     * missing (e129 census, e132), so a mod writing them straight through GL11 kept the last
+     * mirrored state. Source contract for the same classpath reason as the sampler routes above.
+    void rawTexGenAndPolygonSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -295,6 +301,23 @@ class FacetGllessSurfaceNoopTest {
                         "GLSMRasterizer.glPointParameter(pname, params)"},
                 {"glClipPlane", "(ILjava/nio/DoubleBuffer;)V",
                         "GLSMRasterizer.glClipPlane(plane, equation)"},
+                {"glTexGenf", "(IIF)V", "glTexGenf", "GLSMTexEnvGen.glTexGenf(coord, pname, param)"},
+                {"glTexGeni", "(III)V", "glTexGeni", "GLSMTexEnvGen.glTexGeni(coord, pname, param)"},
+                {"glTexGend", "(IID)V", "glTexGend", "GLSMTexEnvGen.glTexGend(coord, pname, param)"},
+                {"glTexGenfv", "(IILjava/nio/FloatBuffer;)V", "glTexGenfv",
+                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                {"glTexGeniv", "(IILjava/nio/IntBuffer;)V", "glTexGeniv",
+                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                {"glTexGendv", "(IILjava/nio/DoubleBuffer;)V", "glTexGendv",
+                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                {"nglTexGenfv", "(IIJ)V", "glTexGenPtrF", "memFloatBuffer(values, 4)"},
+                {"nglTexGeniv", "(IIJ)V", "glTexGenPtrI", "memGetInt(values)"},
+                {"nglTexGendv", "(IIJ)V", "glTexGenPtrD", "memDoubleBuffer(values, 4)"},
+                {"glPolygonOffsetClamp", "(FFF)V", "glPolygonOffsetClamp",
+                        "GLSMRasterizer.glPolygonOffsetClamp(factor, units, clamp)"},
+                {"glPolygonStipple", "(Ljava/nio/ByteBuffer;)V", "glPolygonStipple",
+                        "GLSMRasterizer.glPolygonStipple(pattern)"},
+                {"nglPolygonStipple", "(J)V", "glPolygonStipplePtr", "memByteBuffer(pattern, 128)"},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
@@ -305,6 +328,13 @@ class FacetGllessSurfaceNoopTest {
             assertTrue(hint.contains(route[2]),
                     "the hint forwards " + route[0] + " to its GLSM seat");
         }
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
+        assertTrue(hint.contains("NativeTexGen.current().setMode(coord - 0x2000, mode)"),
+                "the rendering seat receives raw texgen modes");
+        assertTrue(hint.contains("NativeTexGen.current().setPlane(coord - 0x2000, pname, a, b, c, d)"),
+                "the rendering seat receives raw texgen planes");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */

@@ -1357,6 +1357,133 @@ public final class FacetGllessHint {
     }
 
     /**
+     * A raw {@code GL11.glTexGeni}: texture-coordinate generation written straight through GL11,
+     * bypassing the GlStateManager mirror. Routed to both seats the mirror maintains: the
+     * rendering seat ({@code NativeTexGen}, as the tex-env writes above go to their native seat)
+     * and the GLSM ledger seat, so a raw write is visible to both lanes (e132).
+     */
+    public static void glTexGeni(int coord, int pname, int param) {
+        texGenMode(coord, pname, param);
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGeni(coord, pname, param);
+    }
+
+    /** A raw {@code GL11.glTexGenf}: the float form of the same write. */
+    public static void glTexGenf(int coord, int pname, float param) {
+        texGenMode(coord, pname, Math.round(param));
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGenf(coord, pname, param);
+    }
+
+    /** A raw {@code GL11.glTexGend}: the double form of the same write. */
+    public static void glTexGend(int coord, int pname, double param) {
+        texGenMode(coord, pname, (int) Math.round(param));
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGend(coord, pname, param);
+    }
+
+    /** A raw {@code GL11.glTexGenfv}: mode or plane through a float buffer, position unmoved. */
+    public static void glTexGenfv(int coord, int pname, java.nio.FloatBuffer params) {
+        if (params != null && params.remaining() >= 1) {
+            int at = params.position();
+            if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+                texGenMode(coord, pname, Math.round(params.get(at)));
+            } else if (params.remaining() >= 4) {
+                texGenPlane(coord, pname, params.get(at), params.get(at + 1),
+                        params.get(at + 2), params.get(at + 3));
+            }
+        }
+        if (params != null) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
+        }
+    }
+
+    /** A raw {@code GL11.glTexGeniv}: the int-buffer form of the same write. */
+    public static void glTexGeniv(int coord, int pname, java.nio.IntBuffer params) {
+        if (params != null && params.remaining() >= 1 && pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            texGenMode(coord, pname, params.get(params.position()));
+        }
+        if (params != null) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
+        }
+    }
+
+    /** A raw {@code GL11.glTexGendv}: the double-buffer form of the same write. */
+    public static void glTexGendv(int coord, int pname, java.nio.DoubleBuffer params) {
+        if (params != null && params.remaining() >= 1) {
+            int at = params.position();
+            if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+                texGenMode(coord, pname, (int) Math.round(params.get(at)));
+            } else if (params.remaining() >= 4) {
+                texGenPlane(coord, pname, (float) params.get(at), (float) params.get(at + 1),
+                        (float) params.get(at + 2), (float) params.get(at + 3));
+            }
+        }
+        if (params != null) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
+        }
+    }
+
+    /** {@code nglTexGenfv}: the pointer form of the float-buffer write. */
+    public static void glTexGenPtrF(int coord, int pname, long values) {
+        if (values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            glTexGenf(coord, pname, org.lwjgl.system.MemoryUtil.memGetFloat(values));
+        } else {
+            java.nio.FloatBuffer plane = org.lwjgl.system.MemoryUtil.memFloatBuffer(values, 4);
+            glTexGenfv(coord, pname, plane);
+        }
+    }
+
+    /** {@code nglTexGeniv}: the pointer form of the int-buffer write. */
+    public static void glTexGenPtrI(int coord, int pname, long values) {
+        if (values != 0L && pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            glTexGeni(coord, pname, org.lwjgl.system.MemoryUtil.memGetInt(values));
+        }
+    }
+
+    /** {@code nglTexGendv}: the pointer form of the double-buffer write. */
+    public static void glTexGenPtrD(int coord, int pname, long values) {
+        if (values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            glTexGend(coord, pname, org.lwjgl.system.MemoryUtil.memGetDouble(values));
+        } else {
+            java.nio.DoubleBuffer plane = org.lwjgl.system.MemoryUtil.memDoubleBuffer(values, 4);
+            glTexGendv(coord, pname, plane);
+        }
+    }
+
+    /** GL_S..GL_Q (0x2000..0x2003) onto the rendering seat's coordinate ordinals. */
+    private static void texGenMode(int coord, int pname, int mode) {
+        if (pname == 0x2500 && coord >= 0x2000 && coord <= 0x2003) { // GL_TEXTURE_GEN_MODE
+            org.soutalab.facet.vulkan.NativeTexGen.current().setMode(coord - 0x2000, mode);
+        }
+    }
+
+    private static void texGenPlane(int coord, int pname, float a, float b, float c, float d) {
+        if (coord >= 0x2000 && coord <= 0x2003) {
+            org.soutalab.facet.vulkan.NativeTexGen.current().setPlane(coord - 0x2000, pname, a, b, c, d);
+        }
+    }
+
+    /** A raw {@code GL46.glPolygonOffsetClamp}: the clamped polygon-offset seat. */
+    public static void glPolygonOffsetClamp(float factor, float units, float clamp) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonOffsetClamp(factor, units, clamp);
+    }
+
+    /** A raw {@code GL11.glPolygonStipple}: the seat's explicit unsupported report, not silence. */
+    public static void glPolygonStipple(java.nio.ByteBuffer pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonStipple(pattern);
+    }
+
+    /** {@code nglPolygonStipple}: the pointer form of the same report. */
+    public static void glPolygonStipplePtr(long pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonStipple(
+                pattern == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(pattern, 128));
+    }
+
+    /**
      * Calls of each native the transformer rewrote, when {@code -Dfacet.glless.census=true} made it count them.
      *
      * <p>The question this answers is "which vanilla or mod drawing still goes nowhere", and no existing counter could:
