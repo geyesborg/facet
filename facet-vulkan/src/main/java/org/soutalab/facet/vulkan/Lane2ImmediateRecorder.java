@@ -4946,8 +4946,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Item 29(b) offer census (q-1142): the variant-test inputs for one ITEM batch. */
     private void facet$noteItemOffer(int formatId, int[] state, long stateKey, int boundTexture, int vertexCount) {
-        if (!org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() || this.frame.frameId < 30
-                || ITEM_OFFER_LINES++ >= 300) {
+        if (ITEM_OFFER_LINES++ >= 512) {
             return;
         }
         facet$materializeOfferState();
@@ -4960,7 +4959,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " lmGlId=" + this.lightmapSourceGlId
                 + " lmSerial=" + (this.lightmapTexture == null ? -1 : this.lightmapTexture.instanceSerial())
                 + " lmBindless=" + facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId)
-                + " frame=" + this.frame.frameId + " hand=1");
+);
     }
 
     /** Item 29(b) record census (q-1142): the lit ITEM record's light-map pair as written. */
