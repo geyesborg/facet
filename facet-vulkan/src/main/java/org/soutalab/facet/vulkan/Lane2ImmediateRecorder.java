@@ -13118,7 +13118,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         long textureView = 0L;
         long textureSampler = 0L;
-        int boundTexture = boundTextureName;
+        // q-facet-v040-1052 (leg1046): a draw taken with texturing disabled must
+        // not carry the texture that happens to be bound into the pack replay.
+        // GL defines such a draw as untextured, but the window seat binds the
+        // captured view into the program's material set unconditionally, so the
+        // sky dome (POSITION only, texturing off) replayed under BSL sampled
+        // the stale block atlas left bound on the unit and presented it as a
+        // plate on the dome's top face. The fixed-path seat makes the same
+        // substitution (see the white stand-in at the immediate group seat):
+        // the 1x1 white texture is the faithful form of "no texture", leaving
+        // the vertex colours as they are. The ledger keeps the raw bound name
+        // beside this, so classification readings are unchanged.
+        int boundTexture = texture2dEnabled ? boundTextureName : whiteTextureId();
         if (boundTexture != 0) {
             if (this.textureRegistry == null) {
                 this.textureRegistry = this.owner.facet$registry();
