@@ -195,7 +195,9 @@ final class DirectGlQuadProvokingVertexContractTest {
         ByteBuffer streamed = sink.bufferBytes.get(span.bufferHandle());
         int[] values = new int[span.indexCount()];
         for (int i = 0; i < values.length; i++) {
-            values[i] = streamed.getInt(i * 4);
+            // The stream ring advances per draw: read at the span's own offset,
+            // not offset 0 (multi-draw tests otherwise re-read the first slice).
+            values[i] = streamed.getInt((int) span.offsetBytes() + i * 4);
         }
         return values;
     }
