@@ -1140,6 +1140,78 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glVertexAttrib4f", "(IFFFF)V", "glVertexAttrib4f"},
             {"glVertexAttrib4d", "(IDDDD)V", "glVertexAttrib4d"},
             {"glVertexAttrib4Nub", "(IBBBB)V", "glVertexAttrib4Nub"},
+            // Raw generic vertex attributes, vector and integer spellings (e222, q-1226;
+            // scalar float spellings are #1019): seat in GLSMCurrentAttribs, raw route absent.
+            {"nglVertexAttrib1sv", "(IJ)V", "glVertexAttrib1sv"},
+            {"glVertexAttrib1sv", "(IJ)V", "glVertexAttrib1sv"},
+            {"nglVertexAttrib1fv", "(IJ)V", "glVertexAttrib1fv"},
+            {"glVertexAttrib1fv", "(IJ)V", "glVertexAttrib1fv"},
+            {"nglVertexAttrib1dv", "(IJ)V", "glVertexAttrib1dv"},
+            {"glVertexAttrib1dv", "(IJ)V", "glVertexAttrib1dv"},
+            {"nglVertexAttrib2sv", "(IJ)V", "glVertexAttrib2sv"},
+            {"glVertexAttrib2sv", "(IJ)V", "glVertexAttrib2sv"},
+            {"nglVertexAttrib2fv", "(IJ)V", "glVertexAttrib2fv"},
+            {"glVertexAttrib2fv", "(IJ)V", "glVertexAttrib2fv"},
+            {"nglVertexAttrib2dv", "(IJ)V", "glVertexAttrib2dv"},
+            {"glVertexAttrib2dv", "(IJ)V", "glVertexAttrib2dv"},
+            {"nglVertexAttrib3sv", "(IJ)V", "glVertexAttrib3sv"},
+            {"glVertexAttrib3sv", "(IJ)V", "glVertexAttrib3sv"},
+            {"nglVertexAttrib3fv", "(IJ)V", "glVertexAttrib3fv"},
+            {"glVertexAttrib3fv", "(IJ)V", "glVertexAttrib3fv"},
+            {"nglVertexAttrib3dv", "(IJ)V", "glVertexAttrib3dv"},
+            {"glVertexAttrib3dv", "(IJ)V", "glVertexAttrib3dv"},
+            {"nglVertexAttrib4sv", "(IJ)V", "glVertexAttrib4sv"},
+            {"glVertexAttrib4sv", "(IJ)V", "glVertexAttrib4sv"},
+            {"nglVertexAttrib4fv", "(IJ)V", "glVertexAttrib4fv"},
+            {"glVertexAttrib4fv", "(IJ)V", "glVertexAttrib4fv"},
+            {"nglVertexAttrib4dv", "(IJ)V", "glVertexAttrib4dv"},
+            {"glVertexAttrib4dv", "(IJ)V", "glVertexAttrib4dv"},
+            {"nglVertexAttrib4bv", "(IJ)V", "glVertexAttrib4bv"},
+            {"glVertexAttrib4bv", "(IJ)V", "glVertexAttrib4bv"},
+            {"nglVertexAttrib4iv", "(IJ)V", "glVertexAttrib4iv"},
+            {"glVertexAttrib4iv", "(IJ)V", "glVertexAttrib4iv"},
+            {"nglVertexAttrib4ubv", "(IJ)V", "glVertexAttrib4ubv"},
+            {"glVertexAttrib4ubv", "(IJ)V", "glVertexAttrib4ubv"},
+            {"nglVertexAttrib4usv", "(IJ)V", "glVertexAttrib4usv"},
+            {"glVertexAttrib4usv", "(IJ)V", "glVertexAttrib4usv"},
+            {"nglVertexAttrib4uiv", "(IJ)V", "glVertexAttrib4uiv"},
+            {"glVertexAttrib4uiv", "(IJ)V", "glVertexAttrib4uiv"},
+            {"nglVertexAttrib4Nbv", "(IJ)V", "glVertexAttrib4Nbv"},
+            {"glVertexAttrib4Nbv", "(IJ)V", "glVertexAttrib4Nbv"},
+            {"nglVertexAttrib4Nsv", "(IJ)V", "glVertexAttrib4Nsv"},
+            {"glVertexAttrib4Nsv", "(IJ)V", "glVertexAttrib4Nsv"},
+            {"nglVertexAttrib4Niv", "(IJ)V", "glVertexAttrib4Niv"},
+            {"glVertexAttrib4Niv", "(IJ)V", "glVertexAttrib4Niv"},
+            {"nglVertexAttrib4Nubv", "(IJ)V", "glVertexAttrib4Nubv"},
+            {"glVertexAttrib4Nubv", "(IJ)V", "glVertexAttrib4Nubv"},
+            {"nglVertexAttrib4Nusv", "(IJ)V", "glVertexAttrib4Nusv"},
+            {"glVertexAttrib4Nusv", "(IJ)V", "glVertexAttrib4Nusv"},
+            {"nglVertexAttrib4Nuiv", "(IJ)V", "glVertexAttrib4Nuiv"},
+            {"glVertexAttrib4Nuiv", "(IJ)V", "glVertexAttrib4Nuiv"},
+            {"nglVertexAttribI1iv", "(IJ)V", "glVertexAttribI1iv"},
+            {"glVertexAttribI1iv", "(IJ)V", "glVertexAttribI1iv"},
+            {"nglVertexAttribI2iv", "(IJ)V", "glVertexAttribI2iv"},
+            {"glVertexAttribI2iv", "(IJ)V", "glVertexAttribI2iv"},
+            {"nglVertexAttribI3iv", "(IJ)V", "glVertexAttribI3iv"},
+            {"glVertexAttribI3iv", "(IJ)V", "glVertexAttribI3iv"},
+            {"nglVertexAttribI4iv", "(IJ)V", "glVertexAttribI4iv"},
+            {"glVertexAttribI4iv", "(IJ)V", "glVertexAttribI4iv"},
+            {"nglVertexAttribI1uiv", "(IJ)V", "glVertexAttribI1uiv"},
+            {"glVertexAttribI1uiv", "(IJ)V", "glVertexAttribI1uiv"},
+            {"nglVertexAttribI2uiv", "(IJ)V", "glVertexAttribI2uiv"},
+            {"glVertexAttribI2uiv", "(IJ)V", "glVertexAttribI2uiv"},
+            {"nglVertexAttribI3uiv", "(IJ)V", "glVertexAttribI3uiv"},
+            {"glVertexAttribI3uiv", "(IJ)V", "glVertexAttribI3uiv"},
+            {"nglVertexAttribI4uiv", "(IJ)V", "glVertexAttribI4uiv"},
+            {"glVertexAttribI4uiv", "(IJ)V", "glVertexAttribI4uiv"},
+            {"glVertexAttribI1i", "(II)V", "glVertexAttribI1i"},
+            {"glVertexAttribI2i", "(III)V", "glVertexAttribI2i"},
+            {"glVertexAttribI3i", "(IIII)V", "glVertexAttribI3i"},
+            {"glVertexAttribI4i", "(IIIII)V", "glVertexAttribI4i"},
+            {"glVertexAttribI1ui", "(II)V", "glVertexAttribI1ui"},
+            {"glVertexAttribI2ui", "(III)V", "glVertexAttribI2ui"},
+            {"glVertexAttribI3ui", "(IIII)V", "glVertexAttribI3ui"},
+            {"glVertexAttribI4ui", "(IIIII)V", "glVertexAttribI4ui"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
@@ -3417,6 +3489,52 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 }
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glFramebufferTexture2D", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // The rest of the framebuffer attachment/blit family (e174 census): only the 2D
+            // spelling above was routed, so layered/1D/3D attachments, renderbuffer attachments
+            // and blits between a mod's own framebuffers fell into the counted fallback.
+            if ("glFramebufferTexture".equals(name) || "nglFramebufferTexture".equals(name)
+                    || "glFramebufferRenderbuffer".equals(name) || "nglFramebufferRenderbuffer".equals(name)) {
+                // (IIII)V - target, attachment, texture/renderbuffertarget, level/renderbuffer.
+                for (int slot = 0; slot < 4; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        name.startsWith("ngl") ? name.substring(1) : name, "(IIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("glFramebufferTexture1D".equals(name) || "nglFramebufferTexture1D".equals(name)
+                    || "glFramebufferTextureLayer".equals(name) || "nglFramebufferTextureLayer".equals(name)
+                    || "glFramebufferTextureFace".equals(name) || "nglFramebufferTextureFace".equals(name)) {
+                // (IIIII)V - target, attachment, textarget/texture, texture/level, level/layer/face.
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        name.startsWith("ngl") ? name.substring(1) : name, "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("glFramebufferTexture3D".equals(name) || "nglFramebufferTexture3D".equals(name)) {
+                // (IIIIII)V - target, attachment, textarget, texture, level, zoffset.
+                for (int slot = 0; slot < 6; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glFramebufferTexture3D", "(IIIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("glBlitFramebuffer".equals(name) || "nglBlitFramebuffer".equals(name)) {
+                // (IIIIIIIIII)V - src/dst rects, mask, filter.
+                for (int slot = 0; slot < 10; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBlitFramebuffer", "(IIIIIIIIII)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
