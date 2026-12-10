@@ -209,6 +209,15 @@ class FacetGllessSurfaceNoopTest {
                 {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d", "GLSMCurrentAttribs.glSecondaryColor3d(red, green, blue)"},
                 {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b", "GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue)"},
                 {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub", "GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue)"},
+                // Raw 1D/3D texture uploads (e183): seats+capture existed, raw route was missing.
+                {"glTexImage1D", "(IIIIIIIJ)V", "glTexImage1DPtr", "GLSMTextures.glTexImage1D("},
+                {"nglTexImage1D", "(IIIIIIIJ)V", "glTexImage1DPtr", "GLSMTextures.glTexImage1D("},
+                {"glTexImage3D", "(IIIIIIIIIJ)V", "glTexImage3DPtr", "GLSMTextures.glTexImage3D("},
+                {"nglTexImage3D", "(IIIIIIIIIJ)V", "glTexImage3DPtr", "GLSMTextures.glTexImage3D("},
+                {"glTexSubImage1D", "(IIIIIIJ)V", "glTexSubImage1DPtr", "GLSMTextures.glTexSubImage1D("},
+                {"nglTexSubImage1D", "(IIIIIIJ)V", "glTexSubImage1DPtr", "GLSMTextures.glTexSubImage1D("},
+                {"glTexSubImage3D", "(IIIIIIIIIIJ)V", "glTexSubImage3DPtr", "GLSMTextures.glTexSubImage3D("},
+                {"nglTexSubImage3D", "(IIIIIIIIIIJ)V", "glTexSubImage3DPtr", "GLSMTextures.glTexSubImage3D("},
                 // e139 (q-1215 remainder): the short/int widths and every buffer spelling.
                 {"glSecondaryColor3s", "(SSS)V", "glSecondaryColor3s", "GLSMCurrentAttribs.glSecondaryColor3s(red, green, blue)"},
                 {"glSecondaryColor3us", "(SSS)V", "glSecondaryColor3us", "GLSMCurrentAttribs.glSecondaryColor3us(red, green, blue)"},
@@ -230,15 +239,6 @@ class FacetGllessSurfaceNoopTest {
                 {"glSecondaryColor3usv", "(J)V", "glSecondaryColor3usv", "glSecondaryColor3us(org.lwjgl.system.MemoryUtil.memGetShort(address),"},
                 {"nglSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv", "glSecondaryColor3ui(org.lwjgl.system.MemoryUtil.memGetInt(address),"},
                 {"glSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv", "glSecondaryColor3ui(org.lwjgl.system.MemoryUtil.memGetInt(address),"},
-                // Raw 1D/3D texture uploads (e183): seats+capture existed, raw route was missing.
-                {"glTexImage1D", "(IIIIIIIJ)V", "glTexImage1DPtr", "GLSMTextures.glTexImage1D("},
-                {"nglTexImage1D", "(IIIIIIIJ)V", "glTexImage1DPtr", "GLSMTextures.glTexImage1D("},
-                {"glTexImage3D", "(IIIIIIIIIJ)V", "glTexImage3DPtr", "GLSMTextures.glTexImage3D("},
-                {"nglTexImage3D", "(IIIIIIIIIJ)V", "glTexImage3DPtr", "GLSMTextures.glTexImage3D("},
-                {"glTexSubImage1D", "(IIIIIIJ)V", "glTexSubImage1DPtr", "GLSMTextures.glTexSubImage1D("},
-                {"nglTexSubImage1D", "(IIIIIIJ)V", "glTexSubImage1DPtr", "GLSMTextures.glTexSubImage1D("},
-                {"glTexSubImage3D", "(IIIIIIIIIIJ)V", "glTexSubImage3DPtr", "GLSMTextures.glTexSubImage3D("},
-                {"nglTexSubImage3D", "(IIIIIIIIIIJ)V", "glTexSubImage3DPtr", "GLSMTextures.glTexSubImage3D("},
         };
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
@@ -281,27 +281,6 @@ class FacetGllessSurfaceNoopTest {
      */
     @Test
     void programLifecycleRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
-    /**
-     * Raw blit/sync/flush/compressed-sub remainder (e175 census): glBlitFramebuffer,
-     * glWaitSync, glFlushMappedBufferRange and the compressed sub-image updates are
-     * routed to their GLSM seats, not counted as no-ops. Source contract, same
-     * classpath reason as the compile route above.
-     */
-    @Test
-    void blitSyncFlushCompressedSubRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
-    /**
-     * Raw multi-bind and copy-tex remainder is routed to its GLSMTextures seats, not dropped
-     * into the counted fallback: every seat already existed, only the transformer's raw route
-     * was missing. Source contract for the same classpath reason as above.
-     */
-    @Test
-    void multiBindCopyTexRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
-    /**
-     * Raw base-vertex draw remainder is routed to its GLSMDraws seats, not dropped into the
-     * counted fallback: seats and capture cases already existed, only the raw route was missing.
-     */
-    @Test
-    void baseVertexDrawRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
         String transformer = Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
         int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
@@ -328,6 +307,36 @@ class FacetGllessSurfaceNoopTest {
                         "GLSMPrograms.glBindFragDataLocation(program, colorNumber, name)"},
                 {"nglBindFragDataLocation", "(IIJ)V", "glBindFragDataLocationPtr",
                         "GLSMPrograms.glBindFragDataLocation(program, colorNumber,"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("name.equals(\"" + route[0] + "\")")
+                            && transformer.contains("\"" + route[1] + "\"")
+                            && transformer.contains("\"" + route[2] + "\""),
+                    route[0] + " is routed in the program route");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSMPrograms seat");
+        }
+    }
+
+    /**
+     * Raw blit/sync/flush/compressed-sub remainder (e175 census): glBlitFramebuffer,
+     * glWaitSync, glFlushMappedBufferRange and the compressed sub-image updates are
+     * routed to their GLSM seats, not counted as no-ops. Source contract, same
+     * classpath reason as the compile route above.
+     */
+    @Test
+    void blitSyncFlushCompressedSubRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
                 {"glBlitFramebuffer", "(IIIIIIIIII)V", "glBlitFramebuffer",
                         "GLSMFramebuffer.glBlitFramebuffer("},
                 {"glWaitSync", "(JIJ)V", "glWaitSync", "GLSMBuffers.glWaitSync(sync, flags, timeout)"},
@@ -342,6 +351,34 @@ class FacetGllessSurfaceNoopTest {
                         "GLStateManager.glCompressedTexSubImage3D("},
                 {"nglCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr",
                         "GLStateManager.glCompressedTexSubImage3D("},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("{\"" + route[0] + "\", \"" + route[1]
+                            + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is routed in the default-return table");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+    /**
+     * Raw multi-bind and copy-tex remainder is routed to its GLSMTextures seats, not dropped
+     * into the counted fallback: every seat already existed, only the transformer's raw route
+     * was missing. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void multiBindCopyTexRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
                 {"glBindSamplers", "(IIJ)V", "glBindSamplers", "GLSMTextures.glBindSamplers(first, count,"},
                 {"nglBindSamplers", "(IIJ)V", "glBindSamplers", "GLSMTextures.glBindSamplers(first, count,"},
                 {"glBindTextures", "(IIJ)V", "glBindTextures", "GLSMTextures.glBindTextures(first, count,"},
@@ -360,6 +397,33 @@ class FacetGllessSurfaceNoopTest {
                         "GLSMTextures.glCopyTexSubImage3D(target,"},
                 {"nglCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D",
                         "GLSMTextures.glCopyTexSubImage3D(target,"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+    /**
+     * Raw base-vertex draw remainder is routed to its GLSMDraws seats, not dropped into the
+     * counted fallback: seats and capture cases already existed, only the raw route was missing.
+     */
+    @Test
+    void baseVertexDrawRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
                 {"glDrawRangeElementsBaseVertex", "(IIIILjava/nio/ByteBuffer;I)V",
                         "glDrawRangeElementsBaseVertex", "drawRangeElementsBaseVertexRoute(mode, start,"},
                 {"nglDrawRangeElementsBaseVertex", "(IIIIIJI)V",
@@ -373,20 +437,10 @@ class FacetGllessSurfaceNoopTest {
         for (String[] route : routes) {
             assertTrue(!noopSet.contains("\"" + route[0] + "\""),
                     route[0] + " has a route and must not be listed in the no-op set");
-            assertTrue(transformer.contains("name.equals(\"" + route[0] + "\")")
-                            && transformer.contains("\"" + route[1] + "\"")
-                            && transformer.contains("\"" + route[2] + "\""),
-                    route[0] + " is routed in the program route");
-            assertTrue(hint.contains(route[3]),
-                    "the hint forwards " + route[0] + " to its GLSMPrograms seat");
-            assertTrue(transformer.contains("{\"" + route[0] + "\", \"" + route[1]
-                            + "\", \"" + route[2] + "\"}"),
-                    route[0] + " is routed in the default-return table");
             assertTrue(transformer.contains(
                             "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
                     route[0] + " is in the table-driven route set");
             assertTrue(hint.contains(route[3]),
-                    "the hint forwards " + route[0] + " to its GLSM seat");
                     "the hint forwards " + route[0] + " to its capture route");
         }
     }

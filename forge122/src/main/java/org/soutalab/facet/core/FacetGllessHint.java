@@ -3459,6 +3459,8 @@ public final class FacetGllessHint {
             return view.slice();
         }
         return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
+    }
+
     /** A raw {@code GL44.glBindSamplers}: binds a range of sampler objects; a null pointer unbinds the range. */
     public static void glBindSamplers(int first, int count, long samplers) {
         if (count <= 0) return;
