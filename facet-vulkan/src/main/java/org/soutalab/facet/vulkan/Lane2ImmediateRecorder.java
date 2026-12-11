@@ -10115,7 +10115,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (JM_TILE_DUMP && FRAME_DUMP_DIR != null && this.jmTileDumpFrames < JM_TILE_DUMP_LIMIT
                 && this.owner != null
                 && (org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null
-                        ? this.frame.frameId > 200L
+                        ? this.frame.frameId > 380L
                         : this.jmBracketDrewThisFrame || facet$jmAnyTileTexturePresent())) {
             facet$jmDumpTiles();
         }
