@@ -632,6 +632,44 @@ public final class TextureCopyService {
                             + " call=" + (this.copiesThisPresent + 1)
                             + " pending=" + pendingBeforeCopy
                             + " src=" + x + "," + y + " " + width + "x" + height + " corner=" + corner);
+                    // #1178: the depth counterpart of the corner read, on the route the panorama copy actually
+                    // takes. The existing FACET_DEPTH_END readback sits on the host route behind a hard-coded
+                    // present window and the mirror-dump switch, so the native blit route - the menu's usual
+                    // path - never reaches it, and a leg cannot separate "the copy reads stale colour" from
+                    // "the depth the cube tested against is stale" on the copies that matter. Same helper, same
+                    // line shape, gated by this probe's own flag: the first copy of a present (right after this
+                    // frame's cube) and the seventh (after the blurs, the state the next frame's cube inherits).
+                    // A failed submit or read is named on the line instead of staying silent, so an absent
+                    // sample is never read as a cleared box.
+                    if (windowSource && (this.copiesThisPresent == 0 || this.copiesThisPresent == 6)
+                            && this.host.frameTarget() != null
+                            && this.host.frameTarget().depthImage() != 0L) {
+                        boolean depthSubmitted = this.host.submitCopySource();
+                        boolean depthIdle = depthSubmitted && this.host.waitForIdle();
+                        int depthWidth = Math.min(256, this.host.targetWidth());
+                        int depthHeight = Math.min(256, this.host.targetHeight());
+                        float[] depthBox = depthIdle ? readDepthRectangle(this.host.frameTarget().depthImage(),
+                                0, 0, depthWidth, depthHeight, VulkanDepthFormat.chosen(),
+                                this.host.frameTarget().depthLayout(), this.host.frameTarget().depthLayout())
+                                : null;
+                        if (depthBox != null) {
+                            float depthMin = Float.MAX_VALUE;
+                            int depthAtOne = 0;
+                            for (float value : depthBox) {
+                                depthMin = Math.min(depthMin, value);
+                                if (value >= 0.999F) {
+                                    depthAtOne++;
+                                }
+                            }
+                            System.out.println("[Facet] FACET_DEPTH_END present=" + this.host.presentSerial()
+                                    + " call=" + (this.copiesThisPresent + 1) + " route=native"
+                                    + " min=" + depth3(depthMin) + " atOne=" + depthAtOne + "/" + depthBox.length);
+                        } else {
+                            System.out.println("[Facet] FACET_DEPTH_END present=" + this.host.presentSerial()
+                                    + " call=" + (this.copiesThisPresent + 1) + " route=native"
+                                    + " read=" + (depthIdle ? "unread" : "unsubmitted"));
+                        }
+                    }
                 }
                 if (!this.host.submitCopySource()) {
                     blitRefusal = "the source's recordings could not be submitted before the native copy";
