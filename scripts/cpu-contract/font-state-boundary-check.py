@@ -184,7 +184,8 @@ def check_entry(text, failures):
     # delegation to a sibling door that does; a door that starts storing state bare would
     # bypass every boundary at once.
     for path, door in GLSM_DOORS:
-        bodies = method_bodies(path.read_text(encoding='utf-8'), door)
+        text = path.read_text(encoding='utf-8')
+        bodies = method_bodies(text, door)
         if not bodies:
             failures.append('entry: GLSM door %s not found in %s' % (door, path.name))
             continue
@@ -193,8 +194,19 @@ def check_entry(text, failures):
         # machinery, and every other overload must delegate to a sibling overload
         # instead of storing state bare.
         def applies(body):
-            return ('EXECUTOR.' in body or 'beforeModify(' in body
-                    or 'tryBlend' in body or 'GLSMBlend.' in body)
+            if ('EXECUTOR.' in body or 'beforeModify(' in body
+                    or 'tryBlend' in body or 'GLSMBlend.' in body):
+                return True
+            # One delegation hop to a same-file worker (q-1342 split the blend
+            # equation doors onto applyBlendEquation): the worker itself must
+            # apply through the machinery, so a bare-storing door still fails.
+            for callee in re.findall(r'\b(\w+)\(', body):
+                if callee == door:
+                    continue
+                for worker in method_bodies(text, callee):
+                    if 'EXECUTOR.' in worker or 'beforeModify(' in worker:
+                        return True
+            return False
         if not any(applies(body) for body in bodies) or not all(
                 applies(body) or (door + '(') in body for body in bodies):
             failures.append('entry: GLSM door %s no longer applies through its boundary machinery' % door)

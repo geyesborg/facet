@@ -43,6 +43,16 @@ public final class GLSMAttribStack {
 
     private GLSMAttribStack() {}
 
+    /** Records one display-list command; returns true when recording is COMPILE-only. */
+    private static boolean compileOnly(Runnable record) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode == RecordMode.NONE) {
+            return false;
+        }
+        record.run();
+        return mode == RecordMode.COMPILE;
+    }
+
     public static void glPushClientAttrib(int mask) {
         rejectExitCapture();
         final int slot = ctx().clientAttribStackPointer;
@@ -80,24 +90,16 @@ public final class GLSMAttribStack {
     }
 
     public static void glPushAttrib(int mask) {
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordPushAttrib(mask);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
+        if (compileOnly(() -> DisplayListManager.recordPushAttrib(mask))) {
+            return;
         }
         GLDebug.pushGroup("pushState");
         GLStateManager.pushState(mask);
     }
 
     public static void glPopAttrib() {
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordPopAttrib();
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
+        if (compileOnly(DisplayListManager::recordPopAttrib)) {
+            return;
         }
         GLDebug.popGroup();
         ctx().poppingAttributes = true;
@@ -119,12 +121,8 @@ public final class GLSMAttribStack {
     }
 
     public static void registerModifiedState(int id) {
-            final GLContextState glCtx = ctx();
-            if (glCtx.attribDepth > 0) {
-                final int depth = glCtx.attribDepth - 1;
-                glCtx.modifiedIds[depth][glCtx.modifiedCount[depth]++] = id;
-            }
-        }
+        registerModifiedState(ctx(), id);
+    }
 
     public static void registerModifiedState(GLContextState c, int id) {
         if (c.attribDepth > 0) {
@@ -150,94 +148,110 @@ public final class GLSMAttribStack {
     }
 
     public static void retainModifiedState(int depth, RetainedState out) {
-            final GLContextState glCtx = ctx();
-            if (depth < 0 || depth != glCtx.attribDepth - 1) {
-                throw new IllegalStateException("retainModifiedState: depth " + depth + " is not the open push (attrib depth " + glCtx.attribDepth + ")");
-            }
-            glCtx.retainedOwner = out;
-            final int count = glCtx.modifiedCount[depth];
-            final int[] ids = glCtx.modifiedIds[depth];
-            final CowStateStack<?>[] stackById = glCtx.stackById;
-            out.ensureCapacity(count);
-            for (int i = 0; i < count; i++) {
-                final int id = ids[i];
-                stackById[id].captureSlot(RETAINED_SLOT);
-                out.ids[i] = id;
-            }
-            out.count = count;
-            out.program = glCtx.activeProgram;
-            out.programGen = programLifetimeGeneration;
+        final GLContextState glCtx = ctx();
+        if (depth < 0 || depth != glCtx.attribDepth - 1) {
+            throw new IllegalStateException("retainModifiedState: depth " + depth + " is not the open push (attrib depth " + glCtx.attribDepth + ")");
         }
+        glCtx.retainedOwner = out;
+        final int count = glCtx.modifiedCount[depth];
+        final int[] ids = glCtx.modifiedIds[depth];
+        final CowStateStack<?>[] stackById = glCtx.stackById;
+        out.ensureCapacity(count);
+        for (int i = 0; i < count; i++) {
+            final int id = ids[i];
+            stackById[id].captureSlot(RETAINED_SLOT);
+            out.ids[i] = id;
+        }
+        out.count = count;
+        out.program = glCtx.activeProgram;
+        out.programGen = programLifetimeGeneration;
+    }
 
     public static void applyRetainedState(RetainedState in) {
-        rejectExitCapture();
-            final GLContextState glCtx = ctx();
-            if (glCtx.retainedOwner != in) return;
-            final CowStateStack<?>[] stackById = glCtx.stackById;
-            final byte[] kindById = glCtx.kindById;
-            final int[] ids = in.ids;
-            final int count = in.count;
-            int first = 0;
-            while (first < count && !CowDispatch.slotChanged(kindById[ids[first]], stackById[ids[first]], RETAINED_SLOT)) first++;
-            if (first < count) applyRetainedChanges(glCtx, in, first);
-            if (in.program != glCtx.activeProgram && (in.program == 0 || in.programGen == programLifetimeGeneration)) {
-                glUseProgram(in.program);
-            }
+    rejectExitCapture();
+        final GLContextState glCtx = ctx();
+        if (glCtx.retainedOwner != in) return;
+        final CowStateStack<?>[] stackById = glCtx.stackById;
+        final byte[] kindById = glCtx.kindById;
+        final int[] ids = in.ids;
+        final int count = in.count;
+        int first = 0;
+        while (first < count && !CowDispatch.slotChanged(kindById[ids[first]], stackById[ids[first]], RETAINED_SLOT)) first++;
+        if (first < count) applyRetainedChanges(glCtx, in, first);
+        if (in.program != glCtx.activeProgram && (in.program == 0 || in.programGen == programLifetimeGeneration)) {
+            glUseProgram(in.program);
         }
+    }
 
     public static void replayStateToBackend() {
         rejectExitCapture();
-            final GLContextState glCtx = ctx();
+        final GLContextState glCtx = ctx();
+        replayBooleanStates(glCtx);
+        replayBindings(glCtx);
+        replayDepthBlendColor(glCtx);
+        replayStencil(glCtx);
+        replayViewportAndPolygon(glCtx);
+    }
 
-            final List<BooleanStateStack> booleanStates = glCtx.allBooleanStates;
-            for (int i = 0; i < booleanStates.size(); i++) {
-                booleanStates.get(i).applyToBackend();
-            }
-
-            EXECUTOR.bindVertexArray(glCtx.boundVAO != 0 ? glCtx.boundVAO : glCtx.defaultVAO);
-            EXECUTOR.bindBuffer(GL15.GL_ARRAY_BUFFER, glCtx.boundVBO);
-            EXECUTOR.useProgram(glCtx.activeProgram);
-            glCtx.ffp.invalidateProgram();
-
-            EXECUTOR.depthFunc(glCtx.depthState.getFunc());
-            EXECUTOR.depthMask(glCtx.depthState.isMaskEnabled());
-            EXECUTOR.clearDepth(glCtx.depthState.getClearValue());
-
-            GLStateManager.issueBlendFunc(glCtx.blendState);
-            EXECUTOR.blendEquationSeparate(glCtx.blendState.getEquationRgb(), glCtx.blendState.getEquationAlpha());
-            EXECUTOR.blendColor(glCtx.blendState.getBlendColorR(), glCtx.blendState.getBlendColorG(), glCtx.blendState.getBlendColorB(), glCtx.blendState.getBlendColorA());
-            EXECUTOR.colorMask(glCtx.colorMask.red, glCtx.colorMask.green, glCtx.colorMask.blue, glCtx.colorMask.alpha);
-            EXECUTOR.clearColor(glCtx.clearColor.getRed(), glCtx.clearColor.getGreen(), glCtx.clearColor.getBlue(), glCtx.clearColor.getAlpha());
-            EXECUTOR.logicOp(glCtx.logicOpMode.getValue());
-
-            EXECUTOR.stencilFuncSeparate(GL11.GL_FRONT, glCtx.stencilState.getFuncFront(), glCtx.stencilState.getRefFront(), glCtx.stencilState.getValueMaskFront());
-            EXECUTOR.stencilFuncSeparate(GL11.GL_BACK, glCtx.stencilState.getFuncBack(), glCtx.stencilState.getRefBack(), glCtx.stencilState.getValueMaskBack());
-            EXECUTOR.stencilOpSeparate(GL11.GL_FRONT, glCtx.stencilState.getFailOpFront(), glCtx.stencilState.getZFailOpFront(), glCtx.stencilState.getZPassOpFront());
-            EXECUTOR.stencilOpSeparate(GL11.GL_BACK, glCtx.stencilState.getFailOpBack(), glCtx.stencilState.getZFailOpBack(), glCtx.stencilState.getZPassOpBack());
-            EXECUTOR.stencilMaskSeparate(GL11.GL_FRONT, glCtx.stencilState.getWriteMaskFront());
-            EXECUTOR.stencilMaskSeparate(GL11.GL_BACK, glCtx.stencilState.getWriteMaskBack());
-            EXECUTOR.clearStencil(glCtx.stencilState.getClearValue());
-
-            EXECUTOR.viewport(glCtx.viewportState.x, glCtx.viewportState.y, glCtx.viewportState.width, glCtx.viewportState.height);
-            EXECUTOR.depthRange(glCtx.viewportState.depthRangeNear, glCtx.viewportState.depthRangeFar);
-            EXECUTOR.scissor(glCtx.scissorState.x, glCtx.scissorState.y, glCtx.scissorState.width, glCtx.scissorState.height);
-            EXECUTOR.lineWidth(Math.max(lineWidthMin, Math.min(lineWidthMax, glCtx.lineState.getWidth())));
-            applyPointState(glCtx);
-            applyHintState(glCtx);
-
-            EXECUTOR.polygonMode(GL11.GL_FRONT_AND_BACK, glCtx.polygonState.getFrontMode());
-            applyPolygonOffset(glCtx);
-            EXECUTOR.cullFace(glCtx.polygonState.getCullFaceMode());
-            EXECUTOR.frontFace(glCtx.polygonState.getFrontFace());
-            EXECUTOR.bindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, glCtx.drawFramebuffer);
-            EXECUTOR.bindFramebuffer(GL30.GL_READ_FRAMEBUFFER, glCtx.readFramebuffer);
+    private static void replayBooleanStates(GLContextState glCtx) {
+        final List<BooleanStateStack> booleanStates = glCtx.allBooleanStates;
+        for (int i = 0; i < booleanStates.size(); i++) {
+            booleanStates.get(i).applyToBackend();
         }
+    }
+
+    private static void replayBindings(GLContextState glCtx) {
+        EXECUTOR.bindVertexArray(glCtx.boundVAO != 0 ? glCtx.boundVAO : glCtx.defaultVAO);
+        EXECUTOR.bindBuffer(GL15.GL_ARRAY_BUFFER, glCtx.boundVBO);
+        EXECUTOR.useProgram(glCtx.activeProgram);
+        glCtx.ffp.invalidateProgram();
+    }
+
+    private static void replayDepthBlendColor(GLContextState glCtx) {
+        EXECUTOR.depthFunc(glCtx.depthState.getFunc());
+        EXECUTOR.depthMask(glCtx.depthState.isMaskEnabled());
+        EXECUTOR.clearDepth(glCtx.depthState.getClearValue());
+
+        GLStateManager.issueBlendFunc(glCtx.blendState);
+        EXECUTOR.blendEquationSeparate(glCtx.blendState.getEquationRgb(), glCtx.blendState.getEquationAlpha());
+        EXECUTOR.blendColor(glCtx.blendState.getBlendColorR(), glCtx.blendState.getBlendColorG(), glCtx.blendState.getBlendColorB(), glCtx.blendState.getBlendColorA());
+        EXECUTOR.colorMask(glCtx.colorMask.red, glCtx.colorMask.green, glCtx.colorMask.blue, glCtx.colorMask.alpha);
+        EXECUTOR.clearColor(glCtx.clearColor.getRed(), glCtx.clearColor.getGreen(), glCtx.clearColor.getBlue(), glCtx.clearColor.getAlpha());
+        EXECUTOR.logicOp(glCtx.logicOpMode.getValue());
+    }
+
+    private static void replayStencil(GLContextState glCtx) {
+        // Per-operation front/back order is the backend emission order; keep it.
+        EXECUTOR.stencilFuncSeparate(GL11.GL_FRONT, glCtx.stencilState.getFuncFront(), glCtx.stencilState.getRefFront(), glCtx.stencilState.getValueMaskFront());
+        EXECUTOR.stencilFuncSeparate(GL11.GL_BACK, glCtx.stencilState.getFuncBack(), glCtx.stencilState.getRefBack(), glCtx.stencilState.getValueMaskBack());
+        EXECUTOR.stencilOpSeparate(GL11.GL_FRONT, glCtx.stencilState.getFailOpFront(), glCtx.stencilState.getZFailOpFront(), glCtx.stencilState.getZPassOpFront());
+        EXECUTOR.stencilOpSeparate(GL11.GL_BACK, glCtx.stencilState.getFailOpBack(), glCtx.stencilState.getZFailOpBack(), glCtx.stencilState.getZPassOpBack());
+        EXECUTOR.stencilMaskSeparate(GL11.GL_FRONT, glCtx.stencilState.getWriteMaskFront());
+        EXECUTOR.stencilMaskSeparate(GL11.GL_BACK, glCtx.stencilState.getWriteMaskBack());
+        EXECUTOR.clearStencil(glCtx.stencilState.getClearValue());
+    }
+
+    private static void replayViewportAndPolygon(GLContextState glCtx) {
+        EXECUTOR.viewport(glCtx.viewportState.x, glCtx.viewportState.y, glCtx.viewportState.width, glCtx.viewportState.height);
+        EXECUTOR.depthRange(glCtx.viewportState.depthRangeNear, glCtx.viewportState.depthRangeFar);
+        EXECUTOR.scissor(glCtx.scissorState.x, glCtx.scissorState.y, glCtx.scissorState.width, glCtx.scissorState.height);
+        EXECUTOR.lineWidth(Math.max(lineWidthMin, Math.min(lineWidthMax, glCtx.lineState.getWidth())));
+        applyPointState(glCtx);
+        applyHintState(glCtx);
+
+        EXECUTOR.polygonMode(GL11.GL_FRONT_AND_BACK, glCtx.polygonState.getFrontMode());
+        applyPolygonOffset(glCtx);
+        EXECUTOR.cullFace(glCtx.polygonState.getCullFaceMode());
+        EXECUTOR.frontFace(glCtx.polygonState.getFrontFace());
+        EXECUTOR.bindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, glCtx.drawFramebuffer);
+        EXECUTOR.bindFramebuffer(GL30.GL_READ_FRAMEBUFFER, glCtx.readFramebuffer);
+    }
 
     public static boolean isPoppingAttributes() {
-            return ctx().poppingAttributes;
-        }
+        return ctx().poppingAttributes;
+    }
 
     public static int getAttribDepth() {
-            return ctx().attribDepth;
-        }
+        return ctx().attribDepth;
+    }
 }

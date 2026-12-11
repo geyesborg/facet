@@ -12,6 +12,8 @@ package org.soutalab.facet.glcompat.hooks;
 import org.soutalab.facet.glcompat.DisplayListManager;
 
 public final class GLSMHooks {
+
+    // Deferred state handlers, installed by the pipeline host.
     public static DeferredBlendHandler blendHandler;
     public static DeferredAlphaHandler alphaHandler;
     public static DeferredDepthColorHandler depthColorHandler;
@@ -33,6 +35,8 @@ public final class GLSMHooks {
     public static GlintColorHandler glintColorHandler;
     /** Pending shader-pack program selection that has to run outside display-list recording. */
     public static PendingProgramSelection pendingProgramSelection;
+
+    // Pending program selection.
 
     /** Resolves a program selection deferred while a batch or a display list owned the program. */
     public static void resolvePendingProgram() {
@@ -60,6 +64,8 @@ public final class GLSMHooks {
             callback.onTextureBound(textureUnit, textureId);
         }
     }
+
+    // Consumer gate for per-call snapshot/event work.
 
     /** Escape hatch: -Dfacet.glsmHooksAlwaysActive=true forces the consumer gate on. */
     private static final boolean ALWAYS_ACTIVE = org.soutalab.facet.core.DebugProps.bool("facet.glsmHooksAlwaysActive");
