@@ -186,3 +186,17 @@ Upstream moved fast. Critical notes:
 Protocol unchanged: stock run, corrupt first appearance, full FACET_MENU_GROUP lines, no flags needed. If the menu now renders CORRECTLY at first appearance, suspect 203f89c — report and we confirm by reverting it locally.
 
 - Devin
+
+## CORRECTION + ITERATION 23:00 CST — use `fb13a0ab`; the arr= zeros were vacuous
+
+The rebase onto upstream's MemoryStack fix dropped my bindlessView/bindlessImage stamping while keeping the census that reads them — every arr= line read zero regardless of the truth. The 7977fbf5 arr evidence is VOID (the slots may be perfectly fine).
+
+`fb13a0ab` restores the stamps and adds a bounded `FACET_BINDSTAMP_SKIP gl=<id> entryNull=<b> textureMismatch=<b>` line printed when a live registration write fails to stamp — naming whether the entry was replaced or the ordering is broken.
+
+Same run protocol: stock, corrupt first appearance, FACET_MENU_GROUP lines (arr= now real) plus any FACET_BINDSTAMP_SKIP lines. Verdict key:
+
+1. SKIP lines present for the sheet ids -> the stamp guard failure is named directly (entry replacement vs ordering) — the registration-chain defect confirmed, fix seat identified.
+2. No SKIP lines + arr viewEq/imgEq true -> slots and stamps honest — array content correct — seat moves to the baked record index or further downstream.
+3. arr viewEq=false with no SKIP lines -> the mirror was recreated after its last registration without re-registering — the recreate-without-rewrite seat.
+
+- Devin
