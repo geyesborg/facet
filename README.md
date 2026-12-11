@@ -47,6 +47,9 @@ Facet owns the entire rendering pipeline, so the renderer and shader mods in its
 - **Custom Loading Screen (CLS)** — the mod cannot run alongside Facet, which draws the loading screen natively; CLS screen configurations are interpreted on Facet's own splash surface instead, so existing CLS setups still apply.
 - **LOD mods** — LOD is a supported, built-in feature of Facet: its own LOD system (Lane 4) builds simplified terrain from live chunks and from region files on disk, and draws it beyond the loaded area in the same pipeline. The video-settings toggle is off by default for now, while the final LOD acceptance gates complete.
 
+- **Gnetum** — HUD caching. Facet caches the HUD into front/back targets, redraws only a rotating pass of elements per frame (partitioned by measured element cost), and composites the completed front face each frame. It is built in and on by default (`useHudCache` in the video settings); elements without a reliable dirty signal stay on the every-frame path.
+- **SmoothFont** — font rendering quality. Facet already draws text on its own native batched glyph path, which is why SmoothFont cannot coexist with it. The supersampled-glyph quality replacement (clean glyphs at fractional GUI scales) is in progress, not finished — this entry tracks that work rather than claiming it.
+
 One item is a goal rather than a finished replacement: the **Angelica** stack as a whole — a Vulkan-native counterpart to the 1.7.10 GL-backend mod. Facet's Direct-GL converter already serves the mods that issue raw OpenGL calls; full Angelica equivalence is the stated design target, not a claim.
 
 ## Built Into Facet
@@ -163,6 +166,57 @@ pinned Celeritas frame time (≤ 0.302 ms) was judged unreachable without giving
 correctness, so the vanilla bar was reset to ≤ 0.6 ms; the RX 6400 result above
 meets it and is ahead of the pinned Celeritas line (0.604 ms). UHD 630 vanilla is
 not listed: it has no established measurement on the current build yet.
+
+## Why It's Fast
+
+Facet is not an OpenGL renderer with a Vulkan shim underneath. The game window is
+created without an OpenGL context, and terrain, entities, items, particles, sky,
+clouds, the GUI, and the shader-pack pipeline all run on native Vulkan 1.3 paths.
+Only mods that issue raw OpenGL calls go through the general-purpose Direct-GL
+converter; everything Facet owns bypasses it. That split is the foundation: the
+hot paths are designed for Vulkan's explicit model instead of paying to emulate
+OpenGL's implicit one.
+
+The main mechanisms, roughly in order of where frame time goes:
+
+- **GPU-driven terrain.** Chunk sections are meshed into a packed 24-byte vertex
+  format and drawn with indirect drawing, so the CPU does not issue a draw call
+  per section. Visibility is decided with a Hi-Z occlusion pyramid on the GPU,
+  and the terrain draw list is retained frame to frame: a visibility graph with
+  padded-frustum hysteresis means small camera movements reuse the previous
+  frame's decisions instead of rebuilding them (in the benchmark legs, draw-list
+  rebuilds dropped from 597/600 frames to 11/600). Translucent ordering and its
+  staging buffers are cached the same way, keyed by epoch.
+- **Culling before shading.** Entities and block entities are tested against the
+  Hi-Z pyramid on the GPU rather than ray-traced on the CPU, and terrain cutout
+  work is bucketed by distance. Work that cannot reach the screen is removed
+  before it costs vertex or fragment time.
+- **A native shader-pack pipeline.** Iris-format packs are parsed in-house and
+  compiled into Facet's own Vulkan pass graph — there is no Iris fork and no GL
+  state machine in the loop. The `perf/2x-mega-push` series (PR #961) added, among
+  other things: shadow-map reuse across frames with camera-motion invalidation,
+  a depth-only prepass for the main solid pass, half-resolution deferred/composite
+  planning with a bilateral upsampler, dynamic fragment shading rate, and SPIR-V
+  level pruning so pack shaders do not sample mip levels they never need.
+- **CPU overhead removal.** The 1.12.2 frame is full of small fixed costs, and
+  Facet caches or skips the ones that repeat unchanged: the 16×16 lightmap is
+  only re-uploaded when its pixels actually change, glyph quads are coalesced
+  into batched runs, baked models replay through a fast path, and only animated
+  sprites actually in use are ticked and re-uploaded.
+- **Designed for weak GPUs first.** Facet requires no vendor-specific extensions
+  (no mesh shaders) and picks its trade-offs for integrated graphics: depth-format
+  selection for iGPUs, nearest-mipmap atlas sampling where anisotropic filtering
+  is expensive, and distance-based cutout bucketing tuned separately for iGPU and
+  discrete parts. On a weak GPU the bottleneck is bandwidth and fill rate, so the
+  wins that matter are the ones that remove pixels and vertices before shading —
+  culling, half-resolution passes, shadow reuse — and those same removals scale
+  up to stronger hardware instead of being tuned away. The [Performance](#performance)
+  table shows the result on both an RX 6400 and a UHD 630 under identical conditions.
+
+Numbers in this README come from Facet's own benchmark legs on real hardware,
+with reference figures pinned from measurements under the same conditions. Where
+a feature is unfinished (LOD's final acceptance gates, the SmoothFont quality
+replacement above), the text says so instead of rounding it up to done.
 
 ## License
 
