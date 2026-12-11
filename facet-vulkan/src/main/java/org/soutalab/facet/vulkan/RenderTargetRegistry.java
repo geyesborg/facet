@@ -12,8 +12,8 @@ import org.soutalab.facet.core.DebugProps;
 /**
  * Which real image each framebuffer identity is drawn into, at which generation, in which layout - and who clears it.
  * <p>
- * R5 of: "main／default／chain／post の実 image が明示され、alias/layout/clear の所有が
- * 一意". This class is the one place that answers the three questions the backend has been answering from scattered
+ * R5: the real images behind main/default/chain/post are explicit, and alias/layout/clear
+ * ownership is unique. This class is the one place that answers the three questions the backend has been answering from scattered
  * fields:
  * <ol>
  *   <li><b>alias</b> - a GL framebuffer identity ({@code 0} for the default framebuffer, the game's own main identity,

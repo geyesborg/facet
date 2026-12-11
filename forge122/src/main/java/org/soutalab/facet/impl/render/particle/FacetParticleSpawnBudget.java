@@ -8,7 +8,7 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * Per-type particle spawn throttling (issue #429 section 12: "種別ごとの生成間引き").
+ * Per-type particle spawn throttling (issue #429 section 12).
  * <p>
  * Facet's particle work so far is the GPU expansion of what the game already spawned; the CPU-side spawn
  * volume is untouched. A mod farm, a rain system or a large explosion can spawn thousands of particles a
