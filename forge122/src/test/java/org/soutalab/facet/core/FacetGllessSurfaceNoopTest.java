@@ -1958,7 +1958,7 @@ class FacetGllessSurfaceNoopTest {
         String[][] routes = {
                 {"glDeleteShader", "(I)V", "glDeleteShader", "GLSMPrograms.glDeleteShader(shader)"},
                 {"glDetachShader", "(II)V", "glDetachShader", "GLSMPrograms.glDetachShader(program, shader)"},
-                {"glValidateProgram", "(I)V", "glValidateProgram", "GLSMPrograms.glValidateProgram(program)"},
+                {"glValidateProgram", "(I)V", "glValidateProgram", "GLStateManager.glValidateProgram(program)"},
                 {"glProgramParameteri", "(III)V", "glProgramParameteri",
                         "GLSMPrograms.glProgramParameteri(program, pname, value)"},
                 {"glBindAttribLocation", "(IILjava/lang/CharSequence;)V", "glBindAttribLocation",
