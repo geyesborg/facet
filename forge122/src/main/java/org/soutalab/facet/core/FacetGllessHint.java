@@ -6491,6 +6491,8 @@ public final class FacetGllessHint {
     }
 
     /** Raw {@code nglTexGeniv} (pointer form). */
+    private static final int GL_TEXTURE_GEN_MODE = 0x2500;
+
     public static void glTexGenivPtr(int coord, int pname, long params) {
         if (params == 0L) return;
         int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
