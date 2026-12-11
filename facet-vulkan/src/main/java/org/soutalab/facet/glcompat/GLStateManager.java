@@ -66,6 +66,7 @@ import org.soutalab.facet.glcompat.states.BlendState;
 import org.soutalab.facet.glcompat.states.ClipPlaneState;
 import org.soutalab.facet.glcompat.states.Color4;
 import org.soutalab.facet.glcompat.states.ImageUnitArray;
+import org.soutalab.facet.glcompat.states.MaterialState;
 import org.soutalab.facet.glcompat.states.ImageUnitBinding;
 import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.glcompat.states.TextureBinding;
@@ -128,6 +129,7 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 import java.util.function.IntSupplier;
 
 import static org.soutalab.facet.glcompat.Vendor.AMD;
@@ -2445,72 +2447,50 @@ public class GLStateManager {
     }
 
 
-    static void glMaterialFront(int pname, FloatBuffer params) {
+    // Material parameter dispatch (cleanroom slice, q-facet-v040-1334):
+    // one table-driven core for front/back x Float/Int buffers. Unknown
+    // pnames are ignored, matching the pre-rewrite switches.
+    private static <B extends Buffer> void applyMaterial(MaterialState material, int pname, B params,
+            BiConsumer<MaterialState, B> ambient, BiConsumer<MaterialState, B> diffuse,
+            BiConsumer<MaterialState, B> specular, BiConsumer<MaterialState, B> emission,
+            BiConsumer<MaterialState, B> shininess, BiConsumer<MaterialState, B> colorIndexes) {
         switch (pname) {
-            case GL11.GL_AMBIENT -> ctx().frontMaterial.setAmbient(params);
-            case GL11.GL_DIFFUSE -> ctx().frontMaterial.setDiffuse(params);
-            case GL11.GL_SPECULAR -> ctx().frontMaterial.setSpecular(params);
-            case GL11.GL_EMISSION -> ctx().frontMaterial.setEmission(params);
-            case GL11.GL_SHININESS -> ctx().frontMaterial.setShininess(params);
+            case GL11.GL_AMBIENT -> ambient.accept(material, params);
+            case GL11.GL_DIFFUSE -> diffuse.accept(material, params);
+            case GL11.GL_SPECULAR -> specular.accept(material, params);
+            case GL11.GL_EMISSION -> emission.accept(material, params);
+            case GL11.GL_SHININESS -> shininess.accept(material, params);
             case GL11.GL_AMBIENT_AND_DIFFUSE -> {
+                // setAmbient consumes the buffer; rewind so setDiffuse
+                // reads the same values (q-1303).
                 params.mark();
-                ctx().frontMaterial.setAmbient(params);
+                ambient.accept(material, params);
                 params.reset();
-                ctx().frontMaterial.setDiffuse(params);
+                diffuse.accept(material, params);
             }
-            case GL11.GL_COLOR_INDEXES -> ctx().frontMaterial.setColorIndexes(params);
+            case GL11.GL_COLOR_INDEXES -> colorIndexes.accept(material, params);
+            default -> { }
         }
+    }
+
+    static void glMaterialFront(int pname, FloatBuffer params) {
+        applyMaterial(ctx().frontMaterial, pname, params, MaterialState::setAmbient, MaterialState::setDiffuse,
+            MaterialState::setSpecular, MaterialState::setEmission, MaterialState::setShininess, MaterialState::setColorIndexes);
     }
 
     static void glMaterialBack(int pname, FloatBuffer params) {
-        switch (pname) {
-            case GL11.GL_AMBIENT -> ctx().backMaterial.setAmbient(params);
-            case GL11.GL_DIFFUSE -> ctx().backMaterial.setDiffuse(params);
-            case GL11.GL_SPECULAR -> ctx().backMaterial.setSpecular(params);
-            case GL11.GL_EMISSION -> ctx().backMaterial.setEmission(params);
-            case GL11.GL_SHININESS -> ctx().backMaterial.setShininess(params);
-            case GL11.GL_AMBIENT_AND_DIFFUSE -> {
-                params.mark();
-                ctx().backMaterial.setAmbient(params);
-                params.reset();
-                ctx().backMaterial.setDiffuse(params);
-            }
-            case GL11.GL_COLOR_INDEXES -> ctx().backMaterial.setColorIndexes(params);
-        }
+        applyMaterial(ctx().backMaterial, pname, params, MaterialState::setAmbient, MaterialState::setDiffuse,
+            MaterialState::setSpecular, MaterialState::setEmission, MaterialState::setShininess, MaterialState::setColorIndexes);
     }
 
     static void glMaterialFront(int pname, IntBuffer params) {
-        switch (pname) {
-            case GL11.GL_AMBIENT -> ctx().frontMaterial.setAmbient(params);
-            case GL11.GL_DIFFUSE -> ctx().frontMaterial.setDiffuse(params);
-            case GL11.GL_SPECULAR -> ctx().frontMaterial.setSpecular(params);
-            case GL11.GL_EMISSION -> ctx().frontMaterial.setEmission(params);
-            case GL11.GL_SHININESS -> ctx().frontMaterial.setShininess(params);
-            case GL11.GL_AMBIENT_AND_DIFFUSE -> {
-                params.mark();
-                ctx().frontMaterial.setAmbient(params);
-                params.reset();
-                ctx().frontMaterial.setDiffuse(params);
-            }
-            case GL11.GL_COLOR_INDEXES -> ctx().frontMaterial.setColorIndexes(params);
-        }
+        applyMaterial(ctx().frontMaterial, pname, params, MaterialState::setAmbient, MaterialState::setDiffuse,
+            MaterialState::setSpecular, MaterialState::setEmission, MaterialState::setShininess, MaterialState::setColorIndexes);
     }
 
     static void glMaterialBack(int pname, IntBuffer params) {
-        switch (pname) {
-            case GL11.GL_AMBIENT -> ctx().backMaterial.setAmbient(params);
-            case GL11.GL_DIFFUSE -> ctx().backMaterial.setDiffuse(params);
-            case GL11.GL_SPECULAR -> ctx().backMaterial.setSpecular(params);
-            case GL11.GL_EMISSION -> ctx().backMaterial.setEmission(params);
-            case GL11.GL_SHININESS -> ctx().backMaterial.setShininess(params);
-            case GL11.GL_AMBIENT_AND_DIFFUSE -> {
-                params.mark();
-                ctx().backMaterial.setAmbient(params);
-                params.reset();
-                ctx().backMaterial.setDiffuse(params);
-            }
-            case GL11.GL_COLOR_INDEXES -> ctx().backMaterial.setColorIndexes(params);
-        }
+        applyMaterial(ctx().backMaterial, pname, params, MaterialState::setAmbient, MaterialState::setDiffuse,
+            MaterialState::setSpecular, MaterialState::setEmission, MaterialState::setShininess, MaterialState::setColorIndexes);
     }
 
 
