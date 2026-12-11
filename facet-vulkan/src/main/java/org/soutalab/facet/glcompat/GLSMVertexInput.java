@@ -100,6 +100,67 @@ public final class GLSMVertexInput {
         org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
     }
 
+    // ---- cleanroom helpers (q-1353): interleaved layout table + VAO bind/delete plumbing ----
+
+    /**
+     * One interleaved-array format decomposed: which of the texture/color/
+     * normal blocks are present, their component counts and byte offsets,
+     * the color component type, and the default stride. The texture block
+     * always starts at offset 0.
+     */
+    private record InterleavedLayout(boolean tflag, boolean cflag, boolean nflag,
+                                     int tcomps, int ccomps, int vcomps, int ctype,
+                                     int coffset, int noffset, int voffset, int defstride) {}
+
+    /** Layout table for the GL interleaved formats; {@code null} for an invalid format. */
+    private static InterleavedLayout layoutFor(int format) {
+        final int f = 4; // sizeof(float)
+        final int c = f * ((4 + (f - 1)) / f); // 4 ubytes padded to float alignment = 4
+        return switch (format) {
+            case GL11.GL_V2F -> new InterleavedLayout(false, false, false, 0, 0, 2, 0, 0, 0, 0, 2 * f);
+            case GL11.GL_V3F -> new InterleavedLayout(false, false, false, 0, 0, 3, 0, 0, 0, 0, 3 * f);
+            case GL11.GL_C4UB_V2F -> new InterleavedLayout(false, true, false, 0, 4, 2, GL11.GL_UNSIGNED_BYTE, 0, 0, c, c + 2 * f);
+            case GL11.GL_C4UB_V3F -> new InterleavedLayout(false, true, false, 0, 4, 3, GL11.GL_UNSIGNED_BYTE, 0, 0, c, c + 3 * f);
+            case GL11.GL_C3F_V3F -> new InterleavedLayout(false, true, false, 0, 3, 3, GL11.GL_FLOAT, 0, 0, 3 * f, 6 * f);
+            case GL11.GL_N3F_V3F -> new InterleavedLayout(false, false, true, 0, 0, 3, 0, 0, 0, 3 * f, 6 * f);
+            case GL11.GL_C4F_N3F_V3F -> new InterleavedLayout(false, true, true, 0, 4, 3, GL11.GL_FLOAT, 0, 4 * f, 7 * f, 10 * f);
+            case GL11.GL_T2F_V3F -> new InterleavedLayout(true, false, false, 2, 0, 3, 0, 0, 0, 2 * f, 5 * f);
+            case GL11.GL_T4F_V4F -> new InterleavedLayout(true, false, false, 4, 0, 4, 0, 0, 0, 4 * f, 8 * f);
+            case GL11.GL_T2F_C4UB_V3F -> new InterleavedLayout(true, true, false, 2, 4, 3, GL11.GL_UNSIGNED_BYTE, 2 * f, 0, c + 2 * f, c + 5 * f);
+            case GL11.GL_T2F_C3F_V3F -> new InterleavedLayout(true, true, false, 2, 3, 3, GL11.GL_FLOAT, 2 * f, 0, 5 * f, 8 * f);
+            case GL11.GL_T2F_N3F_V3F -> new InterleavedLayout(true, false, true, 2, 0, 3, 0, 0, 2 * f, 5 * f, 8 * f);
+            case GL11.GL_T2F_C4F_N3F_V3F -> new InterleavedLayout(true, true, true, 2, 4, 3, GL11.GL_FLOAT, 2 * f, 6 * f, 9 * f, 12 * f);
+            case GL11.GL_T4F_C4F_N3F_V4F -> new InterleavedLayout(true, true, true, 4, 4, 4, GL11.GL_FLOAT, 4 * f, 8 * f, 11 * f, 15 * f);
+            default -> null; // Invalid format
+        };
+    }
+
+    /** A zero VAO name binds the default VAO. (Delete does not resolve: it compares and deletes the raw name.) */
+    private static int resolveVertexArrayName(GLContextState glCtx, int array) {
+        return array == 0 ? glCtx.defaultVAO : array;
+    }
+
+    /**
+     * Bind-side local update, after the executor bind: a same-name rebind
+     * still reached the executor but does not re-run the pre-bind hook.
+     */
+    private static void noteVertexArrayBound(GLContextState glCtx, int array) {
+        if (glCtx.boundVAO != array) {
+            glCtx.boundVAO = array;
+            glCtx.vaos.onBindVertexArrayPre(array);
+        }
+    }
+
+    /**
+     * Delete-side restore when the bound VAO is deleted: local state first,
+     * executor bind second -- the reverse of the bind path, kept as written.
+     */
+    private static void restoreDefaultVertexArray(GLContextState glCtx) {
+        glCtx.boundVAO = glCtx.defaultVAO;
+        glCtx.vaos.onBindVertexArrayPre(glCtx.defaultVAO);
+        EXECUTOR.bindVertexArray(glCtx.defaultVAO);
+    }
+
     public static void glSecondaryColorPointer(int size, boolean unsigned, int stride, ByteBuffer data) {
         final int type = unsigned ? GL11.GL_UNSIGNED_BYTE : GL11.GL_BYTE;
         ffpClientArrayPointer(VAOManager.CONV_SECONDARY_COLOR, size, type, true, stride, data);
@@ -157,25 +218,16 @@ public final class GLSMVertexInput {
             // This is technically wrong, but I'm not sure if there's a better solution here.
         }
         final GLContextState glCtx = ctx();
-        if (array == 0) {
-            array = glCtx.defaultVAO;
-        }
+        array = resolveVertexArrayName(glCtx, array);
         EXECUTOR.bindVertexArray(array);
-        if (glCtx.boundVAO != array) {
-            glCtx.boundVAO = array;
-            glCtx.vaos.onBindVertexArrayPre(array);
-        }
+        noteVertexArrayBound(glCtx, array);
     }
 
     public static void glDeleteVertexArrays(int array) {
         rejectExitCapture();
         final GLContextState glCtx = ctx();
         glCtx.vaos.onDeleteVertexArray(array);
-        if (array == glCtx.boundVAO) {
-            glCtx.boundVAO = glCtx.defaultVAO;
-            glCtx.vaos.onBindVertexArrayPre(glCtx.defaultVAO);
-            EXECUTOR.bindVertexArray(glCtx.defaultVAO);
-        }
+        if (array == glCtx.boundVAO) restoreDefaultVertexArray(glCtx);
         EXECUTOR.deleteVertexArrays(array);
     }
 
@@ -214,72 +266,17 @@ public final class GLSMVertexInput {
                 return;
             }
 
-            // Mesa _mesa_get_interleaved_layout decomposition
-            final int f = 4; // sizeof(float)
-            final int c = f * ((4 + (f - 1)) / f); // 4 ubytes padded to float alignment = 4
+            final InterleavedLayout layout = layoutFor(format);
+            if (layout == null) return; // Invalid format
 
-            boolean tflag = false, cflag = false, nflag = false;
-            int tcomps = 0, ccomps = 0, vcomps = 0;
-            int ctype = 0;
-            final int toffset = 0;
-            int coffset = 0;
-            int noffset = 0;
-            int voffset = 0;
-            final int defstride;
+            if (stride == 0) stride = layout.defstride();
 
-            switch (format) {
-                case GL11.GL_V2F:
-                    vcomps = 2; defstride = 2 * f; break;
-                case GL11.GL_V3F:
-                    vcomps = 3; defstride = 3 * f; break;
-                case GL11.GL_C4UB_V2F:
-                    cflag = true; ccomps = 4; vcomps = 2;
-                    ctype = GL11.GL_UNSIGNED_BYTE; voffset = c; defstride = c + 2 * f; break;
-                case GL11.GL_C4UB_V3F:
-                    cflag = true; ccomps = 4; vcomps = 3;
-                    ctype = GL11.GL_UNSIGNED_BYTE; voffset = c; defstride = c + 3 * f; break;
-                case GL11.GL_C3F_V3F:
-                    cflag = true; ccomps = 3; vcomps = 3;
-                    ctype = GL11.GL_FLOAT; voffset = 3 * f; defstride = 6 * f; break;
-                case GL11.GL_N3F_V3F:
-                    nflag = true; vcomps = 3;
-                    voffset = 3 * f; defstride = 6 * f; break;
-                case GL11.GL_C4F_N3F_V3F:
-                    cflag = true; nflag = true; ccomps = 4; vcomps = 3;
-                    ctype = GL11.GL_FLOAT; noffset = 4 * f; voffset = 7 * f; defstride = 10 * f; break;
-                case GL11.GL_T2F_V3F:
-                    tflag = true; tcomps = 2; vcomps = 3;
-                    voffset = 2 * f; defstride = 5 * f; break;
-                case GL11.GL_T4F_V4F:
-                    tflag = true; tcomps = 4; vcomps = 4;
-                    voffset = 4 * f; defstride = 8 * f; break;
-                case GL11.GL_T2F_C4UB_V3F:
-                    tflag = true; cflag = true; tcomps = 2; ccomps = 4; vcomps = 3;
-                    ctype = GL11.GL_UNSIGNED_BYTE; coffset = 2 * f; voffset = c + 2 * f; defstride = c + 5 * f; break;
-                case GL11.GL_T2F_C3F_V3F:
-                    tflag = true; cflag = true; tcomps = 2; ccomps = 3; vcomps = 3;
-                    ctype = GL11.GL_FLOAT; coffset = 2 * f; voffset = 5 * f; defstride = 8 * f; break;
-                case GL11.GL_T2F_N3F_V3F:
-                    tflag = true; nflag = true; tcomps = 2; vcomps = 3;
-                    noffset = 2 * f; voffset = 5 * f; defstride = 8 * f; break;
-                case GL11.GL_T2F_C4F_N3F_V3F:
-                    tflag = true; cflag = true; nflag = true; tcomps = 2; ccomps = 4; vcomps = 3;
-                    ctype = GL11.GL_FLOAT; coffset = 2 * f; noffset = 6 * f; voffset = 9 * f; defstride = 12 * f; break;
-                case GL11.GL_T4F_C4F_N3F_V4F:
-                    tflag = true; cflag = true; nflag = true; tcomps = 4; ccomps = 4; vcomps = 4;
-                    ctype = GL11.GL_FLOAT; coffset = 4 * f; noffset = 8 * f; voffset = 11 * f; defstride = 15 * f; break;
-                default:
-                    return; // Invalid format
-            }
-
-            if (stride == 0) stride = defstride;
-
-            emitInterleavedBlock(0, tflag, tcomps, GL11.GL_FLOAT, stride, pointer + toffset);
-            emitInterleavedBlock(1, cflag, ccomps, ctype, stride, pointer + coffset);
-            emitInterleavedBlock(2, nflag, 0, GL11.GL_FLOAT, stride, pointer + noffset);
+            emitInterleavedBlock(0, layout.tflag(), layout.tcomps(), GL11.GL_FLOAT, stride, pointer);
+            emitInterleavedBlock(1, layout.cflag(), layout.ccomps(), layout.ctype(), stride, pointer + layout.coffset());
+            emitInterleavedBlock(2, layout.nflag(), 0, GL11.GL_FLOAT, stride, pointer + layout.noffset());
 
             glEnableClientState(GL11.GL_VERTEX_ARRAY);
-            glVertexPointer(vcomps, GL11.GL_FLOAT, stride, pointer + voffset);
+            glVertexPointer(layout.vcomps(), GL11.GL_FLOAT, stride, pointer + layout.voffset());
         }
 
     public static boolean glIsVertexArray(int array) {
