@@ -1,15 +1,39 @@
 package org.soutalab.facet.shader.shaderpack.materialmap;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
+/**
+ * Translates modern (post-flattening) block names back to the legacy
+ * name-plus-metadata form that 1.12.2 and old shader packs speak.
+ *
+ * <p>Two tables are built once at class load. {@code BY_MODERN_NAME}
+ * covers blocks whose identity changed in the flattening: renames
+ * ({@code grass_block} was {@code grass}), splits that became metadata
+ * variants ({@code granite} was {@code stone} meta 1), and blocks that
+ * only exist as NBT on a carrier block (skulls, flower pots).
+ * {@code BY_STATE} covers individual block-state properties whose value
+ * selects the metadata ({@code snow[layers=3]} is {@code snow_layer}
+ * meta 2); several properties of one block are combined by intersecting
+ * their candidate entries.
+ *
+ * <p>Registration is grouped by family: wood, colour, slab, stair and
+ * similar families are generated from their prefix/offset tables, and
+ * state families whose metadata is a bit field (vine sides, tripwire
+ * flags, brewing-stand bottles) are generated from the bit pattern
+ * instead of listing every metadata value by hand.
+ */
 public final class FlatteningMap {
-    private static final Map<String, List<BlockEntry>> MODERN_TO_LEGACY = new HashMap<>();
-    private static final Map<String, List<BlockEntry>> STATE_MAPPINGS = new HashMap<>();
+    private static final Map<String, List<BlockEntry>> BY_MODERN_NAME = new HashMap<>();
+    private static final Map<String, List<BlockEntry>> BY_STATE = new HashMap<>();
 
     private static final String[] COLORS = {
             "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
@@ -20,12 +44,12 @@ public final class FlatteningMap {
     };
 
     static {
-        initMappings1();
-        initMappings2();
-        initMappings3();
+        registerBlockMappings();
+        registerStateMappings();
     }
 
-    private static void initMappings1() {
+    /** Name-level mappings: renames, metadata splits, NBT carriers. */
+    private static void registerBlockMappings() {
         rename("grass_block", "grass");
         rename("dirt_path", "grass_path");
         rename("note_block", "noteblock");
@@ -58,18 +82,10 @@ public final class FlatteningMap {
         metas("wall_torch", "torch", 1, 2, 3, 4);
         rename("snow", "snow_layer");
         metas("redstone_wall_torch", "redstone_torch", 1, 2, 3, 4);
-        rename("oak_sign", "standing_sign");
-        rename("oak_wall_sign", "wall_sign");
-        rename("spruce_sign", "standing_sign");
-        rename("spruce_wall_sign", "wall_sign");
-        rename("birch_sign", "standing_sign");
-        rename("birch_wall_sign", "wall_sign");
-        rename("jungle_sign", "standing_sign");
-        rename("jungle_wall_sign", "wall_sign");
-        rename("acacia_sign", "standing_sign");
-        rename("acacia_wall_sign", "wall_sign");
-        rename("dark_oak_sign", "standing_sign");
-        rename("dark_oak_wall_sign", "wall_sign");
+        for (String wood : WOOD_TYPES) {
+            rename(wood + "_sign", "standing_sign");
+            rename(wood + "_wall_sign", "wall_sign");
+        }
         head("skeleton_skull", 0);
         head("skeleton_wall_skull", 0);
         head("wither_skeleton_skull", 1);
@@ -92,41 +108,27 @@ public final class FlatteningMap {
         meta("coarse_dirt", "dirt", 1);
         meta("podzol", "dirt", 2);
 
-        meta("oak_planks", "planks", 0);
-        meta("spruce_planks", "planks", 1);
-        meta("birch_planks", "planks", 2);
-        meta("jungle_planks", "planks", 3);
-        meta("acacia_planks", "planks", 4);
-        meta("dark_oak_planks", "planks", 5);
-
-        metas("oak_sapling", "sapling", 0, 8);
-        metas("spruce_sapling", "sapling", 1, 9);
-        metas("birch_sapling", "sapling", 2, 10);
-        metas("jungle_sapling", "sapling", 3, 11);
-        metas("acacia_sapling", "sapling", 4, 12);
-        metas("dark_oak_sapling", "sapling", 5, 13);
+        for (int i = 0; i < WOOD_TYPES.length; i++) {
+            meta(WOOD_TYPES[i] + "_planks", "planks", i);
+            metas(WOOD_TYPES[i] + "_sapling", "sapling", i, i + 8);
+        }
 
         meta("red_sand", "sand", 1);
 
-        logVariants("oak_log", "oak_wood", 0);
-        logVariants("spruce_log", "spruce_wood", 1);
-        logVariants("birch_log", "birch_wood", 2);
-        logVariants("jungle_log", "jungle_wood", 3);
-        log2Variants("acacia_log", "acacia_wood", 0);
-        log2Variants("dark_oak_log", "dark_oak_wood", 1);
-        logVariants("stripped_oak_log", "stripped_oak_wood", 0);
-        logVariants("stripped_spruce_log", "stripped_spruce_wood", 1);
-        logVariants("stripped_birch_log", "stripped_birch_wood", 2);
-        logVariants("stripped_jungle_log", "stripped_jungle_wood", 3);
-        log2Variants("stripped_acacia_log", "stripped_acacia_wood", 0);
-        log2Variants("stripped_dark_oak_log", "stripped_dark_oak_wood", 1);
+        for (String prefix : new String[]{"", "stripped_"}) {
+            for (int i = 0; i < WOOD_TYPES.length; i++) {
+                String wood = WOOD_TYPES[i];
+                if (i < 4) {
+                    logVariants(prefix + wood + "_log", prefix + wood + "_wood", i);
+                } else {
+                    log2Variants(prefix + wood + "_log", prefix + wood + "_wood", i - 4);
+                }
+            }
+        }
 
-        leafVariants("oak_leaves", "leaves", 0);
-        leafVariants("spruce_leaves", "leaves", 1);
-        leafVariants("birch_leaves", "leaves", 2);
-        leafVariants("jungle_leaves", "leaves", 3);
-        leafVariants("acacia_leaves", "leaves2", 0);
-        leafVariants("dark_oak_leaves", "leaves2", 1);
+        for (int i = 0; i < WOOD_TYPES.length; i++) {
+            leafVariants(WOOD_TYPES[i] + "_leaves", i < 4 ? "leaves" : "leaves2", i % 4);
+        }
 
         meta("wet_sponge", "sponge", 1);
 
@@ -201,7 +203,8 @@ public final class FlatteningMap {
         }
     }
 
-    private static void initMappings2() {
+    /** State-property mappings: one property value selects the metadata. */
+    private static void registerStateMappings() {
 
         metas("brown_mushroom_block", "brown_mushroom_block", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14);
         metas("red_mushroom_block", "red_mushroom_block", 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14);
@@ -221,38 +224,34 @@ public final class FlatteningMap {
         meta("cracked_stone_bricks", "stonebrick", 2);
         meta("chiseled_stone_bricks", "stonebrick", 3);
 
-        slabVariants("stone_slab", "stone_slab", 0);
-        slabVariants("sandstone_slab", "stone_slab", 1);
-        slabVariants("petrified_oak_slab", "stone_slab", 2);
-        slabVariants("cobblestone_slab", "stone_slab", 3);
-        slabVariants("brick_slab", "stone_slab", 4);
-        slabVariants("stone_brick_slab", "stone_slab", 5);
-        slabVariants("nether_brick_slab", "stone_slab", 6);
-        slabVariants("quartz_slab", "stone_slab", 7);
-        slabVariants("red_sandstone_slab", "stone_slab2", 0);
-        slabVariants("purpur_slab", "stone_slab2", 1);
-        slabVariants("oak_slab", "wooden_slab", 0);
-        slabVariants("spruce_slab", "wooden_slab", 1);
-        slabVariants("birch_slab", "wooden_slab", 2);
-        slabVariants("jungle_slab", "wooden_slab", 3);
-        slabVariants("acacia_slab", "wooden_slab", 4);
-        slabVariants("dark_oak_slab", "wooden_slab", 5);
-        slabStates("stone_slab", "stone_slab", 0, "double_stone_slab", 0);
-        slabStates("sandstone_slab", "stone_slab", 1, "double_stone_slab", 1);
-        slabStates("petrified_oak_slab", "stone_slab", 2, "double_stone_slab", 2);
-        slabStates("cobblestone_slab", "stone_slab", 3, "double_stone_slab", 3);
-        slabStates("brick_slab", "stone_slab", 4, "double_stone_slab", 4);
-        slabStates("stone_brick_slab", "stone_slab", 5, "double_stone_slab", 5);
-        slabStates("nether_brick_slab", "stone_slab", 6, "double_stone_slab", 6);
-        slabStates("quartz_slab", "stone_slab", 7, "double_stone_slab", 7);
-        slabStates("red_sandstone_slab", "stone_slab2", 0, "double_stone_slab2", 0);
-        slabStates("purpur_slab", "stone_slab2", 1, "double_stone_slab2", 1);
-        slabStates("oak_slab", "wooden_slab", 0, "double_wooden_slab", 0);
-        slabStates("spruce_slab", "wooden_slab", 1, "double_wooden_slab", 1);
-        slabStates("birch_slab", "wooden_slab", 2, "double_wooden_slab", 2);
-        slabStates("jungle_slab", "wooden_slab", 3, "double_wooden_slab", 3);
-        slabStates("acacia_slab", "wooden_slab", 4, "double_wooden_slab", 4);
-        slabStates("dark_oak_slab", "wooden_slab", 5, "double_wooden_slab", 5);
+        // One row per slab family: modern name, legacy slab block, type
+        // offset within it, legacy double-slab block and its metadata.
+        record Slab(String modern, String legacy, int typeOffset,
+                    String doubleBlock, int doubleMeta) {
+        }
+        Slab[] slabs = {
+                new Slab("stone_slab", "stone_slab", 0, "double_stone_slab", 0),
+                new Slab("sandstone_slab", "stone_slab", 1, "double_stone_slab", 1),
+                new Slab("petrified_oak_slab", "stone_slab", 2, "double_stone_slab", 2),
+                new Slab("cobblestone_slab", "stone_slab", 3, "double_stone_slab", 3),
+                new Slab("brick_slab", "stone_slab", 4, "double_stone_slab", 4),
+                new Slab("stone_brick_slab", "stone_slab", 5, "double_stone_slab", 5),
+                new Slab("nether_brick_slab", "stone_slab", 6, "double_stone_slab", 6),
+                new Slab("quartz_slab", "stone_slab", 7, "double_stone_slab", 7),
+                new Slab("red_sandstone_slab", "stone_slab2", 0, "double_stone_slab2", 0),
+                new Slab("purpur_slab", "stone_slab2", 1, "double_stone_slab2", 1),
+                new Slab("oak_slab", "wooden_slab", 0, "double_wooden_slab", 0),
+                new Slab("spruce_slab", "wooden_slab", 1, "double_wooden_slab", 1),
+                new Slab("birch_slab", "wooden_slab", 2, "double_wooden_slab", 2),
+                new Slab("jungle_slab", "wooden_slab", 3, "double_wooden_slab", 3),
+                new Slab("acacia_slab", "wooden_slab", 4, "double_wooden_slab", 4),
+                new Slab("dark_oak_slab", "wooden_slab", 5, "double_wooden_slab", 5),
+        };
+        for (Slab slab : slabs) {
+            slabVariants(slab.modern(), slab.legacy(), slab.typeOffset());
+            slabStates(slab.modern(), slab.legacy(), slab.typeOffset(),
+                    slab.doubleBlock(), slab.doubleMeta());
+        }
 
         multi("water", entry("water"), entry("flowing_water"));
         multi("lava", entry("lava"), entry("flowing_lava"));
@@ -284,14 +283,11 @@ public final class FlatteningMap {
             state("snow", "layers", String.valueOf(layers), entryMetas("snow_layer", layers - 1));
         }
 
-        state("farmland", "moisture", "0", entryMetas("farmland", 0));
-        state("farmland", "moisture", "1", entryMetas("farmland", 0));
-        state("farmland", "moisture", "2", entryMetas("farmland", 0));
-        state("farmland", "moisture", "3", entryMetas("farmland", 0));
-        state("farmland", "moisture", "4", entryMetas("farmland", 0));
-        state("farmland", "moisture", "5", entryMetas("farmland", 0));
-        state("farmland", "moisture", "6", entryMetas("farmland", 0));
-        state("farmland", "moisture", "7", entryMetas("farmland", 1, 2, 3, 4, 5, 6, 7));
+        for (int moisture = 0; moisture <= 7; moisture++) {
+            state("farmland", "moisture", String.valueOf(moisture), moisture < 7
+                    ? entryMetas("farmland", 0)
+                    : entryMetas("farmland", 1, 2, 3, 4, 5, 6, 7));
+        }
 
         for (int age = 0; age <= 7; age++) {
             state("wheat", "age", String.valueOf(age), entryMetas("wheat", age));
@@ -301,19 +297,20 @@ public final class FlatteningMap {
             state("melon_stem", "age", String.valueOf(age), entryMetas("melon_stem", age));
         }
 
-        state("cocoa", "facing", "south", entryMetas("cocoa", 0, 4, 8));
-        state("cocoa", "facing", "west", entryMetas("cocoa", 1, 5, 9));
-        state("cocoa", "facing", "north", entryMetas("cocoa", 2, 6, 10));
-        state("cocoa", "facing", "east", entryMetas("cocoa", 3, 7, 11));
-        state("cocoa", "age", "0", entryMetas("cocoa", 0, 1, 2, 3));
-        state("cocoa", "age", "1", entryMetas("cocoa", 4, 5, 6, 7));
-        state("cocoa", "age", "2", entryMetas("cocoa", 8, 9, 10, 11));
+        state("cocoa", "facing", "south", entryMetas("cocoa", metasMatching(0b0011, 0b0000, 12)));
+        state("cocoa", "facing", "west", entryMetas("cocoa", metasMatching(0b0011, 0b0001, 12)));
+        state("cocoa", "facing", "north", entryMetas("cocoa", metasMatching(0b0011, 0b0010, 12)));
+        state("cocoa", "facing", "east", entryMetas("cocoa", metasMatching(0b0011, 0b0011, 12)));
+        for (int age = 0; age <= 2; age++) {
+            state("cocoa", "age", String.valueOf(age),
+                    entryMetas("cocoa", metasMatching(0b1100, age << 2)));
+        }
 
-        state("hopper", "facing", "down", entryMetas("hopper", 0, 8));
-        state("hopper", "facing", "north", entryMetas("hopper", 2, 10));
-        state("hopper", "facing", "south", entryMetas("hopper", 3, 11));
-        state("hopper", "facing", "west", entryMetas("hopper", 4, 12));
-        state("hopper", "facing", "east", entryMetas("hopper", 5, 13));
+        state("hopper", "facing", "down", entryMetas("hopper", metasMatching(0b0111, 0b0000)));
+        state("hopper", "facing", "north", entryMetas("hopper", metasMatching(0b0111, 0b0010)));
+        state("hopper", "facing", "south", entryMetas("hopper", metasMatching(0b0111, 0b0011)));
+        state("hopper", "facing", "west", entryMetas("hopper", metasMatching(0b0111, 0b0100)));
+        state("hopper", "facing", "east", entryMetas("hopper", metasMatching(0b0111, 0b0101)));
         state("hopper", "enabled", "true", entryMetas("hopper", 0, 2, 3, 4, 5));
         state("hopper", "enabled", "false", entryMetas("hopper", 8, 10, 11, 12, 13));
 
@@ -322,12 +319,13 @@ public final class FlatteningMap {
         state("furnace", "facing", "west", entryMetas("furnace", 4), entryMetas("lit_furnace", 4));
         state("furnace", "facing", "east", entryMetas("furnace", 5), entryMetas("lit_furnace", 5));
 
-        state("brewing_stand", "has_bottle_0", "true", entryMetas("brewing_stand", 1, 3, 5, 7));
-        state("brewing_stand", "has_bottle_0", "false", entryMetas("brewing_stand", 0, 2, 4, 6));
-        state("brewing_stand", "has_bottle_1", "true", entryMetas("brewing_stand", 2, 3, 6, 7));
-        state("brewing_stand", "has_bottle_1", "false", entryMetas("brewing_stand", 0, 1, 4, 5));
-        state("brewing_stand", "has_bottle_2", "true", entryMetas("brewing_stand", 4, 5, 6, 7));
-        state("brewing_stand", "has_bottle_2", "false", entryMetas("brewing_stand", 0, 1, 2, 3));
+        for (int bottle = 0; bottle <= 2; bottle++) {
+            int bit = 1 << bottle;
+            state("brewing_stand", "has_bottle_" + bottle, "true",
+                    entryMetas("brewing_stand", metasMatching(bit, bit, 8)));
+            state("brewing_stand", "has_bottle_" + bottle, "false",
+                    entryMetas("brewing_stand", metasMatching(bit, 0, 8)));
+        }
 
         state("jukebox", "has_record", "false", entryMetas("jukebox", 0));
         state("jukebox", "has_record", "true", entryMetas("jukebox", 1));
@@ -339,32 +337,31 @@ public final class FlatteningMap {
         state("piston", "extended", "true", entryMetas("piston", 8, 9, 10, 11, 12, 13));
         state("sticky_piston", "extended", "false", entryMetas("sticky_piston", 0, 1, 2, 3, 4, 5));
         state("sticky_piston", "extended", "true", entryMetas("sticky_piston", 8, 9, 10, 11, 12, 13));
-        repeaterFacing("repeater", "south", 0, 4, 8, 12);
-        repeaterFacing("repeater", "west", 1, 5, 9, 13);
-        repeaterFacing("repeater", "north", 2, 6, 10, 14);
-        repeaterFacing("repeater", "east", 3, 7, 11, 15);
-        repeaterDelay("repeater", "1", 0, 1, 2, 3);
-        repeaterDelay("repeater", "2", 4, 5, 6, 7);
-        repeaterDelay("repeater", "3", 8, 9, 10, 11);
-        repeaterDelay("repeater", "4", 12, 13, 14, 15);
+        String[] repeaterFacings = {"south", "west", "north", "east"};
+        for (int i = 0; i < repeaterFacings.length; i++) {
+            repeaterFacing("repeater", repeaterFacings[i], i, i + 4, i + 8, i + 12);
+        }
+        for (int delay = 1; delay <= 4; delay++) {
+            int base = (delay - 1) * 4;
+            repeaterDelay("repeater", String.valueOf(delay),
+                    base, base + 1, base + 2, base + 3);
+        }
 
-        comparatorFacing("comparator", "south", 0, 4, 8, 12);
-        comparatorFacing("comparator", "west", 1, 5, 9, 13);
-        comparatorFacing("comparator", "north", 2, 6, 10, 14);
-        comparatorFacing("comparator", "east", 3, 7, 11, 15);
+        String[] comparatorFacings = {"south", "west", "north", "east"};
+        for (int i = 0; i < comparatorFacings.length; i++) {
+            comparatorFacing("comparator", comparatorFacings[i], i, i + 4, i + 8, i + 12);
+        }
         comparatorMode("compare", 0, 1, 2, 3, 8, 9, 10, 11);
         comparatorMode("subtract", 4, 5, 6, 7, 12, 13, 14, 15);
 
-        railShape("north_south", 0);
-        railShape("east_west", 1);
-        railShape("ascending_east", 2);
-        railShape("ascending_west", 3);
-        railShape("ascending_north", 4);
-        railShape("ascending_south", 5);
-        railShape("north_east", 6);
-        railShape("south_east", 7);
-        railShape("south_west", 8);
-        railShape("north_west", 9);
+        String[] railShapes = {
+                "north_south", "east_west", "ascending_east", "ascending_west",
+                "ascending_north", "ascending_south", "north_east", "south_east",
+                "south_west", "north_west"
+        };
+        for (int i = 0; i < railShapes.length; i++) {
+            railShape(railShapes[i], i);
+        }
         poweredRailStates("powered_rail", "golden_rail");
         poweredRailStates("detector_rail", "detector_rail");
         poweredRailStates("activator_rail", "activator_rail");
@@ -377,25 +374,18 @@ public final class FlatteningMap {
         state("end_portal_frame", "facing", "east", entryMetas("end_portal_frame", 3, 7));
 
         for (int rotation = 0; rotation <= 15; rotation++) {
-            signRotation("oak_sign", rotation);
-            signRotation("spruce_sign", rotation);
-            signRotation("birch_sign", rotation);
-            signRotation("jungle_sign", rotation);
-            signRotation("acacia_sign", rotation);
-            signRotation("dark_oak_sign", rotation);
+            for (String wood : WOOD_TYPES) {
+                signRotation(wood + "_sign", rotation);
+            }
         }
 
-        wallFacing("oak_wall_sign", "wall_sign");
-        wallFacing("spruce_wall_sign", "wall_sign");
-        wallFacing("birch_wall_sign", "wall_sign");
-        wallFacing("jungle_wall_sign", "wall_sign");
-        wallFacing("acacia_wall_sign", "wall_sign");
-        wallFacing("dark_oak_wall_sign", "wall_sign");
-        wallFacing("skeleton_wall_skull", "skull");
-        wallFacing("wither_skeleton_wall_skull", "skull");
-        wallFacing("zombie_wall_head", "skull");
-        wallFacing("player_wall_head", "skull");
-        wallFacing("creeper_wall_head", "skull");
+        for (String wood : WOOD_TYPES) {
+            wallFacing(wood + "_wall_sign", "wall_sign");
+        }
+        for (String skull : new String[]{"skeleton_wall_skull", "wither_skeleton_wall_skull",
+                "zombie_wall_head", "player_wall_head", "creeper_wall_head"}) {
+            wallFacing(skull, "skull");
+        }
 
         metas("chipped_anvil", "anvil", 4, 5, 6, 7);
         metas("damaged_anvil", "anvil", 8, 9, 10, 11);
@@ -422,30 +412,18 @@ public final class FlatteningMap {
         anvilFacingStates("chipped_anvil", 4);
         anvilFacingStates("damaged_anvil", 8);
 
-        logAxisStates("oak_log", 0);
-        logAxisStates("spruce_log", 1);
-        logAxisStates("birch_log", 2);
-        logAxisStates("jungle_log", 3);
-        logAxisStates("stripped_oak_log", 0);
-        logAxisStates("stripped_spruce_log", 1);
-        logAxisStates("stripped_birch_log", 2);
-        logAxisStates("stripped_jungle_log", 3);
-        log2AxisStates("acacia_log", 0);
-        log2AxisStates("dark_oak_log", 1);
-        log2AxisStates("stripped_acacia_log", 0);
-        log2AxisStates("stripped_dark_oak_log", 1);
-        woodAxisStates("oak_wood", 12);
-        woodAxisStates("spruce_wood", 13);
-        woodAxisStates("birch_wood", 14);
-        woodAxisStates("jungle_wood", 15);
-        woodAxisStates("stripped_oak_wood", 12);
-        woodAxisStates("stripped_spruce_wood", 13);
-        woodAxisStates("stripped_birch_wood", 14);
-        woodAxisStates("stripped_jungle_wood", 15);
-        wood2AxisStates("acacia_wood", 12, 14);
-        wood2AxisStates("dark_oak_wood", 13, 15);
-        wood2AxisStates("stripped_acacia_wood", 12, 14);
-        wood2AxisStates("stripped_dark_oak_wood", 13, 15);
+        for (String prefix : new String[]{"", "stripped_"}) {
+            for (int i = 0; i < WOOD_TYPES.length; i++) {
+                String wood = WOOD_TYPES[i];
+                if (i < 4) {
+                    logAxisStates(prefix + wood + "_log", i);
+                    woodAxisStates(prefix + wood + "_wood", 12 + i);
+                } else {
+                    log2AxisStates(prefix + wood + "_log", i - 4);
+                    wood2AxisStates(prefix + wood + "_wood", 12 + (i - 4), 14 + (i - 4));
+                }
+            }
+        }
         state("hay_block", "axis", "y", entryMetas("hay_block", 0));
         state("hay_block", "axis", "x", entryMetas("hay_block", 4));
         state("hay_block", "axis", "z", entryMetas("hay_block", 8));
@@ -458,18 +436,14 @@ public final class FlatteningMap {
             state(WOOD_TYPES[i] + "_sapling", "stage", "1", entryMetas("sapling", i + 8));
         }
 
-        state("acacia_leaves", "persistent", "true", entryMetas("leaves2", 4, 12));
-        state("acacia_leaves", "persistent", "false", entryMetas("leaves2", 0, 8));
-        state("dark_oak_leaves", "persistent", "true", entryMetas("leaves2", 5, 13));
-        state("dark_oak_leaves", "persistent", "false", entryMetas("leaves2", 1, 9));
-        state("oak_leaves", "persistent", "true", entryMetas("leaves", 4, 12));
-        state("oak_leaves", "persistent", "false", entryMetas("leaves", 0, 8));
-        state("spruce_leaves", "persistent", "true", entryMetas("leaves", 5, 13));
-        state("spruce_leaves", "persistent", "false", entryMetas("leaves", 1, 9));
-        state("birch_leaves", "persistent", "true", entryMetas("leaves", 6, 14));
-        state("birch_leaves", "persistent", "false", entryMetas("leaves", 2, 10));
-        state("jungle_leaves", "persistent", "true", entryMetas("leaves", 7, 15));
-        state("jungle_leaves", "persistent", "false", entryMetas("leaves", 3, 11));
+        for (int i = 0; i < WOOD_TYPES.length; i++) {
+            String legacyLeaves = i < 4 ? "leaves" : "leaves2";
+            int offset = i % 4;
+            state(WOOD_TYPES[i] + "_leaves", "persistent", "true",
+                    entryMetas(legacyLeaves, offset + 4, offset + 12));
+            state(WOOD_TYPES[i] + "_leaves", "persistent", "false",
+                    entryMetas(legacyLeaves, offset, offset + 8));
+        }
 
         state("wall_torch", "facing", "east", entryMetas("torch", 1));
         state("wall_torch", "facing", "west", entryMetas("torch", 2));
@@ -484,45 +458,50 @@ public final class FlatteningMap {
         state("redstone_wall_torch", "facing", "north",
                 entryMetas("redstone_torch", 4), entryMetas("unlit_redstone_torch", 4));
 
-        state("tripwire_hook", "facing", "south", entryMetas("tripwire_hook", 0, 4, 8, 12));
-        state("tripwire_hook", "facing", "west", entryMetas("tripwire_hook", 1, 5, 9, 13));
-        state("tripwire_hook", "facing", "north", entryMetas("tripwire_hook", 2, 6, 10, 14));
-        state("tripwire_hook", "facing", "east", entryMetas("tripwire_hook", 3, 7, 11, 15));
-        state("tripwire_hook", "attached", "false", entryMetas("tripwire_hook", 0, 1, 2, 3, 8, 9, 10, 11));
-        state("tripwire_hook", "attached", "true", entryMetas("tripwire_hook", 4, 5, 6, 7, 12, 13, 14, 15));
-        state("tripwire_hook", "powered", "false", entryMetas("tripwire_hook", 0, 1, 2, 3, 4, 5, 6, 7));
-        state("tripwire_hook", "powered", "true", entryMetas("tripwire_hook", 8, 9, 10, 11, 12, 13, 14, 15));
+        state("tripwire_hook", "facing", "south", entryMetas("tripwire_hook", metasMatching(0b0011, 0b0000)));
+        state("tripwire_hook", "facing", "west", entryMetas("tripwire_hook", metasMatching(0b0011, 0b0001)));
+        state("tripwire_hook", "facing", "north", entryMetas("tripwire_hook", metasMatching(0b0011, 0b0010)));
+        state("tripwire_hook", "facing", "east", entryMetas("tripwire_hook", metasMatching(0b0011, 0b0011)));
+        state("tripwire_hook", "attached", "false", entryMetas("tripwire_hook", metasMatching(0b0100, 0b0000)));
+        state("tripwire_hook", "attached", "true", entryMetas("tripwire_hook", metasMatching(0b0100, 0b0100)));
+        state("tripwire_hook", "powered", "false", entryMetas("tripwire_hook", metasMatching(0b1000, 0b0000)));
+        state("tripwire_hook", "powered", "true", entryMetas("tripwire_hook", metasMatching(0b1000, 0b1000)));
 
-        state("tripwire", "powered", "true", entryMetas("tripwire", 1, 5, 9, 13));
-        state("tripwire", "powered", "false", entryMetas("tripwire", 0, 4, 8, 12));
-        state("tripwire", "attached", "true", entryMetas("tripwire", 4, 5, 12, 13));
-        state("tripwire", "attached", "false", entryMetas("tripwire", 0, 1, 8, 9));
-        state("tripwire", "disarmed", "true", entryMetas("tripwire", 8, 9, 12, 13));
-        state("tripwire", "disarmed", "false", entryMetas("tripwire", 0, 1, 4, 5));
+        state("tripwire", "powered", "true", entryMetas("tripwire", metasMatching(0b0011, 0b0001)));
+        state("tripwire", "powered", "false", entryMetas("tripwire", metasMatching(0b0011, 0b0000)));
+        state("tripwire", "attached", "true", entryMetas("tripwire", metasMatching(0b0110, 0b0100)));
+        state("tripwire", "attached", "false", entryMetas("tripwire", metasMatching(0b0110, 0b0000)));
+        state("tripwire", "disarmed", "true", entryMetas("tripwire", metasMatching(0b1010, 0b1000)));
+        state("tripwire", "disarmed", "false", entryMetas("tripwire", metasMatching(0b1010, 0b0000)));
 
-        state("vine", "south", "true", entryMetas("vine", 1, 3, 5, 7, 9, 11, 13, 15));
-        state("vine", "west", "true", entryMetas("vine", 2, 3, 6, 7, 10, 11, 14, 15));
-        state("vine", "north", "true", entryMetas("vine", 4, 5, 6, 7, 12, 13, 14, 15));
-        state("vine", "east", "true", entryMetas("vine", 8, 9, 10, 11, 12, 13, 14, 15));
-        state("vine", "south", "false", entryMetas("vine", 0, 2, 4, 6, 8, 10, 12, 14));
-        state("vine", "west", "false", entryMetas("vine", 0, 1, 4, 5, 8, 9, 12, 13));
-        state("vine", "north", "false", entryMetas("vine", 0, 1, 2, 3, 8, 9, 10, 11));
-        state("vine", "east", "false", entryMetas("vine", 0, 1, 2, 3, 4, 5, 6, 7));
+        String[] vineSides = {"south", "west", "north", "east"};
+        for (boolean present : new boolean[]{true, false}) {
+            for (int side = 0; side < vineSides.length; side++) {
+                int bit = 1 << side;
+                state("vine", vineSides[side], String.valueOf(present),
+                        entryMetas("vine", metasMatching(bit, present ? bit : 0)));
+            }
+        }
 
-        stairStates("oak_stairs", "oak_stairs");
-        stairStates("cobblestone_stairs", "stone_stairs");
-        stairStates("brick_stairs", "brick_stairs");
-        stairStates("stone_brick_stairs", "stone_brick_stairs");
-        stairStates("nether_brick_stairs", "nether_brick_stairs");
-        stairStates("sandstone_stairs", "sandstone_stairs");
-        stairStates("spruce_stairs", "spruce_stairs");
-        stairStates("birch_stairs", "birch_stairs");
-        stairStates("jungle_stairs", "jungle_stairs");
-        stairStates("quartz_stairs", "quartz_stairs");
-        stairStates("acacia_stairs", "acacia_stairs");
-        stairStates("dark_oak_stairs", "dark_oak_stairs");
-        stairStates("red_sandstone_stairs", "red_sandstone_stairs");
-        stairStates("purpur_stairs", "purpur_stairs");
+        String[][] stairs = {
+                {"oak_stairs", "oak_stairs"},
+                {"cobblestone_stairs", "stone_stairs"},
+                {"brick_stairs", "brick_stairs"},
+                {"stone_brick_stairs", "stone_brick_stairs"},
+                {"nether_brick_stairs", "nether_brick_stairs"},
+                {"sandstone_stairs", "sandstone_stairs"},
+                {"spruce_stairs", "spruce_stairs"},
+                {"birch_stairs", "birch_stairs"},
+                {"jungle_stairs", "jungle_stairs"},
+                {"quartz_stairs", "quartz_stairs"},
+                {"acacia_stairs", "acacia_stairs"},
+                {"dark_oak_stairs", "dark_oak_stairs"},
+                {"red_sandstone_stairs", "red_sandstone_stairs"},
+                {"purpur_stairs", "purpur_stairs"},
+        };
+        for (String[] stair : stairs) {
+            stairStates(stair[0], stair[1]);
+        }
         doorStates("oak_door", "wooden_door");
         doorStates("iron_door", "iron_door");
         sixDirectionalStates("piston", "piston", "extended", "false", "true");
@@ -535,157 +514,143 @@ public final class FlatteningMap {
             bedStates(color + "_bed");
         }
 
-        trapdoorStates("oak_trapdoor", "trapdoor");
-        trapdoorStates("spruce_trapdoor", "spruce_trapdoor");
-        trapdoorStates("birch_trapdoor", "birch_trapdoor");
-        trapdoorStates("jungle_trapdoor", "jungle_trapdoor");
-        trapdoorStates("acacia_trapdoor", "acacia_trapdoor");
-        trapdoorStates("dark_oak_trapdoor", "dark_oak_trapdoor");
-        trapdoorStates("iron_trapdoor", "iron_trapdoor");
+        String[][] trapdoors = {
+                {"oak_trapdoor", "trapdoor"},
+                {"spruce_trapdoor", "spruce_trapdoor"},
+                {"birch_trapdoor", "birch_trapdoor"},
+                {"jungle_trapdoor", "jungle_trapdoor"},
+                {"acacia_trapdoor", "acacia_trapdoor"},
+                {"dark_oak_trapdoor", "dark_oak_trapdoor"},
+                {"iron_trapdoor", "iron_trapdoor"},
+        };
+        for (String[] trapdoor : trapdoors) {
+            trapdoorStates(trapdoor[0], trapdoor[1]);
+        }
         fenceGateStates();
-    }
-
-    private static void initMappings3() {
     }
 
     private FlatteningMap() {
     }
 
     public static List<BlockEntry> toLegacy(String modernName) {
-        return MODERN_TO_LEGACY.get(modernName);
+        return BY_MODERN_NAME.get(modernName);
     }
 
+    /**
+     * The state properties this table does not consume, in input order.
+     * Returns the input map itself when nothing is consumed, and an
+     * empty map when every property was consumed.
+     */
     public static Map<String, String> getUnmappedStateProperties(String modernName, Map<String, String> stateProperties) {
         if (stateProperties == null || stateProperties.isEmpty()) {
             return stateProperties;
         }
-
-        Map<String, String> remaining = null;
-
-        for (Map.Entry<String, String> property : stateProperties.entrySet()) {
-            if (!STATE_MAPPINGS.containsKey(stateKey(modernName, property.getKey(), property.getValue()))) {
-                continue;
-            }
-
-            if (remaining == null) {
-                remaining = new java.util.LinkedHashMap<>(stateProperties);
-            }
-
-            remaining.remove(property.getKey());
-        }
-
-        if (remaining == null) {
+        Map<String, String> remaining = stateProperties.entrySet().stream()
+                .filter(property -> !BY_STATE.containsKey(
+                        stateKey(modernName, property.getKey(), property.getValue())))
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue,
+                        (first, second) -> first, LinkedHashMap::new));
+        if (remaining.size() == stateProperties.size()) {
             return stateProperties;
         }
-
         return remaining.isEmpty() ? Collections.emptyMap() : remaining;
     }
 
+    /**
+     * Legacy entries for a modern block in a given state. Each mapped
+     * property contributes candidate entries; with several mapped
+     * properties the candidates are intersected, so only metadata
+     * consistent with every property survives. When no property maps
+     * (or the intersection is empty) the name-level mapping is used.
+     */
     public static List<BlockEntry> toLegacy(String modernName, Map<String, String> stateProperties) {
         if (stateProperties != null && !stateProperties.isEmpty()) {
-            List<List<BlockEntry>> propertyResults = new ArrayList<>();
-
-            for (Map.Entry<String, String> property : stateProperties.entrySet()) {
-                List<BlockEntry> result = STATE_MAPPINGS.get(stateKey(modernName, property.getKey(), property.getValue()));
-                if (result != null) {
-                    propertyResults.add(result);
-                }
-            }
-
+            List<List<BlockEntry>> propertyResults = stateProperties.entrySet().stream()
+                    .map(property -> BY_STATE.get(
+                            stateKey(modernName, property.getKey(), property.getValue())))
+                    .filter(Objects::nonNull)
+                    .toList();
             if (propertyResults.size() == 1) {
                 return propertyResults.get(0);
             }
-
             if (propertyResults.size() > 1) {
-                List<BlockEntry> combined = propertyResults.get(0);
-                for (int i = 1; i < propertyResults.size(); i++) {
-                    combined = intersectBlockEntries(combined, propertyResults.get(i));
-                    if (combined.isEmpty()) {
-                        break;
-                    }
-                }
-
+                List<BlockEntry> combined = propertyResults.stream()
+                        .reduce(FlatteningMap::intersectBlockEntries)
+                        .orElseThrow();
                 if (!combined.isEmpty()) {
                     return combined;
                 }
             }
         }
-
-        return MODERN_TO_LEGACY.get(modernName);
+        return BY_MODERN_NAME.get(modernName);
     }
 
+    /**
+     * Entries present in both lists, with metadata narrowed to the
+     * overlap. An entry with no metadata set matches any metadata of
+     * the other side and adopts it.
+     */
     private static List<BlockEntry> intersectBlockEntries(List<BlockEntry> a, List<BlockEntry> b) {
-        List<BlockEntry> result = new ArrayList<>(Math.min(a.size(), b.size()));
-        for (BlockEntry entryA : a) {
-            for (BlockEntry entryB : b) {
-                if (!entryA.getId().equals(entryB.getId())) {
-                    continue;
-                }
-
-                Set<Integer> metasA = entryA.getMetas();
-                Set<Integer> metasB = entryB.getMetas();
-
-                if (metasA.isEmpty() && metasB.isEmpty()) {
-                    result.add(new BlockEntry(entryA.getId(), Collections.emptySet()));
-                } else if (metasA.isEmpty()) {
-                    result.add(new BlockEntry(entryA.getId(), metasB));
-                } else if (metasB.isEmpty()) {
-                    result.add(new BlockEntry(entryA.getId(), metasA));
-                } else {
-                    Set<Integer> intersection = new java.util.HashSet<>(metasA);
-                    intersection.retainAll(metasB);
-                    if (!intersection.isEmpty()) {
-                        result.add(new BlockEntry(entryA.getId(), Set.copyOf(intersection)));
-                    }
-                }
-            }
-        }
-
-        return result;
+        return a.stream()
+                .flatMap(entryA -> b.stream()
+                        .filter(entryB -> entryA.getId().equals(entryB.getId()))
+                        .map(entryB -> intersectPair(entryA, entryB))
+                        .filter(Objects::nonNull))
+                .toList();
     }
 
+    private static BlockEntry intersectPair(BlockEntry entryA, BlockEntry entryB) {
+        Set<Integer> metasA = entryA.getMetas();
+        Set<Integer> metasB = entryB.getMetas();
+        if (metasA.isEmpty() || metasB.isEmpty()) {
+            return new BlockEntry(entryA.getId(), metasA.isEmpty() ? metasB : metasA);
+        }
+        Set<Integer> intersection = new HashSet<>(metasA);
+        intersection.retainAll(metasB);
+        return intersection.isEmpty()
+                ? null
+                : new BlockEntry(entryA.getId(), Set.copyOf(intersection));
+    }
+
+    private static void put(String modern, BlockEntry... entries) {
+        BY_MODERN_NAME.put(modern, List.of(entries));
+    }
+
+    /** The block only changed its name. */
     private static void rename(String modern, String legacy) {
-        MODERN_TO_LEGACY.put(modern, List.of(new BlockEntry(new NamespacedId("minecraft", legacy), Collections.emptySet())));
+        put(modern, entry(legacy));
     }
 
+    /** The block became one metadata variant of a legacy block. */
     private static void meta(String modern, String legacy, int meta) {
-        MODERN_TO_LEGACY.put(modern, List.of(new BlockEntry(new NamespacedId("minecraft", legacy), Collections.singleton(meta))));
+        metas(modern, legacy, meta);
     }
 
+    /** The block covers several metadata variants of a legacy block. */
     private static void metas(String modern, String legacy, int... metaValues) {
-        ArrayList<Integer> metaList = new ArrayList<>(metaValues.length);
-        for (int metaValue : metaValues) {
-            metaList.add(metaValue);
-        }
-        MODERN_TO_LEGACY.put(modern, List.of(new BlockEntry(new NamespacedId("minecraft", legacy), Set.copyOf(metaList))));
+        put(modern, entryMetas(legacy, metaValues));
     }
 
+    /** A potted plant is a flower_pot carrying the plant as NBT. */
     private static void pot(String modern, String itemName, int data) {
-        MODERN_TO_LEGACY.put(modern, List.of(new BlockEntry(
-                new NamespacedId("minecraft", "flower_pot"),
-                Collections.emptySet(),
-                Collections.emptyMap(),
-                Map.of(
-                        "Item", new PropertiesTokenizer.NbtValue("minecraft:" + itemName, false),
-                        "Data", new PropertiesTokenizer.NbtValue(String.valueOf(data), false)
-                ))));
+        put(modern, nbtEntry("flower_pot", Map.of(
+                "Item", new PropertiesTokenizer.NbtValue("minecraft:" + itemName, false),
+                "Data", new PropertiesTokenizer.NbtValue(String.valueOf(data), false))));
     }
 
+    /** A head is a skull carrying its type as NBT. */
     private static void head(String modern, int skullType) {
-        MODERN_TO_LEGACY.put(modern, List.of(new BlockEntry(
-                new NamespacedId("minecraft", "skull"),
-                Collections.emptySet(),
-                Collections.emptyMap(),
-                Map.of("SkullType", new PropertiesTokenizer.NbtValue(String.valueOf(skullType), false))
-        )));
+        put(modern, nbtEntry("skull", Map.of(
+                "SkullType", new PropertiesTokenizer.NbtValue(String.valueOf(skullType), false))));
     }
 
+    /** The block can be any of several legacy blocks. */
     private static void multi(String modern, BlockEntry... entries) {
-        MODERN_TO_LEGACY.put(modern, List.of(entries));
+        put(modern, entries);
     }
 
     private static void state(String modern, String property, String value, BlockEntry... entries) {
-        STATE_MAPPINGS.put(stateKey(modern, property, value), List.of(entries));
+        BY_STATE.put(stateKey(modern, property, value), List.of(entries));
     }
 
     private static String stateKey(String modern, String property, String value) {
@@ -703,11 +668,32 @@ public final class FlatteningMap {
     }
 
     private static BlockEntry entryMetas(String legacyName, int... metaValues) {
-        ArrayList<Integer> metaList = new ArrayList<>(metaValues.length);
-        for (int metaValue : metaValues) {
-            metaList.add(metaValue);
-        }
-        return new BlockEntry(new NamespacedId("minecraft", legacyName), Set.copyOf(metaList));
+        Set<Integer> metas = IntStream.of(metaValues).boxed()
+                .collect(Collectors.toUnmodifiableSet());
+        return new BlockEntry(new NamespacedId("minecraft", legacyName), metas);
+    }
+
+    private static BlockEntry nbtEntry(String legacyName,
+                                       Map<String, PropertiesTokenizer.NbtValue> nbt) {
+        return new BlockEntry(new NamespacedId("minecraft", legacyName),
+                Collections.emptySet(), Collections.emptyMap(), nbt);
+    }
+
+    /**
+     * Every metadata value below {@code bound} whose bits under
+     * {@code mask} equal {@code value}. State families that pack
+     * several properties into one metadata nibble (vine sides, tripwire
+     * flags, cocoa age/facing) are registered through this instead of
+     * listing the values each property value admits.
+     */
+    private static int[] metasMatching(int mask, int value) {
+        return metasMatching(mask, value, 16);
+    }
+
+    private static int[] metasMatching(int mask, int value, int bound) {
+        return IntStream.range(0, bound)
+                .filter(meta -> (meta & mask) == value)
+                .toArray();
     }
 
     private static void logVariants(String logName, String woodName, int typeOffset) {
