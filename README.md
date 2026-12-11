@@ -18,6 +18,18 @@
 
 ## Overview
 
+> **Project status: pre-release.** Facet has not shipped a supported release
+> yet. The first public release will be **0.4.0**, and it ships only when the
+> reported rendering defects are fixed and Facet beats Celeritas on the
+> project's benchmark scenes. Every existing release on the
+> [Releases page](https://github.com/souta-lab/facet/releases) is an old
+> pre-release marked **DO NOT USE** — please do not install them. If you want
+> to test the current state, use a CI build artifact instead (see
+> [Trying a CI build](#trying-a-ci-build-experimental)) or build from source.
+> Questions and show-and-tell belong in
+> [Discussions](https://github.com/souta-lab/facet/discussions); reproducible
+> bugs belong in [Issues](https://github.com/souta-lab/facet/issues).
+
 Facet replaces Minecraft 1.12.2's renderer on CleanroomMC with a native Vulkan 1.3 engine. It creates the game window without an OpenGL context and renders terrain, entities, items, particles, sky, clouds, and the GUI directly through Vulkan.
 
 Facet is a full rewrite from the former `celtium` codebase. It is not based on Celeritas and contains zero Celeritas code.
@@ -75,7 +87,7 @@ Facet also reimplements, clean-room and in its own shape, the mechanisms of seve
 ## Installation
 
 1. Prepare a CleanroomMC 0.7+ instance (Cleanroom Relauncher) configured to run on Java 25 or newer.
-2. Download `facet-forge-mc1.12.2-<version>.jar` from [Releases](https://github.com/souta-lab/facet/releases) and place it in `mods/`. Use the plain distribution jar, not `-dev` or `-reobf`.
+2. Once 0.4.0 is released, download `facet-forge-mc1.12.2-<version>.jar` from [Releases](https://github.com/souta-lab/facet/releases) and place it in `mods/`. Use the plain distribution jar, not `-dev` or `-reobf`. Until then there is no supported download — see [Trying a CI build](#trying-a-ci-build-experimental) if you want to test anyway.
 3. Remove any other renderer or shader-pipeline mods (Celeritas, OptiFine, Demonica, and Celeritas addons). See [Compatibility](#compatibility).
 4. If you use a lighting engine mod, use [Pulsar Lighting Engine](https://modrinth.com/mod/pulsar-lighting-engine). Alfheim and Phosphor are not supported.
 5. Launch the game. Video settings and shader packs can be configured from **Options → Video Settings**.
@@ -120,6 +132,25 @@ CPU-side checks (no GPU required):
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/check_celeritas_zero.py
 ```
+
+## Trying a CI build (experimental)
+
+Every green CI run on `main` uploads a `facet-forge-1122` artifact containing
+the distribution jar built from that exact commit. These builds are
+**experimental snapshots, not releases**: they can contain unfinished work,
+break existing setups, and carry no support promise. They exist so testers
+can verify fixes on hardware the maintainers do not have.
+
+To try one: open the [Actions tab](https://github.com/souta-lab/facet/actions),
+pick the latest successful `Facet` run on `main`, download the
+`facet-forge-1122` artifact, and put the jar in `mods/` as in
+[Installation](#installation). Always note the commit hash of the run when
+reporting anything about a CI build — "latest" is not a version. Back up your
+world before testing, and do not redistribute CI jars as releases.
+
+Versioning follows [Semantic Versioning](https://semver.org/) in its 0.x
+form: while the major version is 0, the minor version (0.3 → 0.4) is the
+breaking/feature boundary and the patch version carries fixes.
 
 
 ## JitPack
@@ -219,6 +250,13 @@ a feature is unfinished (LOD's final acceptance gates, the SmoothFont quality
 replacement above), the text says so instead of rounding it up to done.
 
 ## License
+
+Facet is developed in the open and in English. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs, propose changes,
+and get a pull request reviewed, and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations.
+Security issues should be reported privately — see [SECURITY.md](SECURITY.md).
+
 
 Facet is licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**.
 
