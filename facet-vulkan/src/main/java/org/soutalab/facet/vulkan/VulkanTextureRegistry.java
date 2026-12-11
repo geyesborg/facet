@@ -75,6 +75,10 @@ public final class VulkanTextureRegistry {
          */
         long bindlessKey;
         boolean bindlessKeyValid;
+        /** The view/image the last bindless write carried - the census's stale-slot truth without the key's
+         * generation noise: a fill bumps the generation inside key() but leaves the slot's handles valid. */
+        long bindlessView;
+        long bindlessImage;
 
         Entry(int glId, int width, int height, VulkanGlTexture texture) {
             this.glId = glId;
@@ -2835,25 +2839,23 @@ public final class VulkanTextureRegistry {
             return "unregistered";
         }
         int slot = this.bindlessBinding.slotOf(handle);
-        if (slot < 0) {
-            return "noSlot";
-        }
         Entry entry = this.entries.get((int) glTextureId);
-        long slotView = this.bindlessBinding.writtenViewAt(slot);
-        long slotImage = this.bindlessBinding.writtenImageAt(slot);
-        StringBuilder out = new StringBuilder();
-        out.append("slot=").append(slot)
-                .append(" writtenGl=").append(this.bindlessBinding.writtenGlIdAt(slot))
-                .append(" slotView=0x").append(Long.toHexString(slotView))
-                .append(" slotImg=0x").append(Long.toHexString(slotImage));
-        if (entry != null) {
-            out.append(" viewEq=").append(slotView == entry.texture.view())
-                    .append(" imgEq=").append(slotImage == entry.texture.image());
+        if (entry == null) {
+            return "slot=" + slot + " noEntry";
         }
-        return out.toString();
+        if (!entry.bindlessKeyValid) {
+            return "slot=" + slot + " neverWritten view=0x" + Long.toHexString(entry.texture.view());
+        }
+        return "slot=" + slot
+                + " regView=0x" + Long.toHexString(entry.bindlessView)
+                + " regImg=0x" + Long.toHexString(entry.bindlessImage)
+                + " curView=0x" + Long.toHexString(entry.texture.view())
+                + " curImg=0x" + Long.toHexString(entry.texture.image())
+                + " viewEq=" + (entry.bindlessView == entry.texture.view())
+                + " imgEq=" + (entry.bindlessImage == entry.texture.image());
     }
 
-    /** {@return whether an announced image still waits to be consumed for this name - the un-converted source}. */
+        /** {@return whether an announced image still waits to be consumed for this name - the un-converted source}. */
     public boolean facet$announcedImagePending(int glTextureId) {
         return this.announcedImages.containsKey((int) glTextureId);
     }
