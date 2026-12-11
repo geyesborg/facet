@@ -87,7 +87,7 @@ public final class FacetCompetitors {
             {"me/jellysquid/mods/phosphor/core/PhosphorFMLLoadingPlugin.class", "Phosphor (phosphorlighting)",
                     "the light-propagation internals of Chunk, and it crashes at startup whenever Facet is"
                             + " present. Phosphor is unmaintained; use Pulsar Lighting Engine instead"
-                            + " - see docs/mod-compatibility.md"},
+                            + " - see README.md"},
             // External Celeritas addons (2026-11-27, decision D-87): Facet abolished the Celeritas addon
             // connection surface (Ledger I/II/III) and provides Leaf Culling and GPU-shader Dynamic Lights
             // natively. Refusing these jars at startup prevents opaque MixinApplyError crashes and points users
@@ -97,15 +97,15 @@ public final class FacetCompetitors {
             {"toni/sodiumdynamiclights/SodiumDynamicLights.class", "Celeritas Dynamic Lights (celeritasdynamiclights)",
                     "Celeritas addon hooks that Facet no longer supports. Facet includes native GPU-shader"
                             + " Dynamic Lights (enable with -Dfacet.dynamicLights=true); remove this addon"
-                            + " - see docs/mod-compatibility.md"},
+                            + " - see README.md"},
             {"toni/sodiumleafculling/CeleritasLeafCulling.class", "Celeritas Leaf Culling (celeritasleafculling)",
                     "Celeritas addon hooks that Facet no longer supports. Leaf culling is already built into"
                             + " Facet natively (leafCullingMode, default SOLID); remove this addon"
-                            + " - see docs/mod-compatibility.md"},
+                            + " - see README.md"},
             {"com/sumirelabs/celeritasextra/CeleritasExtraMod.class", "Celeritas Extra (celeritasextra)",
                     "Celeritas internal GUI/renderer hooks that Facet no longer supports. Core features"
                             + " (visible-only animated textures, idle frame cap) are built into Facet natively;"
-                            + " remove this addon - see docs/mod-compatibility.md"},
+                            + " remove this addon - see README.md"},
             // Whole-renderer coexistence refusals (2026-11-27): Facet holds the whole rendering stack
             // itself, so neither of these runs alongside it. Actinium is a competing whole-renderer
             // overhaul: its GLSM forwards every GL call to a single backend while Facet's engine owns
@@ -120,11 +120,11 @@ public final class FacetCompetitors {
             {"com/dhj/actinium/Actinium.class", "Actinium (actinium)",
                     "the terrain renderer, the GL/shader pipeline and shader pack support. Facet now"
                             + " provides all of these itself and cannot run together with Actinium;"
-                            + " remove Actinium - see docs/mod-compatibility.md"},
+                            + " remove Actinium - see README.md"},
             {"com/demonica/Demonica.class", "Demonica (demonica)",
                     "the shader pipeline. Facet now interprets shader packs itself, and the"
                             + " Facet + Demonica combination is no longer supported; remove Demonica"
-                            + " - see docs/mod-compatibility.md"},
+                            + " - see README.md"},
             // EntityCulling, both builds (policy decided 2026-11-30, issue #429 section 1;
             // enabled now that Facet's own per-entity / block-entity occlusion culling has
             // landed, PR #469): each build runs its own CPU-ray occlusion culling over the
@@ -141,12 +141,12 @@ public final class FacetCompetitors {
                     "the entity / block-entity occlusion culling, which Facet performs itself"
                             + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
                             + " implementation supersedes it, remove EntityCulling"
-                            + " - see docs/mod-compatibility.md"},
+                            + " - see README.md"},
             {"meldexun/entityculling/EntityCulling.class", "Entity Culling (entityculling, meldexun)",
                     "the entity / block-entity occlusion culling, which Facet performs itself"
                             + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
                             + " implementation supersedes it, remove Entity Culling"
-                            + " - see docs/mod-compatibility.md"},
+                            + " - see README.md"},
     };
 
     private FacetCompetitors() {
