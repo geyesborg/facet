@@ -30,10 +30,22 @@ class HudCacheControllerBatchingTest {
     private static final class RecordingBridge implements HudCacheController.RuntimeBridge {
         boolean canSkip;
         boolean rebuilding;
+        boolean presentable;
+        org.soutalab.facet.vulkan.hud.HudPassPartition.Range range;
         boolean redirectActive;
         final List<Boolean> transitions = new ArrayList<>();
         int frameEnds;
         int composites;
+
+        @Override
+        public org.soutalab.facet.vulkan.hud.HudPassPartition.Range currentPassRange() {
+            return this.range;
+        }
+
+        @Override
+        public boolean presentable() {
+            return this.presentable;
+        }
 
         @Override
         public boolean canSkipCachedElements() {
@@ -250,6 +262,62 @@ class HudCacheControllerBatchingTest {
         assertFalse(crosshairs.isCanceled());
         assertFalse(bridge.redirectActive);
         assertTrue(bridge.transitions.isEmpty());
+    }
+
+    @Test
+    void passSplitSuppressesOutOfPassElementsBehindACompletedFrontFace() {
+        // q-facet-v040-1365: on a rebuilding frame whose pass range covers only slots
+        // [0,2) (HOTBAR, HEALTH), an out-of-pass cached element (CHAT, slot 10) is
+        // suppressed for this frame - the completed front face covers it - while an
+        // in-pass element captures into the back face as before.
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 2);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        RenderGameOverlayEvent.Pre health = pre(ElementType.HEALTH);
+        controller.onOverlayPre(health);
+        assertFalse(health.isCanceled(), "in-pass element must not be suppressed");
+        assertTrue(bridge.redirectActive, "in-pass element must capture into the back face");
+
+        RenderGameOverlayEvent.Pre chat = pre(ElementType.CHAT);
+        controller.onOverlayPre(chat);
+        assertTrue(chat.isCanceled(), "out-of-pass element must be suppressed for this frame");
+        assertFalse(bridge.redirectActive, "suppressed element must not draw into the back face");
+
+        // Post(ALL) holds the last slot (14), outside [0,2): skipped on this pass, and
+        // beforePostAll must not re-enter the back face for it.
+        assertTrue(controller.shouldSkipPostAll(), "Post(ALL) outside the pass must be skipped");
+        controller.beforePostAll();
+        assertFalse(bridge.redirectActive, "Post(ALL) outside the pass must not capture");
+
+        // A pass covering the Post(ALL) slot captures it again.
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                HudCacheController.POST_ALL_SLOT, HudCacheController.CAPTURE_SLOT_COUNT);
+        assertFalse(controller.shouldSkipPostAll());
+        controller.beforePostAll();
+        assertTrue(bridge.redirectActive, "Post(ALL) inside the pass must capture into the back face");
+    }
+
+    @Test
+    void passSplitNeverGatesWithoutACompletedFrontFace() {
+        // First cycle after enable: no front face exists to cover a suppressed element,
+        // so even with a narrow range every cached element captures (no presentation hole).
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = false;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(0, 1);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        RenderGameOverlayEvent.Pre chat = pre(ElementType.CHAT);
+        controller.onOverlayPre(chat);
+        assertFalse(chat.isCanceled(), "without a front face nothing may be suppressed");
+        assertTrue(bridge.redirectActive, "without a front face every element captures");
+        assertFalse(controller.shouldSkipPostAll(),
+                "without a front face Post(ALL) must not be skipped on a rebuilding frame");
     }
 
     @Test
