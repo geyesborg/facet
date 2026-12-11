@@ -147,6 +147,7 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetAttachedShaders", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR, A_PTR);
         DirectGlCaptureEntry.fn("glGetPointerv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetBufferPointerv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetNamedBufferPointerv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetQueryObjectiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetQueryObjectuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetQueryObjecti64v", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
@@ -446,7 +447,7 @@ public final class GlFunctionTable {
                 "glRenderbufferStorage", "glRenderbufferStorageMultisample",
                 "glTexSubImage1D", "glTexSubImage3D",
                 "glCompressedTexSubImage2D", "glGetTexImage",
-                "glGetCompressedTexImage", "glCopyBufferSubData", "glFlushMappedBufferRange", "glGetBufferSubData",
+                "glGetCompressedTexImage", "glCopyBufferSubData", "glFlushMappedBufferRange", "glFlushMappedNamedBufferRange", "glGetBufferSubData",
                 "glTexCoordPointer", "glColorPointer", "glNormalPointer", "glIndexPointer", "glEdgeFlagPointer",
                 "glSecondaryColorPointer", "glFogCoordPointer", "glInterleavedArrays", "glArrayElement", "glRects", "glClipPlane", "glSecondaryColor3fv", "glColor4fv",
                 "glDepthBoundsEXT", "glMultiDrawArraysIndirect", "glMultiDrawElementsIndirect", "glDrawArraysIndirect",

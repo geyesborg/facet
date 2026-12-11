@@ -502,4 +502,102 @@ public final class GLSMVertexInput {
     public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { rejectExitCapture(); EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
 
     public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { rejectExitCapture(); EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
+
+    // DSA vertex-array family (GL45 / ARB_direct_state_access, e204): the named-object
+    // spellings of the bound-VAO seats above. The executor seats operate on the bound
+    // VAO, so a named target is bound for the duration of the call and the previous
+    // binding restored -- configuring an unbound VAO and binding it later is the
+    // whole point of DSA, and a refusal there would lose the setup silently.
+    private static void withVertexArray(int vaobj, Runnable seat) {
+        rejectExitCapture();
+        if (vaobj == 0) {
+            warnOnce("dsa-vao-zero", "DSA vertex-array call on vaobj 0 is invalid in GL; ignoring");
+            return;
+        }
+        final int previous = ctx().boundVAO;
+        if (vaobj == previous) {
+            seat.run();
+            return;
+        }
+        if (DisplayListManager.isRecording()) {
+            warnOnce("dsa-vao-recording",
+                    "DSA vertex-array call on unbound vaobj {} while recording a display list; ignoring", vaobj);
+            return;
+        }
+        glBindVertexArray(vaobj);
+        try {
+            seat.run();
+        } finally {
+            glBindVertexArray(previous);
+        }
+    }
+
+    public static void glEnableVertexArrayAttrib(int vaobj, int index) {
+        withVertexArray(vaobj, () -> glEnableVertexAttribArray(index));
+    }
+
+    public static void glDisableVertexArrayAttrib(int vaobj, int index) {
+        withVertexArray(vaobj, () -> glDisableVertexAttribArray(index));
+    }
+
+    public static void glVertexArrayElementBuffer(int vaobj, int buffer) {
+        withVertexArray(vaobj, () -> GLSMBuffers.glBindBuffer(0x8893, buffer)); // GL_ELEMENT_ARRAY_BUFFER
+    }
+
+    public static void glVertexArrayVertexBuffer(int vaobj, int bindingindex, int buffer, long offset, int stride) {
+        withVertexArray(vaobj, () -> glBindVertexBuffer(bindingindex, buffer, offset, stride));
+    }
+
+    public static void glVertexArrayAttribFormat(int vaobj, int attribindex, int size, int type, boolean normalized,
+            int relativeoffset) {
+        withVertexArray(vaobj, () -> glVertexAttribFormat(attribindex, size, type, normalized, relativeoffset));
+    }
+
+    public static void glVertexArrayAttribIFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) {
+        withVertexArray(vaobj, () -> glVertexAttribIFormat(attribindex, size, type, relativeoffset));
+    }
+
+    /** No double-attrib seat exists; refusing loudly beats filing it as an integer format. */
+    public static void glVertexArrayAttribLFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) {
+        rejectExitCapture();
+        warnOnce("dsa-vao-lformat",
+                "glVertexArrayAttribLFormat(vaobj {}, attrib {}) has no double-attrib seat; refusing", vaobj, attribindex);
+    }
+
+    public static void glVertexArrayAttribBinding(int vaobj, int attribindex, int bindingindex) {
+        withVertexArray(vaobj, () -> glVertexAttribBinding(attribindex, bindingindex));
+    }
+
+    /** The divisor seat is per-attrib; a per-binding divisor has no faithful mapping yet. */
+    public static void glVertexArrayBindingDivisor(int vaobj, int bindingindex, int divisor) {
+        rejectExitCapture();
+        warnOnce("dsa-vao-binding-divisor",
+                "glVertexArrayBindingDivisor(vaobj {}, binding {}, divisor {}) has no per-binding divisor seat; refusing",
+                vaobj, bindingindex, divisor);
+    }
+
+    /** GL_ELEMENT_ARRAY_BUFFER_BINDING reads the named VAO's EBO; other pnames answer 0. */
+    public static void glGetVertexArrayiv(int vaobj, int pname, long params) {
+        if (params == 0L) return;
+        final int[] value = {0};
+        withVertexArray(vaobj, () -> {
+            if (pname == 0x8895) value[0] = ctx().vaos.boundEBO; // GL_ELEMENT_ARRAY_BUFFER_BINDING
+        });
+        org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
+    }
+
+    /** GL_VERTEX_ATTRIB_ARRAY_ENABLED reads the named VAO's attrib state; other pnames answer 0. */
+    public static void glGetVertexArrayIndexediv(int vaobj, int index, int pname, long params) {
+        if (params == 0L) return;
+        final int[] value = {0};
+        withVertexArray(vaobj, () -> {
+            if (pname == 0x8622) value[0] = ctx().vaos.isAttribEnabled(index) ? 1 : 0;
+        });
+        org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
+    }
+
+    public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
+        rejectExitCapture();
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutLong(params, 0L);
+    }
 }

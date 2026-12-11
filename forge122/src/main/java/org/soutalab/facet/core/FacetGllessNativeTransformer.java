@@ -1777,6 +1777,38 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glPixelTransferf", "(IF)V", "glPixelTransferf"},
             {"glPixelTransferi", "(II)V", "glPixelTransferi"},
             {"glAccum", "(IF)V", "glAccum"},
+            {"glFlushMappedNamedBufferRange", "(IJJ)V", "glFlushMappedNamedBufferRange"},
+            {"nglFlushMappedNamedBufferRange", "(IJJ)V", "glFlushMappedNamedBufferRange"},
+            {"glEnableVertexArrayAttrib", "(II)V", "glEnableVertexArrayAttrib"},
+            {"nglEnableVertexArrayAttrib", "(II)V", "glEnableVertexArrayAttrib"},
+            {"glDisableVertexArrayAttrib", "(II)V", "glDisableVertexArrayAttrib"},
+            {"nglDisableVertexArrayAttrib", "(II)V", "glDisableVertexArrayAttrib"},
+            {"glVertexArrayElementBuffer", "(II)V", "glVertexArrayElementBuffer"},
+            {"nglVertexArrayElementBuffer", "(II)V", "glVertexArrayElementBuffer"},
+            {"glVertexArrayVertexBuffer", "(IIIJI)V", "glVertexArrayVertexBuffer"},
+            {"nglVertexArrayVertexBuffer", "(IIIJI)V", "glVertexArrayVertexBuffer"},
+            {"nglVertexArrayVertexBuffers", "(IIIJJJ)V", "glVertexArrayVertexBuffersPtr"},
+            {"nglBindVertexBuffers", "(IIJJJ)V", "glBindVertexBuffersPtr"},
+            {"glVertexArrayAttribFormat", "(IIIIZI)V", "glVertexArrayAttribFormat"},
+            {"nglVertexArrayAttribFormat", "(IIIIZI)V", "glVertexArrayAttribFormat"},
+            {"glVertexArrayAttribIFormat", "(IIIII)V", "glVertexArrayAttribIFormat"},
+            {"nglVertexArrayAttribIFormat", "(IIIII)V", "glVertexArrayAttribIFormat"},
+            {"glVertexArrayAttribLFormat", "(IIIII)V", "glVertexArrayAttribLFormat"},
+            {"nglVertexArrayAttribLFormat", "(IIIII)V", "glVertexArrayAttribLFormat"},
+            {"glVertexArrayAttribBinding", "(III)V", "glVertexArrayAttribBinding"},
+            {"nglVertexArrayAttribBinding", "(III)V", "glVertexArrayAttribBinding"},
+            {"glVertexArrayBindingDivisor", "(III)V", "glVertexArrayBindingDivisor"},
+            {"nglVertexArrayBindingDivisor", "(III)V", "glVertexArrayBindingDivisor"},
+            {"nglGetVertexArrayiv", "(IIJ)V", "glGetVertexArrayiv"},
+            {"nglGetVertexArrayIndexediv", "(IIIJ)V", "glGetVertexArrayIndexediv"},
+            {"nglGetVertexArrayIndexed64iv", "(IIIJ)V", "glGetVertexArrayIndexed64iv"},
+            {"glBitmap", "(IIFFFFLjava/nio/ByteBuffer;)V", "glBitmap"},
+            {"nglBitmap", "(IIFFFFJ)V", "glBitmapPtr"},
+            {"glDrawPixels", "(IIIILjava/nio/ByteBuffer;)V", "glDrawPixels"},
+            {"glDrawPixels", "(IIIILjava/nio/IntBuffer;)V", "glDrawPixels"},
+            {"glDrawPixels", "(IIIILjava/nio/FloatBuffer;)V", "glDrawPixels"},
+            {"glDrawPixels", "(IIIILjava/nio/ShortBuffer;)V", "glDrawPixels"},
+            {"nglDrawPixels", "(IIIIJ)V", "glDrawPixelsPtr"},
             {"glInvalidateBufferData", "(I)V", "glInvalidateBufferData"},
             {"glInvalidateBufferSubData", "(IJJ)V", "glInvalidateBufferSubData"},
             {"glInvalidateTexImage", "(II)V", "glInvalidateTexImage"},
@@ -3291,7 +3323,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(IIJ)V".equals(descriptor) && name.endsWith("glGetBufferPointerv")) {
+            if ("(IIJ)V".equals(descriptor)
+                    && (name.endsWith("glGetBufferPointerv") || name.endsWith("glGetNamedBufferPointerv"))) {
                 method.visitVarInsn(Opcodes.LLOAD, 2);
                 method.visitInsn(Opcodes.ICONST_1);
                 method.visitInsn(Opcodes.ICONST_1);
@@ -3777,6 +3810,52 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 }
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glTexStorage3D", "(IIIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // Buffer textures (e203 census): bound, range and DSA forms. The ngl spellings carry the
+            // trailing function-pointer long, which is dropped; ARB/EXT aliases share the core seat.
+            if (name.endsWith("glTextureBufferRange")
+                    && ("(IIIJJ)V".equals(descriptor) || "(IIIJJJ)V".equals(descriptor))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.LLOAD, 5);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTextureBufferRangeNamed", "(IIIJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTexBufferRange")
+                    && ("(IIIJJ)V".equals(descriptor) || "(IIIJJJ)V".equals(descriptor))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.LLOAD, 5);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexBufferRange", "(IIIJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTextureBuffer")
+                    && ("(III)V".equals(descriptor) || "(IIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTextureBufferNamed", "(III)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ((name.endsWith("glTexBuffer") || name.endsWith("glTexBufferARB") || name.endsWith("glTexBufferEXT"))
+                    && ("(III)V".equals(descriptor) || "(IIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexBuffer", "(III)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

@@ -1341,6 +1341,17 @@ public final class GLSMDraws {
     public static void glPopName() { /* no-op */ }
 
     public static void glLoadName(int name) { /* no-op */ }
+
+    public static void glBitmap(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, java.nio.ByteBuffer bitmap) {
+            guardUnsupportedFFP("glBitmap", "glBitmap is not available in GL 3.3 core profile.");
+        }
+
+    public static void glDrawPixels(int width, int height, int format, int type,
+            java.nio.Buffer pixels) {
+            guardUnsupportedFFP("glDrawPixels",
+                    "glDrawPixels is not available in GL 3.3 core profile.");
+        }
     public static void glInvalidateBufferData(int buffer) {
         }
 
