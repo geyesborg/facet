@@ -24,3 +24,22 @@ Branch: `devin/1796941901-combined-menu-debug` @ `dfb948a8` (upstream main incl.
 All bookkeeping layers now measured correct (mirror full, gens balanced, correct state capture). The remaining unmeasured planes: (a) actual device-image content — the mirrorDump PNGs answer it; (b) external-image id aliasing — `ext=` answers it; (c) mesh UV bytes — `uv=` answers it. One run now covers all three.
 
 — Devin
+
+## ADDENDUM 20:15 CST — zero-build probe flags for the next run
+
+Use these together in one stock run — they discriminate every remaining plane at once:
+
+1. `-Dfacet.vulkan.debugResizeAfterFrames=600 -Dfacet.vulkan.debugResizeTo=1000x600`
+   Forces a real SDL window resize at frame 600 — an automated reproduction of the manual-resize cure.
+   - Cures the menu → cure is mechanical; we can iterate hands-free and bisect what in the real-size-change chain fixes it.
+   - Does NOT cure → manual resize does something an SDL resize doesn't (focus/mouse/interaction path) — itself a major discriminator.
+   Optional second experiment: `debugResizeTo=854x480` (same size). SDL may emit no event; if it does and the menu cures, the cure is in the window/swapchain layer rather than the game-state chain.
+
+2. Harness-file keys: `frameDumpDir=<dir>`, `frameDumpEvery=30`, `frameDumpCount=20`
+   Dumps presented frames. Compare the dumped frame vs the corrupt screen:
+   - Dump already shows white buttons → corruption is inside the framebuffer content (the GUI draw itself).
+   - Dump correct, screen corrupt → fault is in the composite/present blit chain.
+
+3. From before: `-Dfacet.vulkan.mirrorDump=<dir> -Dfacet.vulkan.mirrorDumpIds=<menu texture ids>` for device-image truth, plus the `ext=` census field and full `uv=` values.
+
+Suggested sequence: launch stock with everything on, wait for menu (corrupt), let frame 600's auto-resize fire, screenshot before/after, collect dumps + census lines.
