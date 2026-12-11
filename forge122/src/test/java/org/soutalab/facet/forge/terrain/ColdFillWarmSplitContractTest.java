@@ -60,7 +60,8 @@ class ColdFillWarmSplitContractTest {
         String warmSeat = driver.substring(warm, capture);
         assertTrue(warmSeat.contains("warmBudgetNanos(resident.size())"),
                 "warming is bounded by the per-frame warm budget");
-        assertTrue(warmSeat.contains("break;"),
+        assertTrue(warmSeat.contains("deferred = !warmFailed;")
+                        && driver.indexOf("if (deferred) {", capture) > capture,
                 "a section whose rows are not all warm defers to a later frame");
         int unmark = driver.indexOf("unmarkDirty(k);", schedule);
         assertTrue(unmark > warm,

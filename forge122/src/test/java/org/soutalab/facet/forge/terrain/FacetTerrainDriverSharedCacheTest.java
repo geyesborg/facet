@@ -62,7 +62,7 @@ class FacetTerrainDriverSharedCacheTest {
                 "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
         assertFalse(driver.contains("probeBool(\"facet.terrain.sharedSectionCache\")"),
                 "the driver reads the shared-cache probe, default on since Step 1");
-        assertTrue(driver.contains("sharedRawCache,\n                        raw, snapshot, world, faceData, fluids, sx, sy, sz"),
+        assertTrue(driver.contains("sharedRawCache,\n                                raw, snapshot, world, faceData, fluids, sx, sy, sz"),
                 "scheduleBuilds always passes the shared cache (the uncached form is deleted)");
         assertTrue(driver.contains("sharedRawCache.releaseAll(capturedRaw)"),
                 "build completion returns the neighbourhood's holds");
