@@ -27,7 +27,7 @@ import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
  * reuse tracker scratch, and the indexed-draw branch resolves its vertex array
  * once.
  * <p>
- * Converted per docs/test-contracts.md: the state-key packing and the declared-types cache
+ * Converted: the state-key packing and the declared-types cache
  * keying are executed against the production classes. Three assertions remain structural as
  * documented exceptions, because their contracts are allocation-shape negatives - "no HashSet
  * is allocated", "no builder is allocated", "no second lookup" - that no execution can observe
@@ -189,7 +189,7 @@ final class Prodwave25DrawAllocContractTest {
                 List.of(), null, false);
     }
 
-    // -- structural exceptions (docs/test-contracts.md) --------------------------
+    // -- structural exceptions --------------------------
 
     @Test
     void theProgramRecordCarriesTheCacheSeatsAndTheAssemblerQueriesThem() throws IOException {

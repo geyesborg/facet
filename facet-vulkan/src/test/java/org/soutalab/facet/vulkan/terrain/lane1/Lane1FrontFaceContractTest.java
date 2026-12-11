@@ -29,7 +29,7 @@ import static org.lwjgl.vulkan.VK10.VK_FRONT_FACE_COUNTER_CLOCKWISE;
  * positive-height), and Vulkan's framebuffer Y axis runs the other way from OpenGL's
  * window coordinates, so a GL counter-clockwise front face is a Vulkan clockwise one.
  * That is the mapping {@link VulkanCullState} encodes for the immediate path -
- * verified against real GL in docs/evidence/cull-face-2026-11-03.md - and the test
+ * verified against real GL - and the test
  * asserts the two values are the same constant, so the terrain pipelines cannot drift
  * away from the verified mapping again.
  */
@@ -149,7 +149,7 @@ class Lane1FrontFaceContractTest {
                         VulkanCullState.GL_BACK, VulkanCullState.GL_CCW)),
                 Lane1TerrainFrontend.FRONT_FACE,
                 "Lane 1 declares the same front face the GPU-verified GL mapping selects"
-                        + " for GL's default pair (docs/evidence/cull-face-2026-11-03.md)");
+                        + " for GL's default pair");
         assertTrue(Lane1TerrainFrontend.FRONT_FACE != VK_FRONT_FACE_COUNTER_CLOCKWISE,
                 "the pre-fix value is the defect this contract exists to keep out");
     }

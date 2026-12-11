@@ -88,7 +88,7 @@ class Bh09LateScissorRemovalContractTest {
 
     @Test
     void theDrawSeatFeedsTheGroupsOwnCaptureToTheRectangleRule() throws IOException {
-        // Structural pin (exception under docs/test-contracts.md): the seat itself
+        // Structural pin (exception): the seat itself
         // issues vkCmdSetViewport/vkCmdSetScissor on a live frame command buffer, so
         // it cannot run without a device. What can run is the rectangle rule it feeds
         // - the tests below execute that rule directly. This pin only certifies the

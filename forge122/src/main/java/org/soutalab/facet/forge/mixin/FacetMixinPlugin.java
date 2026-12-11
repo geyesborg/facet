@@ -25,7 +25,7 @@ public class FacetMixinPlugin implements IMixinConfigPlugin {
     public void onLoad(String mixinPackage) {
         // Facet targets CleanroomMC only. The previous revision probed for RetroFuturaBootstrap here and, when it
         // found it, reached into SharedConfig's transformer list to add lwjgl3ify exclusions. Both are gone: the
-        // supported runtime is pinned (see docs/plan.md section 0), so there is nothing to detect and nothing to
+        // supported runtime is pinned, so there is nothing to detect and nothing to
         // patch, and the mod no longer reflects into another component's internals at startup.
         LOGGER.info("Loaded Facet mixin plugin (CleanroomMC target)");
         facet$installGllessEarly();

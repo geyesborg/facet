@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The mesh builder's CPU profile (issue #429 section 14: "メッシャーの CPU 側プロファイル確認").
+ * The mesh builder's CPU profile (issue #429 section 14: profiling the mesher's CPU side).
  * <p>
  * The question the plan could not answer was what the mesher costs on the CPU - it is the half of terrain work
  * that stayed on the CPU when culling and draw issuance went to the GPU - and whether the build scheduler's

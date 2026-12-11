@@ -195,6 +195,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
     public static final int SEM_IS_ENABLED_I = 91;   // (cap,index) -> recorded indexed enable bit
+    public static final int SEM_BLEND_COLOR = 92;    // (r,g,b,a) float bits -> the constant blend colour (q-1174)
     // Indexed raster state (q-1182): 92+ are past every in-flight SEM claim (#983 85-88, #984 85, #989 90).
     public static final int SEM_VIEWPORT_INDEXED = 94;    // (index,x,y,w,h) float bits -> indexed viewport record
     public static final int SEM_SCISSOR_INDEXED = 95;     // (index,x,y,w,h) -> indexed scissor record
@@ -1223,6 +1224,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 } else if ((int) c[0] > 0) {
                     DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
                 }
+                return 0L;
+            case SEM_BLEND_COLOR:
+                // Was a no-op row (q-1174): a raw glBlendColor never reached the GLSM
+                // record or the tracker, so CONSTANT_COLOR blending used the initial
+                // (0,0,0,0) constants and the GL_BLEND_COLOR query answered zeros.
+                // GLSMBlend writes both seats; the raster seat has no colour field.
+                GLSMBlend.glBlendColor(f(c[0]), f(c[1]), f(c[2]), f(c[3]));
                 return 0L;
             case SEM_BEGIN:
                 GLSMDraws.glBegin((int) c[0]);

@@ -4,8 +4,8 @@ import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 
 /**
  * The HUD cache's images: two colour faces (front and back) and one depth attachment, all bound into
- * the shared {@link TransientAttachmentSlab} (Neon ruling §2.2.1/§2.4: "OFF 時 0 MB、稼働中
- * {@code vkAllocateMemory} 0").
+ * the shared {@link TransientAttachmentSlab} (Neon ruling §2.2.1/§2.4: 0 MB when OFF, zero
+ * {@code vkAllocateMemory} while running).
  * <p>
  * Why two colour faces: the ruling's §2.2.2 cache unit is a single layer, but item 0014's time-distributed
  * scheduling needs a place to <em>build</em> the next image while the last complete one is still being
@@ -390,7 +390,7 @@ public final class HudCacheTarget implements AutoCloseable {
     /**
      * The design's memory estimate for one cache: colour faces at 4 bytes per pixel {,} depth at 4 bytes,
      * summed over {@link #FACE_COUNT}. Reported so a leg can compare the real allocation with the design's
-     * {@code [理論値からの演繹]} figure (1280x720 ≈ 7.4 MB, 1920x1080 ≈ 16.6 MB) instead of asserting it.
+     * [derived from the theoretical value] figure (1280x720 ≈ 7.4 MB, 1920x1080 ≈ 16.6 MB) instead of asserting it.
      */
     public static long estimatedBytes(int width, int height) {
         if (width <= 0 || height <= 0) {

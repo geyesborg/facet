@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * build's buffers must come back to the pool - observable as instance identity on the
  * next build). BH7-3's fan-out helper and the census line run on a bare driver
  * instance, so they are executed here too. What stays source-pinned, as structural
- * exceptions under docs/test-contracts.md, is only the wiring inside the two
+ * exceptions, is only the wiring inside the two
  * world-bound driver methods (the fill seat in {@code scheduleBuilds} and the
  * vanish/appear branches of {@code diffLoadedSections}): both need a live
  * {@code World} and chunk provider, which no test here can stand up.
@@ -81,7 +81,7 @@ class BugHunt7FixContractTest {
     // BH7-1: a throwing fill is isolated per section and the section is re-dirtied
     // ---------------------------------------------------------------------------------------------
 
-    // Structural exception (docs/test-contracts.md): the fill seat sits inside
+    // Structural exception: the fill seat sits inside
     // scheduleBuilds, which reads a live World through ForgeSectionScanner - no
     // device-free or world-free path reaches it, so the catch's shape is pinned
     // here while its recovery funnel (markDirty) is exercised by the BH7-3 tests.
@@ -123,7 +123,7 @@ class BugHunt7FixContractTest {
     // section, so the occlusion culling never reads them against it)
     // ---------------------------------------------------------------------------------------------
 
-    // Structural exception (docs/test-contracts.md): the vanish branch itself sits
+    // Structural exception: the vanish branch itself sits
     // inside diffLoadedSections, which walks a live world's loaded chunks. The
     // fan-out it delegates to runs on a bare driver, so that part is executed
     // below; this pin only certifies the branch's gate and its delegation.
@@ -206,7 +206,7 @@ class BugHunt7FixContractTest {
         return (Long) key.invoke(null, x, y, z);
     }
 
-    // Structural exception (docs/test-contracts.md): the appear seat is a branch of
+    // Structural exception: the appear seat is a branch of
     // the same world-bound diff as the vanish branch; the contract is an absence
     // (no fan-out), which only the branch's shape can state.
     @Test

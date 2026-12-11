@@ -1813,7 +1813,7 @@ public final class ValidationClient {
      * what makes these floors a gate rather than a copy of one arm. The candidate's world frame is the one place the
      * two arms differ by eye: the reference's lamps glow (bloom halo, near-white fraction 0.128 in the band above
      * them) and Facet's do not (0.028) - the floors do not encode that difference, and the picture is where it is
-     * read (docs/evidence/gregtech-lamp-bloom-2026-11-04.png).
+     * read.
      */
     private static SceneGate facet$gregtechGate() {
         String runs = "gl-bridge r3-gtref2 (2026-11-04 18:03), scene=gregtech at x=0.5 y=6.0 z=0.5 yaw=180 pitch=15,"
@@ -3657,7 +3657,7 @@ public final class ValidationClient {
         // The compactVertexFormat fixture switch was removed (D-13 disposition, 2026-12-07): its target field
         // FacetConfig.PerformanceSettings.useCompactVertexFormat no longer exists, and the current lane1
         // vertex-pulling terrain path has no 24B/32B vertex-format selection to switch, so the reader only
-        // ever recorded "unavailable" and changed nothing. See docs/verification-traps.md (compact vertex).
+        // ever recorded "unavailable" and changed nothing.
         if (enabled) MinecraftForge.EVENT_BUS.register(this);
         if (enabled && HarnessConfig.bool("cameraEventProbe", false)) {
             MinecraftForge.EVENT_BUS.register(new CameraEventProbe());

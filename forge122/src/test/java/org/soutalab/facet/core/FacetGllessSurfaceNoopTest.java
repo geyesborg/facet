@@ -138,6 +138,36 @@ class FacetGllessSurfaceNoopTest {
     }
 
     /**
+     * The raw pointer-form light/material setters (e105 census) are routed to their GLSMLighting
+     * buffer seats, not dropped as no-ops: the seats existed, only the ngl* spellings were missing.
+     * Source contract as above.
+     */
+    @Test
+    void rawPointerLightingRoutesReachTheirSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glLightiv", "(IIJ)V", "GLSMLighting.glLight(light, pname,"},
+                {"glLightModeliv", "(IJ)V", "GLSMLighting.glLightModel(pname,"},
+                {"glMaterialfv", "(IIJ)V", "GLSMLighting.glMaterial(face, pname,"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("\"" + route[0] + "\".equals(name) || \"n" + route[0]
+                            + "\".equals(name)) && \"" + route[1] + "\".equals(descriptor)"),
+                    route[0] + " is routed in both spellings at its pointer descriptor");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+    /**
      * The vertex buffer forms and {@code glVertex4s} are routed to the legacy capture, like the
      * texcoord buffer forms already were: an unrouted {@code nglVertex3fv} loses the vertex itself.
      * Source contract for the same reason as the routes above.
@@ -225,6 +255,17 @@ class FacetGllessSurfaceNoopTest {
         String[][] routes = {
                 {"nglDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
                 {"glDrawBuffers", "(IJ)V", "glDrawBuffersPtr", "GLSMFramebuffer.glDrawBuffers("},
+                // Raw 3D texture remainder (e187): seats existed, raw route was missing.
+                {"glCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr", "GLStateManager.glCompressedTexImage3D("},
+                {"nglCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr", "GLStateManager.glCompressedTexImage3D("},
+                {"glCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr", "GLStateManager.glCompressedTexSubImage3D("},
+                {"nglCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr", "GLStateManager.glCompressedTexSubImage3D("},
+                {"glCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr", "GLStateManager.glCompressedTextureSubImage3D("},
+                {"nglCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr", "GLStateManager.glCompressedTextureSubImage3D("},
+                {"glTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr", "GLStateManager.glTextureSubImage3D("},
+                {"nglTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr", "GLStateManager.glTextureSubImage3D("},
+                {"glCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D", "GLSMTextures.glCopyTexSubImage3D("},
+                {"nglCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D", "GLSMTextures.glCopyTexSubImage3D("},
                 // Sampler vector pointer forms (e163): seats+capture existed, raw route was missing.
                 {"glSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
                 {"nglSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr", "GLSMTextures.glSamplerParameteriv(sampler, pname, values)"},
@@ -876,6 +917,56 @@ class FacetGllessSurfaceNoopTest {
                 "array depth ranges forward element-wise to the indexed seat");
     }
 
+    /** Raw ARB/NV bindless-texture handle verbs route to their seats (e254). */
+    @Test
+    void bindlessTextureHandlesAreRoutedNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        for (String[] route : new String[][]{{"glGetTextureHandleARB", "(I)J", "glGetTextureHandleARB"},
+                {"glGetTextureHandleNV", "(I)J", "glGetTextureHandleNV"},
+                {"glGetTextureSamplerHandleARB", "(II)J", "glGetTextureSamplerHandleARB"},
+                {"glGetTextureSamplerHandleNV", "(II)J", "glGetTextureSamplerHandleNV"},
+                {"glGetImageHandleARB", "(IIZII)J", "glGetImageHandleARB"},
+                {"glGetImageHandleNV", "(IIZII)J", "glGetImageHandleNV"},
+                {"glMakeTextureHandleResidentARB", "(J)V", "glMakeTextureHandleResidentARB"},
+                {"glMakeTextureHandleResidentNV", "(J)V", "glMakeTextureHandleResidentNV"},
+                {"glMakeTextureHandleNonResidentARB", "(J)V", "glMakeTextureHandleNonResidentARB"},
+                {"glMakeTextureHandleNonResidentNV", "(J)V", "glMakeTextureHandleNonResidentNV"},
+                {"glMakeImageHandleResidentARB", "(JI)V", "glMakeImageHandleResidentARB"},
+                {"glMakeImageHandleResidentNV", "(JI)V", "glMakeImageHandleResidentNV"},
+                {"glMakeImageHandleNonResidentARB", "(J)V", "glMakeImageHandleNonResidentARB"},
+                {"glMakeImageHandleNonResidentNV", "(J)V", "glMakeImageHandleNonResidentNV"},
+                {"glIsTextureHandleResidentARB", "(J)Z", "glIsTextureHandleResidentARB"},
+                {"glIsTextureHandleResidentNV", "(J)Z", "glIsTextureHandleResidentNV"},
+                {"glIsImageHandleResidentARB", "(J)Z", "glIsImageHandleResidentARB"},
+                {"glIsImageHandleResidentNV", "(J)Z", "glIsImageHandleResidentNV"},
+                {"glUniformHandleui64ARB", "(IJ)V", "glUniformHandleui64ARB"},
+                {"glUniformHandleui64NV", "(IJ)V", "glUniformHandleui64NV"},
+                {"glProgramUniformHandleui64ARB", "(IIJ)V", "glProgramUniformHandleui64ARB"},
+                {"glProgramUniformHandleui64NV", "(IIJ)V", "glProgramUniformHandleui64NV"},
+                {"nglUniformHandleui64vARB", "(IIJ)V", "nglUniformHandleui64vARB"},
+                {"nglUniformHandleui64vNV", "(IIJ)V", "nglUniformHandleui64vNV"},
+                {"nglProgramUniformHandleui64vARB", "(IIIJ)V", "nglProgramUniformHandleui64vARB"},
+                {"nglProgramUniformHandleui64vNV", "(IIIJ)V", "nglProgramUniformHandleui64vNV"}}) {
+            assertTrue(transformer.contains("{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    "route row exists: " + route[0]);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureHandle(texture);"),
+                "the hint delegates handle minting to the seat that answers the invalid handle");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleResident(handle);"),
+                "the hint delegates resident writes to the guard seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64v(location, count, address);"),
+                "the hint delegates handle-uniform vector writes to the guard seat");
+        String seat = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMTextures.java"));
+        assertTrue(seat.contains("guardUnsupportedFFP(\"glMakeTextureHandleResident\", BINDLESS_MSG)"),
+                "the seat refuses resident writes by name");
+        assertTrue(seat.contains("public static boolean glIsTextureHandleResident(long handle)"),
+                "the seat answers residency honestly");
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
@@ -1168,6 +1259,322 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(store.contains("putSamplerOrInts(this.programs.get(program), location, new int[] {v0});"),
                 "a program-addressed 1i seats sampler units on the named program");
     }
+
+    /**
+     * The raw line-stipple setter is routed to its GLSM seat, not dropped into the counted
+     * fallback: the seat and the fragment discard that reads the pattern both existed, only
+     * the transformer's raw route was missing (e125 census), so a mod setting its dashed-line
+     * pattern straight through GL11 kept the last mirrored pattern. Source contract for the
+     * same classpath reason as the sampler routes above.
+     */
+    @Test
+    void rawLineStippleIsRoutedToItsSeatNotCountedAsANoop() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        assertTrue(!transformer.substring(setStart, setEnd).contains("\"glLineStipple\""),
+                "glLineStipple has a route and must not be listed in the no-op set");
+        assertTrue(transformer.contains("{\"glLineStipple\", \"(IS)V\", \"glLineStipple\"}"),
+                "glLineStipple is in the table-driven route set");
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("public static void glLineStipple(int factor, short pattern)"),
+                "the hint carries the line-stipple entry point");
+        assertTrue(hint.contains("GLSMRasterizer.glLineStipple(factor, pattern)"),
+                "the hint forwards glLineStipple to its GLSM seat");
+    }
+
+    /**
+     * The raw rasterizer fixed-function setters (polygon mode, point parameters, clip plane)
+     * are routed to their GLSM seats, not dropped into the counted fallback: the seats existed,
+     * only the transformer's raw routes were missing (e131 census), so a mod setting them
+     * straight through GL11/GL14 kept the last mirrored state. Source contract for the same
+     * classpath reason as the sampler routes above.
+     */
+    @Test
+    void rawRasterizerSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glPolygonMode", "(II)V", "GLSMRasterizer.glPolygonMode(face, mode)"},
+                {"glPointParameterf", "(IF)V", "GLSMRasterizer.glPointParameterf(pname, param)"},
+                {"glPointParameteri", "(II)V", "GLSMRasterizer.glPointParameteri(pname, param)"},
+                {"glPointParameterfv", "(ILjava/nio/FloatBuffer;)V",
+                        "GLSMRasterizer.glPointParameter(pname, params)"},
+                {"glPointParameteriv", "(ILjava/nio/IntBuffer;)V",
+                        "GLSMRasterizer.glPointParameter(pname, params)"},
+                {"glClipPlane", "(ILjava/nio/DoubleBuffer;)V",
+                        "GLSMRasterizer.glClipPlane(plane, equation)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[0] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+    /**
+     * The raw texgen family and the clamped/stipple polygon setters are routed to their seats,
+     * not dropped into the counted fallback: the seats existed (NativeTexGen rendering seat,
+     * GLSMTexEnvGen ledger seat, GLSMRasterizer), only the transformer's raw routes were
+     * missing (e129 census, e132), so a mod writing them straight through GL11 kept the last
+     * mirrored state. Source contract for the same classpath reason as the sampler routes above.
+     */
+    @Test
+    void rawTexGenAndPolygonSettersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glTexGenf", "(IIF)V", "glTexGenf", "GLSMTexEnvGen.glTexGenf(coord, pname, param)"},
+                {"glTexGeni", "(III)V", "glTexGeni", "GLSMTexEnvGen.glTexGeni(coord, pname, param)"},
+                {"glTexGend", "(IID)V", "glTexGend", "GLSMTexEnvGen.glTexGend(coord, pname, param)"},
+                {"glTexGenfv", "(IILjava/nio/FloatBuffer;)V", "glTexGenfv",
+                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                {"glTexGeniv", "(IILjava/nio/IntBuffer;)V", "glTexGeniv",
+                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                {"glTexGendv", "(IILjava/nio/DoubleBuffer;)V", "glTexGendv",
+                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                {"nglTexGenfv", "(IIJ)V", "glTexGenPtrF", "memFloatBuffer(values, 4)"},
+                {"nglTexGeniv", "(IIJ)V", "glTexGenPtrI", "memGetInt(values)"},
+                {"nglTexGendv", "(IIJ)V", "glTexGenPtrD", "memDoubleBuffer(values, 4)"},
+                {"glPolygonOffsetClamp", "(FFF)V", "glPolygonOffsetClamp",
+                        "GLSMRasterizer.glPolygonOffsetClamp(factor, units, clamp)"},
+                {"glPolygonStipple", "(Ljava/nio/ByteBuffer;)V", "glPolygonStipple",
+                        "GLSMRasterizer.glPolygonStipple(pattern)"},
+                {"nglPolygonStipple", "(J)V", "glPolygonStipplePtr", "memByteBuffer(pattern, 128)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
+        }
+        assertTrue(hint.contains("NativeTexGen.current().setMode(coord - 0x2000, mode)"),
+                "the rendering seat receives raw texgen modes");
+        assertTrue(hint.contains("NativeTexGen.current().setPlane(coord - 0x2000, pname, a, b, c, d)"),
+                "the rendering seat receives raw texgen planes");
+    }
+
+    /**
+     * Raw glClientActiveTexture, glInterleavedArrays, glPixelTransfer* and glAccum are routed
+     * to their GLSM seats, not dropped into the counted fallback: every seat already existed,
+     * only the transformer's raw route was missing. The client-active unit decides which unit
+     * later texcoord-array state lands on, so dropping it misdirects that state to unit 0.
+     * Source contract for the same classpath reason as the compile route above.
+     */
+    @Test
+    void clientActiveAndPixelFamilyAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glClientActiveTexture", "(I)V", "glClientActiveTexture",
+                        "GLSMTextures.glClientActiveTexture(texture)"},
+                {"glClientActiveTextureARB", "(I)V", "glClientActiveTexture",
+                        "GLSMTextures.glClientActiveTexture(texture)"},
+                {"glInterleavedArrays", "(IIJ)V", "glInterleavedArrays",
+                        "GLSMVertexInput.glInterleavedArrays(format, stride, pointer)"},
+                {"nglInterleavedArrays", "(IIJ)V", "glInterleavedArrays",
+                        "GLSMVertexInput.glInterleavedArrays(format, stride, pointer)"},
+                {"glPixelTransferf", "(IF)V", "glPixelTransferf",
+                        "GLSMDraws.glPixelTransferf(pname, param)"},
+                {"glPixelTransferi", "(II)V", "glPixelTransferi",
+                        "GLSMDraws.glPixelTransferi(pname, param)"},
+                {"glAccum", "(IF)V", "glAccum", "GLSMDraws.glAccum(op, value)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+
+    /**
+     * The raw edge-flag/secondary-colour/fog-coordinate client-array pointers are routed to their
+     * GLSMVertexInput seats, like the vertex/texcoord/colour/normal pointers already were: the seats
+     * and capture cases existed, only the transformer's raw route was missing, so a mod binding
+     * these split arrays straight through GL11/GL14 left the records at their defaults. Source
+     * contract for the same classpath reason as the compile route above.
+     */
+    @Test
+    void rawClientArrayPointersAreRoutedToTheirSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glEdgeFlagPointer", "(IJ)V", "GLSMVertexInput.glEdgeFlagPointer(stride, pointer)"},
+                {"glSecondaryColorPointer", "(IIIJ)V",
+                        "GLSMVertexInput.glSecondaryColorPointer(size, type, stride, pointer)"},
+                {"glFogCoordPointer", "(IIJ)V", "GLSMVertexInput.glFogCoordPointer(type, stride, pointer)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains("\"ngl" + route[0].substring(2) + "\".equals(name)"),
+                    route[0] + " raw route carries the ngl spelling");
+            assertTrue(transformer.contains(
+                            "\"" + route[0] + "\", \"" + route[1] + "\", false)"),
+                    route[0] + " forwards to the hint with its native descriptor");
+            assertTrue(hint.contains(route[2]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+    }
+
+    @Test
+    void dsaNamedFramebufferRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glNamedFramebufferTextureLayer", "(IIIII)V", "glNamedFramebufferTextureLayer", "GLSMFramebuffer.glNamedFramebufferTextureLayer("},
+                {"nglNamedFramebufferTextureLayer", "(IIIII)V", "glNamedFramebufferTextureLayer", "GLSMFramebuffer.glNamedFramebufferTextureLayer("},
+                {"glNamedFramebufferTextureEXT", "(IIII)V", "glNamedFramebufferTextureEXT", "GLSMFramebuffer.glNamedFramebufferTextureEXT("},
+                {"nglNamedFramebufferTextureEXT", "(IIII)V", "glNamedFramebufferTextureEXT", "GLSMFramebuffer.glNamedFramebufferTextureEXT("},
+                {"glNamedFramebufferTexture1DEXT", "(IIIII)V", "glNamedFramebufferTexture1DEXT", "GLSMFramebuffer.glNamedFramebufferTexture1DEXT("},
+                {"nglNamedFramebufferTexture1DEXT", "(IIIII)V", "glNamedFramebufferTexture1DEXT", "GLSMFramebuffer.glNamedFramebufferTexture1DEXT("},
+                {"glNamedFramebufferTexture2DEXT", "(IIIII)V", "glNamedFramebufferTexture2DEXT", "GLSMFramebuffer.glNamedFramebufferTexture2DEXT("},
+                {"nglNamedFramebufferTexture2DEXT", "(IIIII)V", "glNamedFramebufferTexture2DEXT", "GLSMFramebuffer.glNamedFramebufferTexture2DEXT("},
+                {"glNamedFramebufferTexture3DEXT", "(IIIIII)V", "glNamedFramebufferTexture3DEXT", "GLSMFramebuffer.glNamedFramebufferTexture3DEXT("},
+                {"nglNamedFramebufferTexture3DEXT", "(IIIIII)V", "glNamedFramebufferTexture3DEXT", "GLSMFramebuffer.glNamedFramebufferTexture3DEXT("},
+                {"glNamedFramebufferTextureFaceEXT", "(IIIII)V", "glNamedFramebufferTextureFaceEXT", "GLSMFramebuffer.glNamedFramebufferTextureFaceEXT("},
+                {"nglNamedFramebufferTextureFaceEXT", "(IIIII)V", "glNamedFramebufferTextureFaceEXT", "GLSMFramebuffer.glNamedFramebufferTextureFaceEXT("},
+                {"glNamedFramebufferRenderbuffer", "(IIII)V", "glNamedFramebufferRenderbuffer", "GLSMFramebuffer.glNamedFramebufferRenderbuffer("},
+                {"nglNamedFramebufferRenderbuffer", "(IIII)V", "glNamedFramebufferRenderbuffer", "GLSMFramebuffer.glNamedFramebufferRenderbuffer("},
+                {"glNamedRenderbufferStorage", "(IIII)V", "glNamedRenderbufferStorage", "GLSMFramebuffer.glNamedRenderbufferStorage("},
+                {"nglNamedRenderbufferStorage", "(IIII)V", "glNamedRenderbufferStorage", "GLSMFramebuffer.glNamedRenderbufferStorage("},
+                {"glGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap", "GLStateManager.glGenerateTextureMipmap("},
+                {"nglGenerateTextureMipmap", "(I)V", "glGenerateTextureMipmap", "GLStateManager.glGenerateTextureMipmap("},
+                {"glCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D", "GLStateManager.glCopyTextureSubImage3D("},
+                {"nglCopyTextureSubImage3D", "(IIIIIIIII)V", "glCopyTextureSubImage3D", "GLStateManager.glCopyTextureSubImage3D("},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
+        }
+    }
+
+    /**
+     * Raw APPLE VAO bind, EXT multi-texture bind, program validation and program parameter
+     * writes are routed to their seats, not dropped into the counted fallback. Source contract
+     * for the same classpath reason as above.
+     */
+    @Test
+    void bindValidateRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glBindVertexArrayAPPLE", "(I)V", "glBindVertexArrayAPPLE",
+                        "GLStateManager.glBindVertexArrayAPPLE(array)"},
+                {"glBindMultiTextureEXT", "(III)V", "glBindMultiTextureEXT",
+                        "GLStateManager.glBindMultiTextureEXT(texunit, target, texture)"},
+                {"glValidateProgram", "(I)V", "glValidateProgram",
+                        "GLStateManager.glValidateProgram(program)"},
+                {"glValidateProgramARB", "(I)V", "glValidateProgram",
+                        "GLStateManager.glValidateProgram(program)"},
+                {"glProgramParameteri", "(III)V", "glProgramParameteri",
+                        "GLSMPrograms.glProgramParameteri(program, pname, value)"},
+                {"glProgramParameteriARB", "(III)V", "glProgramParameteri",
+                        "GLSMPrograms.glProgramParameteri(program, pname, value)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
+        }
+    }
+
+    /**
+     * The raw current-normal and edge-flag spellings route to their GLSMCurrentAttribs seats, not the
+     * no-op set: the seats feed the immediate recorder between glBegin/glEnd, so a normal answered by
+     * the set left the previous normal on every following vertex. Source contract for the same reason
+     * as the compile route above.
+     */
+    @Test
+    void rawNormalAndEdgeFlagRouteToTheirSeatsNotTheNoopSet() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        String noopSet = transformer.substring(setStart, setEnd);
+        for (String name : new String[]{"glNormal3f", "glNormal3b", "glNormal3fv", "glNormal3d",
+                "glNormal3i", "glEdgeFlag"}) {
+            assertTrue(!noopSet.contains("\"" + name + "\""),
+                    name + " has a route and must not be listed in the no-op set");
+        }
+        for (String route : new String[]{"{\"glNormal3f\", \"(FFF)V\", \"glNormal3f\"}",
+                "{\"glNormal3b\", \"(BBB)V\", \"glNormal3b\"}",
+                "{\"glNormal3s\", \"(SSS)V\", \"glNormal3s\"}",
+                "{\"glNormal3d\", \"(DDD)V\", \"glNormal3d\"}",
+                "{\"glNormal3i\", \"(III)V\", \"glNormal3i\"}",
+                "{\"nglNormal3fv\", \"(J)V\", \"glNormal3fv\"}",
+                "{\"glEdgeFlag\", \"(Z)V\", \"glEdgeFlag\"}",
+                "{\"nglEdgeFlagv\", \"(J)V\", \"glEdgeFlagv\"}"}) {
+            assertTrue(transformer.contains(route), "the route table carries " + route);
+        }
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3f(nx, ny, nz);"),
+                "the hint delegates the normal to its seat");
+        assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glEdgeFlag(flag);"),
+                "the hint delegates the edge flag to its seat");
+    }
+
     /**
      * Raw unsigned-int and double scalar uniforms are routed to their GLStateManager seats, not
      * dropped into the counted fallback: the mod-program scalar route matches only
@@ -1373,5 +1780,4 @@ class FacetGllessSurfaceNoopTest {
                     "the hint forwards " + route[0] + " to its seat");
         }
     }
-
 }

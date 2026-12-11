@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * <p>
  * These tests execute {@link DirectGlStateTracker#syncFromRegister(LightStateRegister)}
  * directly against {@link NativeTextureBindings} and {@link DirectGlRuntime}
- * (no source-string checks; {@code docs/test-contracts.md}).
+ * (no source-string checks;).
  */
 class DirectGlTextureSeedUnitContractTest {
 

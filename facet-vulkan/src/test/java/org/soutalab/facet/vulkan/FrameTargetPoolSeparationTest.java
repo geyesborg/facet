@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * arithmetic is executed here against a real properties struct: the dedicated pool and the shared
  * pool come back as distinct, correctly named, correctly capped allocators for the same memory
  * type. What remains structural is the population marks inside {@code GllessFrameTarget}'s
- * device-bound allocation paths, documented per docs/test-contracts.md.
+ * device-bound allocation paths, documented
  */
 class FrameTargetPoolSeparationTest {
 
@@ -120,7 +120,7 @@ class FrameTargetPoolSeparationTest {
                         + " so chain-pair holdings cannot occupy the bounded tenants' slabs");
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) -------------------
+    // ---- Documented structural exceptions -------------------
 
     /**
      * Structural exception: the pool-choice dispatch inside {@code allocateImage} and the
