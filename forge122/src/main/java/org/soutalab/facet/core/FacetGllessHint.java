@@ -76,7 +76,8 @@ public final class FacetGllessHint {
         StringBuilder line = new StringBuilder("[Facet] FACET_CAPS_PROBE surface=").append(surface)
                 .append(" caps=").append(caps.getClass().getName());
         for (String flag : new String[] {"OpenGL33", "OpenGL42", "GL_ARB_shader_image_load_store",
-                "GL_EXT_shader_image_load_store"}) {
+                "GL_EXT_shader_image_load_store", "OpenGL14", "GL_EXT_framebuffer_object",
+                "GL_ARB_framebuffer_object"}) {
             line.append(' ').append(flag).append('=').append(capabilityFlag(caps, flag));
         }
         System.out.println(line.toString());
