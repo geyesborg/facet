@@ -87,7 +87,11 @@ class VanillaTextureMirrorSyncContractTest {
     void glsmReportsBindsOnBothPathsAndOutsideTheCacheMissBranch() throws Exception {
         final String textures = readSource(
                 "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMTextures.java");
-        final String report = "notifyTextureBindSync(target, activeUnit, texture);";
+        // q-1353 cleanroom restructure: both paths report through the shared
+        // finishTextureBind tail, whose body carries the mirror report.
+        assertTrue(textures.contains("notifyTextureBindSync(target, activeUnit, texture);"),
+                "finishTextureBind must carry the mirror report");
+        final String report = "finishTextureBind(target, activeUnit, texture, claim);";
         final int first = textures.indexOf(report);
         final int second = textures.indexOf(report, first + 1);
         assertTrue(first >= 0 && second > first,

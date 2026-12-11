@@ -111,27 +111,26 @@ public final class GLSMBuffers {
         executorBind.run();
     }
 
-    public static void glDeleteBuffers(int buffer) {
-        rejectExitCapture();
-        if (buffer == 0) return;
+    // ---- cleanroom helpers (q-1353): bind / delete plumbing ----
+
+    /**
+     * Delete bookkeeping for one nonzero buffer name: FFP derived-data
+     * notification, then cache invalidation. The executor delete stays at
+     * each entry point -- per-name, single raw-buffer, and per-element
+     * forms differ there.
+     */
+    private static void trackBufferDeleted(int buffer) {
         FfpExtendedAttribs.onDeleteBuffer(ctx(), buffer);
         invalidateDeletedBuffer(buffer);
-        EXECUTOR.deleteBuffers(buffer);
     }
 
-    public static void glDeleteBuffers(IntBuffer buffers) {
-        rejectExitCapture();
-        for (int i = buffers.position(); i < buffers.limit(); i++) {
-            final int buffer = buffers.get(i);
-            if (buffer == 0) continue;
-            FfpExtendedAttribs.onDeleteBuffer(ctx(), buffer);
-            invalidateDeletedBuffer(buffer);
-        }
-        EXECUTOR.deleteBuffers(buffers);
-    }
-
-    public static void glBindBuffer(int target, int buffer) {
-        rejectExitCapture();
+    /**
+     * Records {@code buffer} as bound to {@code target} in the cached state,
+     * the setter twin of {@link #bufferForTarget}. The element-array slot
+     * lives in the VAO manager, so that case is a call, not a field store.
+     * Untracked targets record nothing; the executor bind still runs.
+     */
+    private static void setBoundBufferForTarget(int target, int buffer) {
         switch (target) {
             case GL15.GL_ARRAY_BUFFER -> ctx().boundVBO = buffer;
             case GL15.GL_ELEMENT_ARRAY_BUFFER -> ctx().vaos.onBindEBO(buffer);
@@ -141,6 +140,28 @@ public final class GLSMBuffers {
             case GL31.GL_COPY_WRITE_BUFFER -> ctx().boundCopyWriteBuffer = buffer;
             default -> { }
         }
+    }
+
+    public static void glDeleteBuffers(int buffer) {
+        rejectExitCapture();
+        if (buffer == 0) return;
+        trackBufferDeleted(buffer);
+        EXECUTOR.deleteBuffers(buffer);
+    }
+
+    public static void glDeleteBuffers(IntBuffer buffers) {
+        rejectExitCapture();
+        for (int i = buffers.position(); i < buffers.limit(); i++) {
+            final int buffer = buffers.get(i);
+            if (buffer == 0) continue;
+            trackBufferDeleted(buffer);
+        }
+        EXECUTOR.deleteBuffers(buffers);
+    }
+
+    public static void glBindBuffer(int target, int buffer) {
+        rejectExitCapture();
+        setBoundBufferForTarget(target, buffer);
         EXECUTOR.bindBuffer(target, buffer);
     }
 
@@ -176,9 +197,9 @@ public final class GLSMBuffers {
 
     private static void onNamedBufferRespec(int buffer) {
         rejectExitCapture();
-        if (!FfpExtendedAttribs.isEmpty()) {
-            FfpExtendedAttribs.onBufferRespecified(ctx(), buffer);
-        }
+        // ctx() is read only when FFP tracking exists, as before; the helper
+        // re-checks emptiness on the already-read context.
+        if (!FfpExtendedAttribs.isEmpty()) notifyBufferRespecified(ctx(), buffer);
     }
 
     /** A map that can write changes the contents without a respecification call, so derived data goes stale. */
