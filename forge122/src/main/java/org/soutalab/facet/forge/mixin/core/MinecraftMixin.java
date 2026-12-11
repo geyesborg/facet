@@ -86,6 +86,19 @@ public class MinecraftMixin {
 
     private static int facet$loopCount;
     private static boolean facet$settleResizeApplied;
+    private static int facet$loadingSettleLoop;
+    private static boolean facet$followUpSettleApplied;
+    private static boolean facet$screenSettleApplied;
+
+    private static void facet$applySettleResize(Minecraft mc, String leg) {
+        System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle-" + leg + " apply="
+                + mc.displayWidth + "x" + mc.displayHeight);
+        try {
+            mc.resize(mc.displayWidth, mc.displayHeight);
+        } catch (RuntimeException | LinkageError failed) {
+            System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle-" + leg + " apply failed: " + failed);
+        }
+    }
 
     private static void facet$resizeWatchdog(Minecraft mc) {
         if (!RESIZE_WATCHDOG || !facet$resizeShimUsable) {
@@ -97,13 +110,30 @@ public class MinecraftMixin {
         // the same vanilla chain with everything live. Logged distinctly, so a fixed menu with no
         // divergence lines attributes the cure to this re-application rather than to the divergence leg.
         facet$loopCount++;
-        if (!facet$settleResizeApplied && facet$loopCount == 60 && mc.displayWidth > 0 && mc.displayHeight > 0) {
-            facet$settleResizeApplied = true;
-            System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle apply=" + mc.displayWidth + "x" + mc.displayHeight);
-            try {
-                mc.resize(mc.displayWidth, mc.displayHeight);
-            } catch (RuntimeException | LinkageError failed) {
-                System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle apply failed: " + failed);
+        // The settle passes, keyed to what the re-application needs rather than to a fixed loop count:
+        // the 60th loop covers the early window (the live-measured leg that returned the dirt background),
+        // loading's end covers the framebuffer adoption (before it the chain re-ran on a backend that did
+        // not exist yet), and a screen being open covers the layout - currentScreen.onResize re-lays the
+        // buttons out, which is the click-mapping half of the corruption. The follow-up 120 loops after
+        // the loading-end pass covers the backend finishing its lazy init behind the loading end. Each is
+        // logged distinctly so the live verdict attributes the cure to its own leg.
+        if (mc.displayWidth > 0 && mc.displayHeight > 0) {
+            if (!facet$settleResizeApplied && facet$loopCount == 60) {
+                facet$settleResizeApplied = true;
+                facet$applySettleResize(mc, "loop60");
+            }
+            // The menu screen opening is the loading-done signal: vanilla never nulls the loading
+            // renderer, but the first screen only opens once startup has finished with it. The
+            // follow-up 120 loops later covers the backend finishing its lazy init behind that.
+            if (!facet$screenSettleApplied && mc.currentScreen != null) {
+                facet$screenSettleApplied = true;
+                facet$loadingSettleLoop = facet$loopCount;
+                facet$applySettleResize(mc, "screenOpen");
+            }
+            if (!facet$followUpSettleApplied && facet$screenSettleApplied
+                    && facet$loopCount >= facet$loadingSettleLoop + 120) {
+                facet$followUpSettleApplied = true;
+                facet$applySettleResize(mc, "followUp");
             }
         }
         int width;
