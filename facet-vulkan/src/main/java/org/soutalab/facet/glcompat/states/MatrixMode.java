@@ -18,33 +18,42 @@ import org.lwjgl.opengl.GL11;
 public class MatrixMode implements ISettableState<MatrixMode> {
     private static final Logger LOGGER = LogManager.getLogger(MatrixMode.class);
 
+    /** Accepted matrix modes, parallel to {@link #MATRIX_QUERIES}. */
+    private static final int[] MODES = {
+        GL11.GL_MODELVIEW, GL11.GL_PROJECTION, GL11.GL_TEXTURE, GL11.GL_COLOR
+    };
+
+    /** Matrix query token for each entry of {@link #MODES}, same index. */
+    private static final int[] MATRIX_QUERIES = {
+        GL11.GL_MODELVIEW_MATRIX, GL11.GL_PROJECTION_MATRIX,
+        GL11.GL_TEXTURE_MATRIX, ARBImaging.GL_COLOR_MATRIX
+    };
+
     protected int mode = GL11.GL_MODELVIEW;
 
+    private static int indexOfMode(int candidate) {
+        for (int i = 0; i < MODES.length; i++) {
+            if (MODES[i] == candidate) return i;
+        }
+        return -1;
+    }
+
     public void setMode(int mode) {
-        if(mode != GL11.GL_MODELVIEW && mode != GL11.GL_PROJECTION && mode != GL11.GL_TEXTURE && mode != GL11.GL_COLOR) {
+        if (indexOfMode(mode) < 0) {
             // Invalid mode, do nothing on the cache
             return;
         }
-
-        final boolean bypass = GLStateManager.shouldBypassCache();
-        if (bypass || this.mode != mode) {
-            if (!bypass) {
-                this.mode = mode;
-            }
+        // Bypass means the cached mode is left untouched, even on a change.
+        if (!GLStateManager.shouldBypassCache() && this.mode != mode) {
+            this.mode = mode;
         }
     }
 
     public int getMatrix() {
-        return switch(mode) {
-            case GL11.GL_MODELVIEW -> GL11.GL_MODELVIEW_MATRIX;
-            case GL11.GL_PROJECTION -> GL11.GL_PROJECTION_MATRIX;
-            case GL11.GL_TEXTURE -> GL11.GL_TEXTURE_MATRIX;
-            case GL11.GL_COLOR -> ARBImaging.GL_COLOR_MATRIX;
-            default -> {
-                LOGGER.warn("Unknown matrix mode {}, falling back to GL_MODELVIEW_MATRIX", mode);
-                yield GL11.GL_MODELVIEW_MATRIX;
-            }
-        };
+        final int index = indexOfMode(mode);
+        if (index >= 0) return MATRIX_QUERIES[index];
+        LOGGER.warn("Unknown matrix mode {}, falling back to GL_MODELVIEW_MATRIX", mode);
+        return GL11.GL_MODELVIEW_MATRIX;
     }
 
     @Override
