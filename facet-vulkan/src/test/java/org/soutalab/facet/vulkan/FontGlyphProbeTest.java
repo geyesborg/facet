@@ -1,0 +1,79 @@
+package org.soutalab.facet.vulkan;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract of the #1179 font glyph probe's pure math (q-facet-v040-1375): the device-pixel
+ * transform and the atlas texel crop are what the leg's numeric separation stands on, so
+ * they are pinned here by executing the production code path on known matrices. The
+ * device half (append hook, mirror readback crop, presented crop) is exercised by the leg.
+ */
+class FontGlyphProbeTest {
+
+    private static final float[] IDENTITY = {
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 0, 1};
+
+    /** Orthographic projection mapping x in [0, 854] and y in [0, 480] (y down in GUI space) to NDC. */
+    private static float[] guiOrtho() {
+        float[] p = new float[16];
+        p[0] = 2.0F / 854.0F;
+        p[5] = -2.0F / 480.0F;
+        p[10] = -1.0F;
+        p[12] = -1.0F;
+        p[13] = 1.0F;
+        p[15] = 1.0F;
+        return p;
+    }
+
+    @Test
+    void devicePositionMapsGuiVertexToFramebufferPixels() {
+        // GUI vertex (427, 240) is the centre of an 854x480 GUI space; on a 1920x1080
+        // framebuffer (scale factor 2.25 in x, 2.25 in y for this fixture) it must land
+        // at the framebuffer centre, and the mapping must keep fractional phases visible
+        // rather than rounding them away - the phase is the measured quantity.
+        float[] d = FontGlyphProbe.devicePosition(guiOrtho(), IDENTITY, 427.0F, 240.0F, 0.0F,
+                new int[]{1920, 1080});
+        assertEquals(0.0F, d[0], 1.0e-6F);
+        assertEquals(0.0F, d[1], 1.0e-6F);
+        assertEquals(960.0F, d[2], 1.0e-3F);
+        assertEquals(540.0F, d[3], 1.0e-3F);
+
+        float[] fractional = FontGlyphProbe.devicePosition(guiOrtho(), IDENTITY, 100.5F, 10.25F, 0.0F,
+                new int[]{1920, 1080});
+        assertTrue(Math.abs(fractional[2] - Math.round(fractional[2])) > 0.01F,
+                "fractional device-pixel phase must survive: " + fractional[2]);
+    }
+
+    @Test
+    void devicePositionWithoutFramebufferSizeReportsNdcOnly() {
+        float[] d = FontGlyphProbe.devicePosition(guiOrtho(), IDENTITY, 0.0F, 0.0F, 0.0F, null);
+        assertEquals(-1.0F, d[0], 1.0e-6F);
+        assertEquals(1.0F, d[1], 1.0e-6F);
+        assertTrue(Float.isNaN(d[2]) && Float.isNaN(d[3]));
+    }
+
+    @Test
+    void texelRectConvertsAtlasUvQuadToTexels() {
+        float[] uvs = {0.25F, 0.5F, 0.5F, 0.5F, 0.5F, 0.75F, 0.25F, 0.75F};
+        float[] rect = FontGlyphProbe.texelRect(uvs, 4, new int[]{3840, 3968});
+        assertArrayEquals(new float[]{960.0F, 1984.0F, 1920.0F, 2976.0F}, rect, 1.0e-3F);
+        assertNull(FontGlyphProbe.texelRect(uvs, 4, null));
+    }
+
+    @Test
+    void parseSizeAcceptsOnlyPositiveWxH() {
+        assertArrayEquals(new int[]{1920, 1080}, FontGlyphProbe.parseSize("1920x1080"));
+        assertNull(FontGlyphProbe.parseSize(null));
+        assertNull(FontGlyphProbe.parseSize("1920"));
+        assertNull(FontGlyphProbe.parseSize("0x1080"));
+        assertNull(FontGlyphProbe.parseSize("axb"));
+    }
+}
