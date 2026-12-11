@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -63,6 +64,12 @@ class ColdFillWarmSplitContractTest {
         assertTrue(warmSeat.contains("deferred = !warmFailed;")
                         && driver.indexOf("if (deferred) {", capture) > capture,
                 "a section whose rows are not all warm defers to a later frame");
+        int frameCounter = driver.indexOf("int[] frameWarmed = new int[1];", schedule);
+        int pickLoop = driver.indexOf("for (int i = 0; i < picks; i++)", schedule);
+        assertTrue(frameCounter > schedule && frameCounter < pickLoop,
+                "the warm progress counter is allocated once per frame, before the pick loop");
+        assertTrue(warmSeat.contains("frameWarmed)"),
+                "every pick shares the frame warm counter");
         int unmark = driver.indexOf("unmarkDirty(k);", schedule);
         assertTrue(unmark > warm,
                 "a deferred section was never un-dirtied, so its dirty age survives");
@@ -84,9 +91,28 @@ class ColdFillWarmSplitContractTest {
                 scanner.indexOf("captureStaticBlockEntities", warm));
         assertTrue(warmBody.contains("peekSection("),
                 "cached slices are skipped: their rows warmed at install");
-        assertTrue(warmBody.contains("warmed > 0 && System.nanoTime() >= deadlineNanos"),
-                "at least one row populates per frame, so the queue advances");
+        assertTrue(warmBody.contains("warmShouldDefer(frameWarmed[0], System.nanoTime(), deadlineNanos)"),
+                "the one-row minimum is frame-scoped (q-facet-v040-1357), not per pick");
+        assertTrue(warmBody.contains("frameWarmed[0]++;"),
+                "populated rows count against the shared frame counter");
         assertTrue(warmBody.contains("table.populateRow(id)"),
                 "warming populates through the table's one-row unit");
+    }
+
+    @Test
+    void warmMinimumRowGuaranteeIsFrameScoped() {
+        // q-facet-v040-1357: the guarantee is one row per frame. Before any
+        // row populated this frame, warming proceeds past the deadline (the
+        // queue always advances); once one row has populated, every later
+        // pick defers at the deadline instead of re-arming the minimum.
+        long deadline = 1_000_000L;
+        assertFalse(ForgeSectionScanner.warmShouldDefer(0, deadline + 1, deadline),
+                "no row yet this frame: the minimum row still populates");
+        assertTrue(ForgeSectionScanner.warmShouldDefer(1, deadline + 1, deadline),
+                "one row already populated this frame: later picks defer");
+        assertTrue(ForgeSectionScanner.warmShouldDefer(12, deadline, deadline),
+                "at the deadline with rows populated, warming defers");
+        assertFalse(ForgeSectionScanner.warmShouldDefer(12, deadline - 1, deadline),
+                "before the deadline warming continues regardless of count");
     }
 }

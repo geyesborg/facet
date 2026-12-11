@@ -2631,6 +2631,10 @@ public final class FacetTerrainDriver {
                 : 0;
         org.soutalab.facet.vulkan.FramePassTimings.end("stPrepare");
         long budgetStart = System.nanoTime();
+        // Frame-scoped warm progress counter (q-facet-v040-1357): shared by
+        // every pick this frame so the one-row minimum guarantee fires once
+        // per frame, not once per pick past the deadline.
+        int[] frameWarmed = new int[1];
         int snapshots = 0;
         for (int i = 0; i < picks; i++) {
             long k = buildPickKeys[i];
@@ -2651,7 +2655,9 @@ public final class FacetTerrainDriver {
             // section whose rows are not all warm stays dirty and ends the
             // frame's scheduling - the budget was spent warming, and the capture
             // that follows in a later frame then pays only warm rows. At least
-            // one row populates per frame, so the queue always advances.
+            // one row populates per frame (frame-scoped, q-facet-v040-1357),
+            // so the queue always advances without each pick re-arming the
+            // minimum past the deadline.
             WorldSectionSnapshot snapshot = null;
             RawSectionNeighborhood raw = null;
             boolean usedRaw = false;
@@ -2671,7 +2677,7 @@ public final class FacetTerrainDriver {
                 try {
                     warm = ForgeSectionScanner.warmNeighbourhoodStates(
                             sharedRawCache, world, faceData, sx, sy, sz,
-                            budgetStart + warmBudgetNanos(resident.size()));
+                            budgetStart + warmBudgetNanos(resident.size()), frameWarmed);
                 } catch (Throwable warmFailure) {
                     fillFailures++;
                     buildFailureSurface.note(sx, sy, sz, warmFailure);
