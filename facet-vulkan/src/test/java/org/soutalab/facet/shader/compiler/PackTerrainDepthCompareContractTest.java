@@ -1,13 +1,20 @@
 package org.soutalab.facet.shader.compiler;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.core.shader.DepthCompareOp;
+import org.soutalab.facet.core.shader.TerrainPassKind;
+import org.soutalab.facet.core.shader.TerrainStageProgram;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.Paths;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -24,48 +31,95 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PackTerrainDepthCompareContractTest {
 
-    private static final String COMPILER =
-            "facet-vulkan/src/main/java/org/soutalab/facet/shader/compiler/FacetPackCompiler.java";
-    private static final String COMPARE_OP =
-            "facet-core/src/main/java/org/soutalab/facet/core/shader/DepthCompareOp.java";
+    private static final String TERRAIN_VSH = """
+            #version 120
+            attribute vec2 mc_Entity;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                texcoord = gl_MultiTexCoord0.xy;
+                tint = gl_Color;
+                float entityFlag = mc_Entity.x;
+                gl_Position = ftransform() + vec4(entityFlag * 0.0, 0.0, 0.0, 0.0);
+            }
+            """;
 
-    private static String read(String repoRelative) throws IOException {
-        // Windows checkouts hand back CRLF; the pins below are written against LF.
-        return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
-    }
+    private static final String SIMPLE_VSH = """
+            #version 120
+            varying vec2 texcoord;
+            void main() {
+                texcoord = gl_MultiTexCoord0.xy;
+                gl_Position = ftransform();
+            }
+            """;
 
-    private static Path findRepoFile(String repoRelative) {
-        Path direct = Paths.get(repoRelative);
-        if (Files.exists(direct)) {
-            return direct;
+    private static final String TERRAIN_FSH = """
+            #version 120
+            uniform sampler2D gtexture;
+            varying vec2 texcoord;
+            varying vec4 tint;
+            void main() {
+                gl_FragData[0] = texture2D(gtexture, texcoord) * tint;
+            }
+            """;
+
+    private static final String POST_FSH = """
+            #version 120
+            uniform sampler2D colortex0;
+            varying vec2 texcoord;
+            void main() {
+                gl_FragData[0] = texture2D(colortex0, texcoord);
+            }
+            """;
+
+    private static Path writeMiniPack(Path tempDir) throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), "", StandardCharsets.UTF_8);
+        for (String name : new String[]{"shadow", "gbuffers_terrain", "gbuffers_water"}) {
+            Files.writeString(shaders.resolve(name + ".vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve(name + ".fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
         }
-        Path fromModule = Paths.get("..").resolve(repoRelative);
-        if (Files.exists(fromModule)) {
-            return fromModule;
-        }
-        throw new IllegalStateException("cannot locate " + repoRelative + " from "
-                + Paths.get("").toAbsolutePath());
+        Files.writeString(shaders.resolve("gbuffers_textured.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_textured.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), SIMPLE_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        return shaders;
     }
 
     @Test
-    void packTerrainProgramsCarryLessOrEqual() throws IOException {
-        String compiler = read(COMPILER);
-        int seat = compiler.indexOf("TerrainStageProgram generalProgram");
-        assertTrue(seat >= 0, "the terrain program construction seat exists");
-        int end = compiler.indexOf("TerrainVertexRequirements combinedReqs", seat);
-        assertTrue(end > seat, "the construction block's closing anchor exists");
-        String construction = compiler.substring(seat, end);
-        long explicit = construction.lines()
-                .filter(line -> line.contains("DepthCompareOp.LESS_OR_EQUAL"))
-                .count();
-        assertEquals(2, explicit,
-                "both terrain variants (general-stream and axis) carry LESS_OR_EQUAL explicitly");
+    void packTerrainProgramsCarryLessOrEqual(@TempDir Path tempDir) throws IOException {
+        Path shaders = writeMiniPack(tempDir);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            int checkedKinds = 0;
+            for (TerrainPassKind kind : TerrainPassKind.values()) {
+                TerrainStageProgram axisProgram = compiled.terrainPrograms().programFor(kind).orElse(null);
+                if (axisProgram == null) {
+                    continue;
+                }
+                checkedKinds++;
+                assertEquals(DepthCompareOp.LESS_OR_EQUAL, axisProgram.depthCompareOp(),
+                        kind + " axis terrain program carries LESS_OR_EQUAL explicitly");
+                TerrainStageProgram generalProgram = axisProgram.generalStreamVariant();
+                assertNotNull(generalProgram, kind + " axis terrain program carries a general-stream variant");
+                assertEquals(DepthCompareOp.LESS_OR_EQUAL, generalProgram.depthCompareOp(),
+                        kind + " general-stream terrain program carries LESS_OR_EQUAL explicitly");
+            }
+            assertTrue(checkedKinds >= 4, "expected main and shadow terrain passes to compile, got " + checkedKinds);
+
+            NonTerrainProgramCatalog.ProgramSpec textured = compiled.nonTerrainPrograms()
+                    .program("gbuffers_textured")
+                    .orElseThrow(() -> new AssertionError("expected gbuffers_textured in non-terrain catalog"));
+            assertEquals(DepthCompareOp.LESS, textured.depthCompareOp(),
+                    "non-terrain programs resolve through DepthCompareOp.DEFAULT (LESS) and are not swept along");
+        }
     }
 
     @Test
-    void depthCompareDefaultStaysLess() throws IOException {
-        assertTrue(read(COMPARE_OP).contains(
-                        "public static final DepthCompareOp DEFAULT = LESS;"),
+    void depthCompareDefaultStaysLess() {
+        assertEquals(DepthCompareOp.LESS, DepthCompareOp.DEFAULT,
                 "DepthCompareOp.DEFAULT stays LESS for the non-terrain programs sharing it");
     }
 }
