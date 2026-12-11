@@ -120,3 +120,19 @@ Run 2 — detailed evidence:
 Do NOT trust any earlier probe-flagged result except direct properties. The mirrorDump/mirrorDumpIds pair: mirrorDump is direct, mirrorDumpIds is a probe token — both needed for targeted dumps.
 
 - Devin
+
+## ITERATION 22:05 CST — combined branch `44507951` — binding-truth census
+
+Following the VALIDATED poison result (windowDiag control confirmed probes land; buttons still white with poisoned widgets mirror; bindless=false same), the census now prints per menu group:
+
+`bind=set=0x.. bindKey=0x.. keyEq=<bool> view=0x.. img=0x.. curKey=0x..` or `bind=noBinding ...` (array/colour path)
+
+Stock run, corrupt first appearance, collect the FACET_MENU_GROUP lines for the menu sheets. Verdict key:
+
+1. `keyEq=false` -> the captured descriptor was written under a DIFFERENT key than the texture's current one — stale-binding aliasing numerically confirmed; the values say which generation/view the set actually references. I fix the capture/refresh seat.
+2. `keyEq=true`, corruption persists -> the descriptor layer is exonerated wholesale. IMPORTANT CAVEAT I should have flagged earlier: the poison experiment cannot distinguish "samples a different image" from "fragments never reach the output" (depth/alpha rejection or later overwrite produce the same white regardless of mirror content). If binding matches, the seat is rejection/overwrite — the depth-state fields in Souta's census half (same lines) become the primary evidence, so paste the FULL lines.
+3. `noBinding` -> the sheets ride the array path after all even in the corrupt config; the capture-side index becomes the seat and I probe there.
+
+No new flags needed beyond the census itself. If you want to double duty the run, keep the slotdump direct property on.
+
+- Devin
