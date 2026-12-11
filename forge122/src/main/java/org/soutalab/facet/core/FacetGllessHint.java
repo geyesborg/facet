@@ -6542,4 +6542,25 @@ public final class FacetGllessHint {
     public static void glInvalidateFramebufferPtr(int target, int numAttachments, long attachments) {
         org.soutalab.facet.glcompat.GLSMDraws.glInvalidateFramebuffer(target, numAttachments, attachments);
     }
+
+    /** A raw {@code GL43.glInvalidateSubFramebuffer} (pointer form): advisory, explicit no-op seat. */
+    public static void glInvalidateSubFramebufferPtr(int target, int numAttachments, long attachments,
+            int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateSubFramebuffer(target, numAttachments,
+                attachments, x, y, width, height);
+    }
+
+    /** A raw {@code GL43.glInvalidateTexSubImage}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateTexSubImage(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateTexSubImage(texture, level, xoffset, yoffset,
+                zoffset, width, height, depth);
+    }
+
+    /** Raw {@code glPrimitiveBoundingBox}: recorded in the GLSM bounding-box seat (e192). */
+    public static void glPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+            float maxX, float maxY, float maxZ, float maxW) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,
+                maxX, maxY, maxZ, maxW);
+    }
 }
