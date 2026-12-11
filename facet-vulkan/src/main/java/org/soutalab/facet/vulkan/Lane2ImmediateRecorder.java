@@ -20959,8 +20959,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long[] extent = glless.chainPairExtent(identity);
         int w = extent == null ? this.targetWidth : (int) extent[0];
         int h = extent == null ? this.targetHeight : (int) extent[1];
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            for (QueuedClear clear : clears) {
+        // One stack frame per clear, not one for the whole list (q-facet-v040-1333): each
+        // recording allocates its clear attachments/rect (and, masked, a full dynamic-rendering
+        // info set, ~350 B) from the stack, the list length is game-driven and uncapped, and
+        // vkCmd* copies the structs by value at record time, so popping between clears is safe.
+        for (QueuedClear clear : clears) {
+            try (MemoryStack stack = MemoryStack.stackPush()) {
                 boolean colorBit = (clear.mask & 0x4000) != 0;
                 boolean depthBit = (clear.mask & 0x0100) != 0;
                 boolean stencilBit = (clear.mask & 0x0400) != 0;

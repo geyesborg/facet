@@ -1309,12 +1309,22 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 return;
             }
             int freed = 0;
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                for (java.util.Map.Entry<Long, long[]> entry : byPool.entrySet()) {
-                    int result = vkFreeDescriptorSets(context.device(), entry.getKey().longValue(),
-                            stack.longs(entry.getValue()));
-                    if (result == VK_SUCCESS) {
-                        freed += entry.getValue().length;
+            // Per-chunk stack frames (q-facet-v040-1333): stack.longs copies the whole
+            // retired array, so one frame for the drain grows with the backlog (8 B per set,
+            // uncapped after a mass retire). vkFreeDescriptorSets consumes its copy at call
+            // time, so freeing in bounded slices under fresh frames is equivalent.
+            for (java.util.Map.Entry<Long, long[]> entry : byPool.entrySet()) {
+                long[] sets = entry.getValue();
+                for (int from = 0; from < sets.length; from += 512) {
+                    int count = Math.min(512, sets.length - from);
+                    try (MemoryStack stack = MemoryStack.stackPush()) {
+                        java.nio.LongBuffer handles = stack.mallocLong(count);
+                        handles.put(sets, from, count).flip();
+                        int result = vkFreeDescriptorSets(context.device(),
+                                entry.getKey().longValue(), handles);
+                        if (result == VK_SUCCESS) {
+                            freed += count;
+                        }
                     }
                 }
             }
