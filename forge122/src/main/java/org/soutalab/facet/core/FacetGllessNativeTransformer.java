@@ -1658,6 +1658,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglGetActiveSubroutineName", "(IIIIJJ)V", "glGetActiveSubroutineNameNative"},
             // train re-integrated raw routes (train11-landing-1211):
             {"glFlushMappedNamedBufferRange", "(IJJ)V", "glFlushMappedNamedBufferRange"},
+            {"nglFlushMappedNamedBufferRange", "(IJJ)V", "glFlushMappedNamedBufferRange"},
             {"glEnableVertexArrayAttrib", "(II)V", "glEnableVertexArrayAttrib"},
             {"nglEnableVertexArrayAttrib", "(II)V", "glEnableVertexArrayAttrib"},
             {"glDisableVertexArrayAttrib", "(II)V", "glDisableVertexArrayAttrib"},
