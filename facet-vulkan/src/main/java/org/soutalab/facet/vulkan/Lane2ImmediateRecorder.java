@@ -16303,6 +16303,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             : this.targetRegistry.currentIsMain() ? "main"
                             : "0x" + Long.toHexString(this.targetRegistry.currentIdentity()))
                     + " cause=" + this.pendingGlDrawCause
+                    + " hudRedirect=" + (this.hudCacheRedirectActive ? 1 : 0)
                     + " queued=" + this.immediateGroups.size() + " [" + queue + "]");
         }
         boolean offTarget = !this.targetRegistry.currentIsMain();
@@ -16732,6 +16733,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && this.menuWindowCensus > 0 && this.menuWindowCensus <= 64
                             && this.frameTarget.colorImage() != 0L) {
                         System.out.println("[Facet] FACET_MENU_PATCH_POST window=" + this.menuWindowCensus
+                                + " hudRedirect=" + (this.hudCacheRedirectActive ? 1 : 0)
+                                + " passHudBackFace=" + (this.passHudBackFace ? 1 : 0)
+                                + " passAttached=0x" + Long.toHexString(this.passAttachedColorImage)
                                 + " frameImage=0x" + Long.toHexString(this.frameTarget.colorImage())
                                 + " logo=" + this.facet$patchMean(this.frameTarget.colorImage(), 228, 90, 64)
                                 + " button=" + this.facet$patchMean(this.frameTarget.colorImage(), 339, 324, 64)
