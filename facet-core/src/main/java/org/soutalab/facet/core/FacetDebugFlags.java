@@ -21,7 +21,12 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 96 registered keys -> ceil(96 / 16) * 16 + 16 = 112.
+     * Current basis: 101 registered keys -> ceil(101 / 16) * 16 + 16 = 128.
+     * (The five GLSM diagnostic keys {@code facet.glDebug} /
+     * {@code facet.glsm.verboseDrawLogs} / {@code facet.glsmFullClientArrayUpload} /
+     * {@code facet.glsmHooksAlwaysActive} / {@code facet.glsmPerfDebug} were renamed
+     * into the {@code facet.*} namespace and registered, taking it 96 -&gt; 101 and
+     * moving the ceiling mechanically.)
      * (The Lane 4 item-3 keys {@code facet.debug.lane4DisableOverlapCullSkip} /
      * {@code facet.debug.lane4DisableOverlapFragmentDiscard} /
      * {@code facet.debug.lane4LightDebug} followed, q-facet-v040-1094, taking it
@@ -40,7 +45,7 @@ public final class FacetDebugFlags {
      * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
      * for {@code facet.vulkan.shadowUpdateInterval}, #429-9.)
      */
-    public static final int MAX_DIRECT_PROPERTIES = 112;
+    public static final int MAX_DIRECT_PROPERTIES = 128;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
