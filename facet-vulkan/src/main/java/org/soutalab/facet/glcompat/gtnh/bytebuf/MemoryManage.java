@@ -2,7 +2,6 @@
  * Copyright LWJGL. All rights reserved. License terms: https://www.lwjgl.org/license
  */
 package org.soutalab.facet.glcompat.gtnh.bytebuf;
-
 /*
  * Minimal subset carried into facet from GTNHLib (LGPL-3.0),
  * GTNewHorizons/GTNHLib (LGPL-3.0).
@@ -10,22 +9,21 @@ package org.soutalab.facet.glcompat.gtnh.bytebuf;
  * as a whole is NOT imported. See THIRD_PARTY_NOTICES.md.
  */
 
-
-import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.MemoryAllocator;
-
 import org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities;
 
-/** Provides {@link MemoryAllocator} implementations for {@link MemoryUtilities} to use. */
+/**
+ * Supplies the allocator behind {@link MemoryUtilities}' explicit-memory API:
+ * a thin adapter onto the maintained LWJGL native allocator.
+ */
 final class MemoryManage {
 
     private MemoryManage() {}
 
-    static MemoryAllocator getInstance() {
+    static MemoryUtilities.MemoryAllocator getInstance() {
         return new LwjglAllocator();
     }
 
-    /** Adapts LWJGL's maintained native allocator to the local public allocator contract. */
-    private static final class LwjglAllocator implements MemoryAllocator {
+    private static final class LwjglAllocator implements MemoryUtilities.MemoryAllocator {
 
         @Override
         public long malloc(long size) {
@@ -34,6 +32,8 @@ final class MemoryManage {
 
         @Override
         public long calloc(long num, long size) {
+            // Single zeroed block of num*size bytes; multiplyExact keeps an
+            // overflowing request from wrapping into a small allocation.
             return MemoryUtilities.nmemCalloc(1L, Math.multiplyExact(num, size));
         }
 
@@ -47,5 +47,4 @@ final class MemoryManage {
             MemoryUtilities.nmemFree(ptr);
         }
     }
-
 }
