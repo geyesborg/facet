@@ -56,6 +56,68 @@ public class MinecraftMixin {
     @Inject(method = {"runGameLoop", "func_71411_J"}, at = @At("HEAD"), require = 0)
     private void facet$loopStarted(CallbackInfo ci) {
         GameLoopTiming.loopStarted();
+        facet$resizeWatchdog((Minecraft) (Object) this);
+    }
+
+    /*
+     * The resize-equivalent state application the window manager never asks for.
+     * <p>
+     * The game sizes its display fields, its scaled resolution and its framebuffer once at startup, to the size the
+     * window was REQUESTED at. The compositor is free to hand the window a different size before the first frame -
+     * a tiling configure, a HiDPI scale, a decoration settling - and because the stored size already matches the real
+     * one when the loader's resize tracking starts, no resize event is ever generated for the difference: the loading
+     * present path measured exactly this on the user's FTB launch, the swapchain sitting at the requested 854x480 for
+     * 32 s while the window had really become 626x1018. Every resize-derived input then stays stale - the GUI ortho,
+     * the click mapping, the framebuffer adoption - until the user happens to resize the window by hand, which is the
+     * live-reported main-menu corruption: rendering and clicks both wrong in the initial window, both fixed by a
+     * manual resize.
+     * <p>
+     * The watchdog asks the same Display shim the game itself uses what the window size is now and applies the
+     * vanilla resize when it disagrees with what the game believes. When the loader's own detection works, the two
+     * never disagree and this costs two shim calls a frame; when it does not, the first loop after the divergence
+     * applies the state the resize event would have. Rate-limited so a pathological size oscillation cannot resize
+     * every frame, and linkage-guarded because the shim's availability is a loader property.
+     */
+    private static final boolean RESIZE_WATCHDOG =
+            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.resizeWatchdog", "true"));
+    private static boolean facet$resizeShimUsable = true;
+    private static long facet$lastResizeApplyMillis;
+    private static int facet$resizeApplies;
+
+    private static void facet$resizeWatchdog(Minecraft mc) {
+        if (!RESIZE_WATCHDOG || !facet$resizeShimUsable) {
+            return;
+        }
+        int width;
+        int height;
+        try {
+            width = org.lwjgl.opengl.Display.getWidth();
+            height = org.lwjgl.opengl.Display.getHeight();
+        } catch (RuntimeException | LinkageError unavailable) {
+            facet$resizeShimUsable = false;
+            return;
+        }
+        if (width <= 0 || height <= 0 || (width == mc.displayWidth && height == mc.displayHeight)) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now - facet$lastResizeApplyMillis < 500L) {
+            return;
+        }
+        facet$lastResizeApplyMillis = now;
+        facet$resizeApplies++;
+        if (facet$resizeApplies <= 8) {
+            System.out.println("[Facet] FACET_RESIZE_WATCHDOG apply=" + width + "x" + height
+                    + " gameBelieved=" + mc.displayWidth + "x" + mc.displayHeight);
+        }
+        try {
+            mc.resize(width, height);
+        } catch (RuntimeException | LinkageError failed) {
+            // A resize that cannot complete must not take the game loop with it; the next loop retries.
+            if (facet$resizeApplies <= 8) {
+                System.out.println("[Facet] FACET_RESIZE_WATCHDOG apply failed: " + failed);
+            }
+        }
     }
 
     @Inject(method = {"runGameLoop", "func_71411_J"}, at = @At("RETURN"), require = 0)
