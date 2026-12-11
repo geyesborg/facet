@@ -16,7 +16,7 @@ every Facet line that reports a refusal or a failure. Each is classified:
 
 Identical messages are grouped after numbers and hex addresses are normalised, so a line repeated every frame is one
 row with a count. The legs must run with ``-Dfacet.debug.logLinesPerTag`` raised, or Facet's own lines stop after
-16 per tag and the census undercounts (docs/modpacks.md, "What verified means").
+16 per tag and the census undercounts.
 
 `picture` compares the two runs' world pictures (the Facet run's presented dump and the reference run's game
 screenshot, both 1280x720, same seed, pose and world time) and reports the mean absolute difference, the share of

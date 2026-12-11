@@ -4204,8 +4204,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * with the clear outside the pass and 0.0 with it inside, and the acceptance legs on both GPUs found no
          * validation message and no picture change. The colour is cleared in the attachment layout rather than in
          * {@code TRANSFER_DST_OPTIMAL}, the layout the colour clear uses for its fast clear on Intel, so the Intel
-         * leg is the one that says the fast clear survives the move - see
-         * {@code docs/evidence/pair-clear-default-2026-11-04.md}.
+         * leg is the one that says the fast clear survives the move.
          */
         static final boolean PAIR_CLEAR_IN_PASS = true;
 

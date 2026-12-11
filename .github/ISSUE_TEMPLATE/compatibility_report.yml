@@ -1,0 +1,63 @@
+name: Mod Compatibility Report
+description: "Report that another mod does not work correctly with Facet"
+labels: ["bug", "compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Use this form when a specific mod renders incorrectly, crashes, or
+        misbehaves only with Facet installed. First check the
+        [Compatibility section of the README](https://github.com/souta-lab/facet#compatibility) —
+        competing renderer and shader mods are refused at startup by design.
+  - type: input
+    id: mod
+    attributes:
+      label: Mod name and version
+      placeholder: "e.g. ExampleMod 1.2.3"
+    validations:
+      required: true
+  - type: input
+    id: facet-version
+    attributes:
+      label: Facet version or commit
+      placeholder: "e.g. v0.4.0 or bd82711d"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, GPU, and driver
+      placeholder: "e.g. Windows 11, NVIDIA RTX 4060, driver 566.x"
+    validations:
+      required: true
+  - type: input
+    id: modpack
+    attributes:
+      label: Modpack
+      description: Pack name, version, and mod count, or "None" if you tested with just Facet and this mod.
+      placeholder: "e.g. Supersymmetry 0.2.0.2, 188 mods / None"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What goes wrong
+      description: >-
+        What happens with Facet, and what happens without it? Screenshots or
+        video help a lot for rendering problems.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction-steps
+    attributes:
+      label: Reproduction steps
+      description: The smallest setup and steps that show the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: log-file
+    attributes:
+      label: Log file
+      description: Drag-and-drop `.minecraft/logs/latest.log` (and the crash report, if it crashes).
+    validations:
+      required: true

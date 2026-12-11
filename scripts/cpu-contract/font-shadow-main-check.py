@@ -33,7 +33,7 @@ two passes, which is why the GUI scale must be given rather than guessed.
 
 ## The trap this instrument exists for
 
-`font-glyph-cell-check.py` (glyph-fix, `docs/history/2026-10-12-font-glyph-cell-edge.md`) checks the F3
+`font-glyph-cell-check.py` (glyph-fix,) checks the F3
 overlay's line against `ascii.png`. The F3 text is drawn **without a drop shadow**
 (`GuiOverlayDebug.call()`: `drawString(s, 2, 2 + 9*i, 14737632)`), so that check cannot see the shadow
 pass at all, and the record says so: "the chat's texel check is not established (shadow + scale)".

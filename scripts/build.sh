@@ -2,7 +2,8 @@
 # Build with a lock, because two concurrent --no-daemon builds in this checkout corrupt each other.
 #
 # Measured: pipelines' build at 14:03:47 raced another worker's identical build and failed with ten errors
-# ("ImmediateGroupQueue にアクセスできません", "class file ... is invalid", NoSuchFileException) while every source file
+# ("ImmediateGroupQueue にアクセスできません" [cannot access ImmediateGroupQueue],
+# "class file ... is invalid", NoSuchFileException) while every source file
 # was present and correct. Gradle's output directory is shared, so the failure is in the build tree, not the code -
 # and a "the tree is red" report from that state costs everyone a round. The game slot got a lock for the same reason;
 # this is that lock's sibling.

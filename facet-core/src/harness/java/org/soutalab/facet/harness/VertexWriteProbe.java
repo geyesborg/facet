@@ -3,7 +3,8 @@ package org.soutalab.facet.harness;
 import java.lang.management.ManagementFactory;
 
 /**
- * The vertex-write path probe (issue #429 section 14: "頂点書き込み経路の JIT 盲点の実測確認").
+ * The vertex-write path probe (issue #429 section 14: measuring the vertex-write path's JIT
+ * blind spot).
  * <p>
  * The claim under test is DUATAR's: that Java + LWJGL vertex writes fall out of the JIT's optimised shape, so
  * a per-element builder call chain costs several times what the same bytes cost when written in bulk. Facet's

@@ -257,7 +257,7 @@ class FastPathFrameStatsWiringTest {
         }
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) -------------------
+    // ---- Documented structural exceptions -------------------
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");

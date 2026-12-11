@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """BH-18's contract check: drives the real selection function with synthetic surface inputs.
 
-The audit's "修正後の確認" asks for min=max=2, max=0, no OPAQUE, no TRANSFER_DST and a single UNDEFINED format to be
+The audit's post-fix verification asks for min=max=2, max=0, no OPAQUE, no TRANSFER_DST and a single UNDEFINED format to be
 checked. A real surface never exercises those branches (measured: AMD RX 6400 and Intel UHD 630 both pin
 currentExtent and report maxImageCount == 0), so the check is synthetic by necessity.
 

@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * The seat guards ({@code if (GuiDrawCensus.ENABLED)}) sit inside the device-bound accept and
  * submit paths of {@code Lane2ImmediateRecorder} and {@code VulkanDirectGlSink}, so they
- * remain documented structural exceptions per {@code docs/test-contracts.md}.
+ * remain documented structural exceptions.
  */
 class GuiDrawCensusWiringTest {
 
@@ -239,7 +239,7 @@ class GuiDrawCensusWiringTest {
                 "a well-formed override parses");
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) --------------
+    // ---- Documented structural exception --------------
 
     /**
      * Structural exception: the {@code if (GuiDrawCensus.ENABLED)} seat guards sit inside the

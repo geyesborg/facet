@@ -30,8 +30,7 @@ class PackFrontFaceContractTest {
                         VulkanCullState.GL_BACK, VulkanCullState.GL_CCW)),
                 PackPipelineFactory.FRONT_FACE,
                 "the pack factory declares the same front face the GPU-verified GL"
-                        + " mapping selects for GL's default pair"
-                        + " (docs/evidence/cull-face-2026-11-03.md)");
+                        + " mapping selects for GL's default pair");
         assertEquals(Lane1TerrainFrontend.FRONT_FACE, PackPipelineFactory.FRONT_FACE,
                 "the two C-1 seats fixed together must stay the same value");
         assertTrue(PackPipelineFactory.FRONT_FACE != VK_FRONT_FACE_COUNTER_CLOCKWISE,

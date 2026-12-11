@@ -6,7 +6,8 @@ import java.awt.image.Raster;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Load-time pruning of textures that cannot be seen (issue #429 section 14: "未使用テクスチャのロード時剪定",
+ * Load-time pruning of textures that cannot be seen (issue #429 section 14: pruning unused
+ * textures at load time,
  * the bindless-side half of TexFix's idea).
  * <p>
  * The registry's mirrors cost real VRAM and a real upload, and not every texture the game announces is ever

@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * binds a freed set and the driver faults inside {@code vkCmdBindDescriptorSets} - the flush-boundary crash
  * a reporter's pack reproduces through Xaero's raw framebuffer registration.
  * <p>
- * Execution split ({@code docs/test-contracts.md}): the pipeline cache query
+ * Execution split: the pipeline cache query
  * ({@link VulkanImmediateTextureRecordsPipeline#facet$setStillCached(long, long)}), the recorder's
  * cross-family eviction query ({@link Lane2ImmediateRecorder#facet$siblingSetEvicted(PreparedImmediate, VulkanGlTexture)}),
  * and the dedicated eviction-rebuild counter ({@link ImmediateStatistics#noteEvictedSetDescriptorsRebuilt()})
@@ -174,10 +174,10 @@ class EvictedDescriptorRebuildTest {
         assertEquals(1L, stats.evictedSetDescriptorsRebuilt());
     }
 
-    // -- structural wiring exceptions (docs/test-contracts.md) ------------------
+    // -- structural wiring exceptions ------------------
 
     /**
-     * Structural exception ({@code docs/test-contracts.md}): {@code drawPendingImmediate} records
+     * Structural exception: {@code drawPendingImmediate} records
      * Vulkan draw commands into a live frame command buffer, so the loop body itself cannot run
      * without a device. The eviction query it delegates to ({@code facet$siblingSetEvicted}) is
      * executed above; this pin only certifies the loop's wiring into the rebuild branch.
@@ -196,7 +196,7 @@ class EvictedDescriptorRebuildTest {
     }
 
     /**
-     * Structural exception ({@code docs/test-contracts.md}): pins that the device-bound draw-loop
+     * Structural exception: pins that the device-bound draw-loop
      * rebuild-success block invokes the dedicated eviction counter executed above.
      */
     @Test

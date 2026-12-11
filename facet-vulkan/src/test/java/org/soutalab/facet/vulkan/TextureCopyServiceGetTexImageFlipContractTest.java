@@ -27,8 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * and {@code TextureCopyService.facet$borrowedFrameImage}'s decision table runs against a proxy
  * {@link TextureCopyService.Host}: a live borrow's image converts, a released borrow's presented
  * image still converts, and an owned or foreign image does not. The readback seat inside
- * {@code facet$getTexImage} is device-bound and remains a documented structural exception per
- * {@code docs/test-contracts.md}.
+ * {@code facet$getTexImage} is device-bound and remains a documented structural exception.
  */
 final class TextureCopyServiceGetTexImageFlipContractTest {
 
@@ -199,7 +198,7 @@ final class TextureCopyServiceGetTexImageFlipContractTest {
                 "no frame target means nothing is a borrowed frame image");
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) -------------
+    // ---- Documented structural exception -------------
 
     /**
      * Structural exception: the readback inside {@code facet$getTexImage} runs

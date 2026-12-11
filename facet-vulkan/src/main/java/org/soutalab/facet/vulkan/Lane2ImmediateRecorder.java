@@ -2192,7 +2192,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * under the swapped values: the body records its acquire/release barriers and opens its pass for the identity
      * it believes bound, while the frame's command buffer and the rest of its recorded state belong to the target
      * actually bound, and the next submit or wait answered VK_ERROR_DEVICE_LOST (reverted in e30a23cd6; the
-     * incident record is docs/history/2026-10-11-drain-reverted-device-lost.md). The window body still reads
+     * incident is from 2026-10-11). The window body still reads
      * everything from the bound target - the registry identity its filter matches, the identity-keyed pair
      * framebuffer the pass opens against, the frame image's acquire/release decision - so a retarget is only
      * safe through the seat the game's own binds take: {@link RenderTargetRegistry#noteBind} moves the registry,
@@ -12157,7 +12157,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // The decision's bracket closes here, on both paths. It used to close at the end of the slow path only, so
             // a fast-merged batch - most of them - left it open: the depth never returned to zero, its time was never
             // added, and the next slow path's close attributed everything since the first unanswered open to "merge".
-            // The accept-path split in docs/development.md was read as "offMerge 0.5 ms, ~0.43 us a batch, no hotspot"
+            // The accept-path split was read as "offMerge 0.5 ms, ~0.43 us a batch, no hotspot"
             // from exactly that: what the bracket actually held was the slow path's prepareImmediate, group open and
             // mirror supply. The slow half is named by the offer-stage marks (stage 10 to 12, BATCH_TIMINGS) and by
             // acceptPreflightNanos, which is where to read it now that this bracket means only the predicate.
@@ -22882,7 +22882,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * GUI), and the bridge only owns the shared images inside a terrain pass. They are therefore drawn with the
      * <em>next</em> frame's first terrain pass, using that pass's own projection and model view. For content that
      * does not move between frames this is invisible; for moving content it is one frame of latency, and the proper
-     * fix is a frame the renderer owns outright (stage 7 of the docs/plan.md stages). It is documented rather than
+     * fix is a frame the renderer owns outright. It is documented rather than
      * hidden.
      */
     /**
@@ -24251,7 +24251,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             java.util.Set<Integer> censusPipelines = MERGE_CENSUS ? new java.util.HashSet<Integer>() : null;
             int censusArenaBacked = 0;
             // Arrival order. The material reorder that used to be here (and its `sortOpaque` switch) is gone: the ABBA
-            // A/B in docs/verification-traps.md read ON 2.538 ms against OFF 2.508 ms, 1.2% worse, because the groups'
+            // A/B read ON 2.538 ms against OFF 2.508 ms, 1.2% worse, because the groups'
             // push constants (the matrices) differ even when their pipeline and descriptor do not, so reordering formed
             // no longer run and only paid the sort. Its re-entry condition - records that carry the push block, so a
             // reorder can actually form runs - is the indirect path's, not this loop's.

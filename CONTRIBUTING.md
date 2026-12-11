@@ -5,6 +5,35 @@ welcome — especially from hardware and setups we don't have on hand. A report
 from a real machine we can't test on is often worth more than a guess from one
 we can.
 
+## Language and where to talk
+
+English is the repository language: issues, pull requests, commit messages,
+discussions, code comments, and documentation are all written in English so
+anyone can follow along. Don't worry about perfect English — clear and
+specific beats polished.
+
+- **Questions, ideas, hardware reports, show-and-tell** →
+  [Discussions](https://github.com/souta-lab/facet/discussions).
+- **Reproducible bugs and concrete feature requests** →
+  [Issues](https://github.com/souta-lab/facet/issues), using the templates.
+- **Security problems** → privately, per [SECURITY.md](SECURITY.md). Please
+  do not open a public issue for them.
+
+## Project status, versions, and CI builds
+
+Facet is pre-release. The first supported release will be **0.4.0**, gated on
+the known reported defects being fixed and on beating Celeritas on the
+project's benchmark scenes; performance beyond that (the "2x" target) is a
+stretch goal, not a release blocker, unless limit-optimality is proven.
+Existing releases are old pre-releases marked **DO NOT USE**.
+
+Until 0.4.0, the way to test current `main` is the `facet-forge-1122`
+artifact from a green CI run (see the README's "Trying a CI build" section).
+CI artifacts are experimental snapshots: always cite the commit hash when
+reporting results from one, and never present one as a release. Versioning is
+Semantic Versioning in 0.x form — minor bumps are the breaking boundary,
+patch bumps are fixes.
+
 ## AI-assisted contributions are welcome
 
 Using an LLM or other AI tool to write code, investigate a bug, or draft an
@@ -33,6 +62,29 @@ Every change — human-written or AI-assisted — goes through the same gate:
   other GPUs, other modpacks, and what happens when your change is wrong.
 - **Review may ask for changes.** That's normal, not a rejection. Small,
   focused pull requests are much easier to review and land than large ones.
+
+Review checks, in roughly this order: does it break rendering on hardware or
+modpacks the author didn't test; is the root cause actually addressed rather
+than masked; are new code paths covered by tests that execute the production
+path (not source-string greps, unless the code's shape is itself the
+contract); are performance claims measured with named build, GPU, scene, and
+conditions; and is licensing/attribution clean (LGPL-3.0, zero Celeritas
+code). Commit messages and PR titles are in English, one change per commit,
+stating what changed and why.
+
+### Landed, measured, accepted
+
+Rendering changes pass through three distinct states, and we keep the words
+separate: **landed** (merged to `main` with green CI), **measured** (run on
+real hardware in a benchmark or acceptance "leg" — a scripted in-game run
+that captures frames and timings), and **accepted** (the captured frames were
+inspected and the numbers meet the bar). A change can be landed without being
+measured, and measured without being accepted. If your change affects
+presentation or performance, say which state your evidence reaches; a
+maintainer may run a leg on project hardware before accepting. Static
+evidence (code reading, unit and contract tests) is preferred wherever it is
+sufficient — legs are for what static evidence cannot show: real frame
+presentation and real timings.
 
 ## Reporting issues
 
@@ -86,7 +138,13 @@ CPU-side checks (no GPU required):
 ```sh
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/check_celeritas_zero.py
+python3 scripts/check_competitors.py
 ```
+
+`AGENTS.md` in the repository root holds the short basic rules (including
+for AI coding agents); this file is the detailed contributor guide. If the
+two ever disagree, `AGENTS.md` wins for basic rules and the discrepancy is a
+bug worth an issue.
 
 
 ## License & attribution

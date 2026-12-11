@@ -25,6 +25,31 @@ body:
     validations:
       required: true
   - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: OS and version. On Linux, also say Wayland or X11 and your compositor.
+      placeholder: "e.g. Windows 11 / Arch Linux, Wayland (KWin) / macOS 15"
+    validations:
+      required: true
+  - type: input
+    id: cleanroom-version
+    attributes:
+      label: Cleanroom version
+      placeholder: "e.g. 0.7.18-alpha"
+    validations:
+      required: true
+  - type: input
+    id: modpack
+    attributes:
+      label: Modpack
+      description: >-
+        If you play a modpack, give its name, version, and mod count. Write
+        "None (Facet alone)" if it reproduces without a pack.
+      placeholder: "e.g. Supersymmetry 0.2.0.2, 188 mods / None (Facet alone)"
+    validations:
+      required: true
+  - type: input
     id: gpu-driver
     attributes:
       label: GPU and driver
@@ -64,6 +89,13 @@ body:
       description: >-
         What happened, and what did you expect to happen instead? Screenshots or videos can be
         attached here — for rendering bugs they are often the clearest evidence.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
     validations:
       required: true
   - type: textarea

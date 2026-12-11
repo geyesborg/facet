@@ -4,7 +4,6 @@
 #   FACET_LEG_REFERENCE_RENDERER=<jar> profiles the reference renderer instead (same fixture, same flags).
 #   ASPROF=<path to asprof> (default: .facet-work/tools/async-profiler-4.6-linux-x64/bin/asprof)
 # Output: .gv-verify/LEG.collapsed (async-profiler collapsed stacks) and .gv-verify/LEG.asprof.txt.
-# Why each step is the way it is: docs/development.md, "warm窓だけをasync-profilerで取る".
 set -u
 leg=${1:?leg name}; stage=${2:?stage dir}; gpu=${3:-amd}; shift 3 2>/dev/null || shift $#
 root=$(cd "$(dirname -- "$0")/.." && pwd); cd "$root"

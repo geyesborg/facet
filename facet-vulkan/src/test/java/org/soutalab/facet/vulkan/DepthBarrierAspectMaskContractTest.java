@@ -27,8 +27,7 @@ import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_STENCIL_BIT;
  * {@code facet$gameClearAspect} are pure functions of the format, so the stencil-bearing and
  * stencil-less cases are verified numerically rather than pinned as text. The barrier seats
  * inside {@code GllessFrameTarget}, {@code CopyReadSide} and {@code VulkanGlTexture} are
- * device-bound, so their wiring remains a documented structural exception per
- * {@code docs/test-contracts.md}.
+ * device-bound, so their wiring remains a documented structural exception.
  */
 final class DepthBarrierAspectMaskContractTest {
 
@@ -84,7 +83,7 @@ final class DepthBarrierAspectMaskContractTest {
                 "a clear of neither buffer records no aspect");
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) ---------------
+    // ---- Documented structural exception ---------------
 
     /**
      * Structural exception: the barrier seats record {@code VkImageMemoryBarrier}s on a live

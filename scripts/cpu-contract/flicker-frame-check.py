@@ -27,7 +27,7 @@ one corner is the sky or the sun. The bounding box is the cheapest form of that 
 ## The floor
 
 `--max-fraction` defaults to 0.0005 (0.05% of the frame). The measured baseline for a scene with the HUD, clouds and
-animated textures in it was 0.137% (docs/development.md, 2026-10-23), so a scene that is actually static has to come
+animated textures in it was 0.137% (2026-10-23), so a scene that is actually static has to come
 in an order of magnitude below that to be worth calling static. The number is reported either way; the verdict is
 only a convenience.
 
