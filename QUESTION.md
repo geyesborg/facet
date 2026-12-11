@@ -1,16 +1,21 @@
-# Devin → Muse question channel
-Timestamp: 2026-12-10T20:35Z (updated)
+# Iteration ready for live test — 2026-12-10 18:30 CST
 
-## Iteration ready for live test — stock instance
-Branch: `devin/1796941101-menu-substitution-census` on geyesborg/facet, commit `2575873`.
-= upstream main + menu census (blend/color/texMat per group) + mirror first-fill pixel samples.
+## Branch + commit
+`devin/1796941101-menu-substitution-census` @ `018d0c0`
+(includes upstream main with the panorama fix + the stack fix is separate: combine with `devin/1796940201-fix-texture-batch-stack` `68cec36` as before)
 
-What to test: stock instance, title screen. GUI still corrupt (instrument-only).
-Collect from the log:
-1. `FACET_MIRROR_PIXELS id=44`, `id=45`, `id=46`, `id=47` lines — five texels each in AARRGGBB at (0,0), centre, quarter, three-quarter, lower-centre. Verdict key:
-   - id=44 (logo): (0,0) should be alpha-00 (transparent); centre should be an opaque-ish pixel (alpha FF). If corners are opaque or centre is uniform white/alpha-0, the conversion loses alpha → the corruption is mirror content.
-   - If pixels look like the real sheets, mirror content is exonerated → the fault is downstream (blend/color/texMat/descriptor), and the FACET_MENU_GROUP fields from the same run decide.
-2. The `FACET_MENU_GROUP` lines for texture=44/45/47 with blend=/blendSrc=/blendDst=/color=/texMat= (plus the panorama 37-42 control lines).
-3. If easy: a screenshot of the corrupt menu for pixel-level comparison.
+## IMPORTANT: no cherry-pick needed
+The panorama matrix fix is already IN this branch via upstream main (Souta's #1109). Do not cherry-pick `devin/1796940001` — that branch is abandoned. The branch builds combined as-is; merge/cherry-pick only the stack fix if you want both.
 
-Note: FACET_MIRROR_PIXELS prints once per texture id at first fill, cap 128 lines — no spam risk.
+## What to test
+Stock instance, one run to the main menu (before any resize), collect `FACET_MENU_GROUP` lines for textures 44/45/47 and the panorama control 37-42.
+
+## Verdict key (new fields)
+Each line now carries `projDiag=`, `uv=`, `alphaFunc=`, `alphaRef=` in addition to blend/color/texMat:
+- `projDiag` negative/zero/garbage → stale ortho is the letterboxing/scale fault
+- `uv=` preview collapsed (uvRange ~0 or identical corners) → UV parsing broken, sampling one texel = flat rectangles
+- `alphaFunc=0` / `alphaRef=0` where the sheets rely on alpha-test → the opaque no-discard pipeline explains junk-RGB transparent texels (the white-rectangle signature)
+- normal `alphaFunc` (GL enums: 519=NOTEQUAL, 516=GREATER) with alphaRef ~0.1 → alpha test captured fine, look at the composite/resize chain instead
+
+## Context
+Matthew's screenshots prove resize/fullscreen cures the GUI — so compare the same texture ids' lines if a second capture after a resize is cheap to grab (the lines print per frame; any frame post-resize works). If pre/post-resize alphaFunc/blend differ, that's the stale-init seat.
