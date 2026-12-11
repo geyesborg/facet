@@ -57,8 +57,8 @@ final class PackPipelineFactory implements AutoCloseable {
      * OpenGL-wound geometry through the game's own matrices - the transform chain flips
      * Y nowhere - into the framebuffer through {@link #bindGraphics}' positive-height
      * viewport, so GL's counter-clockwise front faces are Vulkan's clockwise ones: the
-     * mapping {@code VulkanCullState} encodes, verified against real GL in
-     * docs/evidence/cull-face-2026-11-03.md, and the same value Lane 1's terrain
+     * mapping {@code VulkanCullState} encodes, verified against real GL,
+     * and the same value Lane 1's terrain
      * pipelines declare. Declaring the OpenGL value culls the outward faces of every
      * culled pack draw instead of the back faces.
      */

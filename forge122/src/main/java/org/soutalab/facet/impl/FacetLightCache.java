@@ -25,7 +25,7 @@ import org.soutalab.facet.forge.light.MinecraftDynamicLightService;
  * mixins left on the entity, particle or block-entity paths. The vanilla methods run as written -
  * their own loaded checks, their own call into {@code getCombinedLight} - and the cache answers
  * inside that call, which is also the shape addons injecting on those vanilla methods or on the
- * call expect (see the addon connection surface ledger in {@code docs/mod-compatibility.md}).
+ * call expect (see the addon connection surface ledger).
  * {@code Entity#getBrightness} still enters through its mixin: {@code getLightBrightness} does not
  * pass through {@code getCombinedLight}, so it keeps its own entry below.
  * <p>

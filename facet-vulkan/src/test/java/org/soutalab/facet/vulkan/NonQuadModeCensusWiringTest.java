@@ -36,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@link BackendDiagnostics#verificationSummary()} prints {@code facet/nonQuadByMode[...]}
  *   with the live per-mode counts of all four columns, omitting zero modes.</li>
  * </ul>
- * Two minimal structural exceptions remain per {@code docs/test-contracts.md} for device-bound
+ * Two minimal structural exceptions remain for device-bound
  * seats that CPU tests cannot drive:
  * <ol>
  *   <li>The offered increment inside {@code drawPendingImmediate}'s non-quad branch (the drain
@@ -212,7 +212,7 @@ class NonQuadModeCensusWiringTest {
                 "zero-counted modes are omitted from the census print: " + updated);
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) -----------
+    // ---- Documented structural exceptions -----------
 
     /**
      * Structural exception: the offered increment's seat inside {@code drawPendingImmediate}

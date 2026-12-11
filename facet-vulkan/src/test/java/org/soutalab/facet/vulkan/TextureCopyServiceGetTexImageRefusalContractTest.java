@@ -31,8 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * no-identity, no-image, wait-for-idle, capacity and extent gates are all reached before any
  * device work, and the window fallback is observable through the
  * {@code FACET_GET_TEX_IMAGE_WINDOW} line and its counter. The copy-read gate and the served
- * readback are device-bound and remain a documented structural exception per
- * {@code docs/test-contracts.md}.
+ * readback are device-bound and remain a documented structural exception.
  */
 final class TextureCopyServiceGetTexImageRefusalContractTest {
 
@@ -265,7 +264,7 @@ final class TextureCopyServiceGetTexImageRefusalContractTest {
         }
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) -------------
+    // ---- Documented structural exception -------------
 
     /**
      * Structural exception: the copy-read gate and the served readback run

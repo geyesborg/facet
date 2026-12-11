@@ -27,8 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * brightness pair are all CPU ledgers, so these tests drive the census itself through every
  * value the contract exists to distinguish, and verify the print carries the live values, the
  * value-change cap suppresses an unchanged signature, and the print limit holds. Only the
- * preDraw seat placement stays structural (a shape property of the draw path, per
- * docs/test-contracts.md).
+ * preDraw seat placement stays structural (a shape property of the draw path).
  */
 class FfpLightmapCensusContractTest {
 
@@ -231,7 +230,7 @@ class FfpLightmapCensusContractTest {
                 "the census reads the texture matrix that maps the pair onto the 16x16: " + output());
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) -------------------
+    // ---- Documented structural exception -------------------
 
     /**
      * Structural exception: the census body is fully executed above, but the seat placement -

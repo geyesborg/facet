@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@code facet$siblingSetEvicted(PreparedImmediate, VulkanGlTexture)} queries a lit
  *   textured pipeline under the pair key and an unlit one under the texture key alone.</li>
  * </ul>
- * Structural exceptions remain per {@code docs/test-contracts.md} for device-bound seats:
+ * Structural exceptions remain for device-bound seats:
  * the drain's eviction branch inside {@code drawPendingImmediate} (binds pipelines and
  * descriptor sets on a live frame command buffer), and the rebuild seats whose
  * {@code descriptorSetFor} calls write descriptor sets on a live device.
@@ -117,7 +117,7 @@ class LitTextureDescriptorLifecycleContractTest {
                 "lit textured set present under its live pair key is not evicted");
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) -----------
+    // ---- Documented structural exceptions -----------
 
     /**
      * Structural exception: the drain loop binds pipelines and descriptor sets on a live frame

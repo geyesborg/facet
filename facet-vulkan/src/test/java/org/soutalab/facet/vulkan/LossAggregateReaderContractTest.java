@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * Executed directly against {@link BackendDiagnostics}, {@link Lane2ImmediateRecorder},
  * {@link TargetStatistics}, {@link ImmediateStatistics}, {@link SubmissionStatistics}, and
- * {@link FallbackPaths} (no source-string checks; {@code docs/test-contracts.md}).
+ * {@link FallbackPaths} (no source-string checks;).
  */
 class LossAggregateReaderContractTest {
 

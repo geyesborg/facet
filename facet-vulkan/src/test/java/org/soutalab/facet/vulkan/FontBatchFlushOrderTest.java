@@ -204,7 +204,7 @@ class FontBatchFlushOrderTest {
                 "the classified count moves only when a run was actually open");
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) -------------------
+    // ---- Documented structural exception -------------------
 
     /**
      * Structural exception: the ordering pin above executes the flush end to end, but the

@@ -3,7 +3,7 @@
 
 Input JSON: {"title": str, "note": str, "panels": [{"name": str, "rows": [{"metric": "p50",
 "facet": ms, "celeritas": ms}, ...]}, ...]}. The source values stay frame times (what the KPI measures);
-the chart shows FPS = 1000 / ms, higher is better (docs/readme-rules.md: the README speaks FPS only).
+the chart shows FPS = 1000 / ms, higher is better (the README speaks FPS only).
 Every bar carries its value, and each mark has a <title> so a browser shows it on hover.
 
 Usage: bench_chart.py INPUT.json OUT_DIR [BASENAME=benchmark] -> OUT_DIR/BASENAME-{light,dark}.svg
