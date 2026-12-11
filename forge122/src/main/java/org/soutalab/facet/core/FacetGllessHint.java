@@ -1043,6 +1043,64 @@ public final class FacetGllessHint {
         }
     }
 
+    /** Raw {@code glLightiv}: pointer spelling of the GLSMLighting int-buffer seat. */
+    public static void glLightiv(int light, int pname, long address) {
+        int index = light - 0x4000; // GL_LIGHT0; the seat indexes lightDataStates[8] unchecked
+        if (index < 0 || index >= 8 || address == 0L) {
+            return;
+        }
+        int components;
+        switch (pname) {
+            case 0x1205: // GL_SPOT_DIRECTION
+                components = 3;
+                break;
+            case 0x1206: // GL_SPOT_EXPONENT
+            case 0x1207: // GL_SPOT_CUTOFF
+            case 0x1208: // GL_CONSTANT_ATTENUATION
+            case 0x1209: // GL_LINEAR_ATTENUATION
+            case 0x120A: // GL_QUADRATIC_ATTENUATION
+                components = 1;
+                break;
+            default: // AMBIENT, DIFFUSE, SPECULAR, POSITION
+                components = 4;
+                break;
+        }
+        org.soutalab.facet.glcompat.GLSMLighting.glLight(light, pname,
+                org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
+    }
+
+    /** Raw {@code glLightModeliv}: pointer spelling of the GLSMLighting int-buffer seat. */
+    public static void glLightModeliv(int pname, long address) {
+        if (address == 0L) {
+            return;
+        }
+        int components = pname == 0x0B53 ? 4 : 1; // GL_LIGHT_MODEL_AMBIENT, else scalar pnames
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModel(pname,
+                org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
+    }
+
+    /** Raw {@code glMaterialfv}: pointer spelling of the GLSMLighting float-buffer seat. */
+    public static void glMaterialfv(int face, int pname, long address) {
+        // The seat throws on an unsupported face; raw GL would only raise GL_INVALID_ENUM.
+        if (address == 0L || (face != 0x0404 && face != 0x0405 && face != 0x0408)) {
+            return; // GL_FRONT / GL_BACK / GL_FRONT_AND_BACK
+        }
+        int components;
+        switch (pname) {
+            case 0x1601: // GL_SHININESS
+                components = 1;
+                break;
+            case 0x1603: // GL_COLOR_INDEXES
+                components = 3;
+                break;
+            default: // AMBIENT, DIFFUSE, SPECULAR, EMISSION, AMBIENT_AND_DIFFUSE
+                components = 4;
+                break;
+        }
+        org.soutalab.facet.glcompat.GLSMLighting.glMaterial(face, pname,
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components));
+    }
+
     // Raw lighting scalar setters + shade model (e99): each GLSM seat and its capture route
     // already existed; the transformer answered these names from its no-op set, so a mod
     // setting them straight through GL11 silently kept the last mirrored value. The hint
