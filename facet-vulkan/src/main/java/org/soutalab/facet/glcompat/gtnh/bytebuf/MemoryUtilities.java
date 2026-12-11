@@ -66,19 +66,28 @@ public final class MemoryUtilities {
     }
 
     public static boolean mathHasZeroByte(int value) {
-        return ((value - 0x01010101) & ~value & 0x80808080) != 0;
+        return hasZeroLane(value - 0x01010101, ~value, 0x80808080);
     }
 
     public static boolean mathHasZeroByte(long value) {
-        return ((value - 0x0101010101010101L) & ~value & 0x8080808080808080L) != 0L;
+        return hasZeroLane(value - 0x0101010101010101L, ~value, 0x8080808080808080L);
     }
 
     public static boolean mathHasZeroShort(int value) {
-        return ((value - 0x00010001) & ~value & 0x80008000) != 0;
+        return hasZeroLane(value - 0x00010001, ~value, 0x80008000);
     }
 
     public static boolean mathHasZeroShort(long value) {
-        return ((value - 0x0001000100010001L) & ~value & 0x8000800080008000L) != 0L;
+        return hasZeroLane(value - 0x0001000100010001L, ~value, 0x8000800080008000L);
+    }
+
+    /** Classic SWAR zero-lane test: a lane's high bit survives only where the lane was zero. */
+    private static boolean hasZeroLane(int shifted, int inverted, int highBits) {
+        return (shifted & inverted & highBits) != 0;
+    }
+
+    private static boolean hasZeroLane(long shifted, long inverted, long highBits) {
+        return (shifted & inverted & highBits) != 0L;
     }
 
     public static final long NULL = 0L;
@@ -202,13 +211,21 @@ public final class MemoryUtilities {
     }
 
     private static void checkSliceRange(Buffer buffer, int offset, int capacity) {
-        int position = buffer.position() + offset;
-        if (offset < 0 || buffer.limit() < position) {
+        final int position = buffer.position() + offset;
+        if (sliceStartOutOfRange(buffer, offset, position)) {
             throw new IllegalArgumentException();
         }
-        if (capacity < 0 || buffer.capacity() - position < capacity) {
+        if (sliceCapacityOutOfRange(buffer, position, capacity)) {
             throw new IllegalArgumentException();
         }
+    }
+
+    private static boolean sliceStartOutOfRange(Buffer buffer, int offset, int position) {
+        return offset < 0 || buffer.limit() < position;
+    }
+
+    private static boolean sliceCapacityOutOfRange(Buffer buffer, int position, int capacity) {
+        return capacity < 0 || buffer.capacity() - position < capacity;
     }
 
     private static int write8(long target, int offset, int value) {
@@ -217,11 +234,16 @@ public final class MemoryUtilities {
     }
 
     private static int write8Safe(long target, int offset, int maxLength, int value) {
+        // Equality only: an offset already past maxLength is not re-checked.
         if (offset == maxLength) {
             throw new BufferOverflowException();
         }
-        org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memPutByte(target + Integer.toUnsignedLong(offset), (byte) value);
-        return offset + 1;
+        return write8(target, offset, value);
+    }
+
+    /** Bounded or unbounded byte sink for the shared UTF-8 body. */
+    private static int write8(long target, int offset, int maxLength, boolean bounded, int value) {
+        return bounded ? write8Safe(target, offset, maxLength, value) : write8(target, offset, value);
     }
 
     private static int write16(long target, int offset, char value) {
@@ -238,17 +260,11 @@ public final class MemoryUtilities {
     }
 
     static int encodeASCIIUnsafe(CharSequence text, boolean nullTerminated, long target) {
-        int i = 0, len = text.length();
-
-        while (i < len) {
-            i = write8(target, i, text.charAt(i));
+        int offset = 0;
+        for (int i = 0, len = text.length(); i < len; i++) {
+            offset = write8(target, offset, text.charAt(i));
         }
-
-        if (nullTerminated) {
-            i = write8(target, i, 0);
-        }
-
-        return i;
+        return nullTerminated ? write8(target, offset, 0) : offset;
     }
 
     public static @Nullable ByteBuffer memUTF8Safe(@Nullable CharSequence text) {
@@ -260,77 +276,60 @@ public final class MemoryUtilities {
     }
 
     static int encodeUTF8Unsafe(CharSequence text, boolean nullTerminated, long target) {
-        int p = 0, i = 0, len = text.length();
-
-        while (i < len) {
-            char c = text.charAt(i++);
-            if (c < 0x80) {
-                p = write8(target, p, c);
-            } else {
-                int cp = c;
-                if (c < 0x800) {
-                    p = write8(target, p, 0xC0 | cp >> 6);
-                } else {
-                    if (!isHighSurrogate(c)) {
-                        p = write8(target, p, 0xE0 | cp >> 12);
-                    } else {
-                        cp = toCodePoint(c, text.charAt(i++));
-
-                        p = write8(target, p, 0xF0 | cp >> 18);
-                        p = write8(target, p, 0x80 | cp >> 12 & 0x3F);
-                    }
-                    p = write8(target, p, 0x80 | cp >> 6 & 0x3F);
-                }
-                p = write8(target, p, 0x80 | cp & 0x3F);
-            }
-        }
-
-        if (nullTerminated) {
-            p = write8(target, p, 0);
-        }
-
-        return p;
+        return encodeUTF8Body(text, nullTerminated, target, 0, 0, 0, false);
     }
 
     static int encodeUTF8Safe(CharSequence text, boolean nullTerminated, long target, int maxLength) {
         int p = 0, i = 0, length = text.length();
 
-        // ASCII fast path
+        // ASCII fast path: unchecked writes, the caller has already
+        // established that text.length() <= maxLength.
         while (i < length) {
             char c = text.charAt(i);
             if (0x80 <= c) {
                 break;
             }
-            p = write8(target, p, c); // have already checked that text.length() <= maxLength
+            p = write8(target, p, c);
             i++;
         }
 
-        // Slow path
-        while (i < length) {
+        return encodeUTF8Body(text, nullTerminated, target, p, i, maxLength, true);
+    }
+
+    /**
+     * Shared UTF-8 encoder body, entered at ({@code p} bytes written,
+     * {@code i} chars consumed). Codepoints are not validated: a high
+     * surrogate always consumes the following char via toCodePoint.
+     * In bounded mode every write is checked against {{@code maxLength}}.
+     */
+    private static int encodeUTF8Body(CharSequence text, boolean nullTerminated, long target,
+                                      int p, int i, int maxLength, boolean bounded) {
+        final int len = text.length();
+        while (i < len) {
             char c = text.charAt(i++);
             if (c < 0x80) {
-                p = write8Safe(target, p, maxLength, c);
+                p = write8(target, p, maxLength, bounded, c);
             } else {
                 int cp = c;
                 if (c < 0x800) {
-                    p = write8Safe(target, p, maxLength, 0xC0 | cp >> 6);
+                    p = write8(target, p, maxLength, bounded, 0xC0 | cp >> 6);
                 } else {
                     if (!isHighSurrogate(c)) {
-                        p = write8Safe(target, p, maxLength, 0xE0 | cp >> 12);
+                        p = write8(target, p, maxLength, bounded, 0xE0 | cp >> 12);
                     } else {
                         cp = toCodePoint(c, text.charAt(i++));
 
-                        p = write8Safe(target, p, maxLength, 0xF0 | cp >> 18);
-                        p = write8Safe(target, p, maxLength, 0x80 | cp >> 12 & 0x3F);
+                        p = write8(target, p, maxLength, bounded, 0xF0 | cp >> 18);
+                        p = write8(target, p, maxLength, bounded, 0x80 | cp >> 12 & 0x3F);
                     }
-                    p = write8Safe(target, p, maxLength, 0x80 | cp >> 6 & 0x3F);
+                    p = write8(target, p, maxLength, bounded, 0x80 | cp >> 6 & 0x3F);
                 }
-                p = write8Safe(target, p, maxLength, 0x80 | cp & 0x3F);
+                p = write8(target, p, maxLength, bounded, 0x80 | cp & 0x3F);
             }
         }
 
         if (nullTerminated) {
-            p = write8Safe(target, p, maxLength, 0);
+            p = write8(target, p, maxLength, bounded, 0);
         }
 
         return p;
@@ -345,18 +344,28 @@ public final class MemoryUtilities {
     }
 
     static int encodeUTF16Unsafe(CharSequence text, boolean nullTerminated, long target) {
-        int p = 0, i = 0, len = text.length();
-
-        while (i < len) {
-            p = write16(target, p, text.charAt(i++));
+        int offset = 0;
+        for (int i = 0, len = text.length(); i < len; i++) {
+            offset = write16(target, offset, text.charAt(i));
         }
-
-        if (nullTerminated) {
-            p = write16(target, p, '\0');
-        }
-
-        return p;
+        return nullTerminated ? write16(target, offset, '\0') : offset;
     }
+
+    /** Zero test for one element or one aligned word at an address. */
+    private interface ZeroProbe {
+        boolean isZero(long address);
+    }
+
+    private static final ZeroProbe BYTE_ZERO = address -> org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetByte(address) == 0;
+    private static final ZeroProbe SHORT_ZERO = address -> org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetShort(address) == 0;
+    private static final ZeroProbe INT_BYTE_WORD_ZERO =
+            address -> mathHasZeroByte(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetInt(address));
+    private static final ZeroProbe LONG_BYTE_WORD_ZERO =
+            address -> mathHasZeroByte(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetLong(address));
+    private static final ZeroProbe INT_SHORT_WORD_ZERO =
+            address -> mathHasZeroShort(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetInt(address));
+    private static final ZeroProbe LONG_SHORT_WORD_ZERO =
+            address -> mathHasZeroShort(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetLong(address));
 
     private static int memLengthNT1(long address, int maxLength) {
         if (CHECKS) {
@@ -366,134 +375,58 @@ public final class MemoryUtilities {
     }
 
     private static int strlen64NT1(long address, int maxLength) {
-        int i = 0;
-
-        if (8 <= maxLength) {
-            int misalignment = (int) address & 7;
-            if (misalignment != 0) {
-                // Align to 8 bytes
-                for (int len = 8 - misalignment; i < len; i++) {
-                    if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetByte(address + i) == 0) {
-                        return i;
-                    }
-                }
-            }
-
-            // Aligned longs for performance
-            for (; i <= maxLength - 8; i += 8) {
-                if (mathHasZeroByte(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetLong(address + i))) {
-                    break;
-                }
-            }
-        }
-
-        // Tail
-        for (; i < maxLength; i++) {
-            if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetByte(address + i) == 0) {
-                break;
-            }
-        }
-
-        return i;
+        return scanNT(address, maxLength, 1, 8, BYTE_ZERO, LONG_BYTE_WORD_ZERO);
     }
 
     private static int strlen32NT1(long address, int maxLength) {
-        int i = 0;
-
-        if (4 <= maxLength) {
-            int misalignment = (int) address & 3;
-            if (misalignment != 0) {
-                // Align to 4 bytes
-                for (int len = 4 - misalignment; i < len; i++) {
-                    if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetByte(address + i) == 0) {
-                        return i;
-                    }
-                }
-            }
-
-            // Aligned ints for performance
-            for (; i <= maxLength - 4; i += 4) {
-                if (mathHasZeroByte(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetInt(address + i))) {
-                    break;
-                }
-            }
-        }
-
-        // Tail
-        for (; i < maxLength; i++) {
-            if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetByte(address + i) == 0) {
-                break;
-            }
-        }
-
-        return i;
+        return scanNT(address, maxLength, 1, 4, BYTE_ZERO, INT_BYTE_WORD_ZERO);
     }
 
     private static int memLengthNT2(long address, int maxLength) {
         if (CHECKS) {
             check(address);
         }
+        // The 32-bit seat receives the address truncated to int, as before.
         return BITS64 ? strlen64NT2(address, maxLength) : strlen32NT2((int) address, maxLength);
     }
 
     private static int strlen64NT2(long address, int maxLength) {
-        int i = 0;
-
-        if (8 <= maxLength) {
-            int misalignment = (int) address & 7;
-            if (misalignment != 0) {
-                // Align to 8 bytes
-                for (int len = 8 - misalignment; i < len; i += 2) {
-                    if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetShort(address + i) == 0) {
-                        return i;
-                    }
-                }
-            }
-
-            // Aligned longs for performance
-            for (; i <= maxLength - 8; i += 8) {
-                if (mathHasZeroShort(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetLong(address + i))) {
-                    break;
-                }
-            }
-        }
-
-        // Tail
-        for (; i < maxLength; i += 2) {
-            if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetShort(address + i) == 0) {
-                break;
-            }
-        }
-
-        return i;
+        return scanNT(address, maxLength, 2, 8, SHORT_ZERO, LONG_SHORT_WORD_ZERO);
     }
 
     private static int strlen32NT2(long address, int maxLength) {
+        return scanNT(address, maxLength, 2, 4, SHORT_ZERO, INT_SHORT_WORD_ZERO);
+    }
+
+    /**
+     * Length in bytes up to the first zero element, capped at
+     * {@code maxLength}: align to a word boundary in element steps, scan
+     * whole words with the SWAR zero test, then walk the tail element by
+     * element. Returns {@code maxLength} when no terminator is found.
+     */
+    private static int scanNT(long address, int maxLength, int elementSize, int wordSize,
+                              ZeroProbe element, ZeroProbe word) {
         int i = 0;
 
-        if (4 <= maxLength) {
-            int misalignment = (int) address & 3;
+        if (wordSize <= maxLength) {
+            int misalignment = (int) address & (wordSize - 1);
             if (misalignment != 0) {
-                // Align to 4 bytes
-                for (int len = 4 - misalignment; i < len; i += 2) {
-                    if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetShort(address + i) == 0) {
+                for (int len = wordSize - misalignment; i < len; i += elementSize) {
+                    if (element.isZero(address + i)) {
                         return i;
                     }
                 }
             }
 
-            // Aligned longs for performance
-            while (i <= maxLength - 4) {
-                if (mathHasZeroShort(org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetInt(address + i))) {
+            for (; i <= maxLength - wordSize; i += wordSize) {
+                if (word.isZero(address + i)) {
                     break;
                 }
-                i += 4;
             }
         }
 
-        // Tail
-        for (; i < maxLength; i += 2) {
-            if (org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memGetShort(address + i) == 0) {
+        for (; i < maxLength; i += elementSize) {
+            if (element.isZero(address + i)) {
                 break;
             }
         }
@@ -518,40 +451,48 @@ public final class MemoryUtilities {
     }
 
     public static @Nullable String memASCIISafe(long address) {
-        return address == NULL ? null : memASCII(address, memLengthNT1(address, Integer.MAX_VALUE));
+        if (address == NULL) return null;
+        return memASCII(address, memLengthNT1(address, Integer.MAX_VALUE));
     }
 
     public static @Nullable String memASCIISafe(long address, int length) {
-        return address == NULL ? null : memASCII(address, length);
+        if (address == NULL) return null;
+        return memASCII(address, length);
     }
 
     public static @Nullable String memASCIISafe(@Nullable ByteBuffer buffer) {
-        return buffer == null ? null : memASCII(memAddress(buffer), buffer.remaining());
+        if (buffer == null) return null;
+        return memASCII(memAddress(buffer), buffer.remaining());
     }
 
     public static @Nullable String memUTF8Safe(long address) {
-        return address == NULL ? null
-                : MultiReleaseTextDecoding.decodeUTF8(address, memLengthNT1(address, Integer.MAX_VALUE));
+        if (address == NULL) return null;
+        return MultiReleaseTextDecoding.decodeUTF8(address, memLengthNT1(address, Integer.MAX_VALUE));
     }
 
     public static @Nullable String memUTF8Safe(long address, int length) {
-        return address == NULL ? null : MultiReleaseTextDecoding.decodeUTF8(address, length);
+        if (address == NULL) return null;
+        return MultiReleaseTextDecoding.decodeUTF8(address, length);
     }
 
     public static @Nullable String memUTF8Safe(@Nullable ByteBuffer buffer) {
-        return buffer == null ? null : MultiReleaseTextDecoding.decodeUTF8(memAddress(buffer), buffer.remaining());
+        if (buffer == null) return null;
+        return MultiReleaseTextDecoding.decodeUTF8(memAddress(buffer), buffer.remaining());
     }
 
     public static @Nullable String memUTF16Safe(long address) {
-        return address == NULL ? null : memUTF16(address, memLengthNT2(address, Integer.MAX_VALUE - 1) >> 1);
+        if (address == NULL) return null;
+        return memUTF16(address, memLengthNT2(address, Integer.MAX_VALUE - 1) >> 1);
     }
 
     public static @Nullable String memUTF16Safe(long address, int length) {
-        return address == NULL ? null : memUTF16(address, length);
+        if (address == NULL) return null;
+        return memUTF16(address, length);
     }
 
     public static @Nullable String memUTF16Safe(@Nullable ByteBuffer buffer) {
-        return buffer == null ? null : memUTF16(memAddress(buffer), buffer.remaining() >> 1);
+        if (buffer == null) return null;
+        return memUTF16(memAddress(buffer), buffer.remaining() >> 1);
     }
 
     static ByteBuffer wrapBufferByte(long address, int capacity) {
