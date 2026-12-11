@@ -687,11 +687,35 @@ final class DirectGlProgramStore {
     public void programParameteri(int program, int pname, int value) {
     }
 
+    /**
+     * Program binaries are not served: {@code supportsProgramBinary()} answers
+     * false, so a guest that checks first never lands here, and the internal
+     * cache is gated on the same answer. A guest that calls anyway gets GL's
+     * failed-load outcome - LINK_STATUS false with the reason in the info log,
+     * which is what its fallback path reads - counted in the refusal census
+     * instead of the old empty body, which left a stale linked state standing
+     * and the loss invisible (q-1246).
+     */
     public void programBinary(int program, int binaryFormat, ByteBuffer binary) {
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "programBinary refused (program binaries unsupported)");
+        DirectGlRecords.Program rec = this.programs.get(program);
+        if (rec != null) {
+            rec.linked = false;
+            rec.failed = true;
+            rec.validateStatus = -1;
+            rec.infoLog = "program binary load failed: program binaries are not supported";
+        }
     }
 
+    /** The retrieval twin of {@link #programBinary}: length 0, counted. */
     public void getProgramBinary(int program, IntBuffer length, IntBuffer binaryFormat,
                                  ByteBuffer binary) {
+        DirectGlRefusalCensus.note(UNSUPPORTED_FEATURE,
+                "getProgramBinary refused (program binaries unsupported)");
+        if (length != null && length.remaining() > 0) {
+            length.put(length.position(), 0);
+        }
     }
 
     /** Converter-internal bind: moves only the program draws resolve against. */
@@ -1404,8 +1428,15 @@ final class DirectGlProgramStore {
     }
 
     private void putMatrix(int location, int dimension, boolean transpose, FloatBuffer matrices) {
+        // The classic glUniformMatrix*fv entry carries its count only in the buffer
+        // length (the capture route sizes it count * dimension^2); deriving 1 here
+        // dropped every matrix past the first of a matrix-array uniform. The member
+        // cap in the writer below keeps a single-matrix member at one matrix even
+        // when the caller's buffer happens to hold more.
+        int count = matrices == null ? 0
+                : Math.max(1, matrices.remaining() / (dimension * dimension));
         putMatrix(this.programs.get(this.currentProgram), location, dimension, dimension,
-                transpose, matrices, 1);
+                transpose, matrices, count);
     }
 
     private void putMatrix(DirectGlRecords.Program rec, int location, int columns, int rows,
@@ -1418,6 +1449,7 @@ final class DirectGlProgramStore {
         FloatBuffer view = matrices.duplicate();
         int count = columns * rows;
         int matricesToWrite = Math.min(matrixCount, view.remaining() / count);
+        matricesToWrite = Math.min(matricesToWrite, Math.max(1, member.arrayLength()));
         if (matricesToWrite <= 0) {
             return;
         }
