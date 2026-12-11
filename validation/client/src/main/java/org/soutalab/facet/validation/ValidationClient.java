@@ -5293,8 +5293,16 @@ public final class ValidationClient {
                 facet$pressKeyCode = code;
                 String debugBefore = facet$flansDebugState();
                 if (code > 0) {
+                    // Flan's debugKey is consumed from checkEventKeys, which only runs on
+                    // Forge's KeyInputEvent, and enabling DEBUG round-trips through the
+                    // server, which requires the player to be op. A synthetic
+                    // KeyBinding press alone therefore never arrives: grant op on the
+                    // integrated server and post the key event the real keyboard path
+                    // would have produced.
+                    facet$grantIntegratedOp(mc);
                     net.minecraft.client.settings.KeyBinding.setKeyBindState(code, true);
                     net.minecraft.client.settings.KeyBinding.onTick(code);
+                    facet$postKeyInputEvent();
                 }
                 report.addProperty("pressKey", facet$pressKey);
                 report.addProperty("pressKeyCode", Integer.valueOf(code));
@@ -5312,6 +5320,15 @@ public final class ValidationClient {
                 System.out.println("[Facet] FACET_PRESSKEY_RELEASED code=" + facet$pressKeyCode
                     + " tick=" + worldTicks + " flansDebugAfter=" + debugAfter);
                 facet$pressKeyCode = -1;
+            }
+            // The DEBUG flip round-trips through the server, so the release-tick read
+            // above can still show the old value; read again once the reply has had
+            // time to land. This late read is the positive control.
+            if (facet$pressKeyDone && worldTicks == facet$pressKeyAtTick + 20) {
+                String debugLate = facet$flansDebugState();
+                report.addProperty("pressKeyFlansDebugLate", debugLate);
+                System.out.println("[Facet] FACET_PRESSKEY_DEBUG_LATE tick=" + worldTicks
+                    + " flansDebug=" + debugLate);
             }
             // The one-way minimize, after everything else in the leg: see the field's note for why it cannot be
             // undone on Wayland and why the picture must already exist by the time it runs.
@@ -9400,6 +9417,45 @@ public final class ValidationClient {
             return String.valueOf(debug.getBoolean(null));
         } catch (Throwable absent) {
             return "unreadable:" + absent.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * Grant the local player op on the integrated server. Flan's debug toggle is
+     * server-gated (PacketRequestDebug only answers op players), and the
+     * validation world is not created with cheats, so without this the F10 press
+     * is silently dropped server-side. Best-effort: a failure is logged, not fatal.
+     */
+    private static void facet$grantIntegratedOp(Minecraft mc) {
+        try {
+            net.minecraft.server.integrated.IntegratedServer server = mc.getIntegratedServer();
+            if (server != null && mc.player != null) {
+                server.getPlayerList().addOp(mc.player.getGameProfile());
+                System.out.println("[Facet] FACET_PRESSKEY_OP_GRANTED player="
+                    + mc.player.getGameProfile().getName());
+            }
+        } catch (Throwable failure) {
+            System.out.println("[Facet] FACET_PRESSKEY_OP_FAILED " + failure);
+        }
+    }
+
+    /**
+     * Post Forge's KeyInputEvent, the event a real keyboard press produces and the
+     * one Flan's checkEventKeys (debugKey included) is subscribed to. Reflection so
+     * the harness keeps no compile-time Forge event dependency beyond what it has.
+     */
+    private static void facet$postKeyInputEvent() {
+        try {
+            Class<?> busClass = Class.forName("net.minecraftforge.common.MinecraftForge");
+            Object bus = busClass.getField("EVENT_BUS").get(null);
+            Class<?> eventClass =
+                Class.forName("net.minecraftforge.fml.common.gameevent.InputEvent$KeyInputEvent");
+            Object event = eventClass.getDeclaredConstructor().newInstance();
+            bus.getClass().getMethod("post", Class.forName("net.minecraftforge.fml.common.eventhandler.Event"))
+                .invoke(bus, event);
+            System.out.println("[Facet] FACET_PRESSKEY_EVENT_POSTED");
+        } catch (Throwable failure) {
+            System.out.println("[Facet] FACET_PRESSKEY_EVENT_FAILED " + failure);
         }
     }
 
