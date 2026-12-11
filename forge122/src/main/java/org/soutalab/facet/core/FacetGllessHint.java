@@ -41,6 +41,10 @@ public final class FacetGllessHint {
     private static volatile boolean capsProbeAllDone;
 
     static void noteCapsProbe() {
+        if (vanillaFramebufferDepth > 0 && NOTED_ONCE.add("FACET_VOXEL_FBO_DEPTH")) {
+            System.out.println("[Facet] FACET_VOXEL_FBO_DEPTH vanillaDepth=" + vanillaFramebufferDepth
+                    + " (a probe found the vanilla bracket depth non-zero)");
+        }
         if (capsProbeAllDone || probingCaps) {
             return;
         }
@@ -126,6 +130,10 @@ public final class FacetGllessHint {
             }
             line.append(" vanillaDepth=").append(vanillaFramebufferDepth);
             System.out.println(line.toString());
+            if (vanillaFramebufferDepth > 0 && NOTED_ONCE.add("FACET_VOXEL_FBO_DEPTH")) {
+                System.out.println("[Facet] FACET_VOXEL_FBO_DEPTH vanillaDepth=" + vanillaFramebufferDepth
+                        + " (a later probe found the vanilla bracket depth non-zero)");
+            }
         } catch (Throwable absent) {
             // no VoxelMap in this run
         }
