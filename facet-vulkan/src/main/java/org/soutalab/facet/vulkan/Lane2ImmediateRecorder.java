@@ -14190,6 +14190,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$stateSignature(signature);
         int[] state = this.facet$stateScratch;
         facet$stateFromSignature(signature, state);
+        facet$applyMenuGuiProbe(state);
         facet$noteStateStatistics(state, signature[SIGNATURE_COLOR_MASK]);
         return state;
     }
@@ -14233,7 +14234,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // ids - so the single entry was thrashing on exactly the pattern the census measured. Indexing by the id keeps
         // the id in the identity (a slot only answers for the id stored in it) and stops one layout evicting another.
         int slot = facet$offerKeyCacheSlot(formatId);
-        if (facet$stateKeyCacheHit(stateVersion, environmentVersion, windowTarget, formatId,
+        // The menu GUI probe cycles the captured state by wall clock, which no version key
+        // names, so its offers never take a cached key.
+        if (!MENU_GUI_PROBE && facet$stateKeyCacheHit(stateVersion, environmentVersion, windowTarget, formatId,
                 this.facet$keyCacheStates[slot], this.facet$keyCacheEnvironments[slot],
                 this.facet$keyCacheWindowTargets[slot], this.facet$keyCacheFormats[slot],
                 this.facet$keyCacheValids[slot])) {
@@ -14250,7 +14253,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int[] signature = this.facet$stateSignature;
         if (sameFormatValid) {
             facet$stateSignature(signature, stateVersion, currentEnvironment, environmentVersion, windowTarget);
-            if (java.util.Arrays.equals(signature, this.facet$keyCacheSignatures[slot])) {
+            if (!MENU_GUI_PROBE && java.util.Arrays.equals(signature, this.facet$keyCacheSignatures[slot])) {
                 this.facet$keyCacheStates[slot] = stateVersion;
                 this.facet$keyCacheEnvironments[slot] = environmentVersion;
                 this.facet$keyCacheWindowTargets[slot] = windowTarget;
@@ -14343,6 +14346,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     void facet$materializeSignature(int[] signature, long started) {
         facet$stateFromSignature(signature, this.facet$stateScratch);
+        facet$applyMenuGuiProbe(this.facet$stateScratch);
         facet$noteStateStatistics(this.facet$stateScratch, signature[SIGNATURE_COLOR_MASK]);
         this.facet$offerStateFresh = true;
         if (BATCH_TIMINGS) this.immediateStatistics.addCaptureStateNanos(System.nanoTime() - started);
@@ -16734,6 +16738,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && this.frameTarget.colorImage() != 0L) {
                         System.out.println("[Facet] FACET_MENU_PATCH_POST window=" + this.menuWindowCensus
                                 + " hudRedirect=" + (this.hudCacheRedirectActive ? 1 : 0)
+                                + " probeMode=" + facet$menuGuiProbeMode()
+                                + " batchDropped=" + this.batchDroppedDraws
                                 + " passHudBackFace=" + (this.passHudBackFace ? 1 : 0)
                                 + " passAttached=0x" + Long.toHexString(this.passAttachedColorImage)
                                 + " frameImage=0x" + Long.toHexString(this.frameTarget.colorImage())
@@ -19751,6 +19757,42 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     static final boolean SELF_COMPOSITE_SKIP =
             !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.skipSelfComposite", "true"));
+
+    /**
+     * Issue #955 GUI discrimination probe, off unless
+     * {@code -Dfacet.debug.probes=facet.vulkan.menuGuiProbe}: while on, menu-phase captured
+     * pipeline state is overridden in five-second cycles (0 base, 1 depth off, 2 cull off,
+     * 3 alpha test off, 4 blend off, 5 all off) so one leg separates a depth, cull, alpha or
+     * blend rejection of the main-menu logo/buttons from a draw that never lands. The mode is
+     * printed on every FACET_MENU_PATCH_POST line beside the logo/button patch means.
+     */
+    static final boolean MENU_GUI_PROBE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.menuGuiProbe");
+
+    static int facet$menuGuiProbeMode() {
+        return MENU_GUI_PROBE ? (int) ((System.currentTimeMillis() / 5000L) % 6L) : 0;
+    }
+
+    void facet$applyMenuGuiProbe(int[] state) {
+        if (!MENU_GUI_PROBE || this.worldPassActive) {
+            return;
+        }
+        int mode = facet$menuGuiProbeMode();
+        if (mode == 1 || mode == 5) {
+            state[3] = 0;
+            state[4] = 0;
+        }
+        if (mode == 2 || mode == 5) {
+            state[5] = VulkanCullState.NONE;
+        }
+        if (mode == 3 || mode == 5) {
+            state[6] = 0;
+            state[14] = 0;
+        }
+        if (mode == 4 || mode == 5) {
+            state[0] = 0;
+        }
+    }
 
     /**
      * Whether every textured group's descriptor is rebuilt at the draw from the registry's current wrapper.
@@ -24570,6 +24612,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " state=" + (group.state == null ? "none"
                                     : "blend" + group.state[0] + "/" + group.state[1] + "," + group.state[2]
                                             + " depth" + group.state[3] + "/" + group.state[4]
+                                            + " cull" + group.state[5]
                                             + " func" + group.state[7]
                                             + " alphaRef" + Float.intBitsToFloat(group.state[6])
                                             + " mask" + (group.state.length > 11 ? group.state[11] : -1))
