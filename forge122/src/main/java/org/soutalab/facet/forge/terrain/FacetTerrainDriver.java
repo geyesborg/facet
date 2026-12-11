@@ -2674,6 +2674,7 @@ public final class FacetTerrainDriver {
             try {
                 boolean warm;
                 boolean warmFailed = false;
+                org.soutalab.facet.vulkan.FramePassTimings.begin("stWarm");
                 try {
                     warm = ForgeSectionScanner.warmNeighbourhoodStates(
                             sharedRawCache, world, faceData, sx, sy, sz,
@@ -2683,6 +2684,8 @@ public final class FacetTerrainDriver {
                     buildFailureSurface.note(sx, sy, sz, warmFailure);
                     warm = false;
                     warmFailed = true;
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("stWarm");
                 }
                 if (!warm) {
                     // The key was never un-dirtied, so a deferral leaves its dirty
@@ -2696,13 +2699,23 @@ public final class FacetTerrainDriver {
                     snapshot = scheduler.acquireSnapshot();
                     raw = scheduler.acquireRawNeighborhood();
                     try {
-                        usedRaw = ForgeSectionScanner.captureRaw(
-                                sharedRawCache,
-                                raw, snapshot, world, faceData, fluids, sx, sy, sz);
+                        org.soutalab.facet.vulkan.FramePassTimings.begin("stCapture");
+                        try {
+                            usedRaw = ForgeSectionScanner.captureRaw(
+                                    sharedRawCache,
+                                    raw, snapshot, world, faceData, fluids, sx, sy, sz);
+                        } finally {
+                            org.soutalab.facet.vulkan.FramePassTimings.end("stCapture");
+                        }
                         if (!usedRaw) {
                             scheduler.releaseRawNeighborhood(raw);
                             raw = null;
-                            ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                            org.soutalab.facet.vulkan.FramePassTimings.begin("stFill");
+                            try {
+                                ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                            } finally {
+                                org.soutalab.facet.vulkan.FramePassTimings.end("stFill");
+                            }
                         }
                         filled = true;
                     } catch (Throwable fillFailure) {
