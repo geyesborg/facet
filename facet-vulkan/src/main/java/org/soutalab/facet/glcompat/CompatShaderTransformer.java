@@ -220,59 +220,16 @@ public class CompatShaderTransformer {
         source = GlslTransformUtils.renameParseBreakingTextureFunctions(source);
         source = GlslTransformUtils.renameReservedWords(source, targetVersion);
 
-        final ShaderParser.ParsedShader parsedShader = ShaderParser.parseShader(source);
-        if (parsedShader.preParser().getNumberOfSyntaxErrors() > 0
-                || parsedShader.parser().getNumberOfSyntaxErrors() > 0) {
-            // ANTLR recovers from syntax errors silently; transforming the recovered tree emits
-            // broken GLSL that the driver then rejects. Fail fast so transform() falls back to
-            // version fixup instead.
-            throw new IllegalStateException("GLSL parse failed (shader: "
-                    + parsedShader.parser().getNumberOfSyntaxErrors() + " syntax errors, preprocessor: "
-                    + parsedShader.preParser().getNumberOfSyntaxErrors() + ")");
-        }
+        final ShaderParser.ParsedShader parsedShader = parseChecked(source);
         final Transformer transformer = new Transformer(parsedShader.full());
 
         injectMatrixUniforms(transformer);
 
         transformFog(transformer, isFragment, source);
 
-        // gl_FrontLightModelProduct.sceneColor → glsm_SceneColor uniform
-        if (source.contains("gl_FrontLightModelProduct")) {
-            transformer.injectVariable("uniform vec4 glsm_SceneColor;");
-            transformer.replaceExpression("gl_FrontLightModelProduct.sceneColor", "glsm_SceneColor");
-        }
+        applyLegacyLightingUniforms(transformer, source);
 
-        // Legacy lighting builtins become a struct type plus a uniform of that type
-        // (both via injectFunction so the struct lands before the uniform).
-        injectStructUniform(transformer, source, "gl_LightSource", "glsm_LightSource",
-                "struct glsm_LightSourceParameters {"
-                    + "vec4 ambient;vec4 diffuse;vec4 specular;vec4 position;vec4 halfVector;"
-                    + "vec3 spotDirection;float spotExponent;float spotCutoff;float spotCosCutoff;"
-                    + "float constantAttenuation;float linearAttenuation;float quadraticAttenuation;"
-                    + "};",
-                "uniform glsm_LightSourceParameters glsm_LightSource[2];");
-        injectStructUniform(transformer, source, "gl_FrontMaterial", "glsm_FrontMaterial",
-                "struct glsm_MaterialParameters {"
-                    + "vec4 emission;vec4 ambient;vec4 diffuse;vec4 specular;float shininess;"
-                    + "};",
-                "uniform glsm_MaterialParameters glsm_FrontMaterial;");
-
-        // gl_FrontColor (vertex) → gl_Color (fragment) varying chain
-        // Vertex side is unconditional: fragment may read gl_Color without vertex writing gl_FrontColor.
-        // Uses facet_ prefix to avoid colliding with user-declared varyings (e.g. "v_Color").
-        if (!isFragment) {
-            transformer.injectVariable("out vec4 glsm_FrontColor;");
-            transformer.rename("gl_FrontColor", "glsm_FrontColor");
-            transformer.prependMain("glsm_FrontColor = vec4(1.0);");
-
-            // Vertex attributes — replaces removed FFP vertex inputs with explicit in declarations
-            transformVertexAttributes(transformer, source);
-        } else {
-            if (source.contains("gl_Color")) {
-                transformer.injectVariable("in vec4 glsm_FrontColor;");
-                transformer.rename("gl_Color", "glsm_FrontColor");
-            }
-        }
+        applyFrontColorChain(transformer, source, isFragment);
 
         // gl_TexCoord[N] varying array → per-index in/out declarations
         final Set<Integer> texCoordIndices = new HashSet<>();
@@ -300,6 +257,76 @@ public class CompatShaderTransformer {
             transformer.renameAndWrapShadow(shadowRename[0], shadowRename[1]);
         }
 
+        return assembleOutput(transformer, separatedSource, targetVersion, isFragment);
+    }
+
+
+    /** Parse and reject a shader the ANTLR recovery would silently mangle. */
+    private static ShaderParser.ParsedShader parseChecked(String source) {
+        final ShaderParser.ParsedShader parsedShader = ShaderParser.parseShader(source);
+        if (parsedShader.preParser().getNumberOfSyntaxErrors() > 0
+                || parsedShader.parser().getNumberOfSyntaxErrors() > 0) {
+            // ANTLR recovers from syntax errors silently; transforming the recovered tree emits
+            // broken GLSL that the driver then rejects. Fail fast so transform() falls back to
+            // version fixup instead.
+            throw new IllegalStateException("GLSL parse failed (shader: "
+                    + parsedShader.parser().getNumberOfSyntaxErrors() + " syntax errors, preprocessor: "
+                    + parsedShader.preParser().getNumberOfSyntaxErrors() + ")");
+        }
+        return parsedShader;
+    }
+
+    /** Legacy fixed-function lighting builtins, expressed as Facet-owned uniforms. */
+    private static void applyLegacyLightingUniforms(Transformer transformer, String source) {
+        // gl_FrontLightModelProduct.sceneColor → glsm_SceneColor uniform
+        if (source.contains("gl_FrontLightModelProduct")) {
+            transformer.injectVariable("uniform vec4 glsm_SceneColor;");
+            transformer.replaceExpression("gl_FrontLightModelProduct.sceneColor", "glsm_SceneColor");
+        }
+
+        // Legacy lighting builtins become a struct type plus a uniform of that type
+        // (both via injectFunction so the struct lands before the uniform).
+        injectStructUniform(transformer, source, "gl_LightSource", "glsm_LightSource",
+                "struct glsm_LightSourceParameters {"
+                    + "vec4 ambient;vec4 diffuse;vec4 specular;vec4 position;vec4 halfVector;"
+                    + "vec3 spotDirection;float spotExponent;float spotCutoff;float spotCosCutoff;"
+                    + "float constantAttenuation;float linearAttenuation;float quadraticAttenuation;"
+                    + "};",
+                "uniform glsm_LightSourceParameters glsm_LightSource[2];");
+        injectStructUniform(transformer, source, "gl_FrontMaterial", "glsm_FrontMaterial",
+                "struct glsm_MaterialParameters {"
+                    + "vec4 emission;vec4 ambient;vec4 diffuse;vec4 specular;float shininess;"
+                    + "};",
+                "uniform glsm_MaterialParameters glsm_FrontMaterial;");
+    }
+
+    /**
+     * The gl_FrontColor (vertex) to gl_Color (fragment) varying chain. The vertex side is
+     * unconditional: a fragment shader may read gl_Color without the vertex side writing
+     * gl_FrontColor. The glsm_ prefix avoids colliding with user-declared varyings.
+     */
+    private static void applyFrontColorChain(Transformer transformer, String source, boolean isFragment) {
+        // gl_FrontColor (vertex) → gl_Color (fragment) varying chain
+        // Vertex side is unconditional: fragment may read gl_Color without vertex writing gl_FrontColor.
+        // Uses facet_ prefix to avoid colliding with user-declared varyings (e.g. "v_Color").
+        if (!isFragment) {
+            transformer.injectVariable("out vec4 glsm_FrontColor;");
+            transformer.rename("gl_FrontColor", "glsm_FrontColor");
+            transformer.prependMain("glsm_FrontColor = vec4(1.0);");
+
+            // Vertex attributes — replaces removed FFP vertex inputs with explicit in declarations
+            transformVertexAttributes(transformer, source);
+        } else {
+            if (source.contains("gl_Color")) {
+                transformer.injectVariable("in vec4 glsm_FrontColor;");
+                transformer.rename("gl_Color", "glsm_FrontColor");
+            }
+        }
+    }
+
+    /** Emit the transformed tree under the version directive and relocated preamble. */
+    private static String assembleOutput(
+            Transformer transformer, SeparatedSource separatedSource, int targetVersion, boolean isFragment) {
         final String versionDirective = "#version " + targetVersion + " core\n";
         final String preprocessor = separatedSource.preprocessor().trim();
         final String header = versionDirective + (preprocessor.isEmpty() ? "" : "\n" + preprocessor + "\n");
@@ -389,14 +416,64 @@ public class CompatShaderTransformer {
         }
     }
 
-    private static SeparatedSource separatePreprocessorPreambleStrict(String source) {
-        final String[] lines = source.split("\\R", -1);
-        final StringBuilder shader = new StringBuilder(source.length());
+
+    /**
+     * Output plumbing for preprocessor separation: the shader body, the relocated directive
+     * preamble, and the comments collected before the first shader token. Leading comments
+     * move in front of the body because the GLSL transformer library fails to place injected
+     * declarations on an AST whose only leading nodes are comments.
+     */
+    private static final class PreambleBuffers {
+        final StringBuilder shader;
         final StringBuilder preprocessor = new StringBuilder();
         final StringBuilder leadingComments = new StringBuilder();
+        boolean shaderStarted;
+
+        PreambleBuffers(int capacity) {
+            shader = new StringBuilder(capacity);
+        }
+
+        void beginBody() {
+            if (!shaderStarted) {
+                preprocessor.append(leadingComments);
+                leadingComments.setLength(0);
+                shaderStarted = true;
+            }
+        }
+
+        void bodyLine(String line) {
+            if (shaderStarted) {
+                shader.append(line);
+            } else {
+                leadingComments.append(line);
+            }
+        }
+
+        void directiveLine(String line) {
+            preprocessor.append(line).append('\n');
+        }
+
+        void endOfLine(boolean moreLines) {
+            if (moreLines) {
+                if (shaderStarted) {
+                    shader.append('\n');
+                } else {
+                    leadingComments.append('\n');
+                }
+            }
+        }
+
+        SeparatedSource finish() {
+            preprocessor.append(leadingComments);
+            return new SeparatedSource(shader.toString(), preprocessor.toString());
+        }
+    }
+
+    private static SeparatedSource separatePreprocessorPreambleStrict(String source) {
+        final String[] lines = source.split("\\R", -1);
+        final PreambleBuffers buffers = new PreambleBuffers(source.length());
         boolean continuation = false;
         boolean inBlockComment = false;
-        boolean shaderStarted = false;
         boolean macroDirectiveSeen = false;
         int conditionalDepth = 0;
 
@@ -406,15 +483,15 @@ public class CompatShaderTransformer {
             inBlockComment = classification.inBlockComment();
 
             if (continuation) {
-                preprocessor.append(line).append('\n');
+                buffers.directiveLine(line);
                 continuation = classification.trailingBackslash();
             } else if (classification.directive()) {
                 final String directiveName = directiveName(line, classification.directiveOffset());
-                if (shaderStarted && !canRelocateLateMacro(
+                if (buffers.shaderStarted && !canRelocateLateMacro(
                     line,
                     classification.directiveOffset(),
                     directiveName,
-                    shader,
+                    buffers.shader,
                     macroDirectiveSeen
                 )) {
                     throw unsafePreprocessorLayout(lineIndex, "directive appears after GLSL tokens");
@@ -427,7 +504,7 @@ public class CompatShaderTransformer {
                         throw unsafePreprocessorLayout(lineIndex, "#version appears inside a conditional block");
                     }
                 } else {
-                    preprocessor.append(line).append('\n');
+                    buffers.directiveLine(line);
                 }
 
                 conditionalDepth = updateConditionalDepth(directiveName, conditionalDepth, lineIndex);
@@ -438,29 +515,12 @@ public class CompatShaderTransformer {
                     if (conditionalDepth != 0) {
                         throw unsafePreprocessorLayout(lineIndex, "conditional directive controls GLSL tokens");
                     }
-                    if (!shaderStarted) {
-                        // Comments and blank lines collected before the first token move in front of
-                        // the body: the GLSL transformer library fails to place injected declarations
-                        // on an AST whose only leading nodes are comments.
-                        preprocessor.append(leadingComments);
-                        leadingComments.setLength(0);
-                    }
-                    shaderStarted = true;
+                    buffers.beginBody();
                 }
-                if (shaderStarted) {
-                    shader.append(line);
-                } else {
-                    leadingComments.append(line);
-                }
+                buffers.bodyLine(line);
             }
 
-            if (lineIndex < lines.length - 1) {
-                if (shaderStarted) {
-                    shader.append('\n');
-                } else {
-                    leadingComments.append('\n');
-                }
-            }
+            buffers.endOfLine(lineIndex < lines.length - 1);
         }
 
         if (continuation) {
@@ -470,9 +530,7 @@ public class CompatShaderTransformer {
             throw unsafePreprocessorLayout(lines.length - 1, "unterminated conditional directive");
         }
 
-        preprocessor.append(leadingComments);
-
-        return new SeparatedSource(shader.toString(), preprocessor.toString());
+        return buffers.finish();
     }
 
     private static final class ConditionalState {
@@ -496,11 +554,8 @@ public class CompatShaderTransformer {
      */
     private static SeparatedSource separatePreprocessorWithEvaluatedConditionals(String source, int targetVersion) {
         final String[] lines = source.split("\\R", -1);
-        final StringBuilder shader = new StringBuilder(source.length());
-        final StringBuilder preprocessor = new StringBuilder();
-        final StringBuilder leadingComments = new StringBuilder();
+        final PreambleBuffers buffers = new PreambleBuffers(source.length());
         boolean inBlockComment = false;
-        boolean shaderStarted = false;
         boolean macroDirectiveSeen = false;
         final Deque<ConditionalState> conditionals = new ArrayDeque<>();
         final Map<String, String> macros = new HashMap<>();
@@ -555,56 +610,39 @@ public class CompatShaderTransformer {
                     case "define", "undef" -> {
                         if (live) {
                             applyMacroDirective(line, classification.directiveOffset(), directiveName, macros);
-                            if (shaderStarted && !canRelocateLateMacro(
-                                    line, classification.directiveOffset(), directiveName, shader, macroDirectiveSeen)) {
+                            if (buffers.shaderStarted && !canRelocateLateMacro(
+                                    line, classification.directiveOffset(), directiveName, buffers.shader, macroDirectiveSeen)) {
                                 throw unsafePreprocessorLayout(lineIndex, "directive appears after GLSL tokens");
                             }
-                            preprocessor.append(line).append('\n');
+                            buffers.directiveLine(line);
                             macroDirectiveSeen = true;
                         }
                     }
                     default -> {
                         if (live) {
-                            if (shaderStarted) {
+                            if (buffers.shaderStarted) {
                                 throw unsafePreprocessorLayout(lineIndex, "directive appears after GLSL tokens");
                             }
-                            preprocessor.append(line).append('\n');
+                            buffers.directiveLine(line);
                         }
                     }
                 }
             } else if (live) {
-                if (classification.shaderToken() && !shaderStarted) {
-                    // Comments and blank lines collected before the first token move in front of
-                    // the body: the GLSL transformer library fails to place injected declarations
-                    // on an AST whose only leading nodes are comments.
-                    preprocessor.append(leadingComments);
-                    leadingComments.setLength(0);
-                    shaderStarted = true;
+                if (classification.shaderToken()) {
+                    buffers.beginBody();
                 }
-                if (shaderStarted) {
-                    shader.append(line);
-                } else {
-                    leadingComments.append(line);
-                }
+                buffers.bodyLine(line);
             }
             // Lines of dead branches are dropped entirely.
 
-            if (lineIndex < lines.length - 1) {
-                if (shaderStarted) {
-                    shader.append('\n');
-                } else {
-                    leadingComments.append('\n');
-                }
-            }
+            buffers.endOfLine(lineIndex < lines.length - 1);
         }
 
         if (!conditionals.isEmpty()) {
             throw unsafePreprocessorLayout(lines.length - 1, "unterminated conditional directive");
         }
 
-        preprocessor.append(leadingComments);
-
-        return new SeparatedSource(shader.toString(), preprocessor.toString());
+        return buffers.finish();
     }
 
     private static ConditionalState requireConditionalState(Deque<ConditionalState> conditionals, int lineIndex) {
