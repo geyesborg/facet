@@ -954,6 +954,14 @@ final class PresentSwapchain {
                         + " windows=" + funnel.immediateStatistics.immediateWindows()
                         + " windowsThisFrame=" + funnel.immediateStatistics.immediateWindowsThisFrame()
                         + " frameCentre=" + funnel.facet$patchMean(funnel.frameTarget.colorImage(), 928, 516, 64)
+                        // Issue #955: the main-menu logo/button rectangles in image order (row 0 is
+                        // the picture's bottom, so the logo's picture-top band reads at high rows),
+                        // beside the menu probe mode that produced this frame.
+                        + " probeMode=" + Lane2ImmediateRecorder.facet$menuGuiProbeMode()
+                        + " menuLogo=" + funnel.facet$patchMean(funnel.frameTarget.colorImage(), 400, 540, 64)
+                        + " menuButton=" + funnel.facet$patchMean(funnel.frameTarget.colorImage(), 500, 340, 64)
+                        + " pairMenuLogo=" + (funnel.facet$livePairImage() == 0L ? "none"
+                                : funnel.facet$patchMean(funnel.facet$livePairImage(), 400, 540, 64))
                         // The hotbar's own band, in the frame image the present is about to blit. A flat band means the
                         // GUI stage's draws are not in that image at all; a textured one means they are and the blit or
                         // the swapchain loses them. Two statements, two different fixes.
