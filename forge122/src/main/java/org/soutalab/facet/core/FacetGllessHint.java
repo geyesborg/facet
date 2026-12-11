@@ -102,9 +102,7 @@ public final class FacetGllessHint {
             // allocated) is a state worth printing, and only it consumes the note.
             boolean initialized = false;
             try {
-                initialized = glUtils.getField("fboEnabled").getBoolean(null)
-                        || glUtils.getField("openGL14Enabled").getBoolean(null)
-                        || glUtils.getField("fboTextureID").getInt(null) != 0;
+                initialized = glUtils.getField("fboTextureID").getInt(null) != 0;
             } catch (Throwable ignored) {
             }
             if (!initialized) return;
@@ -126,6 +124,7 @@ public final class FacetGllessHint {
                     line.append(' ').append(field).append("=unreadable");
                 }
             }
+            line.append(" vanillaDepth=").append(vanillaFramebufferDepth);
             System.out.println(line.toString());
         } catch (Throwable absent) {
             // no VoxelMap in this run
