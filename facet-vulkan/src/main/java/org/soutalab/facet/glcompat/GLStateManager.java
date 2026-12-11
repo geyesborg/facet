@@ -2292,13 +2292,41 @@ public class GLStateManager {
     }
 
 
-    public static void glClearTexSubImage(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer data) {
-        recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.BEGIN, texture, level);
-        EXECUTOR.clearTexSubImage(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, data);
-        recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.END, texture, level);
-        gpuCheckpoint(GpuCommandType.CLEAR_TEX_IMAGE);
+    // ---- Texture image / storage wrappers (cleanroom slice, q-facet-v040-1334) ----
+    // Spec for every wrapper below, re-derived from the Facet interface
+    // contract (not from the converted text):
+    //   1. bracket the executor call with GPU-command BEGIN/END records
+    //      (operand0 = texture id, operand1 = packed width/height, or the
+    //      mip level / 0 where no extent exists),
+    //   2. uploads additionally suspend the pixel-unpack buffer around the
+    //      executor call so client-memory pixels are not reinterpreted as
+    //      buffer offsets, and restore it afterwards,
+    //   3. finish with a GPU checkpoint for the same command type.
+    // Readbacks instead suspend the pixel-pack buffer around the call.
+    // Order and failure behaviour are part of the contract: if the executor
+    // call throws, the restore / END record / checkpoint do not run, exactly
+    // as in the pre-rewrite wrappers. Capturing lambdas are acceptable here:
+    // texture uploads/storage/readbacks are bulk operations, never per-vertex.
+    private static void texCommand(GpuCommandType type, int texture, int operand1,
+                                   boolean suspendUnpack, Runnable body) {
+        recordGpuCommand(type, GpuCommandPhase.BEGIN, texture, operand1);
+        if (suspendUnpack) suspendPixelUnpackBuffer();
+        body.run();
+        if (suspendUnpack) restorePixelUnpackBuffer();
+        recordGpuCommand(type, GpuCommandPhase.END, texture, operand1);
+        gpuCheckpoint(type);
     }
 
+    private static void texReadback(Runnable body) {
+        suspendPixelPackBuffer();
+        body.run();
+        restorePixelPackBuffer();
+    }
+
+    public static void glClearTexSubImage(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer data) {
+        texCommand(GpuCommandType.CLEAR_TEX_IMAGE, texture, level, false,
+            () -> EXECUTOR.clearTexSubImage(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, data));
+    }
 
     /** DSA texture parameter paths recover the target from the GLSM-side cache (set at glCreateTextures). */
     private static int dsaTargetOf(int texture) {
@@ -2307,17 +2335,19 @@ public class GLStateManager {
     }
 
     public static void glTextureParameteri(int texture, int pname, int param) {
-        param = remapTexClamp(pname, param);
+        final int remapped = remapTexClamp(pname, param);
         final int target = dsaTargetOf(texture);
-        if (!updateTexParameteriCache(target, texture, pname, param)) return;
-        EXECUTOR.textureParameteri(texture, target, pname, param);
+        if (updateTexParameteriCache(target, texture, pname, remapped)) {
+            EXECUTOR.textureParameteri(texture, target, pname, remapped);
+        }
     }
 
     public static void glTextureParameterf(int texture, int pname, float param) {
-        param = remapTexClamp(pname, param);
+        final float remapped = remapTexClamp(pname, param);
         final int target = dsaTargetOf(texture);
-        if (!updateTexParameterfCache(target, texture, pname, param)) return;
-        EXECUTOR.textureParameterf(texture, target, pname, param);
+        if (updateTexParameterfCache(target, texture, pname, remapped)) {
+            EXECUTOR.textureParameterf(texture, target, pname, remapped);
+        }
     }
 
     public static void glTextureParameteriv(int texture, int pname, int[] params) {
@@ -2327,10 +2357,7 @@ public class GLStateManager {
     }
 
     public static void glTextureParameterfv(int texture, int pname, float[] params) {
-        if (params.length > 0) {
-            final float remapped = remapTexClamp(pname, params[0]);
-            if (remapped != params[0]) params[0] = remapped;
-        }
+        if (params.length > 0) params[0] = remapTexClamp(pname, params[0]);
         EXECUTOR.textureParameterfv(texture, dsaTargetOf(texture), pname, FloatBuffer.wrap(params));
     }
 
@@ -2343,100 +2370,58 @@ public class GLStateManager {
     }
 
     public static void glTexStorage3D(int target, int levels, int internalFormat, int width, int height, int depth) {
-        final int texture = getBoundTextureForGpuDiagnostics();
-        recordGpuCommand(GpuCommandType.TEX_STORAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        EXECUTOR.texStorage3D(target, levels, internalFormat, width, height, depth);
-        recordGpuCommand(GpuCommandType.TEX_STORAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_STORAGE_3D);
+        texCommand(GpuCommandType.TEX_STORAGE_3D, getBoundTextureForGpuDiagnostics(), packDimensions(width, height), false,
+            () -> EXECUTOR.texStorage3D(target, levels, internalFormat, width, height, depth));
     }
 
     public static void glTextureStorage3D(int texture, int levels, int internalFormat, int width, int height, int depth) {
-        recordGpuCommand(GpuCommandType.TEX_STORAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        EXECUTOR.textureStorage3D(texture, levels, internalFormat, width, height, depth);
-        recordGpuCommand(GpuCommandType.TEX_STORAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_STORAGE_3D);
+        texCommand(GpuCommandType.TEX_STORAGE_3D, texture, packDimensions(width, height), false,
+            () -> EXECUTOR.textureStorage3D(texture, levels, internalFormat, width, height, depth));
     }
 
     public static void glTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.textureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_3D);
+        texCommand(GpuCommandType.TEX_SUB_IMAGE_3D, texture, packDimensions(width, height), true,
+            () -> EXECUTOR.textureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels));
     }
 
     public static void glCompressedTexImage2D(int target, int level, int internalFormat, int width, int height, int border, ByteBuffer pixels) {
-        final int texture = getBoundTextureForGpuDiagnostics();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.compressedTexImage2D(target, level, internalFormat, width, height, border, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_2D);
+        texCommand(GpuCommandType.TEX_IMAGE_2D, getBoundTextureForGpuDiagnostics(), packDimensions(width, height), true,
+            () -> EXECUTOR.compressedTexImage2D(target, level, internalFormat, width, height, border, pixels));
     }
 
     public static void glCompressedTexImage2D(int target, int level, int internalFormat, int width, int height, int border, int imageSize, long data) {
-        final int texture = getBoundTextureForGpuDiagnostics();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.compressedTexImage2D(target, level, internalFormat, width, height, border, imageSize, data);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_2D);
+        texCommand(GpuCommandType.TEX_IMAGE_2D, getBoundTextureForGpuDiagnostics(), packDimensions(width, height), true,
+            () -> EXECUTOR.compressedTexImage2D(target, level, internalFormat, width, height, border, imageSize, data));
     }
 
     public static void glCompressedTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, ByteBuffer pixels) {
-        final int texture = getBoundTextureForGpuDiagnostics();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_2D);
+        texCommand(GpuCommandType.TEX_SUB_IMAGE_2D, getBoundTextureForGpuDiagnostics(), packDimensions(width, height), true,
+            () -> EXECUTOR.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, pixels));
     }
 
     public static void glCompressedTexImage3D(int target, int level, int internalFormat, int width, int height, int depth, int border, ByteBuffer pixels) {
-        final int texture = getBoundTextureForGpuDiagnostics();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.compressedTexImage3D(target, level, internalFormat, width, height, depth, border, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_3D);
+        texCommand(GpuCommandType.TEX_IMAGE_3D, getBoundTextureForGpuDiagnostics(), packDimensions(width, height), true,
+            () -> EXECUTOR.compressedTexImage3D(target, level, internalFormat, width, height, depth, border, pixels));
     }
 
     public static void glCompressedTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, ByteBuffer pixels) {
-        final int texture = getBoundTextureForGpuDiagnostics();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_3D);
+        texCommand(GpuCommandType.TEX_SUB_IMAGE_3D, getBoundTextureForGpuDiagnostics(), packDimensions(width, height), true,
+            () -> EXECUTOR.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels));
     }
 
     public static void glCompressedTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, ByteBuffer pixels) {
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.compressedTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_3D);
+        texCommand(GpuCommandType.TEX_SUB_IMAGE_3D, texture, packDimensions(width, height), true,
+            () -> EXECUTOR.compressedTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, width, height, depth, format, pixels));
     }
 
     public static void glCopyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
-        recordGpuCommand(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        EXECUTOR.copyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height);
-        recordGpuCommand(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.COPY_TEX_SUB_IMAGE_2D);
+        texCommand(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, texture, packDimensions(width, height), false,
+            () -> EXECUTOR.copyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height));
     }
 
     public static void glGenerateTextureMipmap(int texture) {
-        recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.BEGIN, texture, 0);
-        EXECUTOR.generateTextureMipmap(texture);
-        recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.END, texture, 0);
-        gpuCheckpoint(GpuCommandType.GENERATE_MIPMAP);
+        texCommand(GpuCommandType.GENERATE_MIPMAP, texture, 0, false,
+            () -> EXECUTOR.generateTextureMipmap(texture));
     }
 
     public static int glGetTextureLevelParameteri(int texture, int level, int pname) {
@@ -2448,21 +2433,15 @@ public class GLStateManager {
     }
 
     public static void glGetTextureImage(int texture, int level, int format, int type, ByteBuffer pixels) {
-        suspendPixelPackBuffer();
-        EXECUTOR.getTextureImage(texture, level, format, type, pixels);
-        restorePixelPackBuffer();
+        texReadback(() -> EXECUTOR.getTextureImage(texture, level, format, type, pixels));
     }
 
     public static void glGetCompressedTextureImage(int texture, int level, ByteBuffer pixels) {
-        suspendPixelPackBuffer();
-        EXECUTOR.getCompressedTextureImage(texture, level, pixels);
-        restorePixelPackBuffer();
+        texReadback(() -> EXECUTOR.getCompressedTextureImage(texture, level, pixels));
     }
 
     public static void glGetCompressedTexImage(int target, int level, ByteBuffer pixels) {
-        suspendPixelPackBuffer();
-        EXECUTOR.getCompressedTexImage(target, level, pixels);
-        restorePixelPackBuffer();
+        texReadback(() -> EXECUTOR.getCompressedTexImage(target, level, pixels));
     }
 
 
