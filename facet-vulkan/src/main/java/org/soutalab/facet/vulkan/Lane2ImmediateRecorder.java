@@ -10114,9 +10114,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // frames that hold them carry the content the (A)/(B)/(C) bisection reads.
         if (JM_TILE_DUMP && FRAME_DUMP_DIR != null && this.jmTileDumpFrames < JM_TILE_DUMP_LIMIT
                 && this.owner != null
-                && (this.jmBracketDrewThisFrame || facet$jmAnyTileTexturePresent()
-                        || (org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null
-                                && this.frame.frameId > 200L))) {
+                && (org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null
+                        ? this.frame.frameId > 200L
+                        : this.jmBracketDrewThisFrame || facet$jmAnyTileTexturePresent())) {
             facet$jmDumpTiles();
         }
         this.jmBracketDrewThisFrame = false;
