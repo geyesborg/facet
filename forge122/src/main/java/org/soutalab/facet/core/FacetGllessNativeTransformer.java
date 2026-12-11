@@ -1179,8 +1179,20 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
             {"nglSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
+            // ARB/EXT spellings of the same call (e168 census): capture seats already accept
+            // these names, but the raw route only knew the core spelling, so a mod calling
+            // through ARBFramebufferObject/EXTFramebufferObject fell into the counted fallback.
+            {"glGenerateMipmapARB", "(I)V", "glGenerateMipmap"},
+            {"glGenerateMipmapEXT", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Raw GL43 vertex-binding family and GL42 image-unit binding: seats in
+            // GLSMVertexInput/GLSMTextures, raw route absent (e166 census).
+            {"glBindVertexBuffer", "(IIJI)V", "glBindVertexBuffer"},
+            {"glVertexAttribBinding", "(II)V", "glVertexAttribBinding"},
+            {"glVertexAttribFormat", "(IIIZI)V", "glVertexAttribFormat"},
+            {"glVertexAttribIFormat", "(IIII)V", "glVertexAttribIFormat"},
+            {"glBindImageTexture", "(IIIZIII)V", "glBindImageTexture"},
             // ARB_imaging family (e229 census): no seat and no route existed, so raw
             // color-table/convolution/histogram/minmax calls fell into the counted fallback.
             // Guard seats in GLSMDraws (parameter queries answer 0); buffer and ngl pointer
@@ -1329,6 +1341,20 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSecondaryColor3usv", "(J)V", "glSecondaryColor3usv"},
             {"nglSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
             {"glSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
+            // Raw generic vertex attributes (e155 census): seat in GLSMCurrentAttribs, raw route absent.
+            {"glVertexAttrib1s", "(IS)V", "glVertexAttrib1s"},
+            {"glVertexAttrib1f", "(IF)V", "glVertexAttrib1f"},
+            {"glVertexAttrib1d", "(ID)V", "glVertexAttrib1d"},
+            {"glVertexAttrib2s", "(ISS)V", "glVertexAttrib2s"},
+            {"glVertexAttrib2f", "(IFF)V", "glVertexAttrib2f"},
+            {"glVertexAttrib2d", "(IDD)V", "glVertexAttrib2d"},
+            {"glVertexAttrib3s", "(ISSS)V", "glVertexAttrib3s"},
+            {"glVertexAttrib3f", "(IFFF)V", "glVertexAttrib3f"},
+            {"glVertexAttrib3d", "(IDDD)V", "glVertexAttrib3d"},
+            {"glVertexAttrib4s", "(ISSSS)V", "glVertexAttrib4s"},
+            {"glVertexAttrib4f", "(IFFFF)V", "glVertexAttrib4f"},
+            {"glVertexAttrib4d", "(IDDDD)V", "glVertexAttrib4d"},
+            {"glVertexAttrib4Nub", "(IBBBB)V", "glVertexAttrib4Nub"},
             // Raw state setters whose GLSM seats and capture routes already exist; only this raw
             // route was missing, so a mod setting them straight through GL11/GL31 kept whichever
             // value the last mirrored call left (q-1187 census).
@@ -1484,6 +1510,32 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // Selection/feedback family: every GLSMDraws seat already existed, but these raw
+            // names had no route, so a mod calling them straight through GL11 fell into the
+            // counted fallback - glRenderMode in particular returns the hit/feedback count,
+            // so dropping it silently breaks the caller's mode switch (e169 census).
+            {"glRenderMode", "(I)I", "glRenderMode"},
+            {"glPassThrough", "(F)V", "glPassThrough"},
+            {"glSelectBuffer", "(IJ)V", "glSelectBuffer"},
+            {"nglSelectBuffer", "(IJ)V", "glSelectBuffer"},
+            {"glFeedbackBuffer", "(IIJ)V", "glFeedbackBuffer"},
+            {"nglFeedbackBuffer", "(IIJ)V", "glFeedbackBuffer"},
+            {"glInitNames", "()V", "glInitNames"},
+            {"glPushName", "(I)V", "glPushName"},
+            {"glPopName", "()V", "glPopName"},
+            {"glLoadName", "(I)V", "glLoadName"},
+            // Query lifecycle and the flush/finish sync points: the GLSM seats already existed
+            // and glGetQueryObject* was routed, but begin/end/counter had no raw route, so a mod
+            // calling them straight through GL15/GL33 fell into the counted fallback - the query
+            // never started, leaving the routed result query answering for an object nothing
+            // ever wrote. glDeleteQueries already rides the generic array-delete route (e167 census).
+            {"glBeginQuery", "(II)V", "glBeginQuery"},
+            {"glBeginQueryARB", "(II)V", "glBeginQuery"},
+            {"glEndQuery", "(I)V", "glEndQuery"},
+            {"glEndQueryARB", "(I)V", "glEndQuery"},
+            {"glQueryCounter", "(II)V", "glQueryCounter"},
+            {"glFlush", "()V", "glFlush"},
+            {"glFinish", "()V", "glFinish"},
             // The tex-gen / clip-plane query remainder (e190 census): the GLSMTexEnvGen and
             // GLSMRasterizer seats existed but no raw route reached them, so a mod reading its
             // own tex-gen mode/planes or clip plane straight through GL11 fell into the counted
@@ -2948,7 +3000,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 return;
             }
             if ("(I)V".equals(descriptor)
-                    && (name.endsWith("glEnableVertexAttribArray") || name.endsWith("glDisableVertexAttribArray"))) {
+                    && (name.endsWith("glEnableVertexAttribArray") || name.endsWith("glDisableVertexAttribArray")
+                            || name.endsWith("glEnableVertexAttribArrayARB")
+                            || name.endsWith("glDisableVertexAttribArrayARB"))) {
                 boolean enabled = name.contains("Enable");
                 method.visitVarInsn(Opcodes.ILOAD, 0);
                 method.visitInsn(enabled ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
@@ -3001,7 +3055,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(II)V".equals(descriptor) && name.endsWith("glBindRenderbuffer")) {
+            if ("(II)V".equals(descriptor) && (name.endsWith("glBindRenderbuffer")
+                    || name.endsWith("glBindRenderbufferARB") || name.endsWith("glBindRenderbufferEXT"))) {
                 method.visitVarInsn(Opcodes.ILOAD, 0);
                 method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
@@ -3009,7 +3064,9 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(IIII)V".equals(descriptor) && name.endsWith("glRenderbufferStorage")) {
+            if ("(IIII)V".equals(descriptor) && (name.endsWith("glRenderbufferStorage")
+                    || name.endsWith("glRenderbufferStorageARB")
+                    || name.endsWith("glRenderbufferStorageEXT"))) {
                 method.visitVarInsn(Opcodes.ILOAD, 2);
                 method.visitVarInsn(Opcodes.ILOAD, 3);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
