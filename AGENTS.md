@@ -41,6 +41,8 @@ do not treat them as current instructions.
   PR.
 - One change per commit, with a message that states what changed and why.
 - Never force-push or rewrite `main` history.
+- CI skips the heavy build and Windows/macOS jobs on docs-only
+  changes; the Ubuntu probe job always runs.
 
 ## License
 
