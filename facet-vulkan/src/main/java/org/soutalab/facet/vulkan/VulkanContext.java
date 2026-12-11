@@ -3092,8 +3092,48 @@ public final class VulkanContext {
         return graphicsDone && computeDone;
     }
 
-    /** About 14 KiB of MemoryStack per chunk, leaving room for frames the callers already hold. */
+    /** Entry-count cap per submit chunk; the byte budget below is the binding limit. */
     private static final int SUBMIT_CHUNK = 128;
+
+    /**
+     * Estimated MemoryStack budget for one {@link #submitChunk} scope (q-facet-v040-1333).
+     * The scope holds the whole {@code VkSubmitInfo} array plus every group's command-pointer,
+     * semaphore-handle, stage and timeline-value buffers until {@code vkQueueSubmit} returns,
+     * so its size grows with the chunk - the same batch-accumulation shape that crashed the
+     * texture drain in q-facet-v040-1331. Chunking by entry count alone did not bound it:
+     * 128 groups already estimate 18-27 KiB, and per-entry semaphore counts are uncapped.
+     * 16 KiB leaves most of the 64 KiB stack to frames the caller already holds.
+     */
+    static final int SUBMIT_CHUNK_STACK_BUDGET = 16 * 1024;
+
+    /**
+     * Conservative per-entry stack estimate for {@link #submitChunk}: one {@code VkSubmitInfo}
+     * (72 B), one command pointer (8 B) and alignment/slack, plus per wait semaphore a handle,
+     * a stage and a timeline value (8+4+8 B) and per signal semaphore a handle and a value
+     * (8+8 B). Group coalescing only makes the real scope smaller than the sum.
+     */
+    static int submitEntryStackBytes(int waitSemaphores, int signalSemaphores) {
+        return 128 + waitSemaphores * 20 + signalSemaphores * 16;
+    }
+
+    /**
+     * End index (exclusive) of the next submit chunk starting at {@code from}: at most
+     * {@link #SUBMIT_CHUNK} entries and at most {@link #SUBMIT_CHUNK_STACK_BUDGET} estimated
+     * stack bytes, but always at least one entry so a single oversize entry still submits.
+     */
+    static int planSubmitChunkEnd(int[] entryBytes, int from, int limit) {
+        int end = from;
+        int bytes = 0;
+        while (end < limit && end - from < SUBMIT_CHUNK) {
+            int entry = entryBytes[end];
+            if (end > from && bytes + entry > SUBMIT_CHUNK_STACK_BUDGET) {
+                break;
+            }
+            bytes += entry;
+            end++;
+        }
+        return end;
+    }
 
     /** {@return the filled prefix count}, writing group sizes into {@code sizes} instead of allocating one. */
     /** Writes group sizes into {@code sizes} and {@return how many were written}. */
@@ -3152,6 +3192,7 @@ public final class VulkanContext {
     private boolean[] submitChunkWaits = new boolean[SUBMIT_CHUNK];
     private boolean[] submitChunkSignals = new boolean[SUBMIT_CHUNK];
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
+    private int[] submitChunkEntryBytes = new int[SUBMIT_CHUNK];
 
     /**
      * Batch composition counters (item 529, I3/I4), accumulated by {@link #submitChunk}'s per-entry
@@ -3331,8 +3372,17 @@ public final class VulkanContext {
         // queue signals after every earlier submission - the same completion the single call gave.
         this.submitChunkFrameEntries = 0;
         this.submitChunkSemaphoreEntries = 0;
-        for (int from = 0; from < entries.size(); from += SUBMIT_CHUNK) {
-            int to = Math.min(entries.size(), from + SUBMIT_CHUNK);
+        if (this.submitChunkEntryBytes.length < entries.size()) {
+            this.submitChunkEntryBytes = new int[entries.size()];
+        }
+        for (int i = 0; i < entries.size(); i++) {
+            DeferredSubmit e = entries.get(i);
+            this.submitChunkEntryBytes[i] = submitEntryStackBytes(
+                    e.waitSemaphores == null ? 0 : e.waitSemaphores.length,
+                    e.signalSemaphores == null ? 0 : e.signalSemaphores.length);
+        }
+        for (int from = 0; from < entries.size();) {
+            int to = planSubmitChunkEnd(this.submitChunkEntryBytes, from, entries.size());
             boolean firstChunk = from == 0;
             boolean lastChunk = to == entries.size();
             Throwable failure = submitChunk(entries, from, to, lastChunk ? batch.fence : VK_NULL_HANDLE,
@@ -3346,6 +3396,7 @@ public final class VulkanContext {
                 // same kind of entries just succeeded); the caller's free-everything path is then the lost-device one.
                 return failure;
             }
+            from = to;
         }
         batchedFlushCalls++;
         this.batchedFlushes++;

@@ -5337,11 +5337,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private void writeBufferDescriptors(long[][][] target, boolean capture, boolean vertexCapture, boolean fragmentCapture) {
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            List<VkWriteDescriptorSet> writes = new ArrayList<>();
-            for (int slot = 0; slot < FRAME_SLOTS; slot++) {
-                for (int kind = 0; kind < KIND_COUNT; kind++) {
-                    for (int stream = 0; stream < 2; stream++) {
+        // One stack frame and one vkUpdateDescriptorSets per set (q-facet-v040-1333): every
+        // write and its buffer-info live on the stack until the update call, so building all
+        // FRAME_SLOTS x KIND_COUNT x 2 sets first held 33-44 KiB in one scope. Per set it is
+        // 9-12 writes, about 1 KiB, and the update consumes them before the frame pops.
+        for (int slot = 0; slot < FRAME_SLOTS; slot++) {
+            for (int kind = 0; kind < KIND_COUNT; kind++) {
+                for (int stream = 0; stream < 2; stream++) {
+                    try (MemoryStack stack = MemoryStack.stackPush()) {
+                        List<VkWriteDescriptorSet> writes = new ArrayList<>();
                         long set = target[slot][kind][stream];
                         writes.add(bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
                         writes.add(bufferWrite(stack, set, 1, stream == 0
@@ -5369,14 +5373,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             writes.add(bufferWrite(stack, set, FragmentLightCapture.CAPTURE_BINDING,
                                     fragmentCaptureBuffer.buffer(), FragmentLightCapture.BUFFER_BYTES));
                         }
+                        VkWriteDescriptorSet.Buffer buffer =
+                                VkWriteDescriptorSet.calloc(writes.size(), stack);
+                        for (int i = 0; i < writes.size(); i++) {
+                            buffer.put(i, writes.get(i));
+                        }
+                        VK10.vkUpdateDescriptorSets(context.device(), buffer, null);
                     }
                 }
             }
-            VkWriteDescriptorSet.Buffer buffer = VkWriteDescriptorSet.calloc(writes.size(), stack);
-            for (int i = 0; i < writes.size(); i++) {
-                buffer.put(i, writes.get(i));
-            }
-            VK10.vkUpdateDescriptorSets(context.device(), buffer, null);
         }
     }
 
