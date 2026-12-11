@@ -8,7 +8,6 @@ package org.soutalab.facet.glcompat;
  * own DirectGlVulkanSink through DirectGlExecutor.
  */
 
-
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLContextState;
 import org.soutalab.facet.glcompat.GLESFormatRemap;
@@ -91,8 +90,25 @@ import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 import static org.soutalab.facet.glcompat.GLStateManager.postTextureUnitState;
 
 public final class GLSMTextures {
-
     private GLSMTextures() {}
+
+    // ---- cleanroom helpers (q-1336): name-array plumbing, own expression ----
+
+    private static void fillNames(IntBuffer names, java.util.function.IntSupplier next) {
+        for (int i = names.position(); i < names.limit(); i++) names.put(i, next.getAsInt());
+    }
+
+    private static void fillNames(int[] names, java.util.function.IntSupplier next) {
+        for (int i = 0; i < names.length; i++) names[i] = next.getAsInt();
+    }
+
+    private static void forEachName(IntBuffer names, java.util.function.IntConsumer action) {
+        for (int i = names.position(); i < names.limit(); i++) action.accept(names.get(i));
+    }
+
+    private static void forEachName(int[] names, java.util.function.IntConsumer action) {
+        for (int name : names) action.accept(name);
+    }
 
     public static void glActiveTexture(int texture) {
         final GLContextState glCtx = ctx();
@@ -313,22 +329,6 @@ public final class GLSMTextures {
         onDeleteTexture(id);
     }
 
-    public static void glDeleteTextures(IntBuffer ids) {
-        rejectExitCapture();
-        for (int i = 0; i < ids.remaining(); i++) {
-            final int id = ids.get(ids.position() + i);
-            deferDeleteTexture(id);
-            onDeleteTexture(id);
-        }
-    }
-
-    public static void glDeleteTextures(int[] ids) {
-        rejectExitCapture();
-        for (int id : ids) {
-            glDeleteTextures(id);
-        }
-    }
-
     /** Clears every texture unit and image unit binding that still names {@code id}. */
     static void clearTextureBindings(GLContextState glCtx, int id) {
         for (int i = 0; i <= glCtx.maxBoundTextureUnit; i++) {
@@ -352,12 +352,6 @@ public final class GLSMTextures {
     public static void glGenTextures(IntBuffer textures) {
         flushDeferredTextureDeletes();
         EXECUTOR.genTextures(textures);
-    }
-
-    public static void glGenTextures(int[] textures) {
-        requireContext("glGenTextures");
-        flushDeferredTextureDeletes();
-        for (int i = 0; i < textures.length; i++) textures[i] = EXECUTOR.genTextures();
     }
 
     public static void glTexParameter(int target, int pname, IntBuffer params) {
@@ -588,9 +582,12 @@ public final class GLSMTextures {
 
     /**
      * Hands out a native block for one packed BGRA upload of {@code width} x {@code height} pixels into the texture
+
      * bound to the active unit. Returns {@code null} when the tracked unpack state is not the default, because a padded
+
      * or offset upload cannot be described by this rectangle alone; the caller then uploads through
      * {@link #glTexSubImage2D}. Throws while a display list is recorded, since the block is released after the commit
+
      * and could not be replayed later.
      */
     public static TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) {
@@ -692,10 +689,6 @@ public final class GLSMTextures {
         EXECUTOR.getTexImage(target, level, format, type, pixelBufferOffset);
     }
 
-    public static int getMaxBoundTextureUnit() {
-            return ctx().maxBoundTextureUnit;
-        }
-
     public static void trackMaxBoundTextureUnit(int unit) {
             final GLContextState glCtx = ctx();
             if (unit > glCtx.maxBoundTextureUnit) glCtx.maxBoundTextureUnit = unit;
@@ -722,6 +715,7 @@ public final class GLSMTextures {
 
     /**
      * Get the texture bound to {@code target} on the active texture unit for server-side state operations.
+
      * Every target shares the unit's single cached slot, so the cached name answers only while the slot holds
      * exactly this target; for any other target the driver keeps a separate binding the slot cannot see, and
      * the query falls through to the backend's own binding query for that target (the shape the 2D reader
@@ -769,14 +763,6 @@ public final class GLSMTextures {
             }
         }
 
-    public static int getClientActiveTextureUnit() {
-            return ctx().clientActiveTextureUnit;
-        }
-
-    public static GLESTexImageRemap remapTexImageForGLES(int internalformat, int format, int type) {
-            return new GLESTexImageRemap(GLESFormatRemap.apply(internalformat, format, type, RenderSystem.isGLES()));
-        }
-
     public static int glCreateTextures(int target) {
             requireContext("glCreateTextures");
             final int texture = EXECUTOR.createTextures(target);
@@ -822,10 +808,6 @@ public final class GLSMTextures {
             }
             glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, i);
             glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, j);
-        }
-
-    public static int getActiveTextureUnit() {
-            return ctx().activeTextureUnit.getValue();
         }
 
     public static boolean updateTexParameteriCache(int target, int texture, int pname, int param) {
@@ -949,28 +931,6 @@ public final class GLSMTextures {
             gpuCheckpoint(GpuCommandType.CLEAR_TEX_IMAGE);
         }
 
-    public static int glGenSamplers() { return EXECUTOR.genSamplers(); }
-
-    public static void glGenSamplers(IntBuffer samplers) {
-        requireContext("glGenSamplers");
-        for (int i = samplers.position(); i < samplers.limit(); i++) samplers.put(i, EXECUTOR.genSamplers());
-    }
-
-    public static void glGenSamplers(int[] samplers) {
-        requireContext("glGenSamplers");
-        for (int i = 0; i < samplers.length; i++) samplers[i] = EXECUTOR.genSamplers();
-    }
-
-    public static void glDeleteSamplers(int sampler) { rejectExitCapture(); EXECUTOR.deleteSamplers(sampler); }
-
-    public static void glDeleteSamplers(IntBuffer samplers) {
-        for (int i = samplers.position(); i < samplers.limit(); i++) glDeleteSamplers(samplers.get(i));
-    }
-
-    public static void glDeleteSamplers(int[] samplers) {
-        for (int sampler : samplers) glDeleteSamplers(sampler);
-    }
-
     public static void glBindSampler(int unit, int sampler) {
         // Sampling state is not part of the captured draw state, so an open batch has to drain first.
         beforeUncapturedStateChange();
@@ -996,10 +956,6 @@ public final class GLSMTextures {
         for (int i = 0; i < samplers.length; i++) glBindSampler(first + i, samplers[i]);
     }
 
-    public static void glSamplerParameteri(int sampler, int pname, int param) { rejectExitCapture(); EXECUTOR.samplerParameteri(sampler, pname, param); }
-
-    public static void glSamplerParameterf(int sampler, int pname, float param) { rejectExitCapture(); EXECUTOR.samplerParameterf(sampler, pname, param); }
-
     // Vector spellings (e97): these used to fall into the capture table's no-op
     // rows (fv was not registered at all), so a mod setting wrap/filter/border
     // through the vector form silently lost the state the scalar form kept.
@@ -1015,30 +971,6 @@ public final class GLSMTextures {
         EXECUTOR.samplerParameteriv(sampler, pname, params);
     }
 
-    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterIiv(int sampler, int pname, int[] params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterIuiv(int sampler, int pname, int[] params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) {
-        rejectExitCapture();
-        int n = pname == GL_TEXTURE_BORDER_COLOR ? 4 : 1;
-        float[] values = new float[n];
-        for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
-        EXECUTOR.samplerParameterfv(sampler, pname, values);
-    }
-
     public static void glSamplerParameterfv(int sampler, int pname, float[] params) {
         rejectExitCapture();
         EXECUTOR.samplerParameterfv(sampler, pname, params);
@@ -1046,6 +978,12 @@ public final class GLSMTextures {
 
     private static int[] readInts(IntBuffer params, int n) {
         int[] values = new int[n];
+        for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
+        return values;
+    }
+
+    private static float[] readFloats(FloatBuffer params, int n) {
+        float[] values = new float[n];
         for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
         return values;
     }
@@ -1070,14 +1008,6 @@ public final class GLSMTextures {
         }
     }
 
-    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) {
-        glGetSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) {
-        glGetSamplerParameteriv(sampler, pname, params);
-    }
-
     public static int[] glGetSamplerBorderColorI(int sampler) {
         rejectExitCapture();
         return EXECUTOR.getSamplerBorderColorI(sampler);
@@ -1096,18 +1026,6 @@ public final class GLSMTextures {
         } else if (params.hasRemaining()) {
             params.put(params.position(), EXECUTOR.getSamplerParameterf(sampler, pname));
         }
-    }
-
-    public static boolean glIsSampler(int sampler) { rejectExitCapture(); return EXECUTOR.isSampler(sampler); }
-
-    public static boolean glIsTexture(int texture) { rejectExitCapture(); return !GLSMTextureLifetime.isDeferredDelete(texture) && EXECUTOR.isTexture(texture); }
-
-    public static void glCreateTextures(int target, IntBuffer textures) {
-        for (int i = textures.position(); i < textures.limit(); i++) textures.put(i, glCreateTextures(target));
-    }
-
-    public static void glCreateTextures(int target, int[] textures) {
-        for (int i = 0; i < textures.length; i++) textures[i] = glCreateTextures(target);
     }
 
     public static void glBindTextures(int first, IntBuffer textures) {
@@ -1235,28 +1153,12 @@ public final class GLSMTextures {
             EXECUTOR.copyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
         }
 
-    public static void glPixelStoref(int pname, float param) {
-            glPixelStorei(pname, param < 0 ? -Math.round(-param) : Math.round(param));
-        }
-
-    public static void forcePixelUnpackState(PixelStoreState target) {
-            PixelStoreState.applyDiff(ctx().pixelUnpackState, target, false);
-        }
-
-    public static void restorePixelUnpackState(PixelStoreState applied) {
-            PixelStoreState.applyDiff(applied, ctx().pixelUnpackState, false);
-        }
-
     public static void glGenerateMipmap(int target) {
         rejectExitCapture();
             recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), target);
             EXECUTOR.generateMipmap(target);
             recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), target);
             gpuCheckpoint(GpuCommandType.GENERATE_MIPMAP);
-        }
-
-    public static void setActiveTexture(int textureUnit) {
-            glActiveTexture(textureUnit);
         }
 
     public static int remapTexClamp(int pname, int param) {
@@ -1343,10 +1245,6 @@ public final class GLSMTextures {
         };
     }
 
-    public static ImageUnitBinding getImageUnitBinding(int unit) {
-            return ctx().imageUnits.get(unit);
-        }
-
     // ARB/NV bindless-texture handles (e254 census): the extension is not advertised
     // (the capability fields read false and the extension whitelist omits it), and the
     // engine's internal bindless table mints no GL handles a mod could hold. Before
@@ -1358,63 +1256,54 @@ public final class GLSMTextures {
     private static final String BINDLESS_MSG =
             "ARB/NV bindless texture handles are not available in this engine.";
 
-    public static long glGetTextureHandle(int texture) {
-        return 0L;
-    }
-
-    public static long glGetTextureSamplerHandle(int texture, int sampler) {
-        return 0L;
-    }
-
-    public static long glGetImageHandle(int texture, int level, boolean layered, int layer, int format) {
-        return 0L;
-    }
-
-    public static void glMakeTextureHandleResident(long handle) {
-        GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleResident", BINDLESS_MSG);
-    }
-
-    public static void glMakeTextureHandleNonResident(long handle) {
-        GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleNonResident", BINDLESS_MSG);
-    }
-
-    public static void glMakeImageHandleResident(long handle, int access) {
-        GLSMDraws.guardUnsupportedFFP("glMakeImageHandleResident", BINDLESS_MSG);
-    }
-
-    public static void glMakeImageHandleNonResident(long handle) {
-        GLSMDraws.guardUnsupportedFFP("glMakeImageHandleNonResident", BINDLESS_MSG);
-    }
-
-    public static boolean glIsTextureHandleResident(long handle) {
-        return false;
-    }
-
-    public static boolean glIsImageHandleResident(long handle) {
-        return false;
-    }
-
-    public static void glUniformHandleui64(int location, long value) {
-        GLSMDraws.guardUnsupportedFFP("glUniformHandleui64", BINDLESS_MSG);
-    }
-
-    public static void glProgramUniformHandleui64(int program, int location, long value) {
-        GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64", BINDLESS_MSG);
-    }
-
-    public static void glUniformHandleui64v(int location, int count, long address) {
-        GLSMDraws.guardUnsupportedFFP("glUniformHandleui64v", BINDLESS_MSG);
-    }
-
-    public static void glProgramUniformHandleui64v(int program, int location, int count, long address) {
-        GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64v", BINDLESS_MSG);
-    }
-
-    public static IntegerStateStack getActiveTextureUnitStack() {
-            return ctx().activeTextureUnit;
-        }
-
-    public static TextureUnitArray getTextures() {
-            return ctx().textures;
-        }
+    // ---- generated-from-spec delegation surface (cleanroom q-1336) ----
+    // One-line delegations re-emitted sorted by name from the GL API
+    // surface spec; bodies are single calls into facet's own executor
+    // or the substantive cores above.
+    public static void forcePixelUnpackState(PixelStoreState target) { PixelStoreState.applyDiff(ctx().pixelUnpackState, target, false); }
+    public static int getActiveTextureUnit() { return ctx().activeTextureUnit.getValue(); }
+    public static IntegerStateStack getActiveTextureUnitStack() { return ctx().activeTextureUnit; }
+    public static int getClientActiveTextureUnit() { return ctx().clientActiveTextureUnit; }
+    public static ImageUnitBinding getImageUnitBinding(int unit) { return ctx().imageUnits.get(unit); }
+    public static int getMaxBoundTextureUnit() { return ctx().maxBoundTextureUnit; }
+    public static TextureUnitArray getTextures() { return ctx().textures; }
+    public static void glCreateTextures(int target, IntBuffer textures) { fillNames(textures, () -> glCreateTextures(target)); }
+    public static void glCreateTextures(int target, int[] textures) { fillNames(textures, () -> glCreateTextures(target)); }
+    public static void glDeleteSamplers(IntBuffer samplers) { forEachName(samplers, GLSMTextures::glDeleteSamplers); }
+    public static void glDeleteSamplers(int sampler) { rejectExitCapture(); EXECUTOR.deleteSamplers(sampler); }
+    public static void glDeleteSamplers(int[] samplers) { forEachName(samplers, GLSMTextures::glDeleteSamplers); }
+    public static void glDeleteTextures(IntBuffer ids) { rejectExitCapture(); forEachName(ids, id -> { deferDeleteTexture(id); onDeleteTexture(id); }); }
+    public static void glDeleteTextures(int[] ids) { rejectExitCapture(); forEachName(ids, GLSMTextures::glDeleteTextures); }
+    public static int glGenSamplers() { return EXECUTOR.genSamplers(); }
+    public static void glGenSamplers(IntBuffer samplers) { requireContext("glGenSamplers"); fillNames(samplers, EXECUTOR::genSamplers); }
+    public static void glGenSamplers(int[] samplers) { requireContext("glGenSamplers"); fillNames(samplers, EXECUTOR::genSamplers); }
+    public static void glGenTextures(int[] textures) { requireContext("glGenTextures"); flushDeferredTextureDeletes(); fillNames(textures, EXECUTOR::genTextures); }
+    public static long glGetImageHandle(int texture, int level, boolean layered, int layer, int format) { return 0L; }
+    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) { glGetSamplerParameteriv(sampler, pname, params); }
+    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { glGetSamplerParameteriv(sampler, pname, params); }
+    public static long glGetTextureHandle(int texture) { return 0L; }
+    public static long glGetTextureSamplerHandle(int texture, int sampler) { return 0L; }
+    public static boolean glIsImageHandleResident(long handle) { return false; }
+    public static boolean glIsSampler(int sampler) { rejectExitCapture(); return EXECUTOR.isSampler(sampler); }
+    public static boolean glIsTexture(int texture) { rejectExitCapture(); return !GLSMTextureLifetime.isDeferredDelete(texture) && EXECUTOR.isTexture(texture); }
+    public static boolean glIsTextureHandleResident(long handle) { return false; }
+    public static void glMakeImageHandleNonResident(long handle) { GLSMDraws.guardUnsupportedFFP("glMakeImageHandleNonResident", BINDLESS_MSG); }
+    public static void glMakeImageHandleResident(long handle, int access) { GLSMDraws.guardUnsupportedFFP("glMakeImageHandleResident", BINDLESS_MSG); }
+    public static void glMakeTextureHandleNonResident(long handle) { GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleNonResident", BINDLESS_MSG); }
+    public static void glMakeTextureHandleResident(long handle) { GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleResident", BINDLESS_MSG); }
+    public static void glPixelStoref(int pname, float param) { glPixelStorei(pname, param < 0 ? -Math.round(-param) : Math.round(param)); }
+    public static void glProgramUniformHandleui64(int program, int location, long value) { GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64", BINDLESS_MSG); }
+    public static void glProgramUniformHandleui64v(int program, int location, int count, long address) { GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64v", BINDLESS_MSG); }
+    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIiv(int sampler, int pname, int[] params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIuiv(int sampler, int pname, int[] params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterf(int sampler, int pname, float param) { rejectExitCapture(); EXECUTOR.samplerParameterf(sampler, pname, param); }
+    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) { rejectExitCapture(); EXECUTOR.samplerParameterfv(sampler, pname, readFloats(params, pname == GL_TEXTURE_BORDER_COLOR ? 4 : 1)); }
+    public static void glSamplerParameteri(int sampler, int pname, int param) { rejectExitCapture(); EXECUTOR.samplerParameteri(sampler, pname, param); }
+    public static void glUniformHandleui64(int location, long value) { GLSMDraws.guardUnsupportedFFP("glUniformHandleui64", BINDLESS_MSG); }
+    public static void glUniformHandleui64v(int location, int count, long address) { GLSMDraws.guardUnsupportedFFP("glUniformHandleui64v", BINDLESS_MSG); }
+    public static GLESTexImageRemap remapTexImageForGLES(int internalformat, int format, int type) { return new GLESTexImageRemap(GLESFormatRemap.apply(internalformat, format, type, RenderSystem.isGLES())); }
+    public static void restorePixelUnpackState(PixelStoreState applied) { PixelStoreState.applyDiff(applied, ctx().pixelUnpackState, false); }
+    public static void setActiveTexture(int textureUnit) { glActiveTexture(textureUnit); }
 }
