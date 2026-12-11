@@ -47,7 +47,7 @@ Facet owns the entire rendering pipeline, so the renderer and shader mods in its
 - **Custom Loading Screen (CLS)** — the mod cannot run alongside Facet, which draws the loading screen natively; CLS screen configurations are interpreted on Facet's own splash surface instead, so existing CLS setups still apply.
 - **LOD mods** — LOD is a supported, built-in feature of Facet: its own LOD system (Lane 4) builds simplified terrain from live chunks and from region files on disk, and draws it beyond the loaded area in the same pipeline. The video-settings toggle is off by default for now, while the final LOD acceptance gates complete.
 
-One item is a goal rather than a finished replacement: the **Angelica** stack as a whole — a Vulkan-native counterpart to the 1.7.10 GL-backend mod whose lineage Actinium carried to 1.12.2. Facet's Direct-GL converter already serves the mods that issue raw OpenGL calls; full Angelica equivalence is the stated design target, not a claim.
+One item is a goal rather than a finished replacement: the **Angelica** stack as a whole — a Vulkan-native counterpart to the 1.7.10 GL-backend mod. Facet's Direct-GL converter already serves the mods that issue raw OpenGL calls; full Angelica equivalence is the stated design target, not a claim.
 
 ## Built Into Facet
 
@@ -73,7 +73,7 @@ Facet also reimplements, clean-room and in its own shape, the mechanisms of seve
 
 1. Prepare a CleanroomMC 0.7+ instance (Cleanroom Relauncher) configured to run on Java 25 or newer.
 2. Download `facet-forge-mc1.12.2-<version>.jar` from [Releases](https://github.com/souta-lab/facet/releases) and place it in `mods/`. Use the plain distribution jar, not `-dev` or `-reobf`.
-3. Remove any other renderer or shader-pipeline mods (Celeritas, OptiFine, Demonica, Actinium, and Celeritas addons). See [Compatibility](#compatibility).
+3. Remove any other renderer or shader-pipeline mods (Celeritas, OptiFine, Demonica, and Celeritas addons). See [Compatibility](#compatibility).
 4. If you use a lighting engine mod, use [Pulsar Lighting Engine](https://modrinth.com/mod/pulsar-lighting-engine). Alfheim and Phosphor are not supported.
 5. Launch the game. Video settings and shader packs can be configured from **Options → Video Settings**.
 
@@ -90,7 +90,7 @@ Facet supports Iris-format shader packs natively without any addon mod. Pack pro
 - **Dedicated servers:** Facet is client-side only (`clientSideOnly = true`) and does not need to be installed on servers.
 - **Direct-GL mods:** Mods that call OpenGL directly are routed through Facet's general-purpose GL-to-Vulkan converter automatically, with no per-mod addons needed.
 - **Incompatible mods:** Because Facet owns the entire rendering pipeline, competing renderer and shader mods cannot coexist with it and are refused at startup:
-  - **Other renderer mods:** Celeritas, OptiFine, Vintagium, Relictium, Nothirium (and Naughthirium), Actinium.
+  - **Other renderer mods:** Celeritas, OptiFine, Vintagium, Relictium, Nothirium (and Naughthirium).
   - **Shader pipeline mods:** Demonica (cannot be used alongside Facet; shader pack support is built in).
   - **Celeritas addons:** Celeritas Dynamic Lights, Celeritas Leaf Culling, Celeritas Extra (external addon hooks are removed; equivalent features are built into Facet).
   - **Conflicting screen / HUD / font mods:** Custom Loading Screen, SmoothFont, Gnetum.
