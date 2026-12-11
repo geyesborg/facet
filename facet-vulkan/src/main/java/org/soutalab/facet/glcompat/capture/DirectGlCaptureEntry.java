@@ -5265,6 +5265,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glUniform3i":
                 GLSMPrograms.glUniform3i((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
                 return 0L;
+            case "glUniformMatrix2fv": case "glUniformMatrix2fvARB":
+                if (c[3] != 0L) {
+                    GLSMPrograms.glUniformMatrix2((int) c[0], c[2] != 0L,
+                            MemoryUtil.memFloatBuffer(c[3], (int) c[1] * 4));
+                }
+                return 0L;
             case "glUniformMatrix3fv": case "glUniformMatrix3fvARB":
                 if (c[3] != 0L) {
                     GLSMPrograms.glUniformMatrix3((int) c[0], c[2] != 0L,

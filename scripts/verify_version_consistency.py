@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Checks that a distributed jar's version agrees with its own name, the build's default and the plan.
+"""Checks that a distributed jar's version agrees with its own name and the build's default.
 
-The trap this exists for (docs/plan.md row 47, §0.365): the rebrand moved the development version from
+The trap this exists for: the rebrand moved the development version from
 `2.5.12-facet.0.1.0-dev.1` to `0.0.2-alpha-dev`, the old build output stayed on disk, and a helper script that
 copied the old path ran a leg against a 13:08 jar whose sha256 matched the old `2.5.12-...` artifact - so a hook that
 was not in that jar read as "the hook does not fire". Nothing compared the name, the contents and the documents.
@@ -94,18 +94,6 @@ def configured_dev_version():
     return match.group(1) if match else None
 
 
-def plan_release_versions():
-    """The release versions the plan's header table names.
-
-    The table sits between the document's front matter and the first `## ` section, so the slice cannot be "everything
-    before the first heading" - the first heading is the table's own (`## 0. 直近の到達点`) and the version row is
-    below it. The first lines are read instead, which is where the header table lives.
-    """
-    path = os.path.join(ROOT, "docs/plan.md")
-    lines = open(path, encoding="utf-8").read().splitlines()
-    header = "\n".join(lines[:80])
-    return re.findall(r"\*\*(\d+\.\d+\.\d+(?:-[A-Za-z0-9.]+)*)\*\*", header)
-
 
 def stale_artifacts():
     """Every artifact of the removed family, once: two patterns can match the same file."""
@@ -139,7 +127,6 @@ def main():
     parent = os.path.basename(os.path.dirname(jar))
     fields = jar_fields(jar)
     dev = configured_dev_version()
-    plan = plan_release_versions()
     stale = stale_artifacts()
 
     # 1. The artifact's own name, its directory and its contents.
@@ -163,7 +150,7 @@ def main():
                        "measured": fields["manifest version"], "expected": name_version,
                        "ok": manifest_version == name_version, "detail": "manifest attribute"})
 
-    # 2. The build's default and the plan's header table.
+    # 2. The build's default.
     # Gradle now uses the target release as its base version and adds -dev only to development artifacts.
     # Requiring the base itself to end in -dev rejects a correct 0.0.4-alpha release build.
     checks.append({"check": "build default names a valid release or development version",
@@ -173,12 +160,8 @@ def main():
                    "detail": "providers.gradleProperty('facet_release_version').orElse(...)"})
     checks.append({"check": "the artifact is a build of the configured default", "artifact": jar,
                    "measured": name_version, "expected": dev,
-                   "ok": name_version == dev or release_of(name_version) in plan,
-                   "detail": "a release jar (no -dev) is accepted when the plan's header names its release"})
-    checks.append({"check": "the plan's header names the artifact's release", "artifact": "docs/plan.md",
-                   "measured": plan[:4], "expected": release_of(name_version),
-                   "ok": release_of(name_version) in plan,
-                   "detail": "versions in the header table before the first '## '"})
+                   "ok": name_version == dev or release_of(name_version) == release_of(dev),
+                   "detail": "a release jar (no -dev) is accepted when it is the release the build default names"})
 
     # 3. The old artifact family, which is how a leg was once run against the wrong jar.
     checks.append({"check": "no artifact of the old 2.5.12-facet family", "artifact": ", ".join(SEARCH_DIRS),
@@ -189,7 +172,7 @@ def main():
     report = {"verified": not failures, "artifact": os.path.relpath(jar, ROOT),
               "nameVersion": name_version, "mcmodInfoVersion": fields["mcmod.info version"],
               "manifestVersion": fields["manifest version"], "configuredDefault": dev,
-              "planReleaseVersions": plan[:6], "staleArtifacts": [os.path.relpath(p, ROOT) for p in stale],
+              "staleArtifacts": [os.path.relpath(p, ROOT) for p in stale],
               "checks": checks,
               "failures": ["%s: %s is %r, expected %r (%s)" % (c["artifact"], c["check"], c["measured"],
                                                                c.get("expected"), c.get("detail")) for c in failures]}

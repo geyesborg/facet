@@ -242,7 +242,15 @@ final class DirectGlStateTracker {
                 unitBinding.beforeModify();
                 unitBinding.setBinding(name, GL_TEXTURE_2D);
             }
-            glsmTextures.getTextureUnitStates(unit).setEnabled(household.texture2dEnabled(unit));
+            // Item 29(b): unit 1's enable is the EntityRenderer lightmap bracket's, not the
+            // household per-unit flag's - at the hand excursion's entry the household flag
+            // reads disabled (the bracket's enableTexture2D lands through routes the table
+            // does not keep for unit 1), so the FFP variant was built without a lightmap
+            // sampler and the gun shaded full-bright at night. The bracket flag is the
+            // state real GL modulates by.
+            glsmTextures.getTextureUnitStates(unit).setEnabled(unit == 1
+                    ? Lane2StateMirror.current().lightmapUnitEnabled()
+                    : household.texture2dEnabled(unit));
         }
         Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {
