@@ -24624,7 +24624,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " projDiag=" + round3(group.projection == null ? 0.0f : group.projection[0])
                                     + "," + round3(group.projection == null ? 0.0f : group.projection[5])
                                     + "," + round3(group.projection == null ? 0.0f : group.projection[10])
-                            + " mirrorSource=" + this.owner.facet$registry().facet$mirrorSourceFor(group.texture));
+                            + " mirrorSource=" + this.owner.facet$registry().facet$mirrorSourceFor(group.texture)
+                            // Issue #955: the descriptor this group actually binds and the view the
+                            // registry resolves for its texture now - a group whose descriptor samples
+                            // an empty image draws nothing under alpha test/blend however correct its
+                            // bounds and state read.
+                            + " preparedKey=0x" + Long.toHexString(group.prepared == null ? 0L
+                                    : group.prepared.textureKey)
+                            + " descriptor=0x" + Long.toHexString(group.prepared == null ? 0L
+                                    : group.prepared.descriptor)
+                            + " resolvedView=0x" + Long.toHexString(
+                                    this.owner.facet$registry().get(group.texture) == null ? 0L
+                                            : this.owner.facet$registry().get(group.texture).view()));
                 }
                 if (group.formatId == 2 && this.mirrorDrawLogs < MIRROR_DRAW_LOG_LIMIT
                         && this.mirrorDrawLoggedTextures.add(group.texture)) {
