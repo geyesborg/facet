@@ -83,15 +83,35 @@ final class LocaleCaseConversionContractTest {
     }
 
     @Test
-    @DisplayName("MO-4: the custom-image parses convert with Locale.ROOT and no bare form remains")
-    void customImageParseSeatForms() throws IOException {
+    @DisplayName("MO-4: custom images parse under a Turkish default locale")
+    void customImagesParseUnderTurkishLocale(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+        Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        // The hazard is real, not theoretical: the locale-sensitive uppercase
+        // rewrites the 'i' of "unsigned_int" to the dotted 'İ' and every parse
+        // of an ASCII format name through the bare form fails.
+        assertFalse("UNSIGNED_INT".equals("unsigned_int".toUpperCase()),
+                "the pre-fix form demonstrably breaks under tr-TR");
+
+        org.soutalab.facet.shader.shaderpack.include.IncludeGraph graph =
+                new org.soutalab.facet.shader.shaderpack.include.IncludeGraph(tempDir,
+                        com.google.common.collect.ImmutableList.of());
+        org.soutalab.facet.shader.shaderpack.ShaderProperties properties =
+                new org.soutalab.facet.shader.shaderpack.ShaderProperties(
+                        "image.probe=none rgba rgba8 unsigned_int true false 64 64\n",
+                        new org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions(graph, java.util.Map.of()),
+                        java.util.List.of(), () -> false);
+        assertTrue(properties.getCustomImages().containsKey("probe"),
+                "the custom image parses with its ASCII format names under tr-TR");
+    }
+
+    // The negative half of the original pin - no locale-sensitive uppercase
+    // anywhere in ShaderProperties - is an absence no execution can observe:
+    // a regression on an unexercised parse line would not fail any drive.
+    // It stays pinned in source as a documented structural exception.
+    @Test
+    @DisplayName("MO-4: no locale-sensitive uppercase remains in ShaderProperties")
+    void noBareUppercaseRemainsInShaderProperties() throws IOException {
         String source = read(SHADER_PROPERTIES);
-        assertTrue(source.contains("PixelFormat.fromString(parts[1].toUpperCase(Locale.ROOT))"),
-                "the pixel format parse uppercases with Locale.ROOT");
-        assertTrue(source.contains("InternalTextureFormat.fromString(parts[2].toUpperCase(Locale.ROOT))"),
-                "the internal format parse uppercases with Locale.ROOT");
-        assertTrue(source.contains("PixelType.fromString(parts[3].toUpperCase(Locale.ROOT))"),
-                "the pixel type parse uppercases with Locale.ROOT");
         assertFalse(source.contains(".toUpperCase()"),
                 "no locale-sensitive uppercase remains in ShaderProperties");
     }
