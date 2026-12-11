@@ -56,7 +56,6 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // DEFAULT_RETURN_ROUTES (e99) and therefore absent; the vector forms stay listed
             // until their buffer routes land.
             "glLightiv", "glLightModeliv", "glMaterialfv",
-                        "glNormal3f", "glNormal3fv",
             // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
             // so an entry here never answers them (the listing is kept for the names that have no route).
             "glTexCoord2f", "glTexCoord2d", "glVertex3f",
@@ -552,6 +551,44 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
      * two-component entry point, and the buffer forms pass their type and count to one reader, so the hint surface stays
      * small and the {@code glless_hint_descriptor_check.py} literal pairs stay checkable.
      */
+    /**
+     * {@code nglVertex2fv/3fv/4fv} and the dv/iv/sv spellings (plus the unprefixed names): one vertex
+     * read from a pointer, decoded exactly as the texcoord buffer forms are - name and descriptor
+     * must agree, and the type/count pair is all the hint needs.
+     */
+    private static boolean emitLegacyVertexVectorRoute(MethodVisitor method, String name, String descriptor) {
+        String rest;
+        if (name.startsWith("nglVertex")) {
+            rest = name.substring("nglVertex".length());
+        } else if (name.startsWith("glVertex")) {
+            rest = name.substring("glVertex".length());
+        } else {
+            return false;
+        }
+        if (rest.length() != 3 || rest.charAt(2) != 'v' || !"(J)V".equals(descriptor)) {
+            return false;
+        }
+        int count = rest.charAt(0) - '0';
+        if (count < 2 || count > 4) {
+            return false;
+        }
+        int code;
+        switch (rest.charAt(1)) {
+            case 'f': code = 1; break;
+            case 'd': code = 2; break;
+            case 'i': code = 3; break;
+            case 's': code = 4; break;
+            default: return false;
+        }
+        method.visitInsn(Opcodes.ICONST_0 + code);
+        method.visitInsn(Opcodes.ICONST_0 + count);
+        method.visitVarInsn(Opcodes.LLOAD, 0);
+        method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                "glLegacyVertexV", "(IIJ)V", false);
+        method.visitInsn(Opcodes.RETURN);
+        return true;
+    }
+
     private static boolean emitLegacyTexCoordRoute(MethodVisitor method, String name, String descriptor) {
         boolean multi;
         String rest;
@@ -1516,6 +1553,46 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
             {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
             {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // glWindowPos* scalar+buffer forms, conditional rendering and the shader-compiler
+            // release hint (e228 census): no seat and no route, so raw calls vanished into the
+            // counted fallback. Routed to the GLSMDraws guard/no-op seats.
+            {"glWindowPos2d", "(DD)V", "glWindowPos2d"},
+            {"glWindowPos2f", "(FF)V", "glWindowPos2f"},
+            {"glWindowPos2i", "(II)V", "glWindowPos2i"},
+            {"glWindowPos2s", "(SS)V", "glWindowPos2s"},
+            {"glWindowPos3d", "(DDD)V", "glWindowPos3d"},
+            {"glWindowPos3f", "(FFF)V", "glWindowPos3f"},
+            {"glWindowPos3i", "(III)V", "glWindowPos3i"},
+            {"glWindowPos3s", "(SSS)V", "glWindowPos3s"},
+            {"nglWindowPos2dv", "(J)V", "glWindowPos2dv"},
+            {"nglWindowPos2fv", "(J)V", "glWindowPos2fv"},
+            {"nglWindowPos2iv", "(J)V", "glWindowPos2iv"},
+            {"nglWindowPos2sv", "(J)V", "glWindowPos2sv"},
+            {"nglWindowPos3dv", "(J)V", "glWindowPos3dv"},
+            {"nglWindowPos3fv", "(J)V", "glWindowPos3fv"},
+            {"nglWindowPos3iv", "(J)V", "glWindowPos3iv"},
+            {"nglWindowPos3sv", "(J)V", "glWindowPos3sv"},
+            {"glBeginConditionalRender", "(II)V", "glBeginConditionalRender"},
+            {"glEndConditionalRender", "()V", "glEndConditionalRender"},
+            {"glReleaseShaderCompiler", "()V", "glReleaseShaderCompiler"},
+            // Texture-view/multisample/APPLE-range/LPointer remainder (e232 census): no seat
+            // and no route, so raw calls vanished into the counted fallback. Routed to the
+            // GLSMDraws guard seats and the written-answer getter seats in the hint.
+            {"glTextureView", "(IIIIIIII)V", "glTextureView"},
+            {"glTexImage2DMultisample", "(IIIIIZ)V", "glTexImage2DMultisample"},
+            {"nglGetTexLevelParameterfv", "(IIIJ)V", "glGetTexLevelParameterfv"},
+            {"nglGetTextureLevelParameterfv", "(IIIJ)V", "glGetTextureLevelParameterfv"},
+            {"nglVertexArrayRangeAPPLE", "(IJ)V", "glVertexArrayRangeAPPLE"},
+            {"nglVertexArrayRangeEXT", "(IJ)V", "glVertexArrayRangeEXT"},
+            {"nglFlushVertexArrayRangeAPPLE", "(IJ)V", "glFlushVertexArrayRangeAPPLE"},
+            {"nglFlushVertexArrayRangeEXT", "(IJ)V", "glFlushVertexArrayRangeEXT"},
+            {"glClientStorageAPPLE", "(I)V", "glClientStorageAPPLE"},
+            {"glDrawElementArrayAPPLE", "(III)V", "glDrawElementArrayAPPLE"},
+            {"glDrawRangeElementArrayAPPLE", "(IIIII)V", "glDrawRangeElementArrayAPPLE"},
+            {"nglMultiDrawElementArrayAPPLE", "(IJJI)V", "glMultiDrawElementArrayAPPLE"},
+            {"nglMultiDrawRangeElementArrayAPPLE", "(IIJJJI)V", "glMultiDrawRangeElementArrayAPPLE"},
+            {"nglVertexAttribLPointer", "(IIIZIJ)V", "glVertexAttribLPointer"},
+            {"nglGetVertexAttribLdv", "(IIJ)V", "glGetVertexAttribLdv"},
             // Transform-feedback / program-pipeline verbs (e205 census): gen/create/delete/is
             // had generic routes, but the verbs themselves had no seat and no route, so a raw
             // call vanished into the counted fallback. Routed to the GLSMDraws guard seats
@@ -1581,6 +1658,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glNormal3s", "(SSS)V", "glNormal3s"},
             {"glNormal3d", "(DDD)V", "glNormal3d"},
             {"glNormal3i", "(III)V", "glNormal3i"},
+            {"glNormal3f", "(FFF)V", "glNormal3f"},
             {"nglNormal3fv", "(J)V", "glNormal3fv"},
             {"glEdgeFlag", "(Z)V", "glEdgeFlag"},
             {"nglEdgeFlagv", "(J)V", "glEdgeFlagv"},
@@ -1778,6 +1856,17 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
         }
         if ("glVertex3s".equals(name) && "(SSS)V".equals(descriptor)) {
             emitLegacyIntRoute(method, "glLegacyVertex3s", "(III)V");
+            return;
+        }
+        if ("glVertex4s".equals(name) && "(SSSS)V".equals(descriptor)) {
+            emitLegacyIntRoute(method, "glLegacyVertex4s", "(IIII)V");
+            return;
+        }
+        // The vertex buffer forms, the counterpart of the texcoord buffer forms routed below: LWJGL's
+        // FloatBuffer/DoubleBuffer overloads are Java wrappers around these natives, so a mod that
+        // submits its legacy vertices from an array calls exactly these names, and an unrouted one
+        // loses the vertex itself rather than only its current state.
+        if (emitLegacyVertexVectorRoute(method, name, descriptor)) {
             return;
         }
         if ("glTexCoord2i".equals(name) && "(II)V".equals(descriptor)) {
@@ -3872,6 +3961,38 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 2);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glNormalPointer", "(IIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("nglEdgeFlagPointer".equals(name) || "glEdgeFlagPointer".equals(name)) {
+                // (IJ)V - stride, pointer. The edge-flag/secondary-colour/fog-coordinate split arrays had
+                // GLSM seats and capture cases but no raw route, so a mod binding them straight through
+                // GL11/GL14 left the split-array records at their defaults and the draw read stale arrays.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.LLOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glEdgeFlagPointer", "(IJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("nglSecondaryColorPointer".equals(name) || "glSecondaryColorPointer".equals(name)) {
+                // (IIIJ)V - size, type, stride, pointer.
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glSecondaryColorPointer", "(IIIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("nglFogCoordPointer".equals(name) || "glFogCoordPointer".equals(name)) {
+                // (IIJ)V - type, stride, pointer.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glFogCoordPointer", "(IIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

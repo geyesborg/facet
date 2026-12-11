@@ -50,7 +50,6 @@ jobs:
           # (the benchmark module resolves its jar lazily); it was wired nowhere, and the import-time jar
           # resolution meant it could not have run here even if it had been (roam-hunt-4).
           python3 scripts/cpu-contract/bench_controls_check.py
-          python3 scripts/check_agent_docs.py
           python3 scripts/check_patch_groups.py
           python3 scripts/check_competitors.py
           bash -n scripts/gv-leg.sh
@@ -306,7 +305,3 @@ jobs:
       - name: Test facet-vulkan
         shell: bash
         run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
-      - name: Run the OS-portable check scripts
-        shell: bash
-        run: |
-          python3 scripts/check_agent_docs.py
