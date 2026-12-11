@@ -8,7 +8,6 @@ package org.soutalab.facet.glcompat;
  * own DirectGlVulkanSink through DirectGlExecutor.
  */
 
-
 import java.nio.Buffer;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import java.nio.ByteBuffer;
@@ -35,7 +34,6 @@ import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 public final class GLSMBuffers {
     private GLSMBuffers() {}
-
 
     // ---- cleanroom helpers (q-1336): typed-family plumbing, own expression ----
 

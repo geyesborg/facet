@@ -8,7 +8,6 @@ package org.soutalab.facet.glcompat;
  * own DirectGlVulkanSink through DirectGlExecutor.
  */
 
-
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormatElement.Usage;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
@@ -31,7 +30,6 @@ import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 public final class GLSMVertexInput {
     private GLSMVertexInput() {}
-
 
     // ---- cleanroom helpers (q-1336): name-array plumbing, own expression ----
 
