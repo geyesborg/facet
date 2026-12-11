@@ -1,21 +1,18 @@
-# Iteration ready for live test — 2026-12-10 18:30 CST
+# TWO iterations ready for live test — 2026-12-10 18:55 CST
 
-## Branch + commit
-`devin/1796941101-menu-substitution-census` @ `018d0c0`
-(includes upstream main with the panorama fix + the stack fix is separate: combine with `devin/1796940201-fix-texture-batch-stack` `68cec36` as before)
+## 1. Resize-state fix (the priority — hypothesis fix Matthew asked for)
+Branch: `devin/1796941601-fix-startup-resize-state` @ `e2f738a` (based on clean upstream main, single commit, forge-module only)
 
-## IMPORTANT: no cherry-pick needed
-The panorama matrix fix is already IN this branch via upstream main (Souta's #1109). Do not cherry-pick `devin/1796940001` — that branch is abandoned. The branch builds combined as-is; merge/cherry-pick only the stack fix if you want both.
+What it does: every game loop, compares `Display.getWidth()/getHeight()` (the same shim vanilla uses) against `mc.displayWidth/displayHeight`; on divergence applies `mc.resize(w,h)` — the resize-equivalent state init. Theory: at startup the compositor/window-manager hands the window a different size than requested (documented precedent: FTB launch sat at requested 854x480 for 32s while really 626x1018), no resize event ever fires because the loader's tracking starts with the stored size already matching, so scaled resolution/ortho/click mapping/framebuffer stay stale until a manual resize — matching your screenshot evidence exactly.
 
-## What to test
-Stock instance, one run to the main menu (before any resize), collect `FACET_MENU_GROUP` lines for textures 44/45/47 and the panorama control 37-42.
+Test: stock instance, launch windowed, do NOT resize manually. Verdict key:
+- menu correct immediately at first appearance → theory confirmed, fix works
+- look for `[Facet] FACET_RESIZE_WATCHDOG apply=` lines in the log — if present with `gameBelieved=` differing from `apply=`, the divergence was real
+- if the menu is still corrupt AND no WATCHDOG lines appear → sizes never diverge, theory refuted, the corruption is not resize-init state (then the census evidence below matters most)
+- also verify clicks work without manual resize, and check Options/Select World sub-screens for the dirt background
 
-## Verdict key (new fields)
-Each line now carries `projDiag=`, `uv=`, `alphaFunc=`, `alphaRef=` in addition to blend/color/texMat:
-- `projDiag` negative/zero/garbage → stale ortho is the letterboxing/scale fault
-- `uv=` preview collapsed (uvRange ~0 or identical corners) → UV parsing broken, sampling one texel = flat rectangles
-- `alphaFunc=0` / `alphaRef=0` where the sheets rely on alpha-test → the opaque no-discard pipeline explains junk-RGB transparent texels (the white-rectangle signature)
-- normal `alphaFunc` (GL enums: 519=NOTEQUAL, 516=GREATER) with alphaRef ~0.1 → alpha test captured fine, look at the composite/resize chain instead
+## 2. Census instrument (still valuable regardless — combine or separate)
+Branch: `devin/1796941101-menu-substitution-census` @ `018d0c0`
+Prints projDiag/uv/alphaFunc/alphaRef per menu group. If fix #1 doesn't cure it, these lines discriminate the remaining seats. Combine both + stack fix in one build if convenient: all three are orthogonal (forge mixin / vulkan census / vulkan stack fix `devin/1796940201-fix-texture-batch-stack` `68cec36`).
 
-## Context
-Matthew's screenshots prove resize/fullscreen cures the GUI — so compare the same texture ids' lines if a second capture after a resize is cheap to grab (the lines print per frame; any frame post-resize works). If pre/post-resize alphaFunc/blend differ, that's the stale-init seat.
+Reminder: no cherry-pick of devin/1796940001 — panorama fix is upstreamed.
