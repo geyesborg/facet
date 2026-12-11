@@ -48,6 +48,10 @@ public final class GLSMInitConfig {
         return new Builder();
     }
 
+    public static GLSMInitConfig defaults() {
+        return builder().build();
+    }
+
     public boolean isLwjglDebug() { return lwjglDebug; }
     /**
      * Returns whether GL error queries are skipped for this session.
@@ -86,9 +90,13 @@ public final class GLSMInitConfig {
         private Builder() {
         }
 
-        public Builder lwjglDebug(boolean lwjglDebug) {
-            this.lwjglDebug = lwjglDebug;
+        private Builder assign(java.util.function.Consumer<Builder> field) {
+            field.accept(this);
             return this;
+        }
+
+        public Builder lwjglDebug(boolean lwjglDebug) {
+            return assign(b -> b.lwjglDebug = lwjglDebug);
         }
 
         /**
@@ -98,44 +106,38 @@ public final class GLSMInitConfig {
          * @return this builder
          */
         public Builder noErrorChecks(boolean noErrorChecks) {
-            this.noErrorChecks = noErrorChecks;
-            return this;
+            return assign(b -> b.noErrorChecks = noErrorChecks);
         }
 
         public Builder streamingUploadStrategy(StreamingUploader.UploadStrategy strategy) {
-            this.streamingUploadStrategy = strategy;
-            return this;
+            return assign(b -> b.streamingUploadStrategy = strategy);
         }
 
         public Builder framebufferSupported(boolean framebufferSupported) {
-            this.framebufferSupported = framebufferSupported;
-            return this;
+            return assign(b -> b.framebufferSupported = framebufferSupported);
         }
 
         public Builder fboEnabled(boolean fboEnabled) {
-            this.fboEnabled = fboEnabled;
-            return this;
+            return assign(b -> b.fboEnabled = fboEnabled);
         }
 
         public Builder directDrawer(Consumer<DirectTessellator> directDrawer) {
-            this.directDrawer = directDrawer;
-            return this;
+            return assign(b -> b.directDrawer = directDrawer);
         }
 
         public Builder streamingDrawerDestroy(Runnable streamingDrawerDestroy) {
-            this.streamingDrawerDestroy = streamingDrawerDestroy;
-            return this;
+            return assign(b -> b.streamingDrawerDestroy = streamingDrawerDestroy);
         }
 
         public Builder displaySize(int width, int height) {
-            this.displayWidth = width;
-            this.displayHeight = height;
-            return this;
+            return assign(b -> {
+                b.displayWidth = width;
+                b.displayHeight = height;
+            });
         }
 
         public Builder postInitCallback(Runnable callback) {
-            this.postInitCallback = callback;
-            return this;
+            return assign(b -> b.postInitCallback = callback);
         }
 
         /**
@@ -145,8 +147,7 @@ public final class GLSMInitConfig {
          * @return this builder
          */
         public Builder gpuCommandRecorder(GpuCommandRecorder recorder) {
-            this.gpuCommandRecorder = recorder;
-            return this;
+            return assign(b -> b.gpuCommandRecorder = recorder);
         }
 
         public GLSMInitConfig build() {
@@ -154,7 +155,4 @@ public final class GLSMInitConfig {
         }
     }
 
-    public static GLSMInitConfig defaults() {
-        return builder().build();
-    }
 }
