@@ -945,6 +945,15 @@ public final class VulkanContext {
      *         rode the frame buffer or a coalesced deferred entry, whose stamp the carrying
      *         entry's reclaim resolves
      */
+        // One stack frame per upload, not per batch: a mipmapped upload allocates its entry
+    // barrier, the copy, two barriers and a blit per mip level and the tail barrier -
+    // over a kilobyte of struct memory - and the whole-batch frame this loop used to
+    // share overflowed the 64kB stack once a large modpack's stitch flush put some fifty
+    // of them in one batch (measured: OutOfMemoryError "Out of stack space" in
+    // facet$recordTextureUploadWhole during the loading screen's destroyImageResources
+    // drain, wide-ids instance with BuildCraft/HEI/JourneyMap). The recordings an upload
+    // makes are consumed by the vkCmd calls inside its own iteration, so nothing here
+    // outlives the frame.
     private long facet$submitTextureBatch(java.util.List<TextureUploadService.ResolvedUpload> batch) {
         if (UNIFIED_TRANSFER_PRELUDE && !this.textureDrainActive) {
             // Final-form Step 3 / H6 (Transfer Prelude, texture form): the unified frame
@@ -964,15 +973,6 @@ public final class VulkanContext {
             TextureUploadService.UploadRequest request = resolved.request;
             MemoryUtil.memCopy(request.sourceAddress,
                     this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
-            // One stack frame per upload, not per batch: a mipmapped upload allocates its entry
-            // barrier, the copy, two barriers and a blit per mip level and the tail barrier -
-            // over a kilobyte of struct memory - and the whole-batch frame this loop used to
-            // share overflowed the 64kB stack once a large modpack's stitch flush put some fifty
-            // of them in one batch (measured: OutOfMemoryError "Out of stack space" in
-            // facet$recordTextureUploadWhole during the loading screen's destroyImageResources
-            // drain, wide-ids instance with BuildCraft/HEI/JourneyMap). The recordings an upload
-            // makes are consumed by the vkCmd calls inside its own iteration, so nothing here
-            // outlives the frame.
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 if (request.generateMips) {
                     facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
@@ -1034,9 +1034,6 @@ public final class VulkanContext {
             TextureUploadService.UploadRequest request = resolved.request;
             MemoryUtil.memCopy(request.sourceAddress,
                     this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
-            // One stack frame per upload, as in the standalone submit: the recordings are
-            // consumed inside the iteration, and a whole-batch frame overflows the 64kB stack
-            // on a large modpack's stitch flush.
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 if (request.generateMips) {
                     facet$recordTextureUploadWhole(frameBuffer, stack, request, resolved.stagingOffset);
