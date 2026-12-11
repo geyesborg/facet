@@ -8100,7 +8100,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // The identity the previous registration of this name left, recomputed from the tuple it recorded:
         // the re-latch compares the identity this registration computes against it.
         long[] previousTuple = this.rawRegisteredTargets.get(framebuffer);
-        long previousIdentity = previousTuple == null || previousTuple.length < 2 ? Long.MIN_VALUE
+        // No tuple yet: the framebuffer was bound before its first attach (VoxelMap's
+        // setupFBO binds, then attaches), and that bind latched the name identity
+        // rawTargetIdentity(framebuffer, 0, 0). Naming it here lets the attach
+        // re-latch move the current target to the colour identity the draws and the
+        // composite both resolve to, instead of leaving the first pass in the
+        // name identity's pair.
+        long previousIdentity = previousTuple == null || previousTuple.length < 2
+                ? RenderTargetRegistry.rawTargetIdentity(framebuffer, 0, 0)
                 : RenderTargetRegistry.rawTargetIdentity(framebuffer,
                         (int) previousTuple[0], (int) previousTuple[1]);
         int color = FramebufferAttachmentTable.current().colorTexture(framebuffer);
