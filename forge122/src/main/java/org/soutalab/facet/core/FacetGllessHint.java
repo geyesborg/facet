@@ -6636,4 +6636,53 @@ public final class FacetGllessHint {
     public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
         org.soutalab.facet.glcompat.GLSMVertexInput.glGetVertexArrayIndexed64iv(vaobj, index, pname, params);
     }
+
+    /** A raw {@code GL43.glInvalidateSubFramebuffer} (pointer form): advisory, explicit no-op seat. */
+    public static void glInvalidateSubFramebufferPtr(int target, int numAttachments, long attachments,
+            int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateSubFramebuffer(target, numAttachments,
+                attachments, x, y, width, height);
+    }
+
+    /** A raw {@code GL43.glInvalidateTexSubImage}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateTexSubImage(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateTexSubImage(texture, level, xoffset, yoffset,
+                zoffset, width, height, depth);
+    }
+
+    /** Raw {@code glPrimitiveBoundingBox}: recorded in the GLSM bounding-box seat (e192). */
+    public static void glPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+            float maxX, float maxY, float maxZ, float maxW) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,
+                maxX, maxY, maxZ, maxW);
+    }
+
+    public static void glBitmapPtr(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, long bitmap) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+    }
+
+    public static void glTextureBufferRangeNamed(int texture, int internalFormat, int buffer, long offset,
+            long size) {
+        recordBufferTextureExtent(0, texture, internalFormat, buffer, offset, size);
+    }
+
+    public static void glVertexArrayAttribFormat(int vaobj, int attribindex, int size, int type, boolean normalized,
+            int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribFormat(vaobj, attribindex, size, type,
+                normalized, relativeoffset);
+    }
+
+    public static void glVertexArrayVertexBuffersPtr(int vaobj, int first, int count, long buffers, long offsets,
+            long strides) {
+        if (count <= 0 || buffers == 0L || offsets == 0L || strides == 0L) return;
+        java.nio.IntBuffer bufferIds = org.lwjgl.system.MemoryUtil.memIntBuffer(buffers, count);
+        java.nio.LongBuffer offsetValues = org.lwjgl.system.MemoryUtil.memLongBuffer(offsets, count);
+        java.nio.IntBuffer strideValues = org.lwjgl.system.MemoryUtil.memIntBuffer(strides, count);
+        for (int i = 0; i < count; i++) {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayVertexBuffer(vaobj, first + i,
+                    bufferIds.get(i), offsetValues.get(i), strideValues.get(i));
+        }
+    }
 }
