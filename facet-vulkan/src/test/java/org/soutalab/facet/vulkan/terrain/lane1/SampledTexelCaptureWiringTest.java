@@ -123,7 +123,7 @@ class SampledTexelCaptureWiringTest {
         String productionUv =
                 "uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;";
         String productionFetch =
-                "textureLod(atlas, uv, lod)";
+                "textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells)";
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionUv),
                 "the production axis UV expression (pin baseline)");
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionFetch),

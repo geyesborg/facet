@@ -587,7 +587,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.shadowPasses = java.util.List.copyOf(resolvedShadowPasses);
         this.lastShadowPass = resolvedShadowPasses.isEmpty()
                 ? null : resolvedShadowPasses.get(resolvedShadowPasses.size() - 1);
-        this.shadowReuse = new ShadowMapReuseController(plan, context.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+        this.shadowReuse = new ShadowMapReuseController(plan);
         this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
         this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
         this.needsFullscreenUniformSlice = needsFullscreenUniformSlice(plan);
@@ -2657,7 +2657,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         }
                         boolean prepassKind = (kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass)
                                 || (kind == TerrainPassKind.MAIN_CUTOUT && mainCutoutDepthPrepass);
-                        stream.setCoarseShadingRateLevel(prepassKind ? 3 : 1);
+                        stream.setCoarseShadingRateLevel(0);
                         terrainBindMode = prepassKind ? TerrainBindMode.EQUAL_COLOR : TerrainBindMode.NORMAL;
                         terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                     }
@@ -2670,8 +2670,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     for (TerrainPassKind kind : pass.terrainKinds()) {
                         var program = pack.terrainPrograms().programOrNull(kind);
                         if (program != null) {
-                            stream.setCoarseShadingRateLevel(
-                                    kind == TerrainPassKind.MAIN_TRANSLUCENT ? 3 : 1);
+                            stream.setCoarseShadingRateLevel(0);
                             terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                         }
                     }
@@ -3209,14 +3208,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             vkCmdSetFrontFace(cmd, PackPipelineFactory.FRONT_FACE);
         }
         if (context.pipelineFragmentShadingRateSupported()) {
-            // Translucent terrain (water/glass) runs heavy procedural wave/SSR shaders through
-            // TerrainDrawStage (not Lane1TerrainFrontend.drawPass distance rings); 2x2 VRS
-            // preserves exact 1x1 depth/shoreline edges while cutting fragment invocations 4x.
-            if (program.passKind() == TerrainPassKind.MAIN_TRANSLUCENT) {
-                VulkanContext.setFragmentShadingRate(cmd, 2, 2);
-            } else {
-                VulkanContext.setFragmentShadingRate(cmd, 1, 1);
-            }
+            VulkanContext.setFragmentShadingRate(cmd, 1, 1);
         }
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
         if (!lane1DynamicStateSet) {
@@ -4140,17 +4132,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
                         PackStageSlice.FULLSCREEN);
-                boolean fsVrs2x1 = swapchain == null
-                        && context.pipelineFragmentShadingRateSupported()
-                        && ("composite".equals(key) || "composite5".equals(key));
-                if (fsVrs2x1) {
-                    VulkanContext.setFragmentShadingRate(cmd, 2, 1);
-                }
                 // S4 final form: VBO-less fullscreen triangle synthesized from gl_VertexIndex.
                 vkCmdDraw(cmd, 3, 1, 0, 0);
-                if (fsVrs2x1) {
-                    VulkanContext.setFragmentShadingRate(cmd, 1, 1);
-                }
             } finally {
                 endRendering(cmd);
             }
@@ -4200,20 +4183,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         applyBarrier(cmd, barrier);
         transitionProgramInputs(cmd, key);
 
-        // 1. Acquire pooled scaled scratch targets matching each output's VkFormat.
-        boolean allBilinearTier1 = halfResPlan.tier() == 1;
-        if (allBilinearTier1) {
-            for (String outName : outputs) {
-                PackExecutionPlan.UpsampleMode m = halfResPlan.outputUpsamples().getOrDefault(
-                        org.soutalab.facet.core.shader.PackImageNames.canonical(outName),
-                        PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
-                if (m != PackExecutionPlan.UpsampleMode.BILINEAR) {
-                    allBilinearTier1 = false;
-                    break;
-                }
-            }
-        }
-        float scratchScale = allBilinearTier1 ? 0.25f : (context.deviceType() == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 0.28f : 0.5f);
+        // 1. Acquire pooled half-res scratch targets matching each output's VkFormat.
         halfResScratchList.clear();
         for (int i = 0; i < outputs.size(); i++) {
             String outName = outputs.get(i);
@@ -4221,7 +4191,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return false;
             }
             int fmt = attachments.formatOf(outName);
-            PackAttachments.HalfResScratch scratch = attachments.acquireScaledScratch(fmt, i, scratchScale);
+            PackAttachments.HalfResScratch scratch = attachments.acquireHalfResScratch(fmt, i);
             attachments.transitionHalfResToAttachment(scratch);
             halfResScratchList.add(scratch);
         }
@@ -4263,25 +4233,15 @@ public final class PackFrameExecutor implements AutoCloseable {
             try {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, halfTargets.width(), halfTargets.height());
                 if (halfResPlan.fragCoordScaled()) {
-                    float fcScale = (scratchScale != 0.5f)
-                            ? ((float) lastViewWidth / (float) halfTargets.width())
-                            : 2.0f;
-                    float fcBias = (scratchScale != 0.5f) ? 0.0f : 0.5f;
+                    // Maps half-res pixel center (ix+0.5, iy+0.5) to full-res (2*ix+1.5, 2*iy+1.5),
+                    // hitting the 2x2 block interior and exact (W-0.5, H-0.5) at the top-right corner.
                     vkCmdPushConstants(cmd, descriptors.pipelineLayout(key),
                             PackDescriptorManager.PACK_PUSH_STAGE_FLAGS, 0,
-                            stack.floats(fcScale, fcBias));
+                            stack.floats(2.0f, 0.5f));
                 }
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
                         PackStageSlice.FULLSCREEN);
-                boolean hrVrs = context.pipelineFragmentShadingRateSupported()
-                        && (allBilinearTier1 || halfResPlan.tier() >= 2);
-                if (hrVrs) {
-                    VulkanContext.setFragmentShadingRate(cmd, 2, 2);
-                }
                 vkCmdDraw(cmd, 3, 1, 0, 0);
-                if (hrVrs) {
-                    VulkanContext.setFragmentShadingRate(cmd, 1, 1);
-                }
             } finally {
                 endRendering(cmd);
             }
@@ -6306,15 +6266,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             diffWindowSet1 = 0L;
             diffWindowTexValid = false;
             if (context.pipelineFragmentShadingRateSupported()) {
-                if (slice == PackStageSlice.SHADOW) {
-                    VulkanContext.setFragmentShadingRate(cmd, 1, 1);
-                } else if (isCoarse2x2WindowProgram(programName)) {
-                    VulkanContext.setFragmentShadingRate(cmd, 2, 2);
-                } else if ("gbuffers_hand".equals(programName) || "gbuffers_hand_water".equals(programName)) {
-                    VulkanContext.setFragmentShadingRate(cmd, 2, 1);
-                } else {
-                    VulkanContext.setFragmentShadingRate(cmd, 1, 1);
-                }
+                VulkanContext.setFragmentShadingRate(cmd, 1, 1);
             }
         } else {
             layout = diffWindowLayout;

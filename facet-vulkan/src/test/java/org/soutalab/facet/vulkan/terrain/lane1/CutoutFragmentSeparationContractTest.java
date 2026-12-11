@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CutoutFragmentSeparationContractTest {
 
     private static final String GRADIENT_FETCH =
-            "textureLod(atlas, uv, lod)";
+            "textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells)";
 
     @Test
     void vertexStageDerivesTilednessFromThePackedExtents() {

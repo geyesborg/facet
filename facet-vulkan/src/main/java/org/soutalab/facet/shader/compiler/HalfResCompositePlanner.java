@@ -232,18 +232,13 @@ public final class HalfResCompositePlanner {
                 continue;
             }
 
-            List<String> flipTargets = isComposite
-                    ? ((OrderedPass.CompositePass) pass).flipTargets()
-                    : (pass instanceof OrderedPass.DeferredPass dp ? dp.flipTargets() : List.of());
-            boolean flipsColor0 = containsCanonical(flipTargets, "colortex0");
-
-            // Tier 2: volumetric / atmospheric DeferredPass (reads colortex0 + depth, flips colortex0)
-            // or volumetric shadow-raymarching CompositePass (reads colortex0 + depth + shadow, flips colortex0).
-            // Reconstructs colortex0 via 2x2 depth+color guided filter against full-res pre-pass colortex0
-            // (preserving native-resolution surface textures/edges) and auxiliary outputs via depth bilateral.
-            boolean tier2Eligible = writesColor0 && readsColor0 && readsDepth && flipsColor0
-                    && ((isComposite && readsShadow) || isDeferred);
-            if (tier2Eligible) {
+            // Tier 2: volumetric shadow-raymarching CompositePass that reads colortex0 + depth + shadow,
+            // flips colortex0 (preserving full-res pre-pass colortex0 for guided upsample), and reads
+            // colortex0 via point-sampled texelFetch (OpImageFetch) so half-res outputs align 1:1 with
+            // full-res guide texels (2*q+1) without softening high-frequency textures (e.g. grass/leaves).
+            if (isComposite && writesColor0 && readsColor0 && readsDepth && readsShadow
+                    && containsCanonical(((OrderedPass.CompositePass) pass).flipTargets(), "colortex0")
+                    && readsColor0ViaImageFetch(pass.name(), fragWordsByPass.get(pass.name()), namedBindings)) {
                 Map<String, UpsampleMode> upsamples = new LinkedHashMap<>();
                 for (String out : outputs) {
                     String canonical = PackImageNames.canonical(out);
@@ -253,11 +248,9 @@ public final class HalfResCompositePlanner {
                         upsamples.put(canonical, UpsampleMode.DEPTH_BILATERAL);
                     }
                 }
-                String reason = isDeferred
-                        ? "tier2-deferred-volumetric-atmosphere"
-                        : "tier2-composite-volumetric-shadow";
                 result.put(pass.name(), new HalfResPassPlan(
-                        HalfResPassPlan.DEFAULT_SCALE, upsamples, false, 2, reason));
+                        HalfResPassPlan.DEFAULT_SCALE, upsamples, false, 2,
+                        "tier2-composite-volumetric-shadow"));
                 continue;
             }
 
@@ -272,8 +265,8 @@ public final class HalfResCompositePlanner {
             if (selfReadsOutput) {
                 why.add("self-reads-output");
             }
-            if (!isComposite && !isDeferred) {
-                why.add("tier2-needs-composite-or-deferred");
+            if (!isComposite) {
+                why.add("tier2-needs-composite");
             }
             if (!readsColor0) {
                 why.add("tier2-no-colortex0-read");
@@ -281,9 +274,11 @@ public final class HalfResCompositePlanner {
             if (!readsDepth) {
                 why.add("tier2-no-depth-read");
             }
-            if (isComposite && !readsShadow) {
+            if (!readsShadow) {
                 why.add("tier2-no-shadow-read");
             }
+            boolean flipsColor0 = isComposite
+                    && containsCanonical(((OrderedPass.CompositePass) pass).flipTargets(), "colortex0");
             if (!flipsColor0) {
                 why.add("tier2-no-colortex0-flip");
             }

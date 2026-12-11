@@ -119,9 +119,7 @@ class HalfResCompositePlannerTest {
 
         Map<String, HalfResPassPlan> plans = HalfResCompositePlanner.analyze(targets, passes, bindings, Set.of());
 
-        assertEquals(Set.of("deferred", "deferred1", "composite", "composite4"), plans.keySet());
-        assertEquals(UpsampleMode.DEPTH_COLOR_GUIDED, plans.get("deferred1").outputUpsamples().get("colortex0"));
-        assertEquals(2, plans.get("deferred1").tier());
+        assertEquals(Set.of("deferred", "composite", "composite4"), plans.keySet());
         assertEquals(UpsampleMode.DEPTH_BILATERAL, plans.get("deferred").outputUpsamples().get("colortex4"));
         assertEquals(1, plans.get("deferred").tier());
 
@@ -345,7 +343,7 @@ class HalfResCompositePlannerTest {
         }
         assertEquals(Set.of("mainlight", "history", "scaledout", "tofinal"), reasonByPass.keySet());
         assertTrue(reasonByPass.get("mainlight").contains("writes-colortex0"), reasonByPass.get("mainlight"));
-        assertTrue(reasonByPass.get("mainlight").contains("tier2-no-depth-read"), reasonByPass.get("mainlight"));
+        assertTrue(reasonByPass.get("mainlight").contains("tier2-needs-composite"), reasonByPass.get("mainlight"));
         assertTrue(reasonByPass.get("history").contains("writes-persistent-output"), reasonByPass.get("history"));
         assertTrue(reasonByPass.get("history").contains("tier2-no-shadow-read"), reasonByPass.get("history"));
         assertEquals("output-already-scaled:colortex5", reasonByPass.get("scaledout"));
