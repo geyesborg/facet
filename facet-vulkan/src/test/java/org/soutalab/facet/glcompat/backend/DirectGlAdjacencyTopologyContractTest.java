@@ -3,12 +3,8 @@ package org.soutalab.facet.glcompat.backend;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -139,25 +135,33 @@ final class DirectGlAdjacencyTopologyContractTest {
         }
     }
 
-    // -- (d) the sink's Vulkan mapping (source pin: pipeline creation needs a device) --
+    // -- (d) the sink's Vulkan mapping, executed through the topologyOf switch --------------
 
     @Test
-    void sinkMapsAdjacencyTopologiesToWithAdjacencyForms() throws IOException {
-        String sink = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/"
-                + "VulkanDirectGlSink.java");
-        assertTrue(sink.contains("case LINES_ADJACENCY -> "
-                        + "VK10.VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY;"),
-                "lines adjacency reaches the pipeline as LINE_LIST_WITH_ADJACENCY");
-        assertTrue(sink.contains("case LINE_STRIP_ADJACENCY -> "
-                        + "VK10.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY;"),
-                "line strip adjacency reaches the pipeline as LINE_STRIP_WITH_ADJACENCY");
-        assertTrue(sink.contains("case TRIANGLES_ADJACENCY -> "
-                        + "VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY;"),
-                "triangles adjacency reaches the pipeline as TRIANGLE_LIST_WITH_ADJACENCY");
-        assertTrue(sink.contains("case TRIANGLE_STRIP_ADJACENCY -> "
-                        + "VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY;"),
-                "triangle strip adjacency reaches the pipeline as "
-                        + "TRIANGLE_STRIP_WITH_ADJACENCY");
+    void sinkMapsAdjacencyTopologiesToWithAdjacencyForms() throws Exception {
+        // The mapping is the sink's pure static topologyOf switch: executing it covers the whole
+        // table, not only the adjacency rows - the pre-existing modes pinned in (c) at the executor
+        // level must reach the pipeline unchanged too. Reflection because the sink keeps the seat
+        // private; the test is in another package either way.
+        java.lang.reflect.Method topologyOf = org.soutalab.facet.vulkan.VulkanDirectGlSink.class
+                .getDeclaredMethod("topologyOf", PrimitiveTopology.class);
+        topologyOf.setAccessible(true);
+        Object[][] table = {
+                {PrimitiveTopology.POINTS, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_POINT_LIST},
+                {PrimitiveTopology.LINES, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_LINE_LIST},
+                {PrimitiveTopology.LINE_STRIP, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP},
+                {PrimitiveTopology.TRIANGLES, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST},
+                {PrimitiveTopology.TRIANGLE_STRIP, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP},
+                {PrimitiveTopology.TRIANGLE_FAN, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN},
+                {PrimitiveTopology.LINES_ADJACENCY, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY},
+                {PrimitiveTopology.LINE_STRIP_ADJACENCY, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY},
+                {PrimitiveTopology.TRIANGLES_ADJACENCY, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY},
+                {PrimitiveTopology.TRIANGLE_STRIP_ADJACENCY, org.lwjgl.vulkan.VK10.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY},
+        };
+        for (Object[] row : table) {
+            assertEquals(row[1], topologyOf.invoke(null, row[0]),
+                    row[0] + " must reach the pipeline as its own Vulkan topology");
+        }
     }
 
     // -- harness ----------------------------------------------------------------------
@@ -200,21 +204,4 @@ final class DirectGlAdjacencyTopologyContractTest {
         executor.enableVertexAttribArray(0);
     }
 
-    private static String read(String repoRelative) throws IOException {
-        return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
-    }
-
-    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
-    private static Path findRepoFile(String repoRelative) {
-        Path direct = Paths.get(repoRelative);
-        if (Files.exists(direct)) {
-            return direct;
-        }
-        Path fromModule = Paths.get("..").resolve(repoRelative);
-        if (Files.exists(fromModule)) {
-            return fromModule;
-        }
-        throw new IllegalStateException("cannot locate " + repoRelative + " from "
-                + Paths.get("").toAbsolutePath());
-    }
 }

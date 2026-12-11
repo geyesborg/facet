@@ -80,9 +80,18 @@ final class FfpClipDepthRemapContractTest {
     }
 
     @Test
-    void theRemapStatementMatchesTheTranslatorsForm() throws IOException {
-        String translator = Files.readString(sourcePath(TRANSLATOR_SOURCE));
-        assertTrue(translator.contains(REMAP_STATEMENT),
+    void theRemapStatementMatchesTheTranslatorsForm() {
+        // The consistency contract executed rather than grepped: run the real translator on a
+        // passthrough pair and read the statement out of its vertex output. The generator half
+        // of this file executes the FFP emission against the same constant, so a form drift on
+        // either side fails one of the two executions with the actual generated text in hand.
+        org.soutalab.facet.vulkan.shader.ModGlslTranslator.Result result =
+                org.soutalab.facet.vulkan.shader.ModGlslTranslator.translateDirect(
+                        "#version 120\nattribute vec2 position;\n"
+                                + "void main() { gl_Position = vec4(position, 0.0, 1.0); }",
+                        "#version 120\nvoid main() { gl_FragColor = vec4(1.0); }");
+        assertTrue(result.failure() == null, "the passthrough pair translates: " + result.failure());
+        assertTrue(result.vertex().contains(REMAP_STATEMENT),
                 "the guest-shader translator appends the same remap statement; "
                         + "if its form changes, the FFP form must change with it");
     }

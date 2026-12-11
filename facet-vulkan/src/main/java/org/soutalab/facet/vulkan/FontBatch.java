@@ -556,6 +556,7 @@ public final class FontBatch {
             // format (id 2, LegacyImmediateCapture.FORMAT_POSITION_TEX_COLOR) carries UVs at a fixed offset -
             // 12 bytes of position, then U and V - so only it can be rewritten; anything else keeps its key.
             FontAtlasRemap remap = null;
+            int pageTexture = texture;
             if (formatId == 2) {
                 remap = view.atlasRemap(texture);
                 if (remap != null) {
@@ -618,6 +619,23 @@ public final class FontBatch {
                 this.pendingVertexCount += 2;
                 this.stripSeparators++;
             }
+            // Issue #1179 probe (q-facet-v040-1375): snapshot the segment's submitted positions and
+            // pre-remap UVs before the copy, so FontGlyphProbe can pair them with the post-remap UVs
+            // read back from the destination below. Armed only via the facet.fontGlyphProbe probes token.
+            float[] probePositions = null;
+            float[] probeUvPre = null;
+            if (FontGlyphProbe.armed() && formatId == 2) {
+                probePositions = new float[vertexCount * 3];
+                probeUvPre = new float[vertexCount * 2];
+                for (int i = 0; i < vertexCount; i++) {
+                    long v = vertexAddress + (long) i * vertexStride;
+                    probePositions[i * 3] = org.lwjgl.system.MemoryUtil.memGetFloat(v);
+                    probePositions[i * 3 + 1] = org.lwjgl.system.MemoryUtil.memGetFloat(v + 4L);
+                    probePositions[i * 3 + 2] = org.lwjgl.system.MemoryUtil.memGetFloat(v + 8L);
+                    probeUvPre[i * 2] = org.lwjgl.system.MemoryUtil.memGetFloat(v + 12L);
+                    probeUvPre[i * 2 + 1] = org.lwjgl.system.MemoryUtil.memGetFloat(v + 16L);
+                }
+            }
             long destination = base + this.pendingBytesUsed;
             org.lwjgl.system.MemoryUtil.memCopy(vertexAddress, destination, bytes);
             if (remap != null) {
@@ -634,6 +652,16 @@ public final class FontBatch {
                             remap.remapV(org.lwjgl.system.MemoryUtil.memGetFloat(uv + 4L)));
                 }
                 this.atlasAggregatedSegments++;
+            }
+            if (probePositions != null) {
+                float[] probeUvPost = new float[vertexCount * 2];
+                for (int i = 0; i < vertexCount; i++) {
+                    long uv = destination + (long) i * vertexStride + 12L;
+                    probeUvPost[i * 2] = org.lwjgl.system.MemoryUtil.memGetFloat(uv);
+                    probeUvPost[i * 2 + 1] = org.lwjgl.system.MemoryUtil.memGetFloat(uv + 4L);
+                }
+                FontGlyphProbe.capture(texture, pageTexture, probePositions, probeUvPre,
+                        probeUvPost, vertexCount, view.projection(), view.modelView());
             }
             this.pendingBytesUsed += bytes;
             this.pendingVertexCount += vertexCount;
