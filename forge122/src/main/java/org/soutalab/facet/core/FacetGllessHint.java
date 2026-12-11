@@ -6826,4 +6826,27 @@ public final class FacetGllessHint {
                 zoffset, width, height, depth, format, type,
                 texUploadPixels(pixels, (int) Math.min(size, Integer.MAX_VALUE - 8)));
     }
+    private static void recordBufferTextureExtent(int target, int texture, int internalFormat, int buffer,
+            long offset, long size) {
+        int texelBytes = bufferTextureTexelBytes(internalFormat);
+        if (texelBytes <= 0 || buffer <= 0 || offset < 0) {
+            return;
+        }
+        long bytes = size >= 0 ? size
+                : (long) org.soutalab.facet.vulkan.BufferStorageRecord.current().logicalSizeOf(buffer, 0) - offset;
+        if (bytes <= 0) {
+            return;
+        }
+        int width = (int) Math.min(Integer.MAX_VALUE, bytes / texelBytes);
+        if (width <= 0) {
+            return;
+        }
+        if (texture > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current()
+                    .recordExtentForName(texture, 0, internalFormat, width, 1);
+        } else if (target != 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current()
+                    .recordExtent(target, 0, internalFormat, width, 1);
+        }
+    }
 }
