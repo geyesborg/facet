@@ -201,11 +201,10 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.colorMask(red, green, blue, alpha);
     }
 
-    /** Indexed colour mask: index 0 is the single target; higher indices must not clobber it. */
+    /** Indexed colour mask: buffer 0 lands on the live mask; higher indices are
+     * recorded per buffer (q-1224) instead of being dropped or clobbering buffer 0. */
     public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
-        if (index == 0) {
-            this.runtime.stateTracker.colorMask(red, green, blue, alpha);
-        }
+        this.runtime.stateTracker.colorMaski(index, red, green, blue, alpha);
     }
 
     public void cullFace(int mode) {
