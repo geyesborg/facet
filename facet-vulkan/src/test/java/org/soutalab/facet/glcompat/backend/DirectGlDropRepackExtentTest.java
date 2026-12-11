@@ -4,10 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.glcompat.backend.DirectGlDropCensus.DropContext;
@@ -20,9 +16,9 @@ import org.soutalab.facet.glcompat.backend.DirectGlDropCensus.Reason;
  * attribute's identity alone cannot split them. These tests pin that the extent the
  * bounds check failed on (offset, stride, shadow capacity, copied range) survives the
  * ring in order, that non-repack drops record -1 there rather than a stale extent,
- * that the verify tail prints the extent for a repack entry, and - in source form -
- * that the assembler's bounds check records the extent at the failure point and the
- * drop note carries it. The census is process-wide, so entries are found by the
+ * that the verify tail prints the extent for a repack entry, and - end to end
+ * through the executor - that the assembler's bounds check records the extent at the failure point
+ * and the drop note carries it. The census is process-wide, so entries are found by the
  * unique vertex-array ids each test uses.
  */
 final class DirectGlDropRepackExtentTest {
@@ -88,18 +84,77 @@ final class DirectGlDropRepackExtentTest {
     }
 
     @Test
-    void assemblerRecordsTheExtentAtTheBoundsCheckInSource() throws IOException {
-        String source = Files.readString(findRepoFile(
-                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlDrawAssembler.java"));
-        assertTrue(source.contains("this.lastRepackOffset = attrib.offset();")
-                        && source.contains("this.lastRepackStride = attrib.effectiveStride();")
-                        && source.contains("this.lastRepackShadowCapacity = shadow.capacity();")
-                        && source.contains("this.lastRepackRangeStart = rangeStart;")
-                        && source.contains("this.lastRepackRangeCount = rangeCount;"),
-                "the bounds check records the extent it failed on, at the failure point");
-        assertTrue(source.contains("noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,")
-                        && source.contains("this.lastRepackOffset, this.lastRepackStride,"),
-                "the repack drop note carries the recorded extent into the census");
+    void assemblerRecordsTheExtentAtTheBoundsCheckEndToEnd() {
+        // The bounds check fails on element 0 when the divisor attribute's offset alone lands
+        // past the shadow: positions table of 64 bytes, attribute offset 128 - no instancing
+        // subtlety needed, the first (only) broadcast element is already out of range. The draw
+        // is dropped and the census entry must carry exactly the extent the check failed on.
+        DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
+        DirectGlExecutor executor = new DirectGlExecutor();
+        executor.setSink(sink);
+        int program = executor.createProgram();
+        int vs = executor.createShader(0x8B31);
+        executor.shaderSource(vs, """
+                #version 120
+                attribute vec2 position;
+                void main() { gl_Position = vec4(position, 0.0, 1.0); }
+                """);
+        executor.attachShader(program, vs);
+        int fs = executor.createShader(0x8B30);
+        executor.shaderSource(fs, """
+                #version 120
+                void main() { gl_FragColor = vec4(1.0); }
+                """);
+        executor.attachShader(program, fs);
+        executor.linkProgram(program);
+        org.junit.jupiter.api.Assumptions.assumeTrue(executor.getProgrami(program, 0x8B82) == 1,
+                "shader compiler unavailable or translator refused in this JVM");
+        executor.useProgram(program);
+
+        int vao = executor.genVertexArrays();
+        executor.bindVertexArray(vao);
+        int positions = executor.genBuffers();
+        executor.bindBuffer(0x8892, positions);
+        java.nio.ByteBuffer positionData = java.nio.ByteBuffer.allocateDirect(64)
+                .order(java.nio.ByteOrder.nativeOrder());
+        executor.bufferData(0x8892, positionData, 0x88E4);
+        executor.vertexAttribIPointer(0, 4, 0x1404, 16, 128);
+        executor.enableVertexAttribArray(0);
+        executor.vertexAttribDivisor(0, 1);
+        int arena = executor.genBuffers();
+        executor.bindBuffer(0x8892, arena);
+        java.nio.ByteBuffer arenaData = java.nio.ByteBuffer.allocateDirect(8 * 12)
+                .order(java.nio.ByteOrder.nativeOrder());
+        executor.bufferData(0x8892, arenaData, 0x88E4);
+        executor.vertexAttribPointer(1, 3, 0x1406, false, 12, 0);
+        executor.enableVertexAttribArray(1);
+
+        int element = executor.genBuffers();
+        executor.bindBuffer(0x8893, element);
+        java.nio.ByteBuffer indexData = java.nio.ByteBuffer.allocateDirect(3 * 4)
+                .order(java.nio.ByteOrder.nativeOrder());
+        indexData.putInt(0, 0);
+        indexData.putInt(4, 1);
+        indexData.putInt(8, 2);
+        executor.bufferData(0x8893, indexData, 0x88E4);
+
+        // The elements form: drawArraysInstanced is refused wholesale at the executor (the sink's
+        // vertex input is per-vertex only), and more than one instance with a divisor attribute is
+        // refused upstream of the repack - the broadcast path serves exactly the single-instance
+        // elements shape, which is where the bounds check lives.
+        executor.drawElementsInstanced(0x0004, 3, 0x1405, 0L, 1);
+
+        assertEquals(1, executor.droppedDraws(), "the out-of-extent broadcast element refuses the draw");
+        assertEquals(0, sink.draws.size(), "the refused draw submits nothing");
+        DropContext entry = findByVertexArray(vao);
+        assertEquals(Reason.REPACK_FAILED, entry.reason());
+        assertEquals(0, entry.attribIndex(), "the divisor attribute the check failed on");
+        assertEquals(positions, entry.attribBuffer());
+        assertEquals(128L, entry.repackOffset(), "the attribute offset is the failing extent's start");
+        assertEquals(16, entry.repackStride());
+        assertEquals(64, entry.repackShadowCapacity(), "the shadow the element overflowed");
+        assertEquals(0, entry.repackRangeStart());
+        assertEquals(3, entry.repackRangeCount(), "the draw's vertex range rides the note");
     }
 
     // -- helpers ----------------------------------------------------------------
@@ -114,16 +169,4 @@ final class DirectGlDropRepackExtentTest {
         throw new AssertionError("no drop context recorded for vao " + vao);
     }
 
-    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
-    private static Path findRepoFile(String repoRelative) {
-        Path direct = Paths.get(repoRelative);
-        if (Files.exists(direct)) {
-            return direct;
-        }
-        Path fromModule = Paths.get("..").resolve(repoRelative);
-        if (Files.exists(fromModule)) {
-            return fromModule;
-        }
-        throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
-    }
 }
