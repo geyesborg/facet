@@ -388,6 +388,65 @@ public final class GLSMRasterizer {
             EXECUTOR.sampleCoverage(value, invert);
         }
 
+    // Tessellation / sample-shading seats (e192). No seat and no raw route
+    // existed, so raw GL40/GL41 calls fell into the counted fallback and the
+    // state queries had nothing to answer from. Recording is the honest form
+    // here (not a guard: the calls are legal state setters); tessellation
+    // pipeline consumption is the successor seat.
+    public static void glPatchParameteri(int pname, int value) {
+            if (DisplayListManager.isRecording()) {
+                throw new UnsupportedOperationException("glPatchParameteri in display lists not yet implemented - if you see this, please report!");
+            }
+            beforeUncapturedStateChange();
+            // GL_PATCH_VERTICES is the only integer patch pname; anything else
+            // is GL_INVALID_ENUM and must not overwrite the recorded value.
+            if (pname == 0x8E72 && value > 0) {
+                ctx().patchVertices = value;
+            }
+        }
+
+    public static void glPatchParameterfv(int pname, FloatBuffer values) {
+            if (values == null) return;
+            final float[] read = new float[Math.min(values.remaining(), 4)];
+            values.get(values.position(), read);
+            glPatchParameterfv(pname, read);
+        }
+
+    public static void glPatchParameterfv(int pname, float[] values) {
+            if (DisplayListManager.isRecording()) {
+                throw new UnsupportedOperationException("glPatchParameterfv in display lists not yet implemented - if you see this, please report!");
+            }
+            beforeUncapturedStateChange();
+            final GLContextState glCtx = ctx();
+            if (pname == 0x8E74) {          // GL_PATCH_DEFAULT_OUTER_LEVEL (4 floats)
+                System.arraycopy(values, 0, glCtx.patchDefaultOuterLevel, 0,
+                        Math.min(values.length, 4));
+            } else if (pname == 0x8E75) {   // GL_PATCH_DEFAULT_INNER_LEVEL (2 floats)
+                System.arraycopy(values, 0, glCtx.patchDefaultInnerLevel, 0,
+                        Math.min(values.length, 2));
+            }
+        }
+
+    public static void glMinSampleShading(float value) {
+            if (DisplayListManager.isRecording()) {
+                throw new UnsupportedOperationException("glMinSampleShading in display lists not yet implemented - if you see this, please report!");
+            }
+            beforeUncapturedStateChange();
+            // GL clamps the rate into [0,1] rather than erroring.
+            ctx().minSampleShadingValue = Math.max(0.0f, Math.min(1.0f, value));
+        }
+
+    public static void glPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+            float maxX, float maxY, float maxZ, float maxW) {
+            if (DisplayListManager.isRecording()) {
+                throw new UnsupportedOperationException("glPrimitiveBoundingBox in display lists not yet implemented - if you see this, please report!");
+            }
+            beforeUncapturedStateChange();
+            final float[] box = ctx().primitiveBoundingBox;
+            box[0] = minX; box[1] = minY; box[2] = minZ; box[3] = minW;
+            box[4] = maxX; box[5] = maxY; box[6] = maxZ; box[7] = maxW;
+        }
+
     public static void glProvokingVertex(int mode) {
             if (DisplayListManager.isRecording()) {
                 throw new UnsupportedOperationException("glProvokingVertex in display lists not yet implemented - if you see this, please report!");

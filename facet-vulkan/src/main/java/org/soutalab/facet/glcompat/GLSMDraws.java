@@ -1341,4 +1341,24 @@ public final class GLSMDraws {
     public static void glPopName() { /* no-op */ }
 
     public static void glLoadName(int name) { /* no-op */ }
+    public static void glInvalidateBufferData(int buffer) {
+        }
+
+    public static void glInvalidateBufferSubData(int buffer, long offset, long length) {
+        }
+
+    public static void glInvalidateTexImage(int texture, int level) {
+        }
+
+    public static void glInvalidateFramebuffer(int target, int numAttachments, long attachments) {
+        }
+
+    public static void glInvalidateTexSubImage(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth) {
+        }
+
+    public static void glInvalidateSubFramebuffer(int target, int numAttachments, long attachments,
+            int x, int y, int width, int height) {
+        }
+
 }

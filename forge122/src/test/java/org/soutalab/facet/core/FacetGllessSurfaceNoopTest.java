@@ -1574,4 +1574,210 @@ class FacetGllessSurfaceNoopTest {
         assertTrue(hint.contains("org.soutalab.facet.glcompat.GLSMCurrentAttribs.glEdgeFlag(flag);"),
                 "the hint delegates the edge flag to its seat");
     }
+
+    /**
+     * Raw unsigned-int and double scalar uniforms are routed to their GLStateManager seats, not
+     * dropped into the counted fallback: the mod-program scalar route matches only
+     * glUniform[1-4][fi]. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void scalarUniformUiAndDoubleRemainderIsRoutedToItsSeatsNotCountedAsNoops() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glUniform1ui", "(II)V", "glUniform1ui", "GLStateManager.glUniform1ui(location, x)"},
+                {"glUniform2ui", "(III)V", "glUniform2ui", "GLStateManager.glUniform2ui(location, x, y)"},
+                {"glUniform3ui", "(IIII)V", "glUniform3ui", "GLStateManager.glUniform3ui(location, x, y, z)"},
+                {"glUniform4ui", "(IIIII)V", "glUniform4ui", "GLStateManager.glUniform4ui(location, x, y, z, w)"},
+                {"glUniform1d", "(ID)V", "glUniform1d", "GLStateManager.glUniform1d(location, x)"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLStateManager seat");
+        }
+    }
+
+    /**
+     * Raw invalidate family is routed to explicit no-op seats, not dropped into
+     * the counted fallback: neither seat nor route existed. Invalidation is
+     * advisory only, so keeping contents is spec-correct. Source contract for
+     * the same classpath reason as above.
+     */
+    @Test
+    void invalidateFamilyIsRoutedToExplicitNoopSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String draws = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMDraws.java"));
+        String[][] routes = {
+                {"glInvalidateBufferData", "(I)V", "glInvalidateBufferData",
+                        "GLSMDraws.glInvalidateBufferData(buffer)"},
+                {"glInvalidateBufferSubData", "(IJJ)V", "glInvalidateBufferSubData",
+                        "GLSMDraws.glInvalidateBufferSubData(buffer, offset, length)"},
+                {"glInvalidateTexImage", "(II)V", "glInvalidateTexImage",
+                        "GLSMDraws.glInvalidateTexImage(texture, level)"},
+                {"glInvalidateTexSubImage", "(IIIIIIII)V", "glInvalidateTexSubImage",
+                        "GLSMDraws.glInvalidateTexSubImage(texture, level, xoffset, yoffset,"},
+                {"glInvalidateFramebuffer", "(IIJ)V", "glInvalidateFramebufferPtr",
+                        "GLSMDraws.glInvalidateFramebuffer(target, numAttachments, attachments)"},
+                {"nglInvalidateFramebuffer", "(IIJ)V", "glInvalidateFramebufferPtr",
+                        "GLSMDraws.glInvalidateFramebuffer(target, numAttachments, attachments)"},
+                {"glInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr",
+                        "GLSMDraws.glInvalidateSubFramebuffer(target, numAttachments,"},
+                {"nglInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr",
+                        "GLSMDraws.glInvalidateSubFramebuffer(target, numAttachments,"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+        for (String seat : new String[] {"glInvalidateBufferData", "glInvalidateBufferSubData",
+                "glInvalidateTexImage", "glInvalidateTexSubImage", "glInvalidateFramebuffer",
+                "glInvalidateSubFramebuffer"}) {
+            assertTrue(draws.contains("public static void " + seat + "("),
+                    "the GLSMDraws seat for " + seat + " exists");
+        }
+    }
+
+    /**
+     * Raw immutable-storage remainder (e188): 1D and multisample storage,
+     * bound and DSA, route to the extent-record seats instead of the counted
+     * fallback. Source contract for the same classpath reason as above.
+     */
+    @Test
+    void texStorageRemainderIsRoutedToExtentSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glTextureStorage1D", "glTexStorageNamed1D"},
+                {"glTexStorage1D", "glTexStorage1D"},
+                {"glTextureStorage2DMultisample", "glTexStorageNamedMultisample"},
+                {"glTextureStorage3DMultisample", "glTexStorageNamedMultisample"},
+                {"glTexStorage2DMultisample", "glTexStorageMultisample"},
+                {"glTexStorage3DMultisample", "glTexStorageMultisample"},
+        };
+        for (String[] route : routes) {
+            assertTrue(transformer.contains("\"" + route[0] + "\""),
+                    route[0] + " is answered by the transformer");
+            assertTrue(transformer.contains("\"" + route[1] + "\""),
+                    route[0] + " forwards to the " + route[1] + " seat");
+            assertTrue(hint.contains("public static void " + route[1] + "("),
+                    "the hint seat " + route[1] + " exists");
+        }
+        assertTrue(hint.contains("recordExtent(target, 0, internalFormat, width, 1)"),
+                "1D storage records a height-1 extent");
+        assertTrue(hint.contains("recordExtentForName(texture, 0, internalFormat, width, 1)"),
+                "DSA 1D storage records a height-1 extent under the name");
+    }
+
+    /**
+     * Raw tessellation / sample-shading state is routed to GLSM seats, not
+     * dropped into the counted fallback: neither seat nor route existed (e192).
+     * Source contract for the same classpath reason as above.
+     */
+    @Test
+    void patchAndSampleShadingStateIsRoutedToSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String rasterizer = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLSMRasterizer.java"));
+        String[][] routes = {
+                {"glPatchParameteri", "(II)V", "glPatchParameteri",
+                        "GLSMRasterizer.glPatchParameteri(pname, value)"},
+                {"glPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr",
+                        "GLSMRasterizer.glPatchParameterfv(pname, read)"},
+                {"nglPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr",
+                        "GLSMRasterizer.glPatchParameterfv(pname, read)"},
+                {"glMinSampleShading", "(F)V", "glMinSampleShading",
+                        "GLSMRasterizer.glMinSampleShading(value)"},
+                {"glPrimitiveBoundingBox", "(FFFFFFFF)V", "glPrimitiveBoundingBox",
+                        "GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,"},
+                {"glPrimitiveBoundingBoxARB", "(FFFFFFFF)V", "glPrimitiveBoundingBox",
+                        "GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,"},
+                {"glPrimitiveBoundingBoxEXT", "(FFFFFFFF)V", "glPrimitiveBoundingBox",
+                        "GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its GLSM seat");
+        }
+        assertTrue(rasterizer.contains("ctx().patchVertices = value"),
+                "the seat records GL_PATCH_VERTICES");
+        assertTrue(rasterizer.contains("ctx().minSampleShadingValue"),
+                "the seat records the min sample shading rate");
+    }
+
+    /**
+     * Raw glFrustum and glTexGen setters are routed to their seats, not dropped into
+     * the counted fallback: the backend frustum mirror and GLSMTexEnvGen seats existed,
+     * only the raw routes were missing (e189). Source contract, same classpath reason
+     * as the tests above.
+     */
+    @Test
+    void frustumAndTexGenSettersAreRoutedToTheirSeats() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        int setStart = transformer.indexOf("VOID_NOOPS = new java.util.HashSet<>");
+        int setEnd = transformer.indexOf("));", setStart);
+        assertTrue(setStart >= 0 && setEnd > setStart, "the no-op set definition exists");
+        String noopSet = transformer.substring(setStart, setEnd);
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        String[][] routes = {
+                {"glFrustum", "(DDDDDD)V", "glFrustum", "backend.frustum(left, right, bottom, top, near, far)"},
+                {"glTexGeni", "(III)V", "glTexGeni", "GLSMTexEnvGen.glTexGeni(coord, pname, param)"},
+                {"glTexGenf", "(IIF)V", "glTexGenf", "GLSMTexEnvGen.glTexGenf(coord, pname, param)"},
+                {"glTexGend", "(IID)V", "glTexGend", "GLSMTexEnvGen.glTexGend(coord, pname, param)"},
+                {"glTexGeniv", "(IIJ)V", "glTexGenivPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.IntBuffer.wrap(values))"},
+                {"nglTexGeniv", "(IIJ)V", "glTexGenivPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.IntBuffer.wrap(values))"},
+                {"glTexGenfv", "(IIJ)V", "glTexGenfvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.FloatBuffer.wrap(values))"},
+                {"nglTexGenfv", "(IIJ)V", "glTexGenfvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.FloatBuffer.wrap(values))"},
+                {"glTexGendv", "(IIJ)V", "glTexGendvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.DoubleBuffer.wrap(values))"},
+                {"nglTexGendv", "(IIJ)V", "glTexGendvPtr", "GLSMTexEnvGen.glTexGen(coord, pname, java.nio.DoubleBuffer.wrap(values))"},
+        };
+        for (String[] route : routes) {
+            assertTrue(!noopSet.contains("\"" + route[0] + "\""),
+                    route[0] + " has a route and must not be listed in the no-op set");
+            assertTrue(transformer.contains(
+                            "{\"" + route[0] + "\", \"" + route[1] + "\", \"" + route[2] + "\"}"),
+                    route[0] + " is in the table-driven route set");
+            assertTrue(hint.contains(route[3]),
+                    "the hint forwards " + route[0] + " to its seat");
+        }
+    }
 }

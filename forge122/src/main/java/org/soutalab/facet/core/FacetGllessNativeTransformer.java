@@ -1777,6 +1777,33 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glPixelTransferf", "(IF)V", "glPixelTransferf"},
             {"glPixelTransferi", "(II)V", "glPixelTransferi"},
             {"glAccum", "(IF)V", "glAccum"},
+            {"glInvalidateBufferData", "(I)V", "glInvalidateBufferData"},
+            {"glInvalidateBufferSubData", "(IJJ)V", "glInvalidateBufferSubData"},
+            {"glInvalidateTexImage", "(II)V", "glInvalidateTexImage"},
+            {"glInvalidateTexSubImage", "(IIIIIIII)V", "glInvalidateTexSubImage"},
+            {"glInvalidateFramebuffer", "(IIJ)V", "glInvalidateFramebufferPtr"},
+            {"nglInvalidateFramebuffer", "(IIJ)V", "glInvalidateFramebufferPtr"},
+            {"glInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr"},
+            {"nglInvalidateSubFramebuffer", "(IIJIIII)V", "glInvalidateSubFramebufferPtr"},
+            {"glPatchParameteri", "(II)V", "glPatchParameteri"},
+            {"glPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr"},
+            {"nglPatchParameterfv", "(IJ)V", "glPatchParameterfvPtr"},
+            {"glMinSampleShading", "(F)V", "glMinSampleShading"},
+            {"glPrimitiveBoundingBox", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
+            {"glPrimitiveBoundingBoxARB", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
+            {"glPrimitiveBoundingBoxEXT", "(FFFFFFFF)V", "glPrimitiveBoundingBox"},
+            {"glFrustum", "(DDDDDD)V", "glFrustum"},
+            {"glTexGeniv", "(IIJ)V", "glTexGenivPtr"},
+            {"nglTexGeniv", "(IIJ)V", "glTexGenivPtr"},
+            {"glTexGenfv", "(IIJ)V", "glTexGenfvPtr"},
+            {"nglTexGenfv", "(IIJ)V", "glTexGenfvPtr"},
+            {"glTexGendv", "(IIJ)V", "glTexGendvPtr"},
+            {"nglTexGendv", "(IIJ)V", "glTexGendvPtr"},
+            {"glUniform1ui", "(II)V", "glUniform1ui"},
+            {"glUniform2ui", "(III)V", "glUniform2ui"},
+            {"glUniform3ui", "(IIII)V", "glUniform3ui"},
+            {"glUniform4ui", "(IIIII)V", "glUniform4ui"},
+            {"glUniform1d", "(ID)V", "glUniform1d"},
             {"glNormal3b", "(BBB)V", "glNormal3b"},
             {"glNormal3s", "(SSS)V", "glNormal3s"},
             {"glNormal3d", "(DDD)V", "glNormal3d"},
@@ -3755,6 +3782,68 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             }
             // Buffer storage and sub-data. Without these the mod's VBO never reached the buffer mirror the draw path
             // reads, so an unindexed draw sampled an empty or stale buffer.
+            // Immutable-storage remainder (e188 census): 1D and multisample forms, bound and DSA.
+            // The ngl spellings carry the trailing function-pointer long, which is dropped.
+            if (name.endsWith("glTextureStorage1D")
+                    && ("(IIII)V".equals(descriptor) || "(IIIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 4; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageNamed1D", "(IIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glTexStorage1D".equals(name) || "nglTexStorage1D".equals(name))
+                    && ("(IIII)V".equals(descriptor) || "(IIIIJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 4; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorage1D", "(IIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTextureStorage2DMultisample")
+                    && ("(IIIIIZ)V".equals(descriptor) || "(IIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageNamedMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (name.endsWith("glTextureStorage3DMultisample")
+                    && ("(IIIIIIZ)V".equals(descriptor) || "(IIIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageNamedMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glTexStorage2DMultisample".equals(name) || "nglTexStorage2DMultisample".equals(name))
+                    && ("(IIIIIZ)V".equals(descriptor) || "(IIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glTexStorage3DMultisample".equals(name) || "nglTexStorage3DMultisample".equals(name))
+                    && ("(IIIIIIZ)V".equals(descriptor) || "(IIIIIIZJ)V".equals(descriptor))) {
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexStorageMultisample", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(IJJJ)V".equals(descriptor)
                     && (name.endsWith("glBufferSubData") || name.endsWith("glBufferSubDataARB"))) {
                 method.visitVarInsn(Opcodes.ILOAD, 0);
