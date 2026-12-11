@@ -130,6 +130,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 
 import static org.soutalab.facet.glcompat.Vendor.AMD;
@@ -351,15 +352,7 @@ public class GLStateManager {
         synchronized (GLStateManager.class) {
             primary = primaryContext;
             if (primary == null) {
-                StackIdAllocator.beginContext();
-                try {
-                    primary = new GLContextState();
-                    primaryContext = primary;
-                    registeredContexts.add(primary);
-                    primary.init();
-                } finally {
-                    StackIdAllocator.endContext();
-                }
+                primary = createContext(created -> primaryContext = created);
             }
         }
         return primary;
@@ -367,16 +360,47 @@ public class GLStateManager {
 
     private static GLContextState newContext() {
         synchronized (GLStateManager.class) {
-            StackIdAllocator.beginContext();
-            try {
-                final GLContextState created = new GLContextState();
-                registeredContexts.add(created);
-                created.init();
-                return created;
-            } finally {
-                StackIdAllocator.endContext();
-            }
+            return createContext(created -> {});
         }
+    }
+
+    /**
+     * Creates, registers and initializes one context; caller holds the class lock.
+     * {@code publish} runs after construction and before registration/init, so the
+     * primary context is visible through its field while {@code init()} runs.
+     */
+    private static GLContextState createContext(Consumer<GLContextState> publish) {
+        StackIdAllocator.beginContext();
+        try {
+            final GLContextState created = new GLContextState();
+            publish.accept(created);
+            registeredContexts.add(created);
+            created.init();
+            return created;
+        } finally {
+            StackIdAllocator.endContext();
+        }
+    }
+
+    private static void requireContextToken(Object contextToken) {
+        if (contextToken == null) throw new IllegalArgumentException("contextToken must not be null");
+    }
+
+    /** Seeds a fresh drawable context's viewport/scissor from the current context's size. */
+    private static void seedViewportFromCurrent(GLContextState target) {
+        if (!target.viewportInitialized) {
+            final int width = ctx().viewportState.width;
+            final int height = ctx().viewportState.height;
+            target.viewportState.setViewPort(0, 0, width, height);
+            target.scissorState.setScissor(0, 0, width, height);
+            target.viewportInitialized = true;
+        }
+    }
+
+    /** Records the bound native handle and replays state when the thread binding moved. */
+    private static void finishBind(long nativeHandle, GLContextState target) {
+        tlBoundContextHandle.set(nativeHandle);
+        if (bindThreadContext(target)) replayStateToBackend();
     }
 
     private static boolean bindThreadContext(GLContextState target) {
@@ -586,12 +610,8 @@ public class GLStateManager {
         runningSplash = true;
         glCtx.attribDepth = 0;
         glCtx.retainedOwner = null;
-        for (int i = 0; i < glCtx.attribSets.length; i++) {
-            glCtx.attribSets[i] = null;
-        }
-        for (int i = 0; i < glCtx.modifiedCount.length; i++) {
-            glCtx.modifiedCount[i] = 0;
-        }
+        Arrays.fill(glCtx.attribSets, null);
+        Arrays.fill(glCtx.modifiedCount, 0);
 
         for (IStateStack<?> stack : glCtx.allStacks) {
             ((CowStateStack<?>) stack).drain();
@@ -1488,13 +1508,7 @@ public class GLStateManager {
         final boolean display = contextToken == null || contextToken == displayContextToken;
         final GLContextState target = display ? null : contextFor(contextToken);
         if (target != null && EXECUTOR.isSDLGPU()) {
-            if (!target.viewportInitialized) {
-                final int width = ctx().viewportState.width;
-                final int height = ctx().viewportState.height;
-                target.viewportState.setViewPort(0, 0, width, height);
-                target.scissorState.setScissor(0, 0, width, height);
-                target.viewportInitialized = true;
-            }
+            seedViewportFromCurrent(target);
             initializeDrawableResources(target);
         }
         final GLContextState previous = tlWorkerContext.get();
@@ -1531,12 +1545,12 @@ public class GLStateManager {
     }
 
     public static void registerDrawableContext(Object contextToken) {
-        if (contextToken == null) throw new IllegalArgumentException("contextToken must not be null");
+        requireContextToken(contextToken);
         contextFor(contextToken);
     }
 
     public static void bindDisplayContext(Object contextToken, long nativeHandle) {
-        if (contextToken == null) throw new IllegalArgumentException("contextToken must not be null");
+        requireContextToken(contextToken);
         if (displayContextHandle == 0) displayContextHandle = nativeHandle;
         boundDisplayContextHandle = nativeHandle;
         displayContextToken = contextToken;
@@ -1546,29 +1560,21 @@ public class GLStateManager {
             drawableContexts.put(contextToken, primary);
         }
         if (!splashComplete) drawableGLHolder = Thread.currentThread();
-        tlBoundContextHandle.set(nativeHandle);
-        if (bindThreadContext(null)) replayStateToBackend();
+        finishBind(nativeHandle, null);
     }
 
     public static void bindDrawableContext(Object contextToken, long nativeHandle) {
-        if (contextToken == null) throw new IllegalArgumentException("contextToken must not be null");
+        requireContextToken(contextToken);
         if (contextToken == displayContextToken) {
             bindDisplayContext(contextToken, nativeHandle);
             return;
         }
         final GLContextState target = contextFor(contextToken);
         target.bindClipDistanceContext(nativeHandle);
-        if (!target.viewportInitialized) {
-            final int width = ctx().viewportState.width;
-            final int height = ctx().viewportState.height;
-            target.viewportState.setViewPort(0, 0, width, height);
-            target.scissorState.setScissor(0, 0, width, height);
-            target.viewportInitialized = true;
-        }
+        seedViewportFromCurrent(target);
         initializeDrawableResources(target);
         if (drawableGLHolder == Thread.currentThread()) drawableGLHolder = null;
-        tlBoundContextHandle.set(nativeHandle);
-        if (bindThreadContext(target)) replayStateToBackend();
+        finishBind(nativeHandle, target);
     }
 
     private static void initializeDrawableResources(GLContextState glCtx) {
@@ -1713,7 +1719,7 @@ public class GLStateManager {
         if (mode != RecordMode.NONE) {
             final int token = ctx().attribDepth + DisplayListManager.virtualStateDepth(mode);
             if (token >= MAX_ATTRIB_STACK_DEPTH) {
-                throw new IllegalStateException("Attrib stack overflow: max depth " + MAX_ATTRIB_STACK_DEPTH + " reached");
+                throw attribStackOverflow();
             }
             DisplayListManager.recordPushState(set);
             if (mode == RecordMode.COMPILE) {
@@ -1725,11 +1731,15 @@ public class GLStateManager {
         return depth;
     }
 
+    private static IllegalStateException attribStackOverflow() {
+        return new IllegalStateException("Attrib stack overflow: max depth " + MAX_ATTRIB_STACK_DEPTH + " reached");
+    }
+
     static int pushStateLive(StateSet set) {
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.pushAttrib();
         if (glCtx.attribDepth >= MAX_ATTRIB_STACK_DEPTH) {
-            throw new IllegalStateException("Attrib stack overflow: max depth " + MAX_ATTRIB_STACK_DEPTH + " reached");
+            throw attribStackOverflow();
         }
         final int depth = glCtx.attribDepth;
         glCtx.attribSets[depth] = set;
@@ -1764,6 +1774,46 @@ public class GLStateManager {
             glCtx.savedColorGen[depth] = glCtx.colorGeneration;
             glCtx.savedNormalGen[depth] = ShaderManager.getNormalGeneration();
             glCtx.savedTexCoordGen[depth] = ShaderManager.getTexCoordGeneration();
+        }
+    }
+
+    /** The texture-unit stack to watch across a restore, or null when {@code cow} is not a live unit stack. */
+    private static TextureUnitBooleanStateStack trackedTextureUnit(GLContextState glCtx, CowStateStack<?> cow) {
+        return cow instanceof TextureUnitBooleanStateStack textureState
+            && textureState == glCtx.textures.getTextureUnitStates(textureState.getUnitIndex())
+            ? textureState : null;
+    }
+
+    /** Notes a texture unit whose enabled flag flipped across a restore; returns the (lazily created) list. */
+    private static IntArrayList noteRestoredTextureUnit(
+            IntArrayList restored, TextureUnitBooleanStateStack textureState, boolean enabledBeforeRestore) {
+        if (textureState != null && enabledBeforeRestore != textureState.isEnabled()) {
+            if (restored == null) restored = new IntArrayList();
+            restored.add(textureState.getUnitIndex());
+        }
+        return restored;
+    }
+
+    /** Posts the blend-func change event when the restored factors moved; {@code gate} short-circuits first. */
+    private static void postBlendChangeIfMoved(GLContextState glCtx, boolean gate,
+            int srcRgbBefore, int dstRgbBefore, int srcAlphaBefore, int dstAlphaBefore) {
+        if (gate
+            && (srcRgbBefore != glCtx.blendState.getSrcRgb()
+            || dstRgbBefore != glCtx.blendState.getDstRgb()
+            || srcAlphaBefore != glCtx.blendState.getSrcAlpha()
+            || dstAlphaBefore != glCtx.blendState.getDstAlpha())) {
+            postBlendFuncChange(
+                glCtx.blendState.getSrcRgb(), glCtx.blendState.getDstRgb(),
+                glCtx.blendState.getSrcAlpha(), glCtx.blendState.getDstAlpha());
+        }
+    }
+
+    private static void postRestoredTextureUnits(GLContextState glCtx, IntArrayList restoredTextureUnits) {
+        if (restoredTextureUnits != null) {
+            for (int i = 0; i < restoredTextureUnits.size(); i++) {
+                final int textureUnit = restoredTextureUnits.getInt(i);
+                postTextureUnitState(textureUnit, glCtx.textures.getTextureUnitStates(textureUnit).isEnabled());
+            }
         }
     }
 
@@ -1833,15 +1883,11 @@ public class GLStateManager {
                         final int unit = glCtx.restoreUnitById[id];
                         if (unit >= 0) unitsChanged |= 1L << Math.min(unit, 63);
                     }
-                    final boolean trackTextureUnit = cow instanceof TextureUnitBooleanStateStack textureState
-                        && textureState == glCtx.textures.getTextureUnitStates(textureState.getUnitIndex());
-                    final boolean enabledBeforeRestore = trackTextureUnit && ((TextureUnitBooleanStateStack) cow).isEnabled();
+                    final TextureUnitBooleanStateStack textureState = trackedTextureUnit(glCtx, cow);
+                    final boolean enabledBeforeRestore = textureState != null && textureState.isEnabled();
                     final int slot = glCtx.depthsById[id].pop();
                     if (slot >= 0) CowDispatch.restoreSlot(kind, cow, slot);
-                    if (trackTextureUnit && enabledBeforeRestore != ((TextureUnitBooleanStateStack) cow).isEnabled()) {
-                        if (restoredTextureUnits == null) restoredTextureUnits = new IntArrayList();
-                        restoredTextureUnits.add(((TextureUnitBooleanStateStack) cow).getUnitIndex());
-                    }
+                    restoredTextureUnits = noteRestoredTextureUnit(restoredTextureUnits, textureState, enabledBeforeRestore);
                 } else if (glCtx.depthsById[id].discard(poppedDepth) >= 0) {
                     registerModifiedState(id);
                 }
@@ -1854,21 +1900,10 @@ public class GLStateManager {
             glCtx.poppingAttributes = prevPoppingAttributes;
         }
 
-        if ((set.restore & StateSet.R_BLEND) != 0
-            && (blendSrcRgbBeforeRestore != glCtx.blendState.getSrcRgb()
-            || blendDstRgbBeforeRestore != glCtx.blendState.getDstRgb()
-            || blendSrcAlphaBeforeRestore != glCtx.blendState.getSrcAlpha()
-            || blendDstAlphaBeforeRestore != glCtx.blendState.getDstAlpha())) {
-            postBlendFuncChange(
-                glCtx.blendState.getSrcRgb(), glCtx.blendState.getDstRgb(),
-                glCtx.blendState.getSrcAlpha(), glCtx.blendState.getDstAlpha());
-        }
-        if (restoredTextureUnits != null) {
-            for (int i = 0; i < restoredTextureUnits.size(); i++) {
-                final int textureUnit = restoredTextureUnits.getInt(i);
-                postTextureUnitState(textureUnit, glCtx.textures.getTextureUnitStates(textureUnit).isEnabled());
-            }
-        }
+        postBlendChangeIfMoved(glCtx, (set.restore & StateSet.R_BLEND) != 0,
+            blendSrcRgbBeforeRestore, blendDstRgbBeforeRestore,
+            blendSrcAlphaBeforeRestore, blendDstAlphaBeforeRestore);
+        postRestoredTextureUnits(glCtx, restoredTextureUnits);
         DisplayListManager.liveStatePopped(poppedDepth);
     }
 
@@ -1906,14 +1941,10 @@ public class GLStateManager {
                     final int unit = restoreUnitById[id];
                     if (unit >= 0) unitsChanged |= 1L << Math.min(unit, 63);
                 }
-                final boolean trackTextureUnit = cow instanceof TextureUnitBooleanStateStack textureState
-                    && textureState == glCtx.textures.getTextureUnitStates(textureState.getUnitIndex());
-                final boolean enabledBeforeRestore = trackTextureUnit && ((TextureUnitBooleanStateStack) cow).isEnabled();
+                final TextureUnitBooleanStateStack textureState = trackedTextureUnit(glCtx, cow);
+                final boolean enabledBeforeRestore = textureState != null && textureState.isEnabled();
                 CowDispatch.restoreSlot(kind, cow, RETAINED_SLOT);
-                if (trackTextureUnit && enabledBeforeRestore != ((TextureUnitBooleanStateStack) cow).isEnabled()) {
-                    if (restoredTextureUnits == null) restoredTextureUnits = new IntArrayList();
-                    restoredTextureUnits.add(((TextureUnitBooleanStateStack) cow).getUnitIndex());
-                }
+                restoredTextureUnits = noteRestoredTextureUnit(restoredTextureUnits, textureState, enabledBeforeRestore);
                 if (id == alphaFuncId || id == alphaTestId) alphaChanged = true;
             }
             glCtx.restoreChangedMask = changed;
@@ -1931,20 +1962,10 @@ public class GLStateManager {
         } finally {
             glCtx.poppingAttributes = prevPoppingAttributes;
         }
-        if (blendSrcRgbBeforeRestore != glCtx.blendState.getSrcRgb()
-            || blendDstRgbBeforeRestore != glCtx.blendState.getDstRgb()
-            || blendSrcAlphaBeforeRestore != glCtx.blendState.getSrcAlpha()
-            || blendDstAlphaBeforeRestore != glCtx.blendState.getDstAlpha()) {
-            postBlendFuncChange(
-                glCtx.blendState.getSrcRgb(), glCtx.blendState.getDstRgb(),
-                glCtx.blendState.getSrcAlpha(), glCtx.blendState.getDstAlpha());
-        }
-        if (restoredTextureUnits != null) {
-            for (int i = 0; i < restoredTextureUnits.size(); i++) {
-                final int textureUnit = restoredTextureUnits.getInt(i);
-                postTextureUnitState(textureUnit, glCtx.textures.getTextureUnitStates(textureUnit).isEnabled());
-            }
-        }
+        postBlendChangeIfMoved(glCtx, true,
+            blendSrcRgbBeforeRestore, blendDstRgbBeforeRestore,
+            blendSrcAlphaBeforeRestore, blendDstAlphaBeforeRestore);
+        postRestoredTextureUnits(glCtx, restoredTextureUnits);
     }
 
     /**
@@ -1955,9 +1976,14 @@ public class GLStateManager {
         return dch != null && dch.isOverrideHeld();
     }
 
+    /** Whether {@code bit} is both in the restore set and in the changed mask. */
+    private static boolean restoreChanged(int restore, int changed, int bit) {
+        return (restore & bit) != 0 && (changed & bit) != 0;
+    }
+
     private static void issueRestoredBackendState(GLContextState glCtx, int restore) {
         final int changed = glCtx.restoreChangedMask;
-        if ((restore & StateSet.R_DEPTH) != 0 && (changed & StateSet.R_DEPTH) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_DEPTH)) {
             EXECUTOR.depthFunc(glCtx.depthState.getFunc());
             if (!isDepthColorOverridden()) {
                 EXECUTOR.depthMask(glCtx.depthState.isMaskEnabled());
@@ -1978,19 +2004,19 @@ public class GLStateManager {
                 }
             }
         }
-        if ((restore & StateSet.R_COLOR_MASK) != 0 && (changed & StateSet.R_COLOR_MASK) != 0 && !isDepthColorOverridden()) {
+        if (restoreChanged(restore, changed, StateSet.R_COLOR_MASK) && !isDepthColorOverridden()) {
             EXECUTOR.colorMask(glCtx.colorMask.red, glCtx.colorMask.green, glCtx.colorMask.blue, glCtx.colorMask.alpha);
         }
-        if ((restore & StateSet.R_CLEAR_COLOR) != 0 && (changed & StateSet.R_CLEAR_COLOR) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_CLEAR_COLOR)) {
             EXECUTOR.clearColor(glCtx.clearColor.getRed(), glCtx.clearColor.getGreen(), glCtx.clearColor.getBlue(), glCtx.clearColor.getAlpha());
         }
-        if ((restore & StateSet.R_DRAW_BUFFER) != 0 && (changed & StateSet.R_DRAW_BUFFER) != 0 && glCtx.drawFramebuffer == 0) {
+        if (restoreChanged(restore, changed, StateSet.R_DRAW_BUFFER) && glCtx.drawFramebuffer == 0) {
             EXECUTOR.drawBuffer(glCtx.drawBuffer.getValue());
         }
-        if ((restore & StateSet.R_LOGIC_OP) != 0 && (changed & StateSet.R_LOGIC_OP) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_LOGIC_OP)) {
             EXECUTOR.logicOp(glCtx.logicOpMode.getValue());
         }
-        if ((restore & StateSet.R_STENCIL) != 0 && (changed & StateSet.R_STENCIL) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_STENCIL)) {
             EXECUTOR.stencilFuncSeparate(GL11.GL_FRONT, glCtx.stencilState.getFuncFront(), glCtx.stencilState.getRefFront(), glCtx.stencilState.getValueMaskFront());
             EXECUTOR.stencilFuncSeparate(GL11.GL_BACK, glCtx.stencilState.getFuncBack(), glCtx.stencilState.getRefBack(), glCtx.stencilState.getValueMaskBack());
             EXECUTOR.stencilOpSeparate(GL11.GL_FRONT, glCtx.stencilState.getFailOpFront(), glCtx.stencilState.getZFailOpFront(), glCtx.stencilState.getZPassOpFront());
@@ -1999,30 +2025,30 @@ public class GLStateManager {
             EXECUTOR.stencilMaskSeparate(GL11.GL_BACK, glCtx.stencilState.getWriteMaskBack());
             EXECUTOR.clearStencil(glCtx.stencilState.getClearValue());
         }
-        if ((restore & StateSet.R_VIEWPORT) != 0 && (changed & StateSet.R_VIEWPORT) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_VIEWPORT)) {
             EXECUTOR.viewport(glCtx.viewportState.x, glCtx.viewportState.y, glCtx.viewportState.width, glCtx.viewportState.height);
             EXECUTOR.depthRange(glCtx.viewportState.depthRangeNear, glCtx.viewportState.depthRangeFar);
         }
-        if ((restore & StateSet.R_SCISSOR) != 0 && (changed & StateSet.R_SCISSOR) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_SCISSOR)) {
             EXECUTOR.scissor(glCtx.scissorState.x, glCtx.scissorState.y, glCtx.scissorState.width, glCtx.scissorState.height);
         }
-        if ((restore & StateSet.R_LINE) != 0 && (changed & StateSet.R_LINE) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_LINE)) {
             EXECUTOR.lineWidth(Math.max(lineWidthMin, Math.min(lineWidthMax, glCtx.lineState.getWidth())));
         }
-        if ((restore & StateSet.R_POINT) != 0 && (changed & StateSet.R_POINT) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_POINT)) {
             applyPointState(glCtx);
         }
-        if ((restore & StateSet.R_HINT) != 0 && (changed & StateSet.R_HINT) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_HINT)) {
             applyHintState(glCtx);
         }
-        if ((restore & StateSet.R_POLYGON) != 0 && (changed & StateSet.R_POLYGON) != 0) {
+        if (restoreChanged(restore, changed, StateSet.R_POLYGON)) {
             EXECUTOR.polygonMode(GL11.GL_FRONT_AND_BACK, glCtx.polygonState.getFrontMode());
             EXECUTOR.polygonOffset(glCtx.polygonState.getOffsetFactor(), glCtx.polygonState.getOffsetUnits());
             EXECUTOR.cullFace(glCtx.polygonState.getCullFaceMode());
             EXECUTOR.frontFace(glCtx.polygonState.getFrontFace());
         }
 
-        final boolean restoreTextures = (restore & StateSet.R_TEXTURE) != 0 && (changed & StateSet.R_TEXTURE) != 0;
+        final boolean restoreTextures = restoreChanged(restore, changed, StateSet.R_TEXTURE);
         final boolean restoreActiveUnit = (restore & StateSet.R_ACTIVE_UNIT) != 0;
         if (restoreTextures || restoreActiveUnit) {
             boolean unitTouched = false;
@@ -2045,6 +2071,11 @@ public class GLStateManager {
 
     }
 
+    /** Next generation value after a restore: bumped only when it moved away from the saved value. */
+    private static int bumpedGeneration(int current, int saved) {
+        return current != saved ? current + 1 : current;
+    }
+
     private static void applyRestoredState(StateSet set, boolean blendSnapshotted) {
         final GLContextState glCtx = ctx();
         final int restore = set.restore;
@@ -2053,15 +2084,15 @@ public class GLStateManager {
 
         final int bump = set.bump;
         final int depth = glCtx.attribDepth;
-        if ((bump & StateSet.B_LIGHTING) != 0 && glCtx.lightingGeneration != glCtx.savedLightingGen[depth]) glCtx.lightingGeneration++;
-        if ((bump & StateSet.B_FRAG_FOG) != 0 && glCtx.fragmentGeneration != glCtx.savedFragmentGen[depth]) glCtx.fragmentGeneration++;
-        if ((bump & StateSet.B_FRAG_COLORBUF) != 0 && glCtx.fragmentGeneration != glCtx.savedFragmentGen[depth]) glCtx.fragmentGeneration++;
-        if ((bump & StateSet.B_FRAG_TEXTURE) != 0 && glCtx.fragmentGeneration != glCtx.savedFragmentGen[depth]) glCtx.fragmentGeneration++;
+        if ((bump & StateSet.B_LIGHTING) != 0) glCtx.lightingGeneration = bumpedGeneration(glCtx.lightingGeneration, glCtx.savedLightingGen[depth]);
+        if ((bump & StateSet.B_FRAG_FOG) != 0) glCtx.fragmentGeneration = bumpedGeneration(glCtx.fragmentGeneration, glCtx.savedFragmentGen[depth]);
+        if ((bump & StateSet.B_FRAG_COLORBUF) != 0) glCtx.fragmentGeneration = bumpedGeneration(glCtx.fragmentGeneration, glCtx.savedFragmentGen[depth]);
+        if ((bump & StateSet.B_FRAG_TEXTURE) != 0) glCtx.fragmentGeneration = bumpedGeneration(glCtx.fragmentGeneration, glCtx.savedFragmentGen[depth]);
         if ((bump & StateSet.B_TRANSFORM) != 0) {
-            if (glCtx.mvGeneration != glCtx.savedMvGen[depth]) glCtx.mvGeneration++;
-            if (glCtx.projGeneration != glCtx.savedProjGen[depth]) glCtx.projGeneration++;
-            if (glCtx.texMatrixGeneration != glCtx.savedTexMatGen[depth]) glCtx.texMatrixGeneration++;
-            if (glCtx.colorMatrixGeneration != glCtx.savedColorMatGen[depth]) glCtx.colorMatrixGeneration++;
+            glCtx.mvGeneration = bumpedGeneration(glCtx.mvGeneration, glCtx.savedMvGen[depth]);
+            glCtx.projGeneration = bumpedGeneration(glCtx.projGeneration, glCtx.savedProjGen[depth]);
+            glCtx.texMatrixGeneration = bumpedGeneration(glCtx.texMatrixGeneration, glCtx.savedTexMatGen[depth]);
+            glCtx.colorMatrixGeneration = bumpedGeneration(glCtx.colorMatrixGeneration, glCtx.savedColorMatGen[depth]);
         }
         if ((bump & StateSet.B_CURRENT) != 0) {
             if (glCtx.colorGeneration != glCtx.savedColorGen[depth]) {
@@ -2772,23 +2803,22 @@ public class GLStateManager {
         envColor.put(2, (color & 255) / 255.0F);
         envColor.put(3, (color >> 24 & 255) / 255.0F);
         glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR, envColor);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL13.GL_COMBINE);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, GL13.GL_REPLACE);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_RGB, GL13.GL_CONSTANT);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_OPERAND0_RGB, GL11.GL_SRC_COLOR);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_ALPHA, GL13.GL_REPLACE);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_ALPHA, GL13.GL_PREVIOUS);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_OPERAND0_ALPHA, GL11.GL_SRC_ALPHA);
+        applyOutlineTexEnv(GL13.GL_COMBINE, GL13.GL_REPLACE, GL13.GL_CONSTANT, GL13.GL_REPLACE, GL13.GL_PREVIOUS);
     }
 
     /** Reverts enableOutlineMode to the default modulate texenv. */
     public static void disableOutlineMode() {
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, GL11.GL_MODULATE);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_RGB, GL11.GL_TEXTURE);
+        applyOutlineTexEnv(GL11.GL_MODULATE, GL11.GL_MODULATE, GL11.GL_TEXTURE, GL11.GL_MODULATE, GL11.GL_TEXTURE);
+    }
+
+    /** The seven tracked texenv writes shared by outline enable/disable, in their fixed order. */
+    private static void applyOutlineTexEnv(int mode, int combineRgb, int sourceRgb, int combineAlpha, int sourceAlpha) {
+        glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, mode);
+        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, combineRgb);
+        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_RGB, sourceRgb);
         glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_OPERAND0_RGB, GL11.GL_SRC_COLOR);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_ALPHA, GL11.GL_MODULATE);
-        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_ALPHA, GL11.GL_TEXTURE);
+        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_ALPHA, combineAlpha);
+        glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_ALPHA, sourceAlpha);
         glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_OPERAND0_ALPHA, GL11.GL_SRC_ALPHA);
     }
 
