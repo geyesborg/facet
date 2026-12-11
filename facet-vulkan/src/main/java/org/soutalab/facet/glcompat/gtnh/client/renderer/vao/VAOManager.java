@@ -15,41 +15,40 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.vbo.VertexBuffer;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormat;
 
 /**
- * VAO/VBO creation helpers. <br>
- * There are two categories of buffers:
- *
- * <h3>Mutable buffers (glBufferData)</h3> - Backed by resizable storage. <br>
- * - Can be reallocated at any time. <br>
- * - Suitable for frequently changing geometry or unknown sizes. <br>
- * - Slightly more driver overhead.
- *
- * <h3>Immutable buffers (glBufferStorage)</h3> - Backed by fixed-size storage. <br>
- * - Allocation can happen only once. - Usually faster and more predictable for static or long-lived data. <br>
- * - Use GL_DYNAMIC_STORAGE_BIT if updates are needed. <br>
+ * Builds VAOs around fresh VBOs. Two storage kinds are offered: mutable
+ * buffers (glBufferData, reallocatable at any time, suited to changing or
+ * unknown-size geometry) and immutable buffers (glBufferStorage, allocated
+ * once, usually faster for static data; pass {@code GL_DYNAMIC_STORAGE_BIT}
+ * in the flags when later updates are needed, {@code 0} for GPU-only data).
+ * Where buffer storage is unsupported the storage factories fall back to
+ * mutable allocation. An allocate* factory leaves the buffer allocated, so
+ * it cannot be allocated again.
  */
 public final class VAOManager {
 
-    // true by default, false if disabled/unsupported
     private static boolean vaoEnabled;
 
     private static final boolean vaoUnsupported;
     public static final VaoFunctions VAO;
 
+    // The storage probe is evaluated per call, as before: no caching.
     private static IVertexBuffer createStorageVBO(VertexFormat format, int drawMode, int flags) {
-        if (GLCaps.bufferStorageSupported()) {
-            return new VertexBuffer(format, drawMode, flags);
-        }
-
-        return new VertexBuffer(format, drawMode);
+        return GLCaps.bufferStorageSupported()
+                ? new VertexBuffer(format, drawMode, flags)
+                : new VertexBuffer(format, drawMode);
     }
 
     private static IVertexBuffer allocateStorageVBO(VertexFormat format, int drawMode, ByteBuffer data, int vertexCount,
             int flags) {
-        if (GLCaps.bufferStorageSupported()) {
-            return new VertexBuffer(format, drawMode, data, vertexCount, flags);
-        }
+        return GLCaps.bufferStorageSupported()
+                ? new VertexBuffer(format, drawMode, data, vertexCount, flags)
+                : new VertexBuffer(format, drawMode, data, vertexCount);
+    }
 
-        return new VertexBuffer(format, drawMode, data, vertexCount);
+    // Factory tail shared by all eight creators. hasEbo is explicit (not a
+    // null check) so a caller passing a null ebo keeps the indexed form.
+    private static IVertexArrayObject wrap(IVertexBuffer vbo, IndexBuffer ebo, boolean hasEbo) {
+        return hasEbo ? vao(vbo, ebo) : vao(vbo);
     }
 
     public static IVertexArrayObject vao(IVertexBuffer vbo) {
@@ -57,91 +56,44 @@ public final class VAOManager {
     }
 
     public static IVertexArrayObject vao(IVertexBuffer vbo, IndexBuffer ebo) {
-        return new IndexedVAO(vbo, ebo); // TODO add VAO unsupported compat if it ever becomes an issue (likely won't)
+        // The indexed form deliberately bypasses the vaoEnabled check.
+        return new IndexedVAO(vbo, ebo);
     }
 
-    /**
-     * Creates a mutable VBO, wrapped inside a VAO.
-     */
     public static IVertexArrayObject createMutableVAO(VertexFormat format, int drawMode) {
-        return vao(new VertexBuffer(format, drawMode));
+        return wrap(new VertexBuffer(format, drawMode), null, false);
     }
 
-    /**
-     * Creates a mutable VBO, wrapped inside a VAO with an EBO.
-     */
     public static IVertexArrayObject createMutableVAO(VertexFormat format, int drawMode, IndexBuffer ebo) {
-        return vao(new VertexBuffer(format, drawMode), ebo);
+        return wrap(new VertexBuffer(format, drawMode), ebo, true);
     }
 
-    /**
-     * Creates & allocates a mutable VBO, wrapped inside a VAO.
-     */
     public static IVertexArrayObject allocateMutableVAO(VertexFormat format, int drawMode, ByteBuffer data,
             int vertexCount) {
-        return vao(new VertexBuffer(format, drawMode, data, vertexCount));
+        return wrap(new VertexBuffer(format, drawMode, data, vertexCount), null, false);
     }
 
-    /**
-     * Creates & allocates a mutable VBO, wrapped inside a VAO with an EBO.
-     */
     public static IVertexArrayObject allocateMutableVAO(VertexFormat format, int drawMode, ByteBuffer data,
             int vertexCount, IndexBuffer ebo) {
-        return vao(new VertexBuffer(format, drawMode, data, vertexCount), ebo);
+        return wrap(new VertexBuffer(format, drawMode, data, vertexCount), ebo, true);
     }
 
-    /**
-     * Creates an immutable VBO, wrapped inside a VAO.
-     * <p>
-     * After the first {@link IVertexBuffer#allocate} call, the buffer can no longer be allocated again.
-     *
-     * @param flags Buffer storage flags passed to glBufferStorage. <br>
-     *              Use {@code 0} for fully immutable GPU-only data. <br>
-     *              Use {@code GL44.GL_DYNAMIC_STORAGE_BIT} to allow updates via {@link IVertexBuffer#update}.
-     */
     public static IVertexArrayObject createStorageVAO(VertexFormat format, int drawMode, int flags) {
-        return vao(createStorageVBO(format, drawMode, flags));
+        return wrap(createStorageVBO(format, drawMode, flags), null, false);
     }
 
-    /**
-     * Creates an immutable VBO, wrapped inside a VAO with an EBO.
-     * <p>
-     * After the first {@link IVertexBuffer#allocate} call, the buffer can no longer be allocated again.
-     *
-     * @param flags Buffer storage flags passed to glBufferStorage. <br>
-     *              Use {@code 0} for fully immutable GPU-only data. <br>
-     *              Use {@code GL44.GL_DYNAMIC_STORAGE_BIT} to allow updates via {@link IVertexBuffer#update}.
-     */
     public static IVertexArrayObject createStorageVAO(VertexFormat format, int drawMode, int flags, IndexBuffer ebo) {
-        return vao(createStorageVBO(format, drawMode, flags), ebo);
+        return wrap(createStorageVBO(format, drawMode, flags), ebo, true);
     }
 
-    /**
-     * Creates & allocates an immutable VBO, wrapped inside a VAO.
-     * <p>
-     * This buffer can no longer be reallocated again with {@link IVertexBuffer#allocate}.
-     *
-     * @param flags Buffer storage flags passed to glBufferStorage. <br>
-     *              Use {@code 0} for fully immutable GPU-only data. <br>
-     *              Use {@code GL44.GL_DYNAMIC_STORAGE_BIT} to allow updates via {@link IVertexBuffer#update}.
-     */
     public static IVertexArrayObject allocateStorageVAO(VertexFormat format, int drawMode, ByteBuffer data,
             int vertexCount, int flags) {
-        return vao(allocateStorageVBO(format, drawMode, data, vertexCount, flags));
+        return wrap(allocateStorageVBO(format, drawMode, data, vertexCount, flags), null, false);
     }
 
-    /**
-     * Creates & allocates an immutable VBO, wrapped inside a VAO with an EBO.
-     * <p>
-     * This buffer can no longer be reallocated again with {@link IVertexBuffer#allocate}.
-     *
-     * @param flags Buffer storage flags passed to glBufferStorage. <br>
-     *              Use {@code 0} for fully immutable GPU-only data. <br>
-     *              Use {@code GL44.GL_DYNAMIC_STORAGE_BIT} to allow updates via {@link IVertexBuffer#update}.
-     */
     public static IVertexArrayObject allocateStorageVAO(VertexFormat format, int drawMode, ByteBuffer data,
             int vertexCount, int flags, IndexBuffer ebo) {
-        return vao(allocateStorageVBO(format, drawMode, data, vertexCount, flags), ebo);
+        return wrap(allocateStorageVBO(format, drawMode, data, vertexCount, flags), ebo, true);
     }
 
     public static boolean isVaoEnabled() {
@@ -153,7 +105,7 @@ public final class VAOManager {
     }
 
     public static void enableVao() {
-        vaoEnabled = !vaoUnsupported; // Only allow VAO's to be enabled if they are supported
+        vaoEnabled = !vaoUnsupported;
     }
 
     static {

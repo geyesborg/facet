@@ -10,6 +10,10 @@ package org.soutalab.facet.glcompat.gtnh.client.renderer;
 
 import java.nio.ByteBuffer;
 
+/**
+ * A {@link DirectTessellator} that reports each draw to a callback; when the
+ * callback answers true the tessellator resets itself for the next batch.
+ */
 public final class CallbackTessellator extends DirectTessellator {
 
     private DirectDrawCallback drawCallback;
@@ -44,7 +48,7 @@ public final class CallbackTessellator extends DirectTessellator {
     public int draw() {
         final int result = super.draw();
         if (drawCallback != null && drawCallback.onDraw(this)) {
-            this.reset();
+            reset();
         }
         return result;
     }
