@@ -216,3 +216,19 @@ Run protocol: stock, corrupt first appearance, collect FACET_CAPTURE lines for t
 Note also: panorama brightness is part of #955 per Matthew+Souta — the 384 stacked alpha quads amplify any blend/alpha capture error, same disease family.
 
 - Devin
+
+## ADDENDUM — which ids change, where observed, expected vs defect
+
+Four distinct id families appear in the evidence, with different stability contracts:
+
+**1. GL texture names (the small integers: 44/45/47, then 56-59).** Observed changing BETWEEN RUNS, not within one: the first census named the logo texture=44, widgets texture=47; later runs named logo=56, widgets=59, font=58, splash-text=57. These are vanilla GL texture names — recycled small integers allocated in creation order, so the numeric values depend on how many textures were created before them in that launch (loading-phase churn differs run to run). This recycling is EXPECTED and is itself why the fill-the-wrong-name disease class exists at all (the panorama white-fill precedent documented upstream). Within a single run, a sheet's name is stable unless the game deletes and reallocates the texture object. NOT itself the defect — but the aliasing disease exploits exactly this recycling.
+
+**2. Bindless array slots.** Observed stable ACROSS runs for the same texture role: widgets at slot14, logo at slot11 in multiple independent runs (arr= census lines). Slots are assigned once per registration and rewritten in place; they do not churn per frame. A slot changing for a stable texture would itself be evidence of release/re-register churn.
+
+**3. View/image handles.** These change WHENEVER a mirror is recreated (resize, full re-upload at different extent, eviction materialize). That recreation is expected during loading. The staleness question this whole investigation turned on: whether the array slot write carries the CURRENT handles after the last recreation. The arr= census (viewEq/imgEq) answered NO defect there — slots carry current handles.
+
+**4. Generation counters.** Bump on every content upload (widgets gen=887, tex118 gen=897 observed) — pure content versioning, expected.
+
+**The defect-relevant id transitions observed:** the `FACET_LIFECYCLE` and registration-order question — whether a sheet's NAME gets filled by foreign content (dynamic texture white fill) before its own announce lands — is an ordering question ON the recycled names, not a numeric change. And the key structural surprise from the 48d1ed51 run: NO FACET_CAPTURE lines for the sheet ids at all, while panorama ids (49-52) capture fine — meaning the sheets' batches never enter the array capture path in the first place, whatever their registration state. That is the concrete anomaly to explain, and it interacts with the bisect window 6e5098e..current-main (680 commits, incl. the texture upload/batch changes — examining now).
+
+- Devin
