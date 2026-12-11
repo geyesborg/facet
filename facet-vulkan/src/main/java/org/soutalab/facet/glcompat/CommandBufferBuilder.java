@@ -24,9 +24,9 @@ public final class CommandBufferBuilder {
     private CommandBufferBuilder() {}
 
     /**
-     * Build commands with transform collapsing optimization.
-     * Accumulates MODELVIEW transforms and emits MultMatrix at barriers (draws, CallList).
-     * Uses mergedRanges where consecutive same-transform draws are combined.
+     * Copies every raw command to the final buffer, emitting each accumulated draw range
+     * immediately after the raw command it was recorded against. Draws recorded past the
+     * last raw command are emitted at the end, in list order.
      */
     public static void buildFromRawBuffer(
             CommandBuffer rawBuffer,
@@ -34,25 +34,26 @@ public final class CommandBufferBuilder {
             CommandBuffer finalBuffer) {
 
         rawBuffer.resetRead();
-        int cmdIndex = 0;
         int rangeIndex = 0;
-
-        AccumulatedDraw draw;
-        while (rawBuffer.hasRemaining()) {
+        for (int cmdIndex = 0; rawBuffer.hasRemaining(); cmdIndex++) {
             CommandBufferProcessor.copyCommand(rawBuffer, finalBuffer);
-
-            while (rangeIndex < accumulatedDraws.size() && (draw = accumulatedDraws.get(rangeIndex)).commandIndex == cmdIndex) {
-                emitDrawRangeToBuffer(draw, finalBuffer, rangeIndex);
-                rangeIndex++;
-            }
-
-            cmdIndex++;
+            rangeIndex = emitDrawsRecordedAt(accumulatedDraws, finalBuffer, rangeIndex, cmdIndex);
         }
-
         while (rangeIndex < accumulatedDraws.size()) {
             emitDrawRangeToBuffer(accumulatedDraws.get(rangeIndex), finalBuffer, rangeIndex);
             rangeIndex++;
         }
+    }
+
+    /** Emits the draws recorded against {@code cmdIndex}; returns the next unemitted index. */
+    private static int emitDrawsRecordedAt(
+            List<AccumulatedDraw> accumulatedDraws, CommandBuffer out, int rangeIndex, int cmdIndex) {
+        while (rangeIndex < accumulatedDraws.size()
+                && accumulatedDraws.get(rangeIndex).commandIndex == cmdIndex) {
+            emitDrawRangeToBuffer(accumulatedDraws.get(rangeIndex), out, rangeIndex);
+            rangeIndex++;
+        }
+        return rangeIndex;
     }
 
     /**
@@ -65,9 +66,8 @@ public final class CommandBufferBuilder {
 
         if (draw.restoreData != null) {
             out.writeDrawRangeRestore(vboIdx, draw.restoreData);
-            return;
+        } else {
+            out.writeDrawRange(vboIdx);
         }
-
-        out.writeDrawRange(vboIdx);
     }
 }

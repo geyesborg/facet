@@ -98,53 +98,17 @@ public final class CommandBufferProcessor {
             case GLCommand.ORTHO -> out.writeOrtho(raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble());
             case GLCommand.FRUSTUM -> out.writeFrustum(raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble());
 
-            case GLCommand.MULT_MATRIX -> { out.writeMultMatrix(raw.readMatrix4f(tempMatrix)); }
-            case GLCommand.LOAD_MATRIX -> { out.writeLoadMatrix(raw.readMatrix4f(tempMatrix)); }
+            case GLCommand.MULT_MATRIX -> out.writeMultMatrix(raw.readMatrix4f(tempMatrix));
+            case GLCommand.LOAD_MATRIX -> out.writeLoadMatrix(raw.readMatrix4f(tempMatrix));
 
-            // FloatBuffer commands (inline 4 floats max)
-            case GLCommand.FOG -> {
-                final int pname = raw.readInt();
-                final int count = raw.readInt();
-                final FloatBuffer fb = FloatBuffer.allocate(count);
-                for (int i = 0; i < count; i++) fb.put(raw.readFloat());
-                fb.flip();
-                out.writeFog(pname, fb);
-            }
-            case GLCommand.LIGHT -> {
-                final int light = raw.readInt();
-                final int pname = raw.readInt();
-                final int count = raw.readInt();
-                final FloatBuffer fb = FloatBuffer.allocate(count);
-                for (int i = 0; i < count; i++) fb.put(raw.readFloat());
-                fb.flip();
-                out.writeLight(light, pname, fb);
-            }
-            case GLCommand.LIGHT_MODEL -> {
-                final int pname = raw.readInt();
-                final int count = raw.readInt();
-                final FloatBuffer fb = FloatBuffer.allocate(count);
-                for (int i = 0; i < count; i++) fb.put(raw.readFloat());
-                fb.flip();
-                out.writeLightModel(pname, fb);
-            }
-            case GLCommand.MATERIAL -> {
-                final int face = raw.readInt();
-                final int pname = raw.readInt();
-                final int count = raw.readInt();
-                final FloatBuffer fb = FloatBuffer.allocate(count);
-                for (int i = 0; i < count; i++) fb.put(raw.readFloat());
-                fb.flip();
-                out.writeMaterial(face, pname, fb);
-            }
+            // FloatBuffer commands (inline 4 floats max): prefix ints first, then the counted floats.
+            case GLCommand.FOG -> out.writeFog(raw.readInt(), readFloats(raw));
+            case GLCommand.LIGHT -> out.writeLight(raw.readInt(), raw.readInt(), readFloats(raw));
+            case GLCommand.LIGHT_MODEL -> out.writeLightModel(raw.readInt(), readFloats(raw));
+            case GLCommand.MATERIAL -> out.writeMaterial(raw.readInt(), raw.readInt(), readFloats(raw));
 
-            case GLCommand.CLIP_PLANE -> {
-                final int plane = raw.readInt();
-                final double a = raw.readDouble();
-                final double b = raw.readDouble();
-                final double c = raw.readDouble();
-                final double d = raw.readDouble();
-                out.writeClipPlane(plane, a, b, c, d);
-            }
+            case GLCommand.CLIP_PLANE -> out.writeClipPlane(
+                raw.readInt(), raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble());
 
             case GLCommand.DRAW_RANGE -> out.writeDrawRange(raw.readInt());
             case GLCommand.CALL_LIST -> out.writeCallList(raw.readInt());
@@ -161,5 +125,14 @@ public final class CommandBufferProcessor {
 
             default -> GLStateManager.LOGGER.warn("[CommandBufferProcessor] Unknown opcode in buffer copy: {}", opcode);
         }
+    }
+
+    /** Reads a counted inline float block, flipped ready for the write side. */
+    private static FloatBuffer readFloats(CommandBuffer raw) {
+        final int count = raw.readInt();
+        final FloatBuffer fb = FloatBuffer.allocate(count);
+        for (int i = 0; i < count; i++) fb.put(raw.readFloat());
+        fb.flip();
+        return fb;
     }
 }
