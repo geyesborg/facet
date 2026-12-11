@@ -6388,11 +6388,10 @@ public final class VulkanContext {
             if (this.memoryBudgetSupported) {
                 deviceExtensions.add(org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             }
-            // Wave 3B: VK_KHR_fragment_shading_rate (pipelineFragmentShadingRate) for hardware
-            // distance-ring VRS on RDNA2+ / modern GPUs. Guarded by extension + feature query
-            // and kill-switch -Dfacet.vulkan.vrs=false; Intel UHD 630 / Lavapipe do not advertise it.
-            boolean vrsDisabled = "false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.vrs"));
-            if (!vrsDisabled && advertised.contains(
+            // VK_KHR_fragment_shading_rate is strictly opt-in (-Dfacet.vulkan.vrs=true)
+            // so native 1x1 shading sharpness is always preserved by default.
+            boolean vrsEnabled = "true".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.vrs"));
+            if (vrsEnabled && advertised.contains(
                     org.lwjgl.vulkan.KHRFragmentShadingRate.VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)) {
                 org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsrQuery =
                         org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.calloc(stack)

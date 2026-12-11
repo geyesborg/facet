@@ -1898,8 +1898,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // one run is carried into the next run instead of being re-read from packed[].
         boolean nextGeneral = commandCount > 0 && packed[offset * 4 + 3] != 0;
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrologue");
-        CameraPose c4Pose = (kind == TerrainPassKind.MAIN_CUTOUT && shell != null && !sampleCaptureArmed)
-                ? world.mainPose() : null;
+        // Cutout always keeps alpha-test discard (C4 opaque routing disabled).
+        CameraPose c4Pose = null;
         List<org.soutalab.facet.core.geometry.SectionDesc> c4Descs =
                 c4Pose != null ? store.descriptors() : null;
         double c4CamX = c4Pose != null ? c4Pose.x() : 0.0;
@@ -2050,7 +2050,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     sortedIndexSegments[slot] = sortedSeg;
                     sortedIndexSegmentAddresses[slot] = sortedAddr;
                 }
-                long tEpoch = (index == 0 && base == 0 && sortedIndexCursor[slot] == 0)
+                long tEpoch = (kind == TerrainPassKind.MAIN_TRANSLUCENT
+                        && index == 0 && base == 0 && sortedIndexCursor[slot] == 0)
                         ? drawStage.mainTranslucentPackedEpoch() : 0L;
                 if (tEpoch > 0L && stagedTranslucentEpoch[slot] == tEpoch
                         && stagedTranslucentGeneral[slot] == general
@@ -3769,16 +3770,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     : (!kind.isShadow() && region == 1) ? 2
                     : (!kind.isShadow() && region == 2) ? 4
                     : (!kind.isShadow() && region == 3) ? 3 : 1;
-            int vrsLevel = (!context.pipelineFragmentShadingRateSupported() || kind.isShadow())
-                    ? 0
-                    : (shell != null ? 3
-                            : (stream instanceof Lane1CommandStream lcs ? lcs.coarseShadingRateLevel() : 0));
-            if (vrsLevel == 1 && kind == TerrainPassKind.MAIN_CUTOUT) {
-                vrsLevel = 2;
-            }
-            boolean vrsActive = vrsLevel > 0;
-            int curVrsW = 1;
-            int curVrsH = 1;
+            // Native 1x1 shading rate for terrain (no coarse VRS quality degradation).
             for (int ring = 0; ring < ringCount; ring++) {
                 int drawRegion;
                 int drawBase;
@@ -3808,40 +3800,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     drawRegion = 7;
                     drawBase = 4 * MAX_AXIS_RUNS_PER_SECTION + 2;
                 }
-                // C4: distant CUTOUT sections (>= 96 blocks) render through the SOLID
-                // programs on the built-in vanilla path (no alpha-test discard, early-Z
-                // restored). Under a shader pack (shell == null) the pack program stays
-                // bound so pack cutout semantics are preserved. Keeps the single
-                // vkCmdDrawIndexedIndirectCount call site required by Lane1SinkTraceWiringTest.
-                if (shell != null && (drawRegion == 11 || drawRegion == 12)) {
-                    shell.bindTerrainProgram(streamIndex == 0
-                            ? axisPrograms[kind.ordinal() - 1]
-                            : generalPrograms[kind.ordinal() - 1]);
-                }
-                if (vrsActive) {
-                    // Distance-ring hardware VRS (Wave 3B):
-                    //   Near (<32 blk: 0,1,2,3) -> 1x1 (native sharpness)
-                    //   Mid  (32..64 blk: 4,8)  -> 2x1
-                    //   Far  (>64 blk: 5,7,9,10,11,12) -> 2x2
-                    // Note: ShellStream.bindTerrainProgram above resets VRS to 1x1 if it rebinds for region 11/12.
-                    if (shell != null && (drawRegion == 11 || drawRegion == 12)) {
-                        curVrsW = 1;
-                        curVrsH = 1;
-                    }
-                    int targetW = (drawRegion <= 3) ? (vrsLevel >= 2 ? 2 : 1) : 2;
-                    int targetH = (drawRegion <= 3) ? (vrsLevel >= 3 ? 2 : 1) : 2;
-                    if (targetW != curVrsW || targetH != curVrsH) {
-                        VulkanContext.setFragmentShadingRate(cmd, targetW, targetH);
-                        curVrsW = targetW;
-                        curVrsH = targetH;
-                    }
-                }
                 VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                         (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                         (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);
-            }
-            if (vrsActive && (curVrsW != 1 || curVrsH != 1)) {
-                VulkanContext.setFragmentShadingRate(cmd, 1, 1);
             }
             Lane1SinkTrace.noteCountDraw(this.frameId, layer);
             ShadowVertexCensus.noteGpuCullDraw(kind.isShadow());
@@ -4750,7 +4711,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 // are unaffected: the dedupe never outlives this stream.
                 return;
             }
-            boolean general = program == generalPrograms[kindOrdinal];
+            boolean general = program == generalPrograms[kindOrdinal]
+                    || (kindOrdinal > 0 && program == generalPrograms[kindOrdinal - 1]);
             long pipeline = pipelineFor(colorFormat, depthFormat, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             // P21: the terrain pipelines declare VK_DYNAMIC_STATE_FRONT_FACE. A main-view pass
@@ -4763,14 +4725,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(commandBuffer,
                     org.soutalab.facet.vulkan.PresentFlip.frontFace(FRONT_FACE, flip));
             if (context.pipelineFragmentShadingRateSupported()) {
-                if (kindOrdinal == TerrainPassKind.MAIN_TRANSLUCENT.ordinal()) {
-                    VulkanContext.setFragmentShadingRate(commandBuffer, 2, 2);
-                } else if (kindOrdinal == TerrainPassKind.MAIN_SOLID.ordinal()
-                        || kindOrdinal == TerrainPassKind.MAIN_CUTOUT.ordinal()) {
-                    VulkanContext.setFragmentShadingRate(commandBuffer, 2, 1);
-                } else {
-                    VulkanContext.setFragmentShadingRate(commandBuffer, 1, 1);
-                }
+                VulkanContext.setFragmentShadingRate(commandBuffer, 1, 1);
             }
             // R-125 sampling instrument: armed draws bind the capture set family
             // through the capture pipeline layout; off, the production pair as before.
@@ -5528,9 +5483,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * handed in by the pass; 1.0 disables the filtering, which is the placeholder's form.
      */
     private long createAtlasSampler(int maxLod, float anisotropy) {
-        int mipMode = context.deviceType() == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
-                ? VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST : VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        return createSampler(VK10.VK_FILTER_NEAREST, mipMode,
+        return createSampler(VK10.VK_FILTER_NEAREST, VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR,
                 (float) maxLod, anisotropy);
     }
 
