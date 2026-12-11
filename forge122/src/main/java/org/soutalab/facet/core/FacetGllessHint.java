@@ -49,7 +49,8 @@ public final class FacetGllessHint {
             boolean lwjgl3 = probeCapabilities("lwjgl3", "org.lwjgl.opengl.GL", "getCapabilities");
             boolean lwjgl2 = probeCapabilities("lwjgl2", "org.lwjgl.opengl.GLContext", "getCapabilities")
                     || probeCapabilities("lwjgl2", "org.lwjglx.opengl.GLContext", "getCapabilities");
-            if (lwjgl3 && lwjgl2) {
+            noteVoxelMapFboState();
+            if (lwjgl3 && lwjgl2 && NOTED_ONCE.contains("FACET_VOXEL_FBO")) {
                 capsProbeAllDone = true;
             }
         } finally {
@@ -82,6 +83,53 @@ public final class FacetGllessHint {
         }
         System.out.println(line.toString());
         return true;
+    }
+
+    /**
+     * One-shot read of VoxelMap's GLUtils statics (item 19): the mod freezes
+     * {@code fboEnabled} at class load from the LWJGL2 capabilities, and whether
+     * that read saw the advertised framebuffer-object flag - and which texture
+     * name its FBO holds - decides which render path the minimap takes. Absent
+     * mod, absent fields and a not-yet-loaded class all stay silent.
+     */
+    private static void noteVoxelMapFboState() {
+        if (NOTED_ONCE.contains("FACET_VOXEL_FBO")) return;
+        try {
+            Class<?> glUtils = Class.forName("com.mamiyaotaru.voxelmap.util.GLUtils", false,
+                    FacetGllessHint.class.getClassLoader());
+            // An uninitialised class reads as all-default: only a state the class
+            // initializer or setupFBO could have written (a flag up, or a name
+            // allocated) is a state worth printing, and only it consumes the note.
+            boolean initialized = false;
+            try {
+                initialized = glUtils.getField("fboEnabled").getBoolean(null)
+                        || glUtils.getField("openGL14Enabled").getBoolean(null)
+                        || glUtils.getField("fboTextureID").getInt(null) != 0;
+            } catch (Throwable ignored) {
+            }
+            if (!initialized) return;
+            if (!NOTED_ONCE.add("FACET_VOXEL_FBO")) return;
+            StringBuilder line = new StringBuilder("[Facet] FACET_VOXEL_FBO");
+            for (String field : new String[] {"fboEnabled", "openGL14Enabled", "hasAlphaBits"}) {
+                try {
+                    line.append(' ').append(field).append('=')
+                            .append(glUtils.getField(field).getBoolean(null));
+                } catch (Throwable unreadable) {
+                    line.append(' ').append(field).append("=unreadable");
+                }
+            }
+            for (String field : new String[] {"fboID", "fboTextureID"}) {
+                try {
+                    line.append(' ').append(field).append('=')
+                            .append(glUtils.getField(field).getInt(null));
+                } catch (Throwable unreadable) {
+                    line.append(' ').append(field).append("=unreadable");
+                }
+            }
+            System.out.println(line.toString());
+        } catch (Throwable absent) {
+            // no VoxelMap in this run
+        }
     }
 
     private static String capabilityFlag(Object caps, String field) {
