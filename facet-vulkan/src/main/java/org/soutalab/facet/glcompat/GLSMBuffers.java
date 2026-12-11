@@ -34,8 +34,51 @@ import static org.soutalab.facet.glcompat.GLStateManager.shouldBypassCache;
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 public final class GLSMBuffers {
-
     private GLSMBuffers() {}
+
+
+    // ---- cleanroom helpers (q-1336): typed-family plumbing, own expression ----
+
+    /** Runs {@code upload} against a native copy, freeing it on every path. */
+    private static void withNativeCopy(ByteBuffer copy, java.util.function.Consumer<ByteBuffer> upload) {
+        try {
+            upload.accept(copy);
+        } finally {
+            MemoryUtilities.memFree(copy);
+        }
+    }
+
+    /**
+     * Allocates a native staging buffer, lets {@code fetch} fill it, then drains
+     * it through {@code drain}. The staging buffer is rewound before draining:
+     * the readback position contract is the executor's, not this layer's, so the
+     * array form must read from the first written byte whatever position the
+     * executor left behind (an executor that advances the position otherwise
+     * leaves an empty view and every array readback underflows).
+     */
+    private static void readbackInto(int bytes, java.util.function.Consumer<ByteBuffer> fetch,
+                                     java.util.function.Consumer<ByteBuffer> drain) {
+        final ByteBuffer staging = MemoryUtilities.memAlloc(bytes);
+        try {
+            fetch.accept(staging);
+            staging.rewind();
+            drain.accept(staging);
+        } finally {
+            MemoryUtilities.memFree(staging);
+        }
+    }
+
+    private static void fillNames(IntBuffer names, java.util.function.IntSupplier next) {
+        for (int i = names.position(); i < names.limit(); i++) names.put(i, next.getAsInt());
+    }
+
+    private static void fillNames(int[] names, java.util.function.IntSupplier next) {
+        for (int i = 0; i < names.length; i++) names[i] = next.getAsInt();
+    }
+
+    private static void forEachName(int[] names, java.util.function.IntConsumer action) {
+        for (int name : names) action.accept(name);
+    }
 
     public static void glDeleteBuffers(int buffer) {
         rejectExitCapture();
@@ -56,203 +99,24 @@ public final class GLSMBuffers {
         EXECUTOR.deleteBuffers(buffers);
     }
 
-    public static void glDeleteBuffers(int[] buffers) {
-        for (int buffer : buffers) {
-            GLSMBuffers.glDeleteBuffers(buffer);
-        }
-    }
-
     public static void glBindBuffer(int target, int buffer) {
         rejectExitCapture();
-        if (target == GL15.GL_ARRAY_BUFFER) {
-            ctx().boundVBO = buffer;
-        } else if (target == GL15.GL_ELEMENT_ARRAY_BUFFER) {
-            ctx().vaos.onBindEBO(buffer);
-        } else if (target == GL21.GL_PIXEL_UNPACK_BUFFER) {
-            ctx().boundPixelUnpackBuffer = buffer;
-        } else if (target == GL21.GL_PIXEL_PACK_BUFFER) {
-            ctx().boundPixelPackBuffer = buffer;
-        } else if (target == GL31.GL_COPY_READ_BUFFER) {
-            ctx().boundCopyReadBuffer = buffer;
-        } else if (target == GL31.GL_COPY_WRITE_BUFFER) {
-            ctx().boundCopyWriteBuffer = buffer;
+        switch (target) {
+            case GL15.GL_ARRAY_BUFFER -> ctx().boundVBO = buffer;
+            case GL15.GL_ELEMENT_ARRAY_BUFFER -> ctx().vaos.onBindEBO(buffer);
+            case GL21.GL_PIXEL_UNPACK_BUFFER -> ctx().boundPixelUnpackBuffer = buffer;
+            case GL21.GL_PIXEL_PACK_BUFFER -> ctx().boundPixelPackBuffer = buffer;
+            case GL31.GL_COPY_READ_BUFFER -> ctx().boundCopyReadBuffer = buffer;
+            case GL31.GL_COPY_WRITE_BUFFER -> ctx().boundCopyWriteBuffer = buffer;
+            default -> { }
         }
         EXECUTOR.bindBuffer(target, buffer);
     }
-
-    public static int glGenBuffers() {
-        return EXECUTOR.genBuffers();
-    }
-
-    public static void glGenBuffers(IntBuffer buffers) {
-        for (int i = buffers.position(); i < buffers.limit(); i++) buffers.put(i, EXECUTOR.genBuffers());
-    }
-
-    public static void glGenBuffers(int[] buffers) {
-        for (int i = 0; i < buffers.length; i++) buffers[i] = EXECUTOR.genBuffers();
-    }
-
-    public static void glBufferData(int target, long size, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, size, usage); }
-
-    public static void glBufferData(int target, int[] data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
-
-    public static void glBufferData(int target, float[] data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
-
-    public static void glBufferData(int target, java.nio.ByteBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
-
-    public static void glBufferData(int target, java.nio.ShortBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
-
-    public static void glBufferData(int target, java.nio.IntBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
-
-    public static void glBufferData(int target, java.nio.FloatBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
-
-    public static void glBufferData(int target, java.nio.DoubleBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
-
-    public static void glBufferData(int target, LongBuffer data, int usage) { onBufferRespec(target); glBufferData(target, MemoryUtilities.memByteBuffer(data), usage); }
-
-    public static void glBufferData(int target, short[] data, int usage) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferData(target, copy, usage);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glBufferData(int target, long[] data, int usage) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferData(target, copy, usage);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glBufferData(int target, double[] data, int usage) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferData(target, copy, usage);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glBufferSubData(int target, long offset, java.nio.ByteBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
-
-    public static void glBufferSubData(int target, long offset, java.nio.ShortBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
-
-    public static void glBufferSubData(int target, long offset, java.nio.IntBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
-
-    public static void glBufferSubData(int target, long offset, java.nio.FloatBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
-
-    public static void glBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
-
-    public static void glBufferSubData(int target, long offset, LongBuffer data) { glBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data)); }
-
-    public static void glBufferSubData(int target, long offset, short[] data) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferSubData(target, offset, copy);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glBufferSubData(int target, long offset, int[] data) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferSubData(target, offset, copy);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glBufferSubData(int target, long offset, long[] data) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferSubData(target, offset, copy);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glBufferSubData(int target, long offset, float[] data) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferSubData(target, offset, copy);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glBufferSubData(int target, long offset, double[] data) {
-        final ByteBuffer copy = GLStateManager.copyOf(data);
-        GLSMBuffers.glBufferSubData(target, offset, copy);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glGetBufferSubData(int target, long offset, java.nio.ByteBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
-
-    public static void glGetBufferSubData(int target, long offset, java.nio.ShortBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
-
-    public static void glGetBufferSubData(int target, long offset, java.nio.IntBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
-
-    public static void glGetBufferSubData(int target, long offset, java.nio.FloatBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
-
-    public static void glGetBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
-
-    public static void glGetBufferSubData(int target, long offset, LongBuffer data) { glGetBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data)); }
-
-    public static void glGetBufferSubData(int target, long offset, short[] data) {
-        final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 1);
-        GLSMBuffers.glGetBufferSubData(target, offset, copy);
-        // The readback's position contract is the executor's, not this layer's: rewind
-        // before the typed get, so the array form reads from the first written byte
-        // whatever the executor left the position at. Without it, an executor that
-        // advances the position (the store's old put form) left an empty view here
-        // and every array readback threw BufferUnderflowException (R1-2, first layer).
-        copy.rewind();
-        copy.asShortBuffer().get(data);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glGetBufferSubData(int target, long offset, int[] data) {
-        final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 2);
-        GLSMBuffers.glGetBufferSubData(target, offset, copy);
-        copy.rewind();
-        copy.asIntBuffer().get(data);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glGetBufferSubData(int target, long offset, long[] data) {
-        final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 3);
-        GLSMBuffers.glGetBufferSubData(target, offset, copy);
-        copy.rewind();
-        copy.asLongBuffer().get(data);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glGetBufferSubData(int target, long offset, float[] data) {
-        final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 2);
-        GLSMBuffers.glGetBufferSubData(target, offset, copy);
-        copy.rewind();
-        copy.asFloatBuffer().get(data);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static void glGetBufferSubData(int target, long offset, double[] data) {
-        final ByteBuffer copy = MemoryUtilities.memAlloc(data.length << 3);
-        GLSMBuffers.glGetBufferSubData(target, offset, copy);
-        copy.rewind();
-        copy.asDoubleBuffer().get(data);
-        MemoryUtilities.memFree(copy);
-    }
-
-    public static int glGetBufferParameteri(int target, int pname) { rejectExitCapture(); return EXECUTOR.getBufferParameteri(target, pname); }
 
     public static void glDeleteSync(long sync) {
         rejectExitCapture();
         EXECUTOR.deleteSync(sync);
     }
-
-    public static long glFenceSync(int condition, int flags) { rejectExitCapture(); return EXECUTOR.fenceSync(condition, flags); }
-
-    public static int glClientWaitSync(long sync, int flags, long timeout) { rejectExitCapture(); return EXECUTOR.clientWaitSync(sync, flags, timeout); }
-
-    public static void glWaitSync(long sync, int flags, long timeout) { rejectExitCapture(); EXECUTOR.waitSync(sync, flags, timeout); }
-
-    public static int glGetSynci(long sync, int pname, IntBuffer length) { rejectExitCapture(); return EXECUTOR.getSynci(sync, pname, length); }
-
-    public static int glCreateBuffers() {
-            return EXECUTOR.createBuffers();
-        }
-
-    public static void glCreateBuffers(IntBuffer buffers) {
-            for (int i = buffers.position(); i < buffers.limit(); i++) buffers.put(i, EXECUTOR.createBuffers());
-        }
-
-    public static void glCreateBuffers(int[] buffers) {
-            for (int i = 0; i < buffers.length; i++) buffers[i] = EXECUTOR.createBuffers();
-        }
 
     public static void nglBufferData(int target, long size, long data, int usage) {
             if (data == 0L) {
@@ -263,13 +127,15 @@ public final class GLSMBuffers {
         }
 
     private static int bufferForTarget(GLContextState glCtx, int target) {
-        if (target == GL15.GL_ARRAY_BUFFER) return glCtx.boundVBO;
-        if (target == GL15.GL_ELEMENT_ARRAY_BUFFER) return glCtx.vaos.boundEBO;
-        if (target == GL31.GL_COPY_READ_BUFFER) return glCtx.boundCopyReadBuffer;
-        if (target == GL31.GL_COPY_WRITE_BUFFER) return glCtx.boundCopyWriteBuffer;
-        if (target == GL21.GL_PIXEL_UNPACK_BUFFER) return glCtx.boundPixelUnpackBuffer;
-        if (target == GL21.GL_PIXEL_PACK_BUFFER) return glCtx.boundPixelPackBuffer;
-        return 0;
+        return switch (target) {
+            case GL15.GL_ARRAY_BUFFER -> glCtx.boundVBO;
+            case GL15.GL_ELEMENT_ARRAY_BUFFER -> glCtx.vaos.boundEBO;
+            case GL31.GL_COPY_READ_BUFFER -> glCtx.boundCopyReadBuffer;
+            case GL31.GL_COPY_WRITE_BUFFER -> glCtx.boundCopyWriteBuffer;
+            case GL21.GL_PIXEL_UNPACK_BUFFER -> glCtx.boundPixelUnpackBuffer;
+            case GL21.GL_PIXEL_PACK_BUFFER -> glCtx.boundPixelPackBuffer;
+            default -> 0;
+        };
     }
 
     private static void onBufferRespec(int target) {
@@ -346,8 +212,6 @@ public final class GLSMBuffers {
         return EXECUTOR.mapBuffer(target, access);
     }
 
-    public static ByteBuffer glMapBuffer(int target, int access, ByteBuffer old_buffer) { return glMapBuffer(target, access); }
-
     public static ByteBuffer glMapBuffer(int target, int access, long length, ByteBuffer old_buffer) {
         rejectExitCapture();
         onBufferMap(target, access);
@@ -360,153 +224,17 @@ public final class GLSMBuffers {
         return EXECUTOR.mapBufferRange(target, offset, length, access);
     }
 
-    public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access, ByteBuffer old_buffer) { return glMapBufferRange(target, offset, length, access); }
-
     public static long glMapBufferRangeAddress(int target, long offset, long length, int access) {
         rejectExitCapture();
         onBufferMapRange(target, access);
         return EXECUTOR.mapBufferRangeAddress(target, offset, length, access);
     }
 
-    public static void glFlushMappedBufferRange(int target, long offset, long length) { rejectExitCapture(); EXECUTOR.flushMappedBufferRange(target, offset, length); }
-
-    public static void glFlushMappedNamedBufferRange(int buffer, long offset, long length) { rejectExitCapture(); EXECUTOR.flushMappedNamedBufferRange(buffer, offset, length); }
-
     public static boolean glUnmapBuffer(int target) {
         rejectExitCapture();
         onBufferUnmap(target);
         return EXECUTOR.unmapBuffer(target);
     }
-
-    public static int glGetBufferParameter(int target, int pname) { return glGetBufferParameteri(target, pname); }
-
-    public static void glGetBufferParameter(int target, int pname, IntBuffer params) { params.put(params.position(), glGetBufferParameteri(target, pname)); }
-
-    public static void glGetBufferParameteriv(int target, int pname, IntBuffer params) { params.put(params.position(), glGetBufferParameteri(target, pname)); }
-
-    public static void glGetBufferParameteriv(int target, int pname, int[] params) { params[0] = glGetBufferParameteri(target, pname); }
-
-    public static void glBufferStorage(int target, java.nio.ByteBuffer data, int flags) { onBufferStorage(target, flags); EXECUTOR.bufferStorage(target, data, flags); }
-
-    public static void glBufferStorage(int target, long size, int flags) { onBufferStorage(target, flags); EXECUTOR.bufferStorage(target, size, flags); }
-
-    public static void glBufferStorage(int target, ShortBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
-
-    public static void glBufferStorage(int target, IntBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
-
-    public static void glBufferStorage(int target, FloatBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
-
-    public static void glBufferStorage(int target, DoubleBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
-
-    public static void glBufferStorage(int target, short[] data, int flags) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glBufferStorage(target, copy, flags);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glBufferStorage(int target, int[] data, int flags) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glBufferStorage(target, copy, flags);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glBufferStorage(int target, float[] data, int flags) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glBufferStorage(target, copy, flags);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glBufferStorage(int target, double[] data, int flags) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glBufferStorage(target, copy, flags);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferData(int buffer, long size, int usage) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferData(buffer, size, usage); }
-
-    public static void glNamedBufferData(int buffer, ByteBuffer data, int usage) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferData(buffer, data, usage); }
-
-    public static void glNamedBufferData(int buffer, FloatBuffer data, int usage) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferData(buffer, data, usage); }
-
-    public static void glNamedBufferData(int buffer, ShortBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
-
-    public static void glNamedBufferData(int buffer, IntBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
-
-    public static void glNamedBufferData(int buffer, LongBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
-
-    public static void glNamedBufferData(int buffer, DoubleBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
-
-    public static void glNamedBufferData(int buffer, short[] data, int usage) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferData(buffer, copy, usage);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferData(int buffer, int[] data, int usage) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferData(buffer, copy, usage);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferData(int buffer, long[] data, int usage) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferData(buffer, copy, usage);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferData(int buffer, float[] data, int usage) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferData(buffer, copy, usage);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferData(int buffer, double[] data, int usage) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferData(buffer, copy, usage);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferSubData(int buffer, long offset, ByteBuffer data) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferSubData(buffer, offset, data); }
-
-    public static void glNamedBufferSubData(int buffer, long offset, ShortBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
-
-    public static void glNamedBufferSubData(int buffer, long offset, IntBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
-
-    public static void glNamedBufferSubData(int buffer, long offset, LongBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
-
-    public static void glNamedBufferSubData(int buffer, long offset, FloatBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
-
-    public static void glNamedBufferSubData(int buffer, long offset, DoubleBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
-
-    public static void glNamedBufferSubData(int buffer, long offset, short[] data) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferSubData(buffer, offset, copy);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferSubData(int buffer, long offset, int[] data) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferSubData(buffer, offset, copy);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferSubData(int buffer, long offset, long[] data) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferSubData(buffer, offset, copy);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferSubData(int buffer, long offset, float[] data) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferSubData(buffer, offset, copy);
-            MemoryUtilities.memFree(copy);
-        }
-
-    public static void glNamedBufferSubData(int buffer, long offset, double[] data) {
-            final ByteBuffer copy = GLStateManager.copyOf(data);
-            glNamedBufferSubData(buffer, offset, copy);
-            MemoryUtilities.memFree(copy);
-        }
 
     public static void glBindBufferBase(int target, int index, int buffer) {
         rejectExitCapture();
@@ -522,13 +250,16 @@ public final class GLSMBuffers {
 
     /**
      * Returns the slot array that holds {@code index} for {@code target}, or {@code null} when the target is not an
+
      * indexed buffer target or the index lies outside the tracked slots.
      */
     private static int[] indexedBufferBindings(GLContextState glCtx, int target, int index) {
         if (index < 0 || index >= GLStateManager.INDEXED_BUFFER_SLOTS) return null;
-        if (target == GL31.GL_UNIFORM_BUFFER) return glCtx.uniformBufferBindings;
-        if (target == GL43.GL_SHADER_STORAGE_BUFFER) return glCtx.storageBufferBindings;
-        return null;
+        return switch (target) {
+            case GL31.GL_UNIFORM_BUFFER -> glCtx.uniformBufferBindings;
+            case GL43.GL_SHADER_STORAGE_BUFFER -> glCtx.storageBufferBindings;
+            default -> null;
+        };
     }
 
     private static void trackIndexedBufferBinding(GLContextState glCtx, int target, int index, int buffer) {
@@ -559,29 +290,108 @@ public final class GLSMBuffers {
         EXECUTOR.copyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size);
     }
 
-    public static boolean glIsBuffer(int buffer) { rejectExitCapture(); return EXECUTOR.isBuffer(buffer); }
-
-    public static void glMemoryBarrier(int barriers) { rejectExitCapture(); EXECUTOR.memoryBarrier(barriers); }
-
-    public static void nglBufferSubData(int target, long offset, long size, long data) { glBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data, checkedSize(size))); }
-
-    public static void nglGetBufferSubData(int target, long offset, long size, long data) { glGetBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data, checkedSize(size))); }
-
     public static long nglMapBuffer(int target, int access) {
         rejectExitCapture();
             final ByteBuffer buf = EXECUTOR.mapBuffer(target, access);
             return buf == null ? 0L : MemoryUtilities.memAddress0(buf);
         }
 
-    public static int getBoundVBO() {
-            return ctx().boundVBO;
-        }
-
-    public static int getBoundCopyReadBuffer() {
-        return ctx().boundCopyReadBuffer;
-    }
-
-    public static int getBoundCopyWriteBuffer() {
-        return ctx().boundCopyWriteBuffer;
-    }
+    // ---- generated-from-spec delegation surface (cleanroom q-1336) ----
+    // One-line delegations re-emitted sorted by name from the GL API
+    // surface spec; bodies are single calls into facet's own executor
+    // or the substantive cores above.
+    public static int getBoundCopyReadBuffer() { return ctx().boundCopyReadBuffer; }
+    public static int getBoundCopyWriteBuffer() { return ctx().boundCopyWriteBuffer; }
+    public static int getBoundVBO() { return ctx().boundVBO; }
+    public static void glBufferData(int target, LongBuffer data, int usage) { onBufferRespec(target); glBufferData(target, MemoryUtilities.memByteBuffer(data), usage); }
+    public static void glBufferData(int target, double[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferData(target, copy, usage)); }
+    public static void glBufferData(int target, float[] data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
+    public static void glBufferData(int target, int[] data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.ByteBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.DoubleBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.FloatBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.IntBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.ShortBuffer data, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, data, usage); }
+    public static void glBufferData(int target, long size, int usage) { onBufferRespec(target); EXECUTOR.bufferData(target, size, usage); }
+    public static void glBufferData(int target, long[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferData(target, copy, usage)); }
+    public static void glBufferData(int target, short[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferData(target, copy, usage)); }
+    public static void glBufferStorage(int target, DoubleBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
+    public static void glBufferStorage(int target, FloatBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
+    public static void glBufferStorage(int target, IntBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
+    public static void glBufferStorage(int target, ShortBuffer data, int flags) { glBufferStorage(target, MemoryUtilities.memByteBuffer(data), flags); }
+    public static void glBufferStorage(int target, double[] data, int flags) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferStorage(target, copy, flags)); }
+    public static void glBufferStorage(int target, float[] data, int flags) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferStorage(target, copy, flags)); }
+    public static void glBufferStorage(int target, int[] data, int flags) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferStorage(target, copy, flags)); }
+    public static void glBufferStorage(int target, java.nio.ByteBuffer data, int flags) { onBufferStorage(target, flags); EXECUTOR.bufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, long size, int flags) { onBufferStorage(target, flags); EXECUTOR.bufferStorage(target, size, flags); }
+    public static void glBufferStorage(int target, short[] data, int flags) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferStorage(target, copy, flags)); }
+    public static void glBufferSubData(int target, long offset, LongBuffer data) { glBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data)); }
+    public static void glBufferSubData(int target, long offset, double[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferSubData(target, offset, copy)); }
+    public static void glBufferSubData(int target, long offset, float[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferSubData(target, offset, copy)); }
+    public static void glBufferSubData(int target, long offset, int[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferSubData(target, offset, copy)); }
+    public static void glBufferSubData(int target, long offset, java.nio.ByteBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.FloatBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.IntBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.ShortBuffer data) { onBufferRespec(target); EXECUTOR.bufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, long[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferSubData(target, offset, copy)); }
+    public static void glBufferSubData(int target, long offset, short[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glBufferSubData(target, offset, copy)); }
+    public static int glClientWaitSync(long sync, int flags, long timeout) { rejectExitCapture(); return EXECUTOR.clientWaitSync(sync, flags, timeout); }
+    public static int glCreateBuffers() { return EXECUTOR.createBuffers(); }
+    public static void glCreateBuffers(IntBuffer buffers) { fillNames(buffers, EXECUTOR::createBuffers); }
+    public static void glCreateBuffers(int[] buffers) { fillNames(buffers, EXECUTOR::createBuffers); }
+    public static void glDeleteBuffers(int[] buffers) { forEachName(buffers, GLSMBuffers::glDeleteBuffers); }
+    public static long glFenceSync(int condition, int flags) { rejectExitCapture(); return EXECUTOR.fenceSync(condition, flags); }
+    public static void glFlushMappedBufferRange(int target, long offset, long length) { rejectExitCapture(); EXECUTOR.flushMappedBufferRange(target, offset, length); }
+    public static void glFlushMappedNamedBufferRange(int buffer, long offset, long length) { rejectExitCapture(); EXECUTOR.flushMappedNamedBufferRange(buffer, offset, length); }
+    public static int glGenBuffers() { return EXECUTOR.genBuffers(); }
+    public static void glGenBuffers(IntBuffer buffers) { fillNames(buffers, EXECUTOR::genBuffers); }
+    public static void glGenBuffers(int[] buffers) { fillNames(buffers, EXECUTOR::genBuffers); }
+    public static int glGetBufferParameter(int target, int pname) { return glGetBufferParameteri(target, pname); }
+    public static void glGetBufferParameter(int target, int pname, IntBuffer params) { params.put(params.position(), glGetBufferParameteri(target, pname)); }
+    public static int glGetBufferParameteri(int target, int pname) { rejectExitCapture(); return EXECUTOR.getBufferParameteri(target, pname); }
+    public static void glGetBufferParameteriv(int target, int pname, IntBuffer params) { params.put(params.position(), glGetBufferParameteri(target, pname)); }
+    public static void glGetBufferParameteriv(int target, int pname, int[] params) { params[0] = glGetBufferParameteri(target, pname); }
+    public static void glGetBufferSubData(int target, long offset, LongBuffer data) { glGetBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data)); }
+    public static void glGetBufferSubData(int target, long offset, double[] data) { readbackInto(data.length << 3, copy -> glGetBufferSubData(target, offset, copy), copy -> copy.asDoubleBuffer().get(data)); }
+    public static void glGetBufferSubData(int target, long offset, float[] data) { readbackInto(data.length << 2, copy -> glGetBufferSubData(target, offset, copy), copy -> copy.asFloatBuffer().get(data)); }
+    public static void glGetBufferSubData(int target, long offset, int[] data) { readbackInto(data.length << 2, copy -> glGetBufferSubData(target, offset, copy), copy -> copy.asIntBuffer().get(data)); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.ByteBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.FloatBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.IntBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.ShortBuffer data) { rejectExitCapture(); EXECUTOR.getBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, long[] data) { readbackInto(data.length << 3, copy -> glGetBufferSubData(target, offset, copy), copy -> copy.asLongBuffer().get(data)); }
+    public static void glGetBufferSubData(int target, long offset, short[] data) { readbackInto(data.length << 1, copy -> glGetBufferSubData(target, offset, copy), copy -> copy.asShortBuffer().get(data)); }
+    public static int glGetSynci(long sync, int pname, IntBuffer length) { rejectExitCapture(); return EXECUTOR.getSynci(sync, pname, length); }
+    public static boolean glIsBuffer(int buffer) { rejectExitCapture(); return EXECUTOR.isBuffer(buffer); }
+    public static ByteBuffer glMapBuffer(int target, int access, ByteBuffer old_buffer) { return glMapBuffer(target, access); }
+    public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access, ByteBuffer old_buffer) { return glMapBufferRange(target, offset, length, access); }
+    public static void glMemoryBarrier(int barriers) { rejectExitCapture(); EXECUTOR.memoryBarrier(barriers); }
+    public static void glNamedBufferData(int buffer, ByteBuffer data, int usage) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, DoubleBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
+    public static void glNamedBufferData(int buffer, FloatBuffer data, int usage) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, IntBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
+    public static void glNamedBufferData(int buffer, LongBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
+    public static void glNamedBufferData(int buffer, ShortBuffer data, int usage) { glNamedBufferData(buffer, MemoryUtilities.memByteBuffer(data), usage); }
+    public static void glNamedBufferData(int buffer, double[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferData(buffer, copy, usage)); }
+    public static void glNamedBufferData(int buffer, float[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferData(buffer, copy, usage)); }
+    public static void glNamedBufferData(int buffer, int[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferData(buffer, copy, usage)); }
+    public static void glNamedBufferData(int buffer, long size, int usage) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferData(buffer, size, usage); }
+    public static void glNamedBufferData(int buffer, long[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferData(buffer, copy, usage)); }
+    public static void glNamedBufferData(int buffer, short[] data, int usage) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferData(buffer, copy, usage)); }
+    public static void glNamedBufferSubData(int buffer, long offset, ByteBuffer data) { onNamedBufferRespec(buffer); EXECUTOR.namedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, DoubleBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
+    public static void glNamedBufferSubData(int buffer, long offset, FloatBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
+    public static void glNamedBufferSubData(int buffer, long offset, IntBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
+    public static void glNamedBufferSubData(int buffer, long offset, LongBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
+    public static void glNamedBufferSubData(int buffer, long offset, ShortBuffer data) { glNamedBufferSubData(buffer, offset, MemoryUtilities.memByteBuffer(data)); }
+    public static void glNamedBufferSubData(int buffer, long offset, double[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferSubData(buffer, offset, copy)); }
+    public static void glNamedBufferSubData(int buffer, long offset, float[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferSubData(buffer, offset, copy)); }
+    public static void glNamedBufferSubData(int buffer, long offset, int[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferSubData(buffer, offset, copy)); }
+    public static void glNamedBufferSubData(int buffer, long offset, long[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferSubData(buffer, offset, copy)); }
+    public static void glNamedBufferSubData(int buffer, long offset, short[] data) { withNativeCopy(GLStateManager.copyOf(data), copy -> glNamedBufferSubData(buffer, offset, copy)); }
+    public static void glWaitSync(long sync, int flags, long timeout) { rejectExitCapture(); EXECUTOR.waitSync(sync, flags, timeout); }
+    public static void nglBufferSubData(int target, long offset, long size, long data) { glBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data, checkedSize(size))); }
+    public static void nglGetBufferSubData(int target, long offset, long size, long data) { glGetBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data, checkedSize(size))); }
 }
