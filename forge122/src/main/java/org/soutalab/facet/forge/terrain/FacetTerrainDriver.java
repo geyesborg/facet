@@ -106,6 +106,31 @@ public final class FacetTerrainDriver {
     private static final long SNAPSHOT_BUDGET_LOAD_NANOS =
             org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetLoadUs", 2000L) * 1_000L;
     /**
+     * Wall budget for one frame's cold-fill warm split once the world is loaded
+     * in (item 21, q-facet-v040-1321): before a section is captured, the lazy
+     * face-table rows of its neighbourhood palettes are populated under this
+     * budget, and a section whose rows are not all warm is deferred to a later
+     * frame. The snapshot budget above could never bound this cost - it checks
+     * only after an issue, so the first fill of a frame paid every cold row of
+     * its 27-section neighbourhood at once (stAsync worst 917 ms on the join
+     * leg, p95 92 ms). The warm budget is larger than the snapshot budget
+     * because warming is the load-in's critical path, but it is still two
+     * orders below the spike it replaces. Overridable for validation only, via
+     * {@code facet.lane1.warmBudgetUs}.
+     */
+    private static final long WARM_BUDGET_NANOS =
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.warmBudgetUs", 2000L) * 1_000L;
+    /**
+     * Load-in counterpart of {@link #WARM_BUDGET_NANOS} (same 256-resident
+     * boundary as the snapshot budgets): the join's first sections face the
+     * whole cold table, so they get a wider slice per frame - 8 ms of warming
+     * still keeps the frame two orders below the unbounded cold fill, and the
+     * neighbourhood's rows are warm within a few frames instead of crawling.
+     * Overridable for validation only, via {@code facet.lane1.warmBudgetLoadUs}.
+     */
+    private static final long WARM_BUDGET_LOAD_NANOS =
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.warmBudgetLoadUs", 8000L) * 1_000L;
+    /**
      * Finished builds uploaded per frame at most. This must stay below
      * {@link #MAX_PENDING_BUILDS}: the drain can only ever see the pending map's
      * contents, so the old value of 160 could never bind and a cold-load backlog
@@ -2619,51 +2644,89 @@ public final class FacetTerrainDriver {
                 // rebuild from the current world state.
                 continue;
             }
-            unmarkDirty(k);
-            snapshots++;
             int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
-            WorldSectionSnapshot snapshot = scheduler.acquireSnapshot();
-            RawSectionNeighborhood raw = scheduler.acquireRawNeighborhood();
+            // The cold-fill warm split (item 21, q-facet-v040-1321): populate the
+            // neighbourhood palettes' lazy face-table rows under the frame's warm
+            // budget before capturing, inside stAsync so the span stays honest. A
+            // section whose rows are not all warm stays dirty and ends the
+            // frame's scheduling - the budget was spent warming, and the capture
+            // that follows in a later frame then pays only warm rows. At least
+            // one row populates per frame, so the queue always advances.
+            WorldSectionSnapshot snapshot = null;
+            RawSectionNeighborhood raw = null;
             boolean usedRaw = false;
-            // A fill that throws leaves the snapshot half-written: it is dropped, not
-            // returned to the pool (the pre-pool code dropped it the same way). Once the
-            // build is handed off, the future's completion - success, failure, or the
-            // cancellation an unload triggers - returns both snapshot and raw to the pool.
-            // The scan is stAsync's seat: the per-section world read the build waits on.
-            boolean filled;
+            boolean filled = false;
+            boolean deferred = false;
+            // The scan is stAsync's seat: the per-section world read the build waits
+            // on, warm split included, so the span stays honest. A fill that throws
+            // leaves the snapshot half-written: it is dropped, not returned to the
+            // pool (the pre-pool code dropped it the same way). Once the build is
+            // handed off, the future's completion - success, failure, or the
+            // cancellation an unload triggers - returns both snapshot and raw to
+            // the pool.
             org.soutalab.facet.vulkan.FramePassTimings.begin("stAsync");
             try {
-                usedRaw = ForgeSectionScanner.captureRaw(
-                        sharedRawCache,
-                        raw, snapshot, world, faceData, fluids, sx, sy, sz);
-                if (!usedRaw) {
-                    scheduler.releaseRawNeighborhood(raw);
-                    raw = null;
-                    ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                boolean warm;
+                boolean warmFailed = false;
+                try {
+                    warm = ForgeSectionScanner.warmNeighbourhoodStates(
+                            sharedRawCache, world, faceData, sx, sy, sz,
+                            budgetStart + warmBudgetNanos(resident.size()));
+                } catch (Throwable warmFailure) {
+                    fillFailures++;
+                    buildFailureSurface.note(sx, sy, sz, warmFailure);
+                    warm = false;
+                    warmFailed = true;
                 }
-                filled = true;
-            } catch (Throwable fillFailure) {
-                filled = false;
-                if (raw != null) {
-                    scheduler.releaseRawNeighborhood(raw);
-                    raw = null;
+                if (!warm) {
+                    // The key was never un-dirtied, so a deferral leaves its dirty
+                    // age and the markDirty funnel's side effects untouched. A
+                    // throwing row is isolated like a fill failure - the next pick
+                    // still schedules - while a budget deferral ends the frame.
+                    deferred = !warmFailed;
+                } else {
+                    unmarkDirty(k);
+                    snapshots++;
+                    snapshot = scheduler.acquireSnapshot();
+                    raw = scheduler.acquireRawNeighborhood();
+                    try {
+                        usedRaw = ForgeSectionScanner.captureRaw(
+                                sharedRawCache,
+                                raw, snapshot, world, faceData, fluids, sx, sy, sz);
+                        if (!usedRaw) {
+                            scheduler.releaseRawNeighborhood(raw);
+                            raw = null;
+                            ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                        }
+                        filled = true;
+                    } catch (Throwable fillFailure) {
+                        if (raw != null) {
+                            scheduler.releaseRawNeighborhood(raw);
+                            raw = null;
+                        }
+                        // Isolate the failure to this section (BH7-1): without the
+                        // catch the exception escaped scheduleBuilds - and because
+                        // the key was already un-dirtied and never reached pending,
+                        // a resident section whose fill keeps throwing lost its
+                        // rebuild permanently (no path re-queues a resident
+                        // section; the diff's appear loop skips residents).
+                        // Re-dirty it instead, the recovery the upload-refusal path
+                        // uses, and surface what threw on the build failure
+                        // surface. The half-written snapshot is dropped per the
+                        // discipline above. No starvedUntil cooldown: an exception
+                        // is not the expected-refusal case that cooldown exists
+                        // for, and the drain's exception path - the other recovery
+                        // this mirrors - has none either.
+                        fillFailures++;
+                        buildFailureSurface.note(sx, sy, sz, fillFailure);
+                        markDirty(k);
+                    }
                 }
-                // Isolate the failure to this section (BH7-1): without the catch the
-                // exception escaped scheduleBuilds - and because the key was already
-                // un-dirtied and never reached pending, a resident section whose fill
-                // keeps throwing lost its rebuild permanently (no path re-queues a
-                // resident section; the diff's appear loop skips residents). Re-dirty
-                // it instead, the recovery the upload-refusal path uses, and surface
-                // what threw on the build failure surface. The half-written snapshot
-                // is dropped per the discipline above. No starvedUntil cooldown: an
-                // exception is not the expected-refusal case that cooldown exists
-                // for, and the drain's exception path - the other recovery this
-                // mirrors - has none either.
-                fillFailures++;
-                buildFailureSurface.note(sx, sy, sz, fillFailure);
-                markDirty(k);
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stAsync");
+            }
+            if (deferred) {
+                break;
             }
             if (!filled) {
                 continue;
@@ -2705,24 +2768,25 @@ public final class FacetTerrainDriver {
             } else {
                 awaitingLight.remove(k);
             }
+            final WorldSectionSnapshot capturedSnapshot = snapshot;
             final ForgeBlockFaceData capturedFaceData = faceData;
             CompletableFuture<MeshBuffers> future;
             org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
             try {
                 if (capturedRaw != null) {
-                    future = scheduler.build(snapshot, capturedFaceData, buildOptions(),
+                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
                             () -> {
                                 rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
-                                ForgeSectionScanner.unpackRaw(capturedRaw, snapshot, capturedFaceData);
+                                ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
                             });
                 } else {
-                    future = scheduler.build(snapshot, capturedFaceData, buildOptions());
+                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions());
                 }
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
             }
             future.whenComplete((buffers, error) -> {
-                scheduler.releaseSnapshot(snapshot);
+                scheduler.releaseSnapshot(capturedSnapshot);
                 if (capturedRaw != null) {
                     if (capturedRaw.heldSlices != null) {
                         sharedRawCache.releaseAll(capturedRaw);
@@ -2768,6 +2832,13 @@ public final class FacetTerrainDriver {
         return residentCount < 256
                 ? SNAPSHOT_BUDGET_LOAD_NANOS
                 : SNAPSHOT_BUDGET_NANOS;
+    }
+
+    /** The per-frame cold-fill warm budget by load state (item 21, q-facet-v040-1321). */
+    static long warmBudgetNanos(int residentCount) {
+        return residentCount < 256
+                ? WARM_BUDGET_LOAD_NANOS
+                : WARM_BUDGET_NANOS;
     }
 
     /**

@@ -93,7 +93,7 @@ class BugHunt7FixContractTest {
         int caught = driver.indexOf("catch (Throwable", fill);
         assertTrue(fill >= 0 && caught > fill,
                 "the fill call sits inside a catch (Throwable), not just the timings try/finally");
-        String failurePath = driver.substring(caught, Math.min(driver.length(), caught + 1400));
+        String failurePath = driver.substring(caught, Math.min(driver.length(), caught + 2200));
         assertTrue(failurePath.contains("fillFailures++;"),
                 "the failure path counts the fill failure");
         assertTrue(failurePath.contains("buildFailureSurface.note(sx, sy, sz,"),

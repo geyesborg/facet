@@ -103,6 +103,17 @@ final class RawSectionCache {
         return slice;
     }
 
+    /**
+     * Whether a current-generation slice is cached for the key, taking no hold
+     * and moving no counter. The cold-fill warm split uses it to skip sections
+     * whose palette states were already populated when their slice was
+     * installed; the capture that follows takes the real hold.
+     */
+    synchronized boolean peekSection(long key, ForgeBlockFaceData table, long epoch) {
+        ClonedSectionSlice slice = sections.get(key);
+        return slice != null && slice.table == table && slice.epoch == epoch;
+    }
+
     /** Column counterpart of {@link #lookupSection}; column data carries no table generation. */
     synchronized ClonedColumnSlice lookupColumn(long key) {
         ClonedColumnSlice slice = columns.get(key);
