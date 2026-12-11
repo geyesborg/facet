@@ -1,13 +1,4 @@
 package org.soutalab.facet.glcompat;
-/*
- * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
- * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
-
 
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormatElement.Usage;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
@@ -139,10 +130,9 @@ public class CompatShaderTransformer {
     /**
      * Transform a mod shader source for core profile compatibility.
      *
-     * <p>Deliberate divergence from upstream Angelica: Angelica additionally re-emits the
-     * transformed 330-core GLSL as GLSL ES 320 on GLES contexts ({@code toGLES(...)} via
-     * {@code SpirvShaderTranslator.glslToGlslEs}, shaderc + SPIRV-Cross). That path is not wired
-     * here because the shaderc/spvc natives are compileOnly in glsm and are not shipped; the
+     * <p>The transformed 330-core GLSL is not re-emitted as GLSL ES 320 on GLES contexts
+     * (a {@code toGLES(...)} path via shaderc + SPIRV-Cross). That path is not wired
+     * here because the shaderc/spvc natives are not shipped; the
      * {@code GLES_IFDEF} handling below is a different, desktop-side concern (stripping ES
      * precision guard blocks so ES-style mod shaders parse as desktop GLSL). GLES output
      * re-emission remains a follow-up for the WP that ships the natives.
@@ -722,7 +712,7 @@ public class CompatShaderTransformer {
         }
 
         long evaluate() {
-            final long value = parseBinary(0);
+            final long value = parseOr();
             skipWhitespace();
             if (pos != source.length()) {
                 throw new IllegalArgumentException("Trailing tokens in #if expression: " + source.substring(pos));
@@ -730,69 +720,101 @@ public class CompatShaderTransformer {
             return value;
         }
 
-        // Binary operator levels, loosest binding first. Within a level the
-        // longest spelling comes first so ">=" is tried before ">".
-        private static final String[][] BINARY_LEVELS = {
-            {"||"},
-            {"&&"},
-            {"==", "!="},
-            {">=", "<=", ">", "<"},
-            {"+", "-"},
-            {"*", "/", "%"},
-        };
-
-        private long parseBinary(int level) {
-            if (level == BINARY_LEVELS.length) {
-                return parseUnary();
-            }
-            long value = parseBinary(level + 1);
+        // Precedence chain, loosest binding first: each level folds its own
+        // operators left-associatively over the next tighter level.
+        private long parseOr() {
+            long value = parseAnd();
             while (true) {
                 skipWhitespace();
-                final String operator = matchOperator(BINARY_LEVELS[level]);
-                if (operator == null) {
+                if (!match("||")) {
                     return value;
                 }
-                final long right = parseBinary(level + 1);
-                value = applyBinary(operator, value, right);
+                final long right = parseAnd();
+                value = (value != 0 || right != 0) ? 1 : 0;
             }
         }
 
-        private String matchOperator(String[] spellings) {
-            for (String spelling : spellings) {
-                if (match(spelling)) {
-                    return spelling;
+        private long parseAnd() {
+            long value = parseEquality();
+            while (true) {
+                skipWhitespace();
+                if (!match("&&")) {
+                    return value;
+                }
+                final long right = parseEquality();
+                value = (value != 0 && right != 0) ? 1 : 0;
+            }
+        }
+
+        private long parseEquality() {
+            long value = parseRelational();
+            while (true) {
+                skipWhitespace();
+                if (match("==")) {
+                    value = value == parseRelational() ? 1 : 0;
+                } else if (match("!=")) {
+                    value = value != parseRelational() ? 1 : 0;
+                } else {
+                    return value;
                 }
             }
-            return null;
         }
 
-        private long applyBinary(String operator, long left, long right) {
-            return switch (operator) {
-                case "||" -> (left != 0 || right != 0) ? 1 : 0;
-                case "&&" -> (left != 0 && right != 0) ? 1 : 0;
-                case "==" -> left == right ? 1 : 0;
-                case "!=" -> left != right ? 1 : 0;
-                case ">=" -> left >= right ? 1 : 0;
-                case "<=" -> left <= right ? 1 : 0;
-                case ">" -> left > right ? 1 : 0;
-                case "<" -> left < right ? 1 : 0;
-                case "+" -> left + right;
-                case "-" -> left - right;
-                case "*" -> left * right;
-                case "/" -> {
+        private long parseRelational() {
+            long value = parseAdditive();
+            while (true) {
+                skipWhitespace();
+                // Two-character spellings are tried before their one-character prefixes.
+                if (match(">=")) {
+                    value = value >= parseAdditive() ? 1 : 0;
+                } else if (match("<=")) {
+                    value = value <= parseAdditive() ? 1 : 0;
+                } else if (match(">")) {
+                    value = value > parseAdditive() ? 1 : 0;
+                } else if (match("<")) {
+                    value = value < parseAdditive() ? 1 : 0;
+                } else {
+                    return value;
+                }
+            }
+        }
+
+        private long parseAdditive() {
+            long value = parseTerm();
+            while (true) {
+                skipWhitespace();
+                if (match("+")) {
+                    value += parseTerm();
+                } else if (match("-")) {
+                    value -= parseTerm();
+                } else {
+                    return value;
+                }
+            }
+        }
+
+        private long parseTerm() {
+            long value = parseUnary();
+            while (true) {
+                skipWhitespace();
+                if (match("*")) {
+                    value *= parseUnary();
+                } else if (match("/")) {
+                    final long right = parseUnary();
                     if (right == 0) {
                         throw new IllegalArgumentException("Division by zero in #if expression");
                     }
-                    yield left / right;
-                }
-                case "%" -> {
+                    value /= right;
+                } else if (match("%")) {
+                    final long right = parseUnary();
                     if (right == 0) {
                         throw new IllegalArgumentException("Modulo by zero in #if expression");
                     }
-                    yield left % right;
+                    value %= right;
+                } else {
+                    return value;
                 }
-                default -> throw new IllegalArgumentException("Unknown operator in #if expression: " + operator);
-            };
+            }
         }
 
         private long parseUnary() {
@@ -812,7 +834,7 @@ public class CompatShaderTransformer {
         private long parsePrimary() {
             skipWhitespace();
             if (match("(")) {
-                final long value = parseBinary(0);
+                final long value = parseOr();
                 skipWhitespace();
                 if (!match(")")) {
                     throw new IllegalArgumentException("Missing closing parenthesis in #if expression");
@@ -972,65 +994,81 @@ public class CompatShaderTransformer {
     }
 
     private static LineClassification classifyLine(String line, boolean startsInBlockComment) {
-        boolean inBlockComment = startsInBlockComment;
-        boolean inString = false;
-        char quote = 0;
-        boolean escaped = false;
-        int directiveOffset = -1;
-        int lastOutsideComment = -1;
-        boolean shaderToken = false;
+        return new LineScanner(line, startsInBlockComment).scan();
+    }
 
-        for (int index = 0; index < line.length(); index++) {
-            final char current = line.charAt(index);
-            final char next = index + 1 < line.length() ? line.charAt(index + 1) : 0;
+    /**
+     * Single-line lexical scan for the preprocessor separation passes. Walks the line once,
+     * tracking block comments and string literals, and reports whether the line carries a
+     * preprocessor directive (and where its '#' sits), whether it carries GLSL tokens outside
+     * comments and strings, whether it ends inside a block comment, and whether its last
+     * code character is a directive-continuation backslash.
+     */
+    private static final class LineScanner {
+        private final String line;
+        private boolean inBlockComment;
+        private boolean inString;
+        private char quote;
+        private boolean escaped;
+        private int directiveOffset = -1;
+        private int lastOutsideComment = -1;
+        private boolean shaderToken;
 
-            if (inBlockComment) {
-                if (current == '*' && next == '/') {
-                    inBlockComment = false;
-                    index++;
-                }
-                continue;
-            }
-            if (inString) {
-                if (escaped) {
-                    escaped = false;
-                } else if (current == '\\') {
-                    escaped = true;
-                } else if (current == quote) {
-                    inString = false;
-                }
-                continue;
-            }
-            if (current == '/' && next == '/') {
-                break;
-            }
-            if (current == '/' && next == '*') {
-                inBlockComment = true;
-                index++;
-                continue;
-            }
-            if (current == '\"' || current == '\'') {
-                inString = true;
-                quote = current;
-                continue;
-            }
-            if (!Character.isWhitespace(current)) {
-                lastOutsideComment = index;
-                if (directiveOffset < 0 && !shaderToken) {
-                    if (current == '#') {
-                        directiveOffset = index;
-                    } else {
-                        shaderToken = true;
+        LineScanner(String line, boolean startsInBlockComment) {
+            this.line = line;
+            this.inBlockComment = startsInBlockComment;
+        }
+
+        LineClassification scan() {
+            int index = 0;
+            while (index < line.length()) {
+                final char current = line.charAt(index);
+                final char next = index + 1 < line.length() ? line.charAt(index + 1) : 0;
+                if (inBlockComment) {
+                    if (current == '*' && next == '/') {
+                        inBlockComment = false;
+                        index++;
                     }
+                } else if (inString) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (current == '\\') {
+                        escaped = true;
+                    } else if (current == quote) {
+                        inString = false;
+                    }
+                } else if (current == '/' && next == '/') {
+                    break;
+                } else if (current == '/' && next == '*') {
+                    inBlockComment = true;
+                    index++;
+                } else if (current == '"' || current == '\'') {
+                    inString = true;
+                    quote = current;
+                } else if (!Character.isWhitespace(current)) {
+                    noteCodeCharacter(index, current);
+                }
+                index++;
+            }
+
+            final int lastNonWhitespace = lastNonWhitespace(line);
+            final boolean trailingBackslash = lastNonWhitespace >= 0
+                && lastNonWhitespace == lastOutsideComment
+                && line.charAt(lastNonWhitespace) == '\\';
+            return new LineClassification(
+                    directiveOffset >= 0, shaderToken, inBlockComment, trailingBackslash, directiveOffset);
+        }
+
+        private void noteCodeCharacter(int index, char current) {
+            lastOutsideComment = index;
+            if (directiveOffset < 0 && !shaderToken) {
+                if (current == '#') {
+                    directiveOffset = index;
+                } else {
+                    shaderToken = true;
                 }
             }
         }
-
-        final int lastNonWhitespace = lastNonWhitespace(line);
-        final boolean trailingBackslash = lastNonWhitespace >= 0
-            && lastNonWhitespace == lastOutsideComment
-            && line.charAt(lastNonWhitespace) == '\\';
-        return new LineClassification(directiveOffset >= 0, shaderToken, inBlockComment, trailingBackslash, directiveOffset);
     }
 
     private static int lastNonWhitespace(String line) {
@@ -1126,6 +1164,12 @@ public class CompatShaderTransformer {
     }
 
     private static void transformFog(Transformer transformer, boolean isFragment, String source) {
+        transformFogCoordinate(transformer, isFragment, source);
+        injectFogParameters(transformer);
+    }
+
+    /** The fog coordinate varying: written unconditionally on the vertex side, read on demand. */
+    private static void transformFogCoordinate(Transformer transformer, boolean isFragment, String source) {
         // Vertex side is unconditional: fragment may read gl_FogFragCoord without vertex writing it
         transformer.rename("gl_FogFragCoord", "glsm_FogFragCoord");
         if (!isFragment) {
@@ -1136,7 +1180,10 @@ public class CompatShaderTransformer {
                 transformer.injectVariable("in float glsm_FogFragCoord;");
             }
         }
+    }
 
+    /** The gl_Fog parameter block, rebuilt from scalar uniforms plus the derived scale. */
+    private static void injectFogParameters(Transformer transformer) {
         transformer.rename("gl_Fog", "glsm_Fog");
         injectAll(transformer,
                 "uniform float glsm_FogDensity;",
