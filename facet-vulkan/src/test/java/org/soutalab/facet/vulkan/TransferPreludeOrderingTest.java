@@ -164,6 +164,33 @@ class TransferPreludeOrderingTest {
     }
 
     @Test
+    void textureBatchStackFrameIsPerUploadNotPerBatch() throws IOException {
+        // q-facet-v040-1331: the code shape is the contract here. A whole upload allocates a
+        // barrier, a copy, and a blit plus barrier per mip level from the MemoryStack, so a
+        // stack frame shared across the batch grows with the batch and a loading-finish drain
+        // of dozens of mipped textures crashed with OutOfMemoryError: Out of stack space.
+        // Both batch recorders must route through the per-upload helper, and neither may open
+        // a batch-wide stack frame of its own.
+        String context = read(CONTEXT);
+        String submit = methodBody(context, "private long facet$submitTextureBatch",
+                "private long facet$recordTextureBatchIntoFrame");
+        assertTrue(submit.contains("facet$recordTextureUpload(commandBuffer, resolved)"),
+                "the standalone batch records each upload through the per-upload helper");
+        assertFalse(submit.contains("MemoryStack.stackPush()"),
+                "the standalone batch must not hold one stack frame across the whole batch");
+        String record = methodBody(context, "private long facet$recordTextureBatchIntoFrame",
+                "private void facet$recordTextureUpload(");
+        assertTrue(record.contains("facet$recordTextureUpload(frameBuffer, resolved)"),
+                "the frame-riding batch records each upload through the per-upload helper");
+        assertFalse(record.contains("MemoryStack.stackPush()"),
+                "the frame-riding batch must not hold one stack frame across the whole batch");
+        String helper = methodBody(context, "private void facet$recordTextureUpload(",
+                "private void facet$recordTextureUploadWhole");
+        assertTrue(helper.contains("try (MemoryStack stack = MemoryStack.stackPush())"),
+                "the helper opens (and pops) one stack frame per upload");
+    }
+
+    @Test
     void preludeSlotsRideTheFrameEntryAndAreFreedAtItsReclaim() throws IOException {
         String source = read(CONTEXT);
         String frameFlush = methodBody(source, "private void facet$flushUploadsIntoFrame",

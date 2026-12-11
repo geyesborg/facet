@@ -960,18 +960,9 @@ public final class VulkanContext {
         }
         VkCommandBuffer commandBuffer = beginCommands();
         long batchBytes = 0L;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            for (TextureUploadService.ResolvedUpload resolved : batch) {
-                TextureUploadService.UploadRequest request = resolved.request;
-                MemoryUtil.memCopy(request.sourceAddress,
-                        this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
-                if (request.generateMips) {
-                    facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
-                } else {
-                    facet$recordTextureUploadLevel(commandBuffer, stack, request, resolved.stagingOffset);
-                }
-                batchBytes += request.byteCount;
-            }
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            facet$recordTextureUpload(commandBuffer, resolved);
+            batchBytes += resolved.request.byteCount;
         }
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
@@ -1021,19 +1012,10 @@ public final class VulkanContext {
     private long facet$recordTextureBatchIntoFrame(VkCommandBuffer frameBuffer,
             java.util.List<TextureUploadService.ResolvedUpload> batch) {
         long batchBytes = 0L;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            for (TextureUploadService.ResolvedUpload resolved : batch) {
-                TextureUploadService.UploadRequest request = resolved.request;
-                MemoryUtil.memCopy(request.sourceAddress,
-                        this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
-                if (request.generateMips) {
-                    facet$recordTextureUploadWhole(frameBuffer, stack, request, resolved.stagingOffset);
-                } else {
-                    facet$recordTextureUploadLevel(frameBuffer, stack, request, resolved.stagingOffset);
-                }
-                this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
-                batchBytes += request.byteCount;
-            }
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            facet$recordTextureUpload(frameBuffer, resolved);
+            this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
+            batchBytes += resolved.request.byteCount;
         }
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
@@ -1044,6 +1026,31 @@ public final class VulkanContext {
         }
         this.texturePreludeBatches++;
         return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+    }
+
+    /**
+     * Records one resolved upload: the staging write, then the whole-image or single-level
+     * recording under a stack frame of its own. The per-upload push/pop is load-bearing
+     * (q-facet-v040-1331): a whole upload allocates a barrier, a copy, and a blit plus a
+     * barrier per mip level from the stack, so one frame shared across a batch grows with
+     * the batch - a loading-finish drain carrying dozens of mipped textures exhausted the
+     * 64 KiB stack and crashed with {@code OutOfMemoryError: Out of stack space} inside
+     * {@code VkImageBlit.calloc}. Popping per upload is safe because the {@code vkCmd*}
+     * recordings copy their structs by value at record time; the batch-wide frame this
+     * replaced already popped before submission on the same assumption.
+     */
+    private void facet$recordTextureUpload(VkCommandBuffer commandBuffer,
+            TextureUploadService.ResolvedUpload resolved) {
+        TextureUploadService.UploadRequest request = resolved.request;
+        MemoryUtil.memCopy(request.sourceAddress,
+                this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            if (request.generateMips) {
+                facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
+            } else {
+                facet$recordTextureUploadLevel(commandBuffer, stack, request, resolved.stagingOffset);
+            }
+        }
     }
 
     /** The shader stages that may sample a mirrored texture (the texture path's SAMPLING_STAGES). */
