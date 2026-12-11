@@ -23378,7 +23378,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static void facet$logCaptureForSlotDump(int textureSlot, boolean textureInRecord,
             int arrayIndex, ImmediateGroup group, VulkanDynamicMesh mesh,
             java.nio.ByteBuffer push) {
-        if (!CAPTURE_DUMP_ENABLED || captureDumpBudget <= 0) {
+        // Array-path captures print always (bounded): the baked record index is the menu
+        // corruption's live suspect, and the slotdump property's absence must not hide it.
+        boolean arraySeat = textureInRecord;
+        if ((!CAPTURE_DUMP_ENABLED && !arraySeat) || captureDumpBudget <= 0) {
             return;
         }
         if (!textureInRecord && textureSlot != 46) {
