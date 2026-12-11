@@ -8146,7 +8146,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // (item 333) carried the shadow copy on attach registration alone while its bind census showed no
             // raw identity ever becoming current, and whether a bind-side registration latched at all could not
             // be separated from the print bounds. This line answers that question directly.
-            if (this.rawBindRegisterLogs < 4) {
+            if (this.rawBindRegisterLogs < 32) {
                 this.rawBindRegisterLogs++;
                 System.out.println("[Facet] FACET_RAW_BIND_REGISTER framebuffer=" + framebuffer
                         + " identity=0x" + Long.toHexString(identity) + " via=bind (identity latched current)");
