@@ -92,3 +92,31 @@ Two things it produces:
 If the capture lines show array=false for the menu sheets, the batches are on the per-texture descriptor path instead — say so and I probe that layer next.
 
 - Devin
+
+## CRITICAL CORRECTION 21:55 CST — probe activation mechanism / vacuous experiments
+
+The internal diagnostic keys are NOT direct -D properties. R-352 consolidates them under ONE switch:
+`-Dfacet.debug.probes=key1,key2=value` (comma-separated tokens inside a single property).
+
+Therefore these were NEVER ACTIVE in any run so far — results were vacuous:
+- mirrorPoisonFlat / mirrorPoison (the "buttons still white" poison verdict is VOID — must redo)
+- debugResizeAfterFrames / debugResizeTo
+- mirrorDumpIds
+
+Direct -D properties that DO work as-is (registered in FacetDebugFlags): facet.vulkan.mirrorDump, facet.debug.bindlessSlotDump, facet.vulkan.bindless.
+
+## EXACT LAUNCH CONFIG (Prism: instance Settings -> Java -> JVM arguments, one per line)
+
+Run 1 — wholesale verdict, instant visual answer:
+    -Dfacet.vulkan.bindless=false
+  Menu CORRECT -> bindless array path convicted; Menu still corrupt -> per-texture descriptor path is the seat instead.
+
+Run 2 — detailed evidence:
+    -Dfacet.debug.probes=facet.vulkan.windowDiag=true,facet.vulkan.mirrorPoisonFlat=59=ffff00ff
+    -Dfacet.debug.bindlessSlotDump=C:/Users/Matthew/facet-slotdump
+  windowDiag is the positive control: FACET_WINDOW lines must appear once a second. No windowDiag lines -> the probes property is not landing (wrong args field in Prism). Control passes but no slotdump files -> the direct property is not landing.
+  Note: ids in probe values can't contain commas (token separator) — poison one texture per run. Verify the widgets id in the census lines first; 59 was last run's.
+
+Do NOT trust any earlier probe-flagged result except direct properties. The mirrorDump/mirrorDumpIds pair: mirrorDump is direct, mirrorDumpIds is a probe token — both needed for targeted dumps.
+
+- Devin
