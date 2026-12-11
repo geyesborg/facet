@@ -1347,6 +1347,69 @@ public final class GLSMTextures {
             return ctx().imageUnits.get(unit);
         }
 
+    // ARB/NV bindless-texture handles (e254 census): the extension is not advertised
+    // (the capability fields read false and the extension whitelist omits it), and the
+    // engine's internal bindless table mints no GL handles a mod could hold. Before
+    // this seat every raw spelling fell into the counted fallback, so a mod that called
+    // anyway got a silent 0/false and its resident/uniform writes vanished unnamed.
+    // The honest answers: no handle is ever minted (0, the invalid handle), no handle
+    // is resident, and making one resident or writing one into a uniform is refused
+    // by name through the shared guard instead of being silently dropped.
+    private static final String BINDLESS_MSG =
+            "ARB/NV bindless texture handles are not available in this engine.";
+
+    public static long glGetTextureHandle(int texture) {
+        return 0L;
+    }
+
+    public static long glGetTextureSamplerHandle(int texture, int sampler) {
+        return 0L;
+    }
+
+    public static long glGetImageHandle(int texture, int level, boolean layered, int layer, int format) {
+        return 0L;
+    }
+
+    public static void glMakeTextureHandleResident(long handle) {
+        GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleResident", BINDLESS_MSG);
+    }
+
+    public static void glMakeTextureHandleNonResident(long handle) {
+        GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleNonResident", BINDLESS_MSG);
+    }
+
+    public static void glMakeImageHandleResident(long handle, int access) {
+        GLSMDraws.guardUnsupportedFFP("glMakeImageHandleResident", BINDLESS_MSG);
+    }
+
+    public static void glMakeImageHandleNonResident(long handle) {
+        GLSMDraws.guardUnsupportedFFP("glMakeImageHandleNonResident", BINDLESS_MSG);
+    }
+
+    public static boolean glIsTextureHandleResident(long handle) {
+        return false;
+    }
+
+    public static boolean glIsImageHandleResident(long handle) {
+        return false;
+    }
+
+    public static void glUniformHandleui64(int location, long value) {
+        GLSMDraws.guardUnsupportedFFP("glUniformHandleui64", BINDLESS_MSG);
+    }
+
+    public static void glProgramUniformHandleui64(int program, int location, long value) {
+        GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64", BINDLESS_MSG);
+    }
+
+    public static void glUniformHandleui64v(int location, int count, long address) {
+        GLSMDraws.guardUnsupportedFFP("glUniformHandleui64v", BINDLESS_MSG);
+    }
+
+    public static void glProgramUniformHandleui64v(int program, int location, int count, long address) {
+        GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64v", BINDLESS_MSG);
+    }
+
     public static IntegerStateStack getActiveTextureUnitStack() {
             return ctx().activeTextureUnit;
         }
