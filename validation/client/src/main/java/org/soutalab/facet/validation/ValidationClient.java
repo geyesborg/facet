@@ -1065,6 +1065,20 @@ public final class ValidationClient {
      */
     private final int facet$iconifyAtTick = HarnessConfig.integer("iconifyAtTick", 0);
     private boolean facet$iconifyRequested;
+    /**
+     * Key injection inside the harness (q-facet-v040-1349): {@code -Dfacet.validation.pressKey=F10}
+     * with {@code -Dfacet.validation.pressKeyAtTick=<worldTick>} presses the named LWJGL2 key
+     * (or a raw key code) at a fixed world tick through {@code KeyBinding.onTick} +
+     * {@code setKeyBindState}, released one tick later. This replaces xdotool injection from
+     * outside the process, whose arrival could not be proven: the injection tick is exact, the
+     * report records it, and when Flan's Mod is present the {@code FlansMod.DEBUG} state is read
+     * by reflection before and after as the positive control that the debug key landed.
+     * Off unless both knobs are set.
+     */
+    private final String facet$pressKey = HarnessConfig.string("pressKey", "");
+    private final int facet$pressKeyAtTick = HarnessConfig.integer("pressKeyAtTick", 0);
+    private boolean facet$pressKeyDone;
+    private int facet$pressKeyCode = -1;
     private long facet$resourceReloadElapsedMillis = -1L;
     private final int facet$resizeAtTick = HarnessConfig.integer("resizeAtTick", 0);
     private final String facet$resizeTo = HarnessConfig.string("resizeTo", "1024x640");
@@ -5253,6 +5267,41 @@ public final class ValidationClient {
                     facet$resizeTrace("FACET_RESOURCE_RELOAD_FAILED " + error);
                 }
             }
+            // Harness key injection: see the pressKey field note. Press at the fixed tick,
+            // release one tick later; read FlansMod.DEBUG around it when present so the log
+            // itself carries the positive control that the key arrived.
+            if (!facet$pressKey.isEmpty() && facet$pressKeyAtTick > 0
+                    && worldTicks >= facet$pressKeyAtTick && !facet$pressKeyDone) {
+                facet$pressKeyDone = true;
+                int code;
+                try {
+                    code = Integer.parseInt(facet$pressKey.trim());
+                } catch (NumberFormatException notNumeric) {
+                    code = org.lwjgl.input.Keyboard.getKeyIndex(facet$pressKey.trim().toUpperCase());
+                }
+                facet$pressKeyCode = code;
+                String debugBefore = facet$flansDebugState();
+                if (code > 0) {
+                    net.minecraft.client.settings.KeyBinding.setKeyBindState(code, true);
+                    net.minecraft.client.settings.KeyBinding.onTick(code);
+                }
+                report.addProperty("pressKey", facet$pressKey);
+                report.addProperty("pressKeyCode", Integer.valueOf(code));
+                report.addProperty("pressKeyAtTick", Integer.valueOf(worldTicks));
+                report.addProperty("pressKeyFlansDebugBefore", debugBefore);
+                System.out.println("[Facet] FACET_PRESSKEY key=" + facet$pressKey
+                    + " code=" + code + " tick=" + worldTicks
+                    + " flansDebugBefore=" + debugBefore);
+            }
+            if (facet$pressKeyDone && facet$pressKeyCode > 0
+                    && worldTicks == facet$pressKeyAtTick + 1) {
+                net.minecraft.client.settings.KeyBinding.setKeyBindState(facet$pressKeyCode, false);
+                String debugAfter = facet$flansDebugState();
+                report.addProperty("pressKeyFlansDebugAfter", debugAfter);
+                System.out.println("[Facet] FACET_PRESSKEY_RELEASED code=" + facet$pressKeyCode
+                    + " tick=" + worldTicks + " flansDebugAfter=" + debugAfter);
+                facet$pressKeyCode = -1;
+            }
             // The one-way minimize, after everything else in the leg: see the field's note for why it cannot be
             // undone on Wayland and why the picture must already exist by the time it runs.
             if (facet$iconifyAtTick > 0 && !facet$iconifyRequested && worldTicks >= facet$iconifyAtTick) {
@@ -9294,6 +9343,20 @@ public final class ValidationClient {
         // window instance. The world() hook detects that restart, which is the start this comparison is measured from.
         System.out.println("[Facet] FACET_WORLD_START reason=" + reason + " worldStarts=" + facet$worldStarts
                 + " worldFrames=" + worldFrames + " presented=" + facet$presentedFrameCount());
+    }
+
+    /**
+     * Flan's Mod debug flag by reflection, or why it could not be read. The pressKey knob's
+     * positive control: F10 is Flan's debugKey, so a before/after flip proves arrival.
+     */
+    private static String facet$flansDebugState() {
+        try {
+            Class<?> flans = Class.forName("com.flansmod.common.FlansMod");
+            java.lang.reflect.Field debug = flans.getField("DEBUG");
+            return String.valueOf(debug.getBoolean(null));
+        } catch (Throwable absent) {
+            return "unreadable:" + absent.getClass().getSimpleName();
+        }
     }
 
     /** Set once the GLFW lookup has failed; see {@link #facet$windowHandle()}. */

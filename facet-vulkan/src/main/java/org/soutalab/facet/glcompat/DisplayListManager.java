@@ -129,7 +129,13 @@ public final class DisplayListManager {
 
     // FACET_DLREC_BRIGHT: last packedLastBrightness() value printed per list id at playback,
     // so the line repeats only when the value a list is about to replay under changes.
+    // The generic colour in effect at the same replay point rides on the same line
+    // (q-facet-v040-1348): a recorded draw without COLOR_BIT is filled from the residual
+    // ctx().color exactly as a draw without BRIGHTNESS_BIT is filled from lastBrightness,
+    // so the pair (brightness, colour) is the full generic supply a list replays under.
+    // A change in either value reprints the line.
     private static final Int2IntMap dlrecBrightLastPrinted = new Int2IntOpenHashMap();
+    private static final Int2IntMap dlrecColorLastPrinted = new Int2IntOpenHashMap();
     private static int dlrecBrightPrints;
     private static final int DLREC_BRIGHT_PRINT_LIMIT = 4096;
 
@@ -1248,6 +1254,11 @@ public final class DisplayListManager {
         );
     }
 
+    /** Quantises a generic colour component for change detection in FACET_DLREC_BRIGHT. */
+    private static int clampColorByte(float component) {
+        return Math.max(0, Math.min(255, Math.round(component * 255.0f)));
+    }
+
     public static void glCallList(int list) {
         if (currentRecorder != null) {
             recordCallList(list);
@@ -1281,14 +1292,26 @@ public final class DisplayListManager {
             // FACET_DLREC_* instruments.
             if (dlrecBrightPrints < DLREC_BRIGHT_PRINT_LIMIT) {
                 final int packed = GLSMConfig.packedLastBrightness();
+                final var genericColor = GLStateManager.ctx().color;
+                final int packedColor = (clampColorByte(genericColor.getAlpha()) << 24)
+                    | (clampColorByte(genericColor.getRed()) << 16)
+                    | (clampColorByte(genericColor.getGreen()) << 8)
+                    | clampColorByte(genericColor.getBlue());
                 if (!dlrecBrightLastPrinted.containsKey(list)
-                        || dlrecBrightLastPrinted.get(list) != packed) {
+                        || dlrecBrightLastPrinted.get(list) != packed
+                        || !dlrecColorLastPrinted.containsKey(list)
+                        || dlrecColorLastPrinted.get(list) != packedColor) {
                     dlrecBrightLastPrinted.put(list, packed);
+                    dlrecColorLastPrinted.put(list, packedColor);
                     dlrecBrightPrints++;
                     System.out.println("[Facet] FACET_DLREC_BRIGHT list=" + list
                         + " packed=" + packed
                         + " x=" + (packed & 0xFFFF)
-                        + " y=" + ((packed >> 16) & 0xFFFF));
+                        + " y=" + ((packed >> 16) & 0xFFFF)
+                        + " colorR=" + genericColor.getRed()
+                        + " colorG=" + genericColor.getGreen()
+                        + " colorB=" + genericColor.getBlue()
+                        + " colorA=" + genericColor.getAlpha());
                 }
             }
             final int prevList = currentRenderingList;
