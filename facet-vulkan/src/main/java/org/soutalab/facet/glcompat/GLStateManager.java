@@ -70,6 +70,7 @@ import org.soutalab.facet.glcompat.states.MaterialState;
 import org.soutalab.facet.glcompat.states.ImageUnitBinding;
 import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.glcompat.states.TextureBinding;
+import org.soutalab.facet.glcompat.states.TexEnvState;
 import org.soutalab.facet.glcompat.states.TextureUnitArray;
 import org.soutalab.facet.glcompat.texture.TextureStaging;
 import org.soutalab.facet.glcompat.streaming.LineQuads;
@@ -748,36 +749,22 @@ public class GLStateManager {
         );
     }
 
+    /** Multi-value pnames answered from tracked state, registered into {@link #HAS_MULTIPLE_SET} by {@link #preInit}. */
+    private static final int[] MULTI_VALUE_PNAMES = {
+        GL11.GL_ACCUM_CLEAR_VALUE, GL14.GL_BLEND_COLOR, GL11.GL_COLOR_CLEAR_VALUE, GL11.GL_COLOR_WRITEMASK,
+        GL11.GL_CURRENT_COLOR, GL11.GL_CURRENT_NORMAL, GL11.GL_CURRENT_RASTER_COLOR, GL11.GL_CURRENT_RASTER_POSITION,
+        GL11.GL_CURRENT_RASTER_TEXTURE_COORDS, GL11.GL_CURRENT_TEXTURE_COORDS, GL11.GL_DEPTH_RANGE, GL14.GL_POINT_DISTANCE_ATTENUATION,
+        GL11.GL_FOG_COLOR, GL11.GL_LIGHT_MODEL_AMBIENT, GL11.GL_LINE_WIDTH_RANGE, GL11.GL_MAP1_GRID_DOMAIN,
+        GL11.GL_MAP2_GRID_DOMAIN, GL11.GL_MAP2_GRID_SEGMENTS, GL11.GL_MAX_VIEWPORT_DIMS, GL11.GL_MODELVIEW_MATRIX,
+        GL11.GL_POINT_SIZE_RANGE, GL11.GL_POLYGON_MODE, GL11.GL_PROJECTION_MATRIX, GL11.GL_SCISSOR_BOX,
+        GL11.GL_TEXTURE_ENV_COLOR, GL11.GL_TEXTURE_MATRIX, GL11.GL_VIEWPORT,
+    };
+
     static void preInit(int displayWidth, int displayHeight) {
         capabilities = GlCapabilities.EMULATED_GL33;
-        HAS_MULTIPLE_SET
-            .addFeature(GL11.GL_ACCUM_CLEAR_VALUE)
-            .addFeature(GL14.GL_BLEND_COLOR)
-            .addFeature(GL11.GL_COLOR_CLEAR_VALUE)
-            .addFeature(GL11.GL_COLOR_WRITEMASK)
-            .addFeature(GL11.GL_CURRENT_COLOR)
-            .addFeature(GL11.GL_CURRENT_NORMAL)
-            .addFeature(GL11.GL_CURRENT_RASTER_COLOR)
-            .addFeature(GL11.GL_CURRENT_RASTER_POSITION)
-            .addFeature(GL11.GL_CURRENT_RASTER_TEXTURE_COORDS)
-            .addFeature(GL11.GL_CURRENT_TEXTURE_COORDS)
-            .addFeature(GL11.GL_DEPTH_RANGE)
-            .addFeature(GL14.GL_POINT_DISTANCE_ATTENUATION)
-            .addFeature(GL11.GL_FOG_COLOR)
-            .addFeature(GL11.GL_LIGHT_MODEL_AMBIENT)
-            .addFeature(GL11.GL_LINE_WIDTH_RANGE)
-            .addFeature(GL11.GL_MAP1_GRID_DOMAIN)
-            .addFeature(GL11.GL_MAP2_GRID_DOMAIN)
-            .addFeature(GL11.GL_MAP2_GRID_SEGMENTS)
-            .addFeature(GL11.GL_MAX_VIEWPORT_DIMS)
-            .addFeature(GL11.GL_MODELVIEW_MATRIX)
-            .addFeature(GL11.GL_POINT_SIZE_RANGE)
-            .addFeature(GL11.GL_POLYGON_MODE)
-            .addFeature(GL11.GL_PROJECTION_MATRIX)
-            .addFeature(GL11.GL_SCISSOR_BOX)
-            .addFeature(GL11.GL_TEXTURE_ENV_COLOR)
-            .addFeature(GL11.GL_TEXTURE_MATRIX)
-            .addFeature(GL11.GL_VIEWPORT);
+        for (final int pname : MULTI_VALUE_PNAMES) {
+            HAS_MULTIPLE_SET.addFeature(pname);
+        }
 
         if (displayWidth > 0 && displayHeight > 0) {
             // After Display.create(), viewport is (0, 0, width, height)
@@ -807,28 +794,7 @@ public class GLStateManager {
         lineWidthMin = lwRange.get(0);
         lineWidthMax = lwRange.get(1);
         final float queriedMax = lineWidthMax;
-        // Probe whether the driver actually accepts the queried max (Mesa forward-compat rejects > 1.0)
-        if (lineWidthMax > 1.0f) {
-            while (EXECUTOR.getError() != GL11.GL_NO_ERROR) {}
-            EXECUTOR.lineWidth(lineWidthMax);
-            if (EXECUTOR.getError() != GL11.GL_NO_ERROR) {
-                // Binary search for the actual accepted max between 1.0 and queriedMax
-                float lo = 1.0f, hi = queriedMax;
-                while (hi - lo > 0.01f) {
-                    final float mid = (lo + hi) * 0.5f;
-                    while (EXECUTOR.getError() != GL11.GL_NO_ERROR) {}
-                    EXECUTOR.lineWidth(mid);
-                    if (EXECUTOR.getError() == GL11.GL_NO_ERROR) {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                lineWidthMax = lo;
-            }
-            EXECUTOR.lineWidth(1.0f);
-            while (EXECUTOR.getError() != GL11.GL_NO_ERROR) {}
-        }
+        probeAcceptedLineWidthMax(queriedMax);
         wideLineEmulationEnabled = lineWidthMax <= 1.0f;
         if (wideLineEmulationEnabled) {
             LOGGER.info("GL line width: aliased range [{}, {}], probe at {} rejected, native [{}, {}], line quads widen ({}, {}]", lineWidthMin, queriedMax, queriedMax, lineWidthMin, lineWidthMax, lineWidthMax, queriedMax);
@@ -843,16 +809,7 @@ public class GLStateManager {
         if (BYPASS_CACHE) {
             LOGGER.info("GLStateManager cache bypassed");
         }
-        if (initConfig != null && (initConfig.isLwjglDebug() || CaptureGate.enabledAtStartup())) {
-            if (initConfig.isLwjglDebug()) {
-                LOGGER.info("LWJGL debug context requested; installing synchronous high-severity driver output");
-                GLDebug.setupDebugMessageCallback();
-            }
-
-            GLDebug.initDebugState();
-
-            GLDebug.debugMessage("Facet Debug Annotator Initialized");
-        }
+        initDebugOutputIfRequested();
 
         final GLContextState glCtx = ctx();
         glCtx.defaultVAO = EXECUTOR.genVertexArrays();
@@ -869,10 +826,60 @@ public class GLStateManager {
 
         // Drain any pending GL errors from initialization. In core profile, some legacy queries may generate GL_INVALID_ENUM. The splash thread inherits the
         // DrawableGL context and its error state, so stale errors here would cause SplashProgress.checkGLError() to fail.
+        drainInitErrors();
+    }
+
+    /** Clears the pending GL error queue without logging; the probe paths poll it as a verdict channel. */
+    private static void drainGlErrors() {
+        while (EXECUTOR.getError() != GL11.GL_NO_ERROR) {}
+    }
+
+    private static void drainInitErrors() {
         int err;
         while ((err = EXECUTOR.getError()) != 0) {
             LOGGER.debug("Drained GL error 0x{} during init", Integer.toHexString(err));
         }
+    }
+
+    /**
+     * Narrows {@link #lineWidthMax} to the widest line width the driver actually accepts when the
+     * queried range claims more than 1.0 (Mesa forward-compat rejects wider), restoring 1.0 after.
+     */
+    private static void probeAcceptedLineWidthMax(float queriedMax) {
+        if (lineWidthMax <= 1.0f) {
+            return;
+        }
+        drainGlErrors();
+        EXECUTOR.lineWidth(lineWidthMax);
+        if (EXECUTOR.getError() != GL11.GL_NO_ERROR) {
+            // Binary search for the actual accepted max between 1.0 and queriedMax
+            float lo = 1.0f, hi = queriedMax;
+            while (hi - lo > 0.01f) {
+                final float mid = (lo + hi) * 0.5f;
+                drainGlErrors();
+                EXECUTOR.lineWidth(mid);
+                if (EXECUTOR.getError() == GL11.GL_NO_ERROR) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lineWidthMax = lo;
+        }
+        EXECUTOR.lineWidth(1.0f);
+        drainGlErrors();
+    }
+
+    private static void initDebugOutputIfRequested() {
+        if (initConfig == null || !(initConfig.isLwjglDebug() || CaptureGate.enabledAtStartup())) {
+            return;
+        }
+        if (initConfig.isLwjglDebug()) {
+            LOGGER.info("LWJGL debug context requested; installing synchronous high-severity driver output");
+            GLDebug.setupDebugMessageCallback();
+        }
+        GLDebug.initDebugState();
+        GLDebug.debugMessage("Facet Debug Annotator Initialized");
     }
 
     public static void assertMainThread() {
@@ -981,13 +988,17 @@ public class GLStateManager {
             ? ARRAY_QUERY_INT_SCRATCH
             : BufferUtils.createIntBuffer(params.length);
         scratch.clear();
-        for (int i = 0; i < scratch.capacity(); i++) {
-            scratch.put(i, 0);
-        }
+        zeroScratch(scratch);
         EXECUTOR.getInteger(pname, scratch);
         scratch.get(0, params, 0, params.length);
     }
 
+
+    private static void zeroScratch(IntBuffer scratch) {
+        for (int i = 0; i < scratch.capacity(); i++) {
+            scratch.put(i, 0);
+        }
+    }
 
     /**
      * Converts a cached light or material vector to the integer flavour of {@code glGetLight}/{@code glGetMaterial}.
@@ -1008,19 +1019,17 @@ public class GLStateManager {
         final boolean color = count == 4 && pname != GL11.GL_POSITION;
         final int pos = params.position();
         for (int i = 0; i < count; i++) {
-            final float value = values.get(i);
-            final int converted;
-            if (color) {
-                converted = LegacyQueries.floatToInt(value);
-            } else if (material) {
-                converted = LegacyQueries.lround(value);
-            } else {
-                converted = (int) value;
-            }
-            params.put(pos + i, converted);
+            params.put(pos + i, convertLightingValue(values.get(i), color, material));
         }
     }
 
+
+    private static int convertLightingValue(float value, boolean color, boolean material) {
+        if (color) {
+            return LegacyQueries.floatToInt(value);
+        }
+        return material ? LegacyQueries.lround(value) : (int) value;
+    }
 
     static void widenFromFloat(int pname, DoubleBuffer params, int count) {
         final FloatBuffer scratch = ctx().queryScratch;
@@ -1179,18 +1188,11 @@ public class GLStateManager {
         // so those areas would show through as fully transparent. StellarCore forces
         // alpha to 1 in that window; GLSM's redirect path must apply the same override
         // because StellarCore's own mixin can no longer intercept the call.
-        if (GLSMConfig.hudCacheOverride && !GLSMConfig.hudCacheBlendEnabled && alpha < 1.0F) {
-            alpha = 1.0F;
-        }
+        alpha = hudAdjustedAlpha(alpha);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || red != ctx().color.getRed() || green != ctx().color.getGreen() || blue != ctx().color.getBlue() || alpha != ctx().color.getAlpha()) {
             if (caching) {
-                mod(ctx().color);
-                ctx().color.setRed(red);
-                ctx().color.setGreen(green);
-                ctx().color.setBlue(blue);
-                ctx().color.setAlpha(alpha);
-                ctx().colorGeneration++;
+                storeCurrentColor(red, green, blue, alpha);
             }
             if (ImmediateModeRecorder.isDrawing()) {
                 ImmediateModeRecorder.setColor(red, green, blue, alpha);
@@ -1209,12 +1211,29 @@ public class GLStateManager {
             // The secondary colour reaches the fragment only through colour sum, which the batch
             // does not record per draw.
             if (glCtx.colorSumState.isEnabled()) beforeUncapturedStateChange();
-            mod(glCtx.secondaryColor);
-            glCtx.secondaryColor.setRed(red);
-            glCtx.secondaryColor.setGreen(green);
-            glCtx.secondaryColor.setBlue(blue);
-            glCtx.fragmentGeneration++;
+            storeSecondaryColor(glCtx, red, green, blue);
         }
+    }
+
+    private static float hudAdjustedAlpha(float alpha) {
+        return GLSMConfig.hudCacheOverride && !GLSMConfig.hudCacheBlendEnabled && alpha < 1.0F ? 1.0F : alpha;
+    }
+
+    private static void storeCurrentColor(float red, float green, float blue, float alpha) {
+        mod(ctx().color);
+        ctx().color.setRed(red);
+        ctx().color.setGreen(green);
+        ctx().color.setBlue(blue);
+        ctx().color.setAlpha(alpha);
+        ctx().colorGeneration++;
+    }
+
+    private static void storeSecondaryColor(GLContextState glCtx, float red, float green, float blue) {
+        mod(glCtx.secondaryColor);
+        glCtx.secondaryColor.setRed(red);
+        glCtx.secondaryColor.setGreen(green);
+        glCtx.secondaryColor.setBlue(blue);
+        glCtx.fragmentGeneration++;
     }
 
     private static final Color4 DirtyColor = new Color4(-1.0F, -1.0F, -1.0F, -1.0F);
@@ -1422,20 +1441,35 @@ public class GLStateManager {
     }
 
     private static boolean isLegalClientArray(int conv, int size, int type, int stride) {
-        if (stride < 0) {
-            warnOnce("client-array-stride-" + conv, "Negative client array stride {} for conventional slot {}; the array keeps it, the driver rejects it", stride, conv);
-        }
-        if (VAOManager.isLegalConventional(conv, size, type)) return true;
-        warnOnce("client-array-illegal-" + conv, "Ignoring client array {} with size {} / type 0x{}", conv, size, Integer.toHexString(type));
-        return false;
+        return checkArrayLegality(conv, size, type, stride,
+            "client-array", "client array", "conventional slot", "the array",
+            VAOManager.isLegalConventional(conv, size, type));
     }
 
     static boolean isLegalVertexAttrib(int index, int size, int type, int stride, boolean integer) {
+        return checkArrayLegality(index, size, type, stride,
+            "vertex-attrib", "vertex attribute", "location", "the pointer",
+            VAOManager.isLegalGeneric(index, size, type, integer));
+    }
+
+    /**
+     * Shared legality verdict for conventional and generic array pointers: a negative stride only
+     * warns (the pointer keeps it and the driver rejects it), an illegal size/type pair drops the
+     * array. The legality probe itself is evaluated by the caller, after the stride warning order
+     * the original bodies had is preserved by warning here before consulting {@code legal} — the
+     * probe is a pure table lookup, so evaluating it as an argument is unobservable.
+     */
+    private static boolean checkArrayLegality(int id, int size, int type, int stride,
+                                              String keyPrefix, String noun, String slotNoun,
+                                              String keeper, boolean legal) {
         if (stride < 0) {
-            warnOnce("vertex-attrib-stride-" + index, "Negative vertex attribute stride {} for location {}; the pointer keeps it, the driver rejects it", stride, index);
+            warnOnce(keyPrefix + "-stride-" + id,
+                "Negative " + noun + " stride {} for " + slotNoun + " {}; " + keeper + " keeps it, the driver rejects it",
+                stride, id);
         }
-        if (VAOManager.isLegalGeneric(index, size, type, integer)) return true;
-        warnOnce("vertex-attrib-illegal-" + index, "Ignoring vertex attribute {} with size {} / type 0x{}", index, size, Integer.toHexString(type));
+        if (legal) return true;
+        warnOnce(keyPrefix + "-illegal-" + id,
+            "Ignoring " + noun + " {} with size {} / type 0x{}", id, size, Integer.toHexString(type));
         return false;
     }
 
@@ -1480,10 +1514,14 @@ public class GLStateManager {
 
     /** Drives the driver back to the pixel store state a matching {@code glPushClientAttrib} recorded. */
     static void restorePixelStore(PixelStoreState unpack, PixelStoreState pack) {
-        PixelStoreState.applyDiff(ctx().pixelUnpackState, unpack, false);
-        ctx().pixelUnpackState = unpack;
-        PixelStoreState.applyDiff(ctx().pixelPackState, pack, true);
-        ctx().pixelPackState = pack;
+        restorePixelStoreSide(ctx().pixelUnpackState, unpack, false, state -> ctx().pixelUnpackState = state);
+        restorePixelStoreSide(ctx().pixelPackState, pack, true, state -> ctx().pixelPackState = state);
+    }
+
+    private static void restorePixelStoreSide(PixelStoreState current, PixelStoreState recorded,
+                                              boolean pack, Consumer<PixelStoreState> publish) {
+        PixelStoreState.applyDiff(current, recorded, pack);
+        publish.accept(recorded);
     }
 
 
@@ -2574,28 +2612,33 @@ public class GLStateManager {
     }
 
 
+    /** Hint targets the converter emulates itself; every other target is forwarded to the driver. */
+    private static final int[] EMULATED_HINTS = {
+        GL11.GL_PERSPECTIVE_CORRECTION_HINT, GL11.GL_POINT_SMOOTH_HINT, GL11.GL_FOG_HINT,
+        GL14.GL_GENERATE_MIPMAP_HINT
+    };
+
+    /** Packed hint targets in {@link GLContextState#hintState} order; each owns the 2 bits at twice its index. */
+    private static final int[] PACKED_HINT_TARGETS = {
+        GL11.GL_PERSPECTIVE_CORRECTION_HINT, GL11.GL_POINT_SMOOTH_HINT, GL11.GL_LINE_SMOOTH_HINT,
+        GL11.GL_POLYGON_SMOOTH_HINT, GL11.GL_FOG_HINT, GL13.GL_TEXTURE_COMPRESSION_HINT,
+        GL14.GL_GENERATE_MIPMAP_HINT, GL20.GL_FRAGMENT_SHADER_DERIVATIVE_HINT
+    };
+
     /** Whether {@code glHint} accepts the target on the core profile. */
     static boolean isDriverHint(int target) {
-        return switch (target) {
-            case GL11.GL_PERSPECTIVE_CORRECTION_HINT, GL11.GL_POINT_SMOOTH_HINT, GL11.GL_FOG_HINT,
-                 GL14.GL_GENERATE_MIPMAP_HINT -> false;
-            default -> true;
-        };
+        for (final int emulated : EMULATED_HINTS) {
+            if (target == emulated) return false;
+        }
+        return true;
     }
 
     /** Bit offset of a hint target in the packed {@link GLContextState#hintState}, or -1 when untracked. */
     static int hintShift(int target) {
-        return switch (target) {
-            case GL11.GL_PERSPECTIVE_CORRECTION_HINT -> 0;
-            case GL11.GL_POINT_SMOOTH_HINT -> 2;
-            case GL11.GL_LINE_SMOOTH_HINT -> 4;
-            case GL11.GL_POLYGON_SMOOTH_HINT -> 6;
-            case GL11.GL_FOG_HINT -> 8;
-            case GL13.GL_TEXTURE_COMPRESSION_HINT -> 10;
-            case GL14.GL_GENERATE_MIPMAP_HINT -> 12;
-            case GL20.GL_FRAGMENT_SHADER_DERIVATIVE_HINT -> 14;
-            default -> -1;
-        };
+        for (int i = 0; i < PACKED_HINT_TARGETS.length; i++) {
+            if (target == PACKED_HINT_TARGETS[i]) return i * 2;
+        }
+        return -1;
     }
 
     static boolean isHintMode(int hint) {
@@ -2608,12 +2651,13 @@ public class GLStateManager {
         if (shift < 0) {
             throw new IllegalArgumentException("Pname 0x" + Integer.toHexString(target) + " is not a packed hint target");
         }
-        return switch (glCtx.hintState.getValue() >>> shift & 3) {
-            case 1 -> GL11.GL_FASTEST;
-            case 2 -> GL11.GL_NICEST;
-            default -> GL11.GL_DONT_CARE;
-        };
+        return HINT_MODE_BY_BITS[glCtx.hintState.getValue() >>> shift & 3];
     }
+
+    /** Packed 2-bit hint mode decode: 1 = fastest, 2 = nicest, 0 and 3 = don't care. */
+    private static final int[] HINT_MODE_BY_BITS = {
+        GL11.GL_DONT_CARE, GL11.GL_FASTEST, GL11.GL_NICEST, GL11.GL_DONT_CARE
+    };
 
     private static final int[] DRIVER_HINTS = {
         GL11.GL_LINE_SMOOTH_HINT, GL11.GL_POLYGON_SMOOTH_HINT, GL13.GL_TEXTURE_COMPRESSION_HINT, GL20.GL_FRAGMENT_SHADER_DERIVATIVE_HINT
@@ -2840,79 +2884,43 @@ public class GLStateManager {
         envState.beforeModify();
         final int iparam = (int) param;
 
-        switch (pname) {
-            case GL11.GL_TEXTURE_ENV_MODE -> {
-                envState.mode = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_COMBINE_RGB -> {
-                envState.combineRgb = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_COMBINE_ALPHA -> {
-                envState.combineAlpha = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_SOURCE0_RGB -> {
-                envState.sourceRgb[0] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_SOURCE1_RGB -> {
-                envState.sourceRgb[1] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_SOURCE2_RGB -> {
-                envState.sourceRgb[2] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_SOURCE0_ALPHA -> {
-                envState.sourceAlpha[0] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_SOURCE1_ALPHA -> {
-                envState.sourceAlpha[1] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_SOURCE2_ALPHA -> {
-                envState.sourceAlpha[2] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_OPERAND0_RGB -> {
-                envState.operandRgb[0] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_OPERAND1_RGB -> {
-                envState.operandRgb[1] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_OPERAND2_RGB -> {
-                envState.operandRgb[2] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_OPERAND0_ALPHA -> {
-                envState.operandAlpha[0] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_OPERAND1_ALPHA -> {
-                envState.operandAlpha[1] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_OPERAND2_ALPHA -> {
-                envState.operandAlpha[2] = iparam;
-                ctx().fragmentGeneration++;
-            }
-            case GL13.GL_RGB_SCALE -> {
-                envState.scaleRgb = param;
-                ctx().fragmentGeneration++;
-            }
-            case GL11.GL_ALPHA_SCALE -> {
-                envState.scaleAlpha = param;
-                ctx().fragmentGeneration++;
-            }
-            // Silently ignore unknown pname — other mods may pass unrecognized params
+        if (applyTexEnvScalar(envState, pname, iparam, param)) {
+            ctx().fragmentGeneration++;
         }
     }
 
+
+    /**
+     * Writes one scalar texenv pname into {@code envState}; returns whether the pname is tracked
+     * (the caller bumps the fragment generation only then). Unknown pnames are silently ignored —
+     * other mods may pass unrecognized params. Scale pnames keep the raw float; the rest take the
+     * truncating int cast.
+     */
+    private static boolean applyTexEnvScalar(TexEnvState envState, int pname, int iparam, float param) {
+        switch (pname) {
+            case GL11.GL_TEXTURE_ENV_MODE -> envState.mode = iparam;
+            case GL13.GL_COMBINE_RGB -> envState.combineRgb = iparam;
+            case GL13.GL_COMBINE_ALPHA -> envState.combineAlpha = iparam;
+            case GL13.GL_SOURCE0_RGB -> envState.sourceRgb[0] = iparam;
+            case GL13.GL_SOURCE1_RGB -> envState.sourceRgb[1] = iparam;
+            case GL13.GL_SOURCE2_RGB -> envState.sourceRgb[2] = iparam;
+            case GL13.GL_SOURCE0_ALPHA -> envState.sourceAlpha[0] = iparam;
+            case GL13.GL_SOURCE1_ALPHA -> envState.sourceAlpha[1] = iparam;
+            case GL13.GL_SOURCE2_ALPHA -> envState.sourceAlpha[2] = iparam;
+            case GL13.GL_OPERAND0_RGB -> envState.operandRgb[0] = iparam;
+            case GL13.GL_OPERAND1_RGB -> envState.operandRgb[1] = iparam;
+            case GL13.GL_OPERAND2_RGB -> envState.operandRgb[2] = iparam;
+            case GL13.GL_OPERAND0_ALPHA -> envState.operandAlpha[0] = iparam;
+            case GL13.GL_OPERAND1_ALPHA -> envState.operandAlpha[1] = iparam;
+            case GL13.GL_OPERAND2_ALPHA -> envState.operandAlpha[2] = iparam;
+            case GL13.GL_RGB_SCALE -> envState.scaleRgb = param;
+            case GL11.GL_ALPHA_SCALE -> envState.scaleAlpha = param;
+            default -> {
+                return false;
+            }
+        }
+        return true;
+    }
 
     static final float[] texGenTempPlane = new float[4];
 
