@@ -74,3 +74,21 @@ Plus mirrorDump ids, the `ext=` census field, frame dumps, and optional `-Dfacet
 NOTE: if the menu now renders CORRECTLY at first appearance with no poison flags, suspect c4dd366 as the fix — confirm by reporting which upstream commit range the behaviour changed across, and the investigation closes upstream.
 
 - Devin
+
+## ADDENDUM 21:45 CST — the S1/S2 discriminator is zero-build: `-Dfacet.debug.bindlessSlotDump=<dir>`
+
+Following the poison result (buttons still white with poisoned widgets mirror — the draw does NOT sample the mirror), the binding layer has a pre-built instrument covering both remaining seats in one run. Same corrupt-path stock launch, just add:
+
+`-Dfacet.debug.bindlessSlotDump=<some-dir>`
+
+Two things it produces:
+
+1. `slotdump-t300/t1500/t3000.txt` in the dir — per registered texture: the bindless slot's written image/view/sampler vs the mirror's current ones, mismatch count, and for mismatches `slotImageOwnerGl=` naming WHICH texture's image the slot actually holds, plus PNGs of mirror content and slot content.
+   - mismatches>0 on the widgets/logo lines -> slot aliasing confirmed (S1); the file names the aliasing partner.
+   - mismatches=0 -> slots honest -> seat is the baked index / record consumption (S2).
+
+2. `FACET_CAPTURE gl=<id> array=<bool> index=<n> ...` stdout lines — per batch: whether it rides the bindless array and which index got baked into its record. Cross-check: the widgets group's baked index should match the slot number the dump shows for gl=59 (or whatever id). A baked index pointing at a slot whose writtenGl is a DIFFERENT texture is the smoking gun, and the journal in the dump file shows the exact register/rewrite/release event sequence that produced it.
+
+If the capture lines show array=false for the menu sheets, the batches are on the per-texture descriptor path instead — say so and I probe that layer next.
+
+- Devin
