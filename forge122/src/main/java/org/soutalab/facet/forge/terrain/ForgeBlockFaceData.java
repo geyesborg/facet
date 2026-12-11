@@ -510,6 +510,29 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     /**
+     * The dense table id of a registered block state, or -1, WITHOUT populating
+     * its lazy row. The cold-fill warm split (item 21, q-facet-v040-1321) scans a
+     * neighbourhood's palettes with this so it can price the unpopulated rows
+     * before the capture pays for them all inside one frame's stAsync span;
+     * every other caller wants {@link #idOfState}, whose population guarantee
+     * the mesher relies on.
+     */
+    int denseIdOfState(IBlockState state) {
+        Integer boxed = stateIds.get(state);
+        return boxed == null ? -1 : boxed.intValue();
+    }
+
+    /** Whether state {@code id}'s lazy row is already populated. */
+    boolean isRowPopulated(int id) {
+        return id >= 0 && id < stateCount && rowPopulated[id] != 0;
+    }
+
+    /** Populates state {@code id}'s lazy row now (the warm split's one-row unit). */
+    void populateRow(int id) {
+        ensurePopulated(id);
+    }
+
+    /**
      * Ensures state {@code id}'s face table row and general quads are populated on demand.
      * Called on the client thread from {@link #idOfState(IBlockState)} before any snapshot
      * referencing {@code id} is handed to background mesher workers.
