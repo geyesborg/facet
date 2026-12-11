@@ -172,3 +172,17 @@ Verdict key (unchanged in spirit):
 One stock run, corrupt first appearance, full FACET_MENU_GROUP lines for the sheets. No flags needed.
 
 - Devin
+
+## ITERATION 22:40 CST — combined branch REBASED again: `7977fbf5`
+
+Upstream moved fast. Critical notes:
+
+1. **MemoryStack fix is UPSTREAM now** (0cb5326, Souta's own implementation). `devin/1796940201-fix-texture-batch-stack` is redundant — DO NOT PR it upstream.
+
+2. Rebase pulls in `203f89c fix(glcompat): file dispatch framebuffer attaches and write colorMask through to the raster ledger` — framebuffer-attach dispatch in the disease family — and `4a3516e`, Souta's instrument reading the logo/button rectangles out of the frame image after the menu window submits (the overwrite/rejection discriminator). The corruption may again change character — fresh baseline.
+
+3. My array-slot census rides on top: `arr=slot=<n> regView/regImg vs curView/curImg viewEq/imgEq` per menu group.
+
+Protocol unchanged: stock run, corrupt first appearance, full FACET_MENU_GROUP lines, no flags needed. If the menu now renders CORRECTLY at first appearance, suspect 203f89c — report and we confirm by reverting it locally.
+
+- Devin
