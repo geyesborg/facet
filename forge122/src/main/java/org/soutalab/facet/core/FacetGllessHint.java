@@ -2903,6 +2903,31 @@ public final class FacetGllessHint {
         }
     }
 
+    /** {@code glVertex4s}: short locals arrive sign-extended; projects by {@code w} like the other 4-forms. */
+    public static void glLegacyVertex4s(int x, int y, int z, int w) {
+        glLegacyVertex4f(x, y, z, w);
+    }
+
+    /**
+     * {@code glVertex2fv/3fv/4fv} and the dv/iv/sv spellings: the pointer is the first component of one
+     * vertex, and the count says how many components the call names. The texcoord family already routes
+     * its buffer forms; a vertex spelling left unrouted loses the vertex itself, not just its state.
+     */
+    public static void glLegacyVertexV(int type, int count, long address) {
+        if (address == 0L || count < 2) {
+            return;
+        }
+        float x = facet$legacyCoord(type, address, 0);
+        float y = facet$legacyCoord(type, address, 1);
+        if (count == 2) {
+            glLegacyVertex2f(x, y);
+        } else if (count == 3) {
+            glLegacyVertex3f(x, y, facet$legacyCoord(type, address, 2));
+        } else {
+            glLegacyVertex4f(x, y, facet$legacyCoord(type, address, 2), facet$legacyCoord(type, address, 3));
+        }
+    }
+
     public static void glLegacyTexCoord2f(float u, float v) {
         org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
         try {

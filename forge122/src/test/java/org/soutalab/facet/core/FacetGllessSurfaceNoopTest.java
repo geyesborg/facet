@@ -138,6 +138,29 @@ class FacetGllessSurfaceNoopTest {
     }
 
     /**
+     * The vertex buffer forms and {@code glVertex4s} are routed to the legacy capture, like the
+     * texcoord buffer forms already were: an unrouted {@code nglVertex3fv} loses the vertex itself.
+     * Source contract for the same reason as the routes above.
+     */
+    @Test
+    void vertexBufferFormsAndVertex4sAreRoutedToTheLegacyCapture() throws IOException {
+        String transformer = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessNativeTransformer.java"));
+        assertTrue(transformer.contains("emitLegacyVertexVectorRoute(method, name, descriptor)"),
+                "the vertex buffer-form route is consulted in emitDefaultReturn");
+        assertTrue(transformer.contains("\"glLegacyVertexV\", \"(IIJ)V\""),
+                "the route forwards type/count/address to the hint");
+        assertTrue(transformer.contains("\"glVertex4s\".equals(name) && \"(SSSS)V\".equals(descriptor)"),
+                "the short four-component spelling is routed");
+        String hint = Files.readString(findRepoFile(
+                "forge122/src/main/java/org/soutalab/facet/core/FacetGllessHint.java"));
+        assertTrue(hint.contains("public static void glLegacyVertexV(int type, int count, long address)"),
+                "the hint carries the vertex buffer-form entry point");
+        assertTrue(hint.contains("public static void glLegacyVertex4s(int x, int y, int z, int w)"),
+                "the hint carries the glVertex4s entry point");
+    }
+
+    /**
      * The raw sampler/texture-unit setters of the e94 census are routed to their GLSM seats,
      * not dropped into the counted fallback: each seat and capture route already existed, only
      * the transformer's raw route was missing, so a mod binding a sampler, setting sampler
