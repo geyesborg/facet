@@ -1,104 +1,94 @@
 package org.soutalab.facet.shader.shaderpack;
 
-import java.util.Arrays;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
- * Identifies the vanilla dimensions using the namespaced keys expected by modern shader packs.
+ * The three vanilla dimensions, keyed the way modern shader packs name them.
+ *
+ * <p>Pack folders and dimension conditions use namespaced keys such as
+ * {@code minecraft:the_nether}, while older content and other mods use a
+ * mix of short names and the legacy numeric ids (0, -1, 1). This enum is
+ * the single place that folds every accepted spelling onto the canonical
+ * key; names that belong to custom dimensions pass through untouched.
  */
 public enum DimensionId {
-	OVERWORLD(0, "minecraft:overworld", "overworld"),
-	NETHER(-1, "minecraft:the_nether", "nether", "the_nether", "minecraft:nether"),
-	END(1, "minecraft:the_end", "the end", "the_end", "end", "minecraft:end");
+    OVERWORLD(0, "minecraft:overworld", "overworld"),
+    NETHER(-1, "minecraft:the_nether", "nether", "the_nether", "minecraft:nether"),
+    END(1, "minecraft:the_end", "the end", "the_end", "end", "minecraft:end");
 
-	private static final String LEGACY_DIMENSION_PREFIX = "legacy:dimension_";
-	private final int numericId;
-	private final String canonicalId;
-	private final Set<String> aliases;
+    /** Fallback key shape for a numeric id with no vanilla dimension. */
+    private static final String LEGACY_DIMENSION_PREFIX = "legacy:dimension_";
 
-	DimensionId(int numericId, String canonicalId, String... aliases) {
-		this.numericId = numericId;
-		this.canonicalId = canonicalId;
-		this.aliases = Arrays.stream(aliases)
-			.map(alias -> alias.toLowerCase(Locale.ROOT))
-			.collect(Collectors.toUnmodifiableSet());
-	}
+    /** Every accepted spelling (canonical key and aliases), lower-cased. */
+    private static final Map<String, DimensionId> BY_NAME = new HashMap<>();
+    private static final Map<Integer, DimensionId> BY_NUMERIC_ID = new HashMap<>();
 
-	/**
-	 * Converts known vanilla aliases to a stable namespaced key while preserving custom dimension names.
-	 *
-	 * @param dimensionName the provider name or shader-pack dimension identifier
-	 * @return the canonical vanilla key, or the original custom dimension name
-	 */
-	public static String canonicalize(String dimensionName) {
-		Objects.requireNonNull(dimensionName, "dimensionName");
-		String normalizedName = dimensionName.toLowerCase(Locale.ROOT);
+    static {
+        for (DimensionId dimension : values()) {
+            BY_NAME.put(dimension.canonicalId, dimension);
+            for (String alias : dimension.aliases) {
+                BY_NAME.put(alias.toLowerCase(Locale.ROOT), dimension);
+            }
+            BY_NUMERIC_ID.put(dimension.numericId, dimension);
+        }
+    }
 
-		for (DimensionId dimension : values()) {
-			if (dimension.canonicalId.equals(normalizedName) || dimension.aliases.contains(normalizedName)) {
-				return dimension.canonicalId;
-			}
-		}
+    private final int numericId;
+    private final String canonicalId;
+    private final String[] aliases;
 
-		return dimensionName;
-	}
+    DimensionId(int numericId, String canonicalId, String... aliases) {
+        this.numericId = numericId;
+        this.canonicalId = canonicalId;
+        this.aliases = aliases;
+    }
 
-	/**
-	 * Normalizes a provider name, using the numeric ID only when the provider does not supply one.
-	 *
-	 * @param dimensionName the provider name, which may be null or blank
-	 * @param numericId the legacy numeric dimension ID
-	 * @return the canonical provider key or a stable key derived from the numeric ID
-	 */
-	public static String canonicalize(String dimensionName, int numericId) {
-		if (dimensionName != null && !dimensionName.isBlank()) {
-			return canonicalize(dimensionName);
-		}
+    /**
+     * Folds a known vanilla spelling onto its canonical key. Matching is
+     * whole-name and case-insensitive, so a custom dimension that merely
+     * contains a vanilla word ("legend", "the_nether_realm") is returned
+     * exactly as given.
+     */
+    public static String canonicalize(String dimensionName) {
+        DimensionId match = lookup(dimensionName);
+        return match == null ? dimensionName : match.canonicalId;
+    }
 
-		for (DimensionId dimension : values()) {
-			if (dimension.numericId == numericId) {
-				return dimension.canonicalId;
-			}
-		}
+    /**
+     * As {@link #canonicalize(String)}, but a missing or blank name falls
+     * back to the legacy numeric id: vanilla ids resolve to their
+     * canonical key, anything else to a stable {@code legacy:dimension_N}
+     * key so distinct custom dimensions never collapse onto each other.
+     */
+    public static String canonicalize(String dimensionName, int numericId) {
+        if (dimensionName != null && !dimensionName.isBlank()) {
+            return canonicalize(dimensionName);
+        }
+        DimensionId match = BY_NUMERIC_ID.get(numericId);
+        return match == null ? LEGACY_DIMENSION_PREFIX + numericId : match.canonicalId;
+    }
 
-		return LEGACY_DIMENSION_PREFIX + numericId;
-	}
+    /** The vanilla dimension a name refers to, or empty for a custom one. */
+    public static Optional<DimensionId> fromName(String dimensionName) {
+        return Optional.ofNullable(lookup(dimensionName));
+    }
 
-	/**
-	 * Finds the vanilla dimension a name canonicalizes to, if any.
-	 *
-	 * <p>The match is the whole-name exact match of {@link #canonicalize(String)}: a custom
-	 * dimension whose name merely contains a vanilla alias as a substring (e.g. "legend",
-	 * "the_nether_realm") does not resolve to a vanilla dimension.
-	 *
-	 * @param dimensionName the provider name or shader-pack dimension identifier
-	 * @return the vanilla dimension the name canonicalizes to, or empty for a custom dimension
-	 */
-	public static Optional<DimensionId> fromName(String dimensionName) {
-		String canonical = canonicalize(dimensionName);
-		for (DimensionId dimension : values()) {
-			if (dimension.canonicalId.equals(canonical)) {
-				return Optional.of(dimension);
-			}
-		}
-		return Optional.empty();
-	}
+    private static DimensionId lookup(String dimensionName) {
+        Objects.requireNonNull(dimensionName, "dimensionName");
+        return BY_NAME.get(dimensionName.toLowerCase(Locale.ROOT));
+    }
 
-	/**
-	 * Returns this vanilla dimension's stable shader-pack key.
-	 */
-	public String getCanonicalId() {
-		return canonicalId;
-	}
+    /** This dimension's canonical shader-pack key. */
+    public String getCanonicalId() {
+        return canonicalId;
+    }
 
-	/**
-	 * Returns this vanilla dimension's fixed legacy numeric ID.
-	 */
-	public int getNumericId() {
-		return numericId;
-	}
+    /** This dimension's legacy numeric id. */
+    public int getNumericId() {
+        return numericId;
+    }
 }
