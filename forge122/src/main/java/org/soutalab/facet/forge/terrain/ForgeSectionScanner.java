@@ -342,41 +342,37 @@ public final class ForgeSectionScanner {
     }
 
     /**
-     * The cold-fill warm split (item 21, q-facet-v040-1321): populates the lazy
-     * face-table rows of the states in this section's 3x3x3 neighbourhood
-     * palettes, stopping at {@code deadlineNanos} once at least one row has
-     * been populated <em>this frame</em>, and answers whether every palette
-     * row is warm. The one-row progress guarantee is frame-scoped, not
-     * pick-scoped (q-facet-v040-1357): {@code frameWarmed} is the caller's
-     * per-frame counter shared across picks, so after the deadline at most
-     * one further row populates in the whole frame instead of one per pick
-     * (up to twelve picks each paying a cold row past the budget). A false
-     * answer means the caller defers the section to a later frame instead of
-     * letting {@link #captureRaw} (or the synchronous {@link #fill} fallback)
-     * pay every cold row of the neighbourhood inside one frame's stAsync span -
-     * the seat of the 917 ms join frame, where the snapshot wall budget only
-     * checked after the first issue and so never bounded the first fill.
-     * Sections whose slice the shared cache already holds are skipped: their
-     * palette rows were populated when the slice was installed. The walk
-     * itself is palette reads and dense-id lookups only; it installs nothing
-     * and takes no cache hold, so a deferred section leaves no state behind
-     * but the rows it warmed. When raw capture is unavailable the palette
-     * internals cannot be read either, so this answers true and the old
-     * unbounded fill behaviour stands.
+     * The cold-fill warm split (item 21, q-facet-v040-1321; background form
+     * q-facet-v040-1362): answers whether every lazy face-table row of this
+     * section's 3x3x3 neighbourhood palettes is populated, queueing the cold
+     * ones for the table's background row warmer. A false answer means the
+     * caller defers the section to a later frame instead of letting
+     * {@link #captureRaw} (or the synchronous {@link #fill} fallback) pay a
+     * cold row inside one frame's stAsync span.
+     * <p>
+     * The first form populated rows on the render thread under a per-frame
+     * warm budget, but the agera join leg measured a single cold row at
+     * ~90 ms of render-thread CPU (stWarmRow p95 93.9 ms / worst 107.8 ms,
+     * frames=200 window, capture p95 0.6 ms and fill 0 beside it): the
+     * deadline check runs before the row, so the budget could never bound
+     * the row itself, and stAsync p95 stayed at 95-99 ms after PR #1167.
+     * Population therefore runs on the warmer thread and this scan only
+     * prices rows (palette reads and dense-id lookups) and queues them; it
+     * installs nothing and takes no cache hold, so a deferred section
+     * leaves no state behind but the queued rows. Sections whose slice the
+     * shared cache already holds are skipped: their palette rows were
+     * populated when the slice was installed. When raw capture is
+     * unavailable the palette internals cannot be read either, so this
+     * answers true and the old unbounded fill behaviour stands.
      */
-    /** True when warming must defer: the deadline passed and this frame already populated a row. */
-    static boolean warmShouldDefer(int warmedThisFrame, long nowNanos, long deadlineNanos) {
-        return warmedThisFrame > 0 && nowNanos >= deadlineNanos;
-    }
-
     static boolean warmNeighbourhoodStates(RawSectionCache cache, IBlockAccess world,
-            ForgeBlockFaceData table, int sectionX, int sectionY, int sectionZ,
-            long deadlineNanos, int[] frameWarmed) {
+            ForgeBlockFaceData table, int sectionX, int sectionY, int sectionZ) {
         if (!RAW_CAPTURE_AVAILABLE || !(world instanceof net.minecraft.world.World realWorld)) {
             return true;
         }
         table.refreshColumnTintCacheable();
         long epoch = table.columnTintCacheEpoch();
+        boolean allWarm = true;
         for (int ci = 0; ci < 9; ci++) {
             int cx = CAPTURE_COLUMN_ORDER_CX[ci];
             int cz = CAPTURE_COLUMN_ORDER_CZ[ci];
@@ -426,20 +422,12 @@ public final class ForgeSectionScanner {
                     if (id < 0 || table.isRowPopulated(id)) {
                         continue;
                     }
-                    if (warmShouldDefer(frameWarmed[0], System.nanoTime(), deadlineNanos)) {
-                        return false;
-                    }
-                    org.soutalab.facet.vulkan.FramePassTimings.begin("stWarmRow");
-                    try {
-                        table.populateRow(id);
-                    } finally {
-                        org.soutalab.facet.vulkan.FramePassTimings.end("stWarmRow");
-                    }
-                    frameWarmed[0]++;
+                    table.requestPopulate(id);
+                    allWarm = false;
                 }
             }
         }
-        return true;
+        return allWarm;
     }
 
     /**

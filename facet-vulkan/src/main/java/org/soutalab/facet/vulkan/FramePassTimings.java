@@ -71,7 +71,7 @@ public final class FramePassTimings {
             "stLightFingerprint", "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut",
             // Item 21 residual (q-facet-v040-1362): stAsync interior split - warm split vs raw capture
             // vs synchronous fill fallback, so a p95 frame names which unit burned the CPU.
-            "stWarm", "stWarmRow", "stCapture", "stFill", "sky", "terrainHandoff", "terrainRecord", "terrainSubmit", "recordPrepare",
+            "stWarm", "stCapture", "stFill", "sky", "terrainHandoff", "terrainRecord", "terrainSubmit", "recordPrepare",
             "recordBatch", "prepDescriptors", "prepBarriers", "prepBegin",
             // Item 673: recordPrepare's three brackets at their real seams, so the next census can name which
             // driver-visible call owns the fixed cost instead of re-measuring the aggregate. prepUniformCap is
@@ -1680,7 +1680,7 @@ public final class FramePassTimings {
      */
     private static final String[] SETUP_TICK_SPLIT = {"setupTerrain", "stGraph", "stEvents", "stAsync",
             "stPrepare", "stUpload", "stUpdate", "stVisible", "stReclaim", "stLightFingerprint",
-            "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut", "stWarm", "stWarmRow", "stCapture", "stFill"};
+            "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut", "stWarm", "stCapture", "stFill"};
 
     /**
      * {@return the ring window's setupTerrain brackets split by tick frame against plain frame}, as

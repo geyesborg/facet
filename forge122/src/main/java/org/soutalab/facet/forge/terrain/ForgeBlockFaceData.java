@@ -146,7 +146,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] dynamicModel;  // per state: model reads the extended state (R-143)
     private final Tables tables;
     private final org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings;
-    private final byte[] rowPopulated;     // 0 = unbuilt, 1 = built on demand
+    // 0 = unbuilt, 1 = built on demand. Atomic so the background row warmer's
+    // release-store publishes the row's table writes to the render thread's
+    // acquire-load in isRowPopulated (q-facet-v040-1362).
+    private final java.util.concurrent.atomic.AtomicIntegerArray rowPopulated;
+    private final java.util.concurrent.atomic.AtomicIntegerArray populateQueued;
     private final java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> stateQuads;
     private final it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet quadLru =
             new it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet();
@@ -225,7 +229,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.stateIds = tables.stateIds;
         this.resolvesActual = tables.resolvesActual;
         this.stateCount = tables.size;
-        this.rowPopulated = new byte[tables.size];
+        this.rowPopulated = new java.util.concurrent.atomic.AtomicIntegerArray(tables.size);
+        this.populateQueued = new java.util.concurrent.atomic.AtomicIntegerArray(tables.size);
         this.bakeCensusCounted = new boolean[tables.size];
         this.stateQuads = new java.util.concurrent.atomic.AtomicReferenceArray<>(tables.size);
         this.air = tables.air;
@@ -524,10 +529,55 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /** Whether state {@code id}'s lazy row is already populated. */
     boolean isRowPopulated(int id) {
-        return id >= 0 && id < stateCount && rowPopulated[id] != 0;
+        return id >= 0 && id < stateCount && rowPopulated.get(id) != 0;
     }
 
-    /** Populates state {@code id}'s lazy row now (the warm split's one-row unit). */
+    /**
+     * The background row warmer (q-facet-v040-1362): one daemon thread that
+     * populates lazy rows off the render thread. Measured on the agera join
+     * leg, a single cold row's populate burned ~90 ms of render-thread CPU
+     * (stWarmRow p95 93.9 ms, worst 107.8 ms, frames=200 window), so no
+     * per-frame budget on the render thread can bound it - the deadline
+     * check runs before the row, and the row itself is the spike. Vanilla
+     * chunk meshing already calls model getQuads on worker threads, so row
+     * population has the same thread precedent. populateStateRow stays
+     * synchronized, so rows still populate one at a time; only the seat
+     * moves. Sections whose rows are cold defer until the warmer lands
+     * them, trading load-in wall time for frame smoothness.
+     */
+    private static final java.util.concurrent.ExecutorService ROW_WARMER =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "facet-row-warmer");
+                thread.setDaemon(true);
+                thread.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
+                return thread;
+            });
+
+    /**
+     * Queues state {@code id}'s row for background population if it is cold
+     * and not already queued. Returns immediately; {@link #isRowPopulated}
+     * answers when the row has landed.
+     */
+    void requestPopulate(int id) {
+        if (id < 0 || id >= stateCount || rowPopulated.get(id) != 0) {
+            return;
+        }
+        if (!populateQueued.compareAndSet(id, 0, 1)) {
+            return;
+        }
+        ROW_WARMER.execute(() -> {
+            try {
+                populateRow(id);
+            } catch (Throwable ignored) {
+                // A throwing row stays cold; the next warm scan re-queues it
+                // and the capture path surfaces the failure as before.
+            } finally {
+                populateQueued.set(id, 0);
+            }
+        });
+    }
+
+    /** Populates state {@code id}'s lazy row now (the warmer's one-row unit). */
     void populateRow(int id) {
         long start = System.nanoTime();
         ensurePopulated(id);
@@ -548,7 +598,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return;
         }
         long epoch = ++currentEpoch;
-        if (rowPopulated[id] != 0) {
+        if (rowPopulated.get(id) != 0) {
             StateQuads existing = stateQuads.get(id);
             if (existing != null) {
                 existing.lastUsedEpoch = epoch;
@@ -562,13 +612,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     private synchronized void populateStateRow(int id, long epoch) {
-        if (rowPopulated[id] != 0) {
+        if (rowPopulated.get(id) != 0) {
             return;
         }
         IBlockState state = states.get(id);
         if (state == null) {
             tables.air[id] = true;
-            rowPopulated[id] = 1;
+            rowPopulated.set(id, 1);
             return;
         }
         // Reset per-face defaults in case this row was previously evicted and is being rebuilt.
@@ -642,7 +692,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (!rowTintScratch.isEmpty()) {
             tables.tintIndices[id] = rowTintScratch.toIntArray();
         }
-        rowPopulated[id] = 1;
+        rowPopulated.set(id, 1);
         populatedRowsCount++;
         // Population is lazy, so the build-time census line only ever carries
         // the eagerly populated probe states. Re-print the accumulated line on
@@ -692,7 +742,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             quadLru.removeFirstInt();
             stateQuads.set(oldestId, null);
             tables.generalCount[oldestId] = 0;
-            rowPopulated[oldestId] = 0;
+            rowPopulated.set(oldestId, 0);
             residentQuadBytes -= oldest.approxBytes;
             evictedQuadRowsCount++;
         }
