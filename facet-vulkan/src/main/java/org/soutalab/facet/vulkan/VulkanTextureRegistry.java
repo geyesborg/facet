@@ -2812,6 +2812,16 @@ public final class VulkanTextureRegistry {
         this.consumedGenerationByTexture[id] = generation;
     }
 
+    /** {@return whether an announced image still waits to be consumed for this name - the un-converted source}. */
+    public boolean facet$announcedImagePending(int glTextureId) {
+        return this.announcedImages.containsKey((int) glTextureId);
+    }
+
+    /** {@return whether this name is marked fully initialized, for the draw-time census}. */
+    public boolean facet$fullyInitialized(int glTextureId) {
+        return this.fullyInitialized.contains(glTextureId);
+    }
+
     /** {@return the generation the game's writes for this name have reached, for the draw-time census}. */
     public int facet$announcedGeneration(int glTextureId) {
         return announcedGenerationOfInt(glTextureId);

@@ -98,26 +98,6 @@ public class MinecraftMixin {
         } catch (RuntimeException | LinkageError failed) {
             System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle-" + leg + " apply failed: " + failed);
         }
-        /*
-         * The regeneration the same-size resize never performs. Vanilla's framebuffer resize early-returns
-         * when the dimensions are unchanged, so every settle leg above re-ran the layout chain but left
-         * the render target untouched - which is why the settles measured as no-ops against the menu
-         * corruption while a manual resize (always a real size change) cures it: the cure is the
-         * framebuffer's textures and depth attachment being torn down and created again, with the
-         * backend live to adopt them this time. createBindFramebuffer is the unguarded entry vanilla's
-         * resize funnels into - the delete-and-recreate, at the correct size, without touching the
-         * window. Logged as its own leg so the verdict attributes the cure.
-         */
-        try {
-            net.minecraft.client.shader.Framebuffer framebuffer = mc.getFramebuffer();
-            if (framebuffer != null && framebuffer.framebufferWidth > 0) {
-                System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle-" + leg + " fboRecreate="
-                        + framebuffer.framebufferWidth + "x" + framebuffer.framebufferHeight);
-                framebuffer.createBindFramebuffer(framebuffer.framebufferWidth, framebuffer.framebufferHeight);
-            }
-        } catch (RuntimeException | LinkageError failed) {
-            System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle-" + leg + " fboRecreate failed: " + failed);
-        }
     }
 
     private static void facet$resizeWatchdog(Minecraft mc) {

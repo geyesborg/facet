@@ -21461,6 +21461,37 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /** {@return whether the mirror for that name holds full content - never-filled is the white-rectangle seat}. */
+    private boolean facet$mirrorFullFor(int glTextureId) {
+        try {
+            if (this.textureRegistry == null) {
+                return false;
+            }
+            org.soutalab.facet.vulkan.VulkanGlTexture texture = this.textureRegistry.existing(glTextureId);
+            return texture != null && texture.hasFullContent();
+        } catch (RuntimeException | LinkageError error) {
+            return false;
+        }
+    }
+
+    /** {@return whether an announced image still waits unconverted for that name}. */
+    private boolean facet$announcedPendingFor(int glTextureId) {
+        try {
+            return this.textureRegistry != null && this.textureRegistry.facet$announcedImagePending(glTextureId);
+        } catch (RuntimeException | LinkageError error) {
+            return false;
+        }
+    }
+
+    /** {@return whether that name carries the registry's full-initialization mark}. */
+    private boolean facet$fullyInitializedFor(int glTextureId) {
+        try {
+            return this.textureRegistry != null && this.textureRegistry.facet$fullyInitialized(glTextureId);
+        } catch (RuntimeException | LinkageError error) {
+            return false;
+        }
+    }
+
     /** {@return the generation the mirror for that name holds - the draw-time half of the staleness pair}. */
     private int facet$consumedGenerationFor(int glTextureId) {
         try {
@@ -24647,6 +24678,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + round3(group.projection == null ? 0.0f : group.projection[5])
                             + " uv=" + PixelSignatures.facet$meshVertexPreview(mesh)
                             + " filedFold=" + java.lang.Long.toHexString(facet$filedFoldFor(group.texture))
+                            + " full=" + facet$mirrorFullFor(group.texture)
+                            + " annPend=" + facet$announcedPendingFor(group.texture)
+                            + " init=" + facet$fullyInitializedFor(group.texture)
                             + " gen=" + facet$consumedGenerationFor(group.texture)
                             + "/" + facet$announcedGenerationFor(group.texture)
                             + " mirrorWH=" + facet$mirrorExtentFor(group.texture)
