@@ -232,3 +232,36 @@ Four distinct id families appear in the evidence, with different stability contr
 **The defect-relevant id transitions observed:** the `FACET_LIFECYCLE` and registration-order question — whether a sheet's NAME gets filled by foreign content (dynamic texture white fill) before its own announce lands — is an ordering question ON the recycled names, not a numeric change. And the key structural surprise from the 48d1ed51 run: NO FACET_CAPTURE lines for the sheet ids at all, while panorama ids (49-52) capture fine — meaning the sheets' batches never enter the array capture path in the first place, whatever their registration state. That is the concrete anomaly to explain, and it interacts with the bisect window 6e5098e..current-main (680 commits, incl. the texture upload/batch changes — examining now).
 
 - Devin
+
+## DESIGN EVALUATION — identity mechanisms in the texture chain (Matthew's question)
+
+### Is relying on recycled GL names as identity wrong?
+
+Mostly yes as currently used, but it is also unavoidable at the boundary. The GL name is the only key the game side ever presents — every glBindTexture/glTexImage call arrives carrying nothing else — so the registry MUST key on it. The defect is not keying on the name; it is treating the name as a STABLE identity across time. A name is a lease, not an identity: glDeleteTextures ends the lease and the next glGenTextures may hand the same integer to an unrelated texture. Everything downstream of the lease boundary (announce replay, eviction materialize, bindless registration, descriptor caching) that keys on the bare integer inherits the fill-the-wrong-name disease class — the panorama white-fill precedent, and the suspected splash-fill alias here.
+
+The correct hardening, already half-present: pair the name with the registry's generation/texture-object identity. `entry.texture` is the mirror object; two entries under the same name at different times are different objects. Any cache key that is (name, object-generation) instead of (name) is immune to cross-lease aliasing at zero frametime cost — the generation is already maintained. Cost: none per frame; a few bytes per entry. Mod compat: none — it is purely internal.
+
+The remaining exposure is ORDERING at the lease boundary: a delete and a create interleaved with an in-flight upload or deferred release. Explicit invalidation on delete is the right mechanism — and it exists (`forgetTexture` drops the mirror) — but the exposure is in the DEFERRED paths: the bindless deferred release queue retires by handle, correct; but any path that replays a pending announcement captured BEFORE the delete onto the NEW lease is the disease. The fix pattern: stamp captured content with the entry object it was captured under, and drop it if the current entry object differs at replay time. Cost: one reference comparison per replay — nothing. Mod compat: none.
+
+### Slot assignment stability
+
+Slots are stable per registration and rewritten in place — that part is right. The defect-shaped question is whether a texture's recreation rewrites the slot BEFORE any draw consumes it. The evidence says the rewrite discipline is correct (arr viewEq/imgEq all true). The cost of the current design is the deferred-release queue — handles must not recycle while a frame in flight still references the slot — which is a correctness necessity, not overhead. Alternative — slot-per-generation instead of rewrite-in-place — would multiply slot consumption and pressure the capacity for no benefit. No change warranted.
+
+### Handle recreation/rewrite ordering
+
+This is where the real risk lives and it is NOT a wrong-design problem but a completeness problem: every seat that recreates a mirror (resize, reupload at new extent, eviction materialize, adoption) must re-register. The census proves current main gets it right for the sheets. The failure mode if a seat is missed: stale handles in the slot — exactly the disease we hunted. The structural improvement: make recreation itself perform the registration inside the same synchronized block as the image recreation, so a missed seat is impossible by construction rather than by audit. Cost: none — same work, moved. This is worth doing regardless of how #955 resolves.
+
+### Generation counters
+
+Cheap and correct for content versioning. One caveat visible in the key composition: `key()` embeds generation, so a pure content fill invalidates descriptor cache entries keyed on it even though the view/image/sampler handles are unchanged — a fill forces a descriptor rewrite that the handles do not require. Splitting the key into handle-identity (view/sampler/layout) vs content-version (generation) and keying descriptors only on the former would eliminate pointless descriptor rewrites on every fill of a dynamic texture. Frametime cost: negative — strictly fewer descriptor writes. Mod compat: none. The flip side: anything that genuinely needs content-version (the bindless refresh skip logic) keeps using the generation half. This is a real, small optimization independent of #955.
+
+### Summary of recommendations (independent of the menu bug's final seat)
+
+1. Key all cross-lease caches on (name, entry-object generation), never bare name — zero cost, kills the aliasing disease class.
+2. Stamp pending/replayed content with its entry object; drop on mismatch at replay — kills the ordering half.
+3. Move registration inside the recreation synchronized block — audit-proof by construction.
+4. Split descriptor-cache keys: handles-only, not generation — fewer descriptor writes per frame on dynamic textures.
+
+None of these hurts frametimes (1, 2, 3 are free; 4 is a small win). None affects mod compat — all are internal bookkeeping. BUT: none should be merged as "the #955 fix" without the live evidence naming the seat — they are hardening, and the bisect window (6e5098e..main) is the direct route to the actual regression.
+
+- Devin
