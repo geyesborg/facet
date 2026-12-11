@@ -565,6 +565,7 @@ public final class TextureCopyService {
                         // route they are different images, and the frame target's corner is the previous present's
                         // composite (measured 2026-12-11: corner RGB matched the final frame's top-left, logo
                         // fragment included, identical across all seven blur copies).
+                        this.host.submitCopySource();
                         this.host.waitForIdle();
                         int[] probe = readImageRectangle(image, x, y, width, height,
                                 facet$readRestingLayout(image));
