@@ -1356,8 +1356,8 @@ public final class DirectGlExecutor {
         this.runtime.resourceStore.clearBufferData(target, internalformat, format, type, data);
     }
 
-    public void clearTexImage(int texture, int level, int format, int type) {
-        this.runtime.resourceStore.clearTexImage(texture, level, format, type);
+    public void clearTexImage(int texture, int level, int format, int type, ByteBuffer data) {
+        this.runtime.resourceStore.clearTexImage(texture, level, format, type, data);
     }
 
     public void bindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
@@ -1610,7 +1610,15 @@ public final class DirectGlExecutor {
 
     public int setupDebugOutput(DebugMessageHandler handler) { return 0; }
 
-    public void specializeShader(int shader, CharSequence entryPoint, IntBuffer constantIndex, IntBuffer constantValue) { throw new UnsupportedOperationException(getName() + ": externally supplied SPIR-V binaries unsupported"); }
+    public void specializeShader(int shader, CharSequence entryPoint, IntBuffer constantIndex, IntBuffer constantValue) {
+        // Externally supplied SPIR-V binaries are not served (the converter
+        // compiles GLSL itself), but the refusal is counted, not thrown at the
+        // mod that issued it - the #439 contract every other unserved entry
+        // point follows. The shader stays uncompiled, so a later link of a
+        // program carrying it fails through the ordinary link path (q-1246).
+        DirectGlRefusalCensus.note(DirectGlRefusalCensus.Reason.UNSUPPORTED_FEATURE,
+                "specializeShader refused (externally supplied SPIR-V binaries unsupported)");
+    }
 
     public boolean supportsDebugOutput() { return false; }
 

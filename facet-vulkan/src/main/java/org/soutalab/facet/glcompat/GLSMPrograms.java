@@ -664,6 +664,31 @@ public final class GLSMPrograms {
 
     public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) { rejectExitCapture(); EXECUTOR.bindFragDataLocation(program, colorNumber, name); }
 
+    // Program-setup remainder (e230): indexed fragment-output binding (dual-source
+    // blending), shader-storage block binding and subroutine selection have no
+    // execution seat in this engine, and non-square uniform matrices have no
+    // executor upload. Refused by name at the guard seat instead of vanishing
+    // into the transformer's counted fallback, which read as success.
+    public static void glBindFragDataLocationIndexed(int program, int colorNumber, int index, CharSequence name) {
+        GLSMDraws.guardUnsupportedFFP("glBindFragDataLocationIndexed",
+                "Indexed fragment-output binding is not available in this engine.");
+    }
+
+    public static void glShaderStorageBlockBinding(int program, int storageBlockIndex, int storageBlockBinding) {
+        GLSMDraws.guardUnsupportedFFP("glShaderStorageBlockBinding",
+                "Shader storage blocks are not available in this engine.");
+    }
+
+    public static void glUniformSubroutinesiv(int shaderType, IntBuffer indices) {
+        GLSMDraws.guardUnsupportedFFP("glUniformSubroutinesiv",
+                "Shader subroutines are not available in this engine.");
+    }
+
+    public static void glUniformMatrixNonSquarefv(String function) {
+        GLSMDraws.guardUnsupportedFFP(function,
+                "Non-square uniform matrices are not available in this engine.");
+    }
+
     public static int glGetUniformBlockIndex(int program, CharSequence name) { rejectExitCapture(); return EXECUTOR.getUniformBlockIndex(program, name); }
 
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) { rejectExitCapture(); EXECUTOR.uniformBlockBinding(program, blockIndex, binding); }

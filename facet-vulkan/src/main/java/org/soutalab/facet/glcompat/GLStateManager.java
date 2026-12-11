@@ -219,7 +219,11 @@ public class GLStateManager {
         rejectExitCapture();
         if (BatchStateGuard.isSuspended()) return;
         if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
-        BatchStateGuard.beforeChange();
+        // No drain installed (the steady modpack case): beforeChange would only
+        // re-check suspension, thread and record mode inside run() and return.
+        // The generation bump is the part attrib-stack restore actually reads,
+        // so it stays unconditional on this path.
+        if (BatchStateGuard.hasFlush()) BatchStateGuard.beforeChange();
         ctx().batchStateGeneration++;
     }
 

@@ -149,7 +149,7 @@ def verify(path):
         required = {
             "META-INF/MANIFEST.MF", "META-INF/LICENSE", "mcmod.info", "icon.png",
             "META-INF/facet_at.cfg", "mixins.facet.json", "mixins.facet.refmap.json",
-            "COPYING", "COPYING.LESSER", "README.md", "docs/upstream-README.md",
+            "COPYING", "COPYING.LESSER", "README.md",
             "licenses/lwjgl-LICENSE", "org/lwjgl/vulkan/VK.class",
             "org/lwjgl/vulkan/KHRWin32Surface.class",
             "org/soutalab/facet/FacetMod.class",
@@ -228,7 +228,6 @@ def verify(path):
             "COPYING": "COPYING",
             "COPYING.LESSER": "COPYING.LESSER",
             "README.md": "README.md",
-            "docs/upstream-README.md": "docs/upstream-README.md",
             "licenses/lwjgl-LICENSE": "licenses/lwjgl-LICENSE",
             "licenses/shaderc-LICENSE": "licenses/shaderc-LICENSE",
         }

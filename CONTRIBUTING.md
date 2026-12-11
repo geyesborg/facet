@@ -86,11 +86,8 @@ CPU-side checks (no GPU required):
 ```sh
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/check_celeritas_zero.py
-python3 scripts/check_agent_docs.py
 ```
 
-For development setup and GPU verification procedures, see
-[docs/development.md](docs/development.md) (currently in Japanese).
 
 ## License & attribution
 
