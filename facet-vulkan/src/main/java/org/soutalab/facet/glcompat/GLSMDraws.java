@@ -446,6 +446,114 @@ public final class GLSMDraws {
     public static void glRasterPos4d(double x, double y, double z, double w) { guardUnsupportedFFP("glRasterPos", RASTERPOS_MSG); }
     public static void glRasterPos4i(int x, int y, int z, int w) { guardUnsupportedFFP("glRasterPos", RASTERPOS_MSG); }
 
+    // glWindowPos* is the window-space sibling of glRasterPos (e228 census): no raster
+    // position exists in this engine, so the same guard refusal answers by name instead
+    // of the counted fallback silently dropping a mod's bitmap/text placement.
+    private static final String WINDOWPOS_MSG = "glWindowPos is not available in GL 3.3 core profile.";
+
+    public static void glWindowPos2d(double x, double y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2f(float x, float y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2i(int x, int y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2s(short x, short y) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3d(double x, double y, double z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3f(float x, float y, float z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3i(int x, int y, int z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3s(short x, short y, short z) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2dv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2fv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2iv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos2sv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3dv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3fv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3iv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+    public static void glWindowPos3sv(long address) { guardUnsupportedFFP("glWindowPos", WINDOWPOS_MSG); }
+
+    // Conditional rendering (e228 census): occlusion-query-gated drawing has no seat in
+    // this engine; refusing by name beats silently drawing (or silently not drawing)
+    // everything between begin and end.
+    public static void glBeginConditionalRender(int id, int mode) {
+        guardUnsupportedFFP("glBeginConditionalRender",
+                "Conditional rendering is not available in this engine.");
+    }
+
+    public static void glEndConditionalRender() {
+        guardUnsupportedFFP("glEndConditionalRender",
+                "Conditional rendering is not available in this engine.");
+    }
+
+    // glReleaseShaderCompiler is a resource hint: this engine retains no shader
+    // compiler between compilations, so the honest seat is an explicit no-op
+    // rather than a refusal (e228 census).
+    public static void glReleaseShaderCompiler() {
+    }
+
+    // Texture-view / multisample-image / APPLE vertex-array-range remainder (e232 census):
+    // none of these has a seat in this engine (no texture views, no multisample texture
+    // images, no client-memory vertex ranges), so each refuses by name instead of
+    // vanishing into the counted fallback and leaving a mod believing it took effect.
+    public static void glTextureView(int texture, int target, int origtexture, int internalformat,
+            int minlevel, int numlevels, int minlayer, int numlayers) {
+        guardUnsupportedFFP("glTextureView", "Texture views are not available in this engine.");
+    }
+
+    public static void glTexImage2DMultisample(int target, int samples, int internalformat,
+            int width, int height, boolean fixedsamplelocations) {
+        guardUnsupportedFFP("glTexImage2DMultisample",
+                "Multisample texture images are not available in this engine.");
+    }
+
+    public static void glVertexArrayRangeAPPLE(int size, long pointer) {
+        guardUnsupportedFFP("glVertexArrayRangeAPPLE",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glVertexArrayRangeEXT(int size, long pointer) {
+        guardUnsupportedFFP("glVertexArrayRangeEXT",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glFlushVertexArrayRangeAPPLE(int length, long pointer) {
+        guardUnsupportedFFP("glFlushVertexArrayRangeAPPLE",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glFlushVertexArrayRangeEXT(int length, long pointer) {
+        guardUnsupportedFFP("glFlushVertexArrayRangeEXT",
+                "Client-memory vertex array ranges are not available in this engine.");
+    }
+
+    public static void glClientStorageAPPLE(int pname) {
+        guardUnsupportedFFP("glClientStorageAPPLE",
+                "Client storage hints are not available in this engine.");
+    }
+
+    public static void glDrawElementArrayAPPLE(int mode, int first, int count) {
+        guardUnsupportedFFP("glDrawElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glDrawRangeElementArrayAPPLE(int mode, int start, int end, int first, int count) {
+        guardUnsupportedFFP("glDrawRangeElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glMultiDrawElementArrayAPPLE(int mode, long first, long count, int primcount) {
+        guardUnsupportedFFP("glMultiDrawElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glMultiDrawRangeElementArrayAPPLE(int mode, int start, int end,
+            long first, long count, int primcount) {
+        guardUnsupportedFFP("glMultiDrawRangeElementArrayAPPLE",
+                "APPLE element-array draws are not available in this engine.");
+    }
+
+    public static void glVertexAttribLPointer(int index, int size, int type, boolean normalized,
+            int stride, long pointer) {
+        guardUnsupportedFFP("glVertexAttribLPointer",
+                "Double-precision vertex attrib pointers are not available in this engine.");
+    }
+
     /**
      * {@code glArrayElement}: emit the vertex the enabled client arrays hold at {@code index}
      * into the open immediate block (e200). Before this seat the raw call had no route at all,
