@@ -24496,6 +24496,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " " + PixelSignatures.facet$meshPositionBounds(mesh)
                             + " viewport=" + java.util.Arrays.toString(group.viewportValues)
                             + " targetSize=" + this.targetWidth + "x" + this.targetHeight
+                            // Issue #955 GUI discrimination: after the matrix fix the panorama presents
+                            // but the logo/buttons do not, while their groups record with screen-rect
+                            // bounds. The captured pipeline state (blend/depth/alpha/write mask), the
+                            // group colour, the scissor and the projection diagonal are the facts that
+                            // separate a depth/alpha rejection from a window-order overwrite.
+                            + " state=" + (group.state == null ? "none"
+                                    : "blend" + group.state[0] + "/" + group.state[1] + "," + group.state[2]
+                                            + " depth" + group.state[3] + "/" + group.state[4]
+                                            + " func" + group.state[7]
+                                            + " alphaRef" + Float.intBitsToFloat(group.state[6])
+                                            + " mask" + (group.state.length > 11 ? group.state[11] : -1))
+                            + " color=" + (group.color == null ? "none"
+                                    : round3(group.color[0]) + "," + round3(group.color[1]) + ","
+                                            + round3(group.color[2]) + "," + round3(group.color[3]))
+                            + " scissor=" + (group.scissorEnabled
+                                    ? java.util.Arrays.toString(group.scissorBox) : "off")
+                            + " projDiag=" + round3(group.projection == null ? 0.0f : group.projection[0])
+                                    + "," + round3(group.projection == null ? 0.0f : group.projection[5])
+                                    + "," + round3(group.projection == null ? 0.0f : group.projection[10])
                             + " mirrorSource=" + this.owner.facet$registry().facet$mirrorSourceFor(group.texture));
                 }
                 if (group.formatId == 2 && this.mirrorDrawLogs < MIRROR_DRAW_LOG_LIMIT
