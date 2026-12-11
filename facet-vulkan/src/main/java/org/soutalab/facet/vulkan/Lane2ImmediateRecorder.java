@@ -7236,7 +7236,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
     /** Whether the JM tile-texture dump instrument is armed for this run. */
     static final boolean JM_TILE_DUMP =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.tileDump");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.tileDump")
+                    || org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null;
     /** Window sequence and depth image of the most recent window a bracket group drew into. */
     long jmBracketDrawWinSeq = -1L;
     long jmBracketDrawDepthImage;
