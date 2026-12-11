@@ -24527,6 +24527,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                     : (round3(group.texMatrix[0]) + "," + round3(group.texMatrix[1]) + ","
                                             + round3(group.texMatrix[2]) + "," + round3(group.texMatrix[3]) + ","
                                             + round3(group.texMatrix[4]) + "," + round3(group.texMatrix[5])))
+                            // The ortho the group draws under (a negative or stale diagonal is the
+                            // letterboxing family), the mesh's UV span (collapsed UVs sample one
+                            // texel: the flat-rectangle signature), and the alpha-test capture -
+                            // the transparent sheets survive without blending exactly when the
+                            // GREATER test is captured with its reference.
+                            + " projDiag=" + round3(group.projection == null ? 0.0f : group.projection[0]) + ","
+                            + round3(group.projection == null ? 0.0f : group.projection[5])
+                            + " uv=" + PixelSignatures.facet$meshVertexPreview(mesh)
+                            + " alphaFunc=" + (group.state == null || group.state.length <= 14 ? -1 : group.state[14])
+                            + " alphaRef=" + (group.state == null || group.state.length <= 6 ? -1.0f
+                                    : Float.intBitsToFloat(group.state[6]))
                             + " " + PixelSignatures.facet$meshPositionBounds(mesh)
                             + " viewport=" + java.util.Arrays.toString(group.viewportValues)
                             + " targetSize=" + this.targetWidth + "x" + this.targetHeight
