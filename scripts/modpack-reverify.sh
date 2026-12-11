@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Modpack re-verification on a fixed generated world (docs/modpacks.md, "What verified means").
+# Modpack re-verification on a fixed generated world.
 #
 # Usage: scripts/modpack-reverify.sh STAGE_DIR PACK [PACK...]
 #   STAGE_DIR  a staged Facet build (.gv-verify/jars/<tag>, with build-provenance.json)
@@ -56,7 +56,7 @@ for pack in "$@"; do
   mkdir -p "$inst/saves" && cp -r "$gen" "$inst/saves/facet-gen"
   # A pack whose world has terrain above the fixture's default (0.5, 100, 0.5) pose needs its own pose. SevTech's
   # spawn column is a mountain: the camera at y=100 is inside it and the picture is HUD-only on both renderers
-  # (docs/evidence/modpack-reverify-2026-11-06.md, results table). Its spawn (-212, 64, 256) is open ground, so the
+  # Its spawn (-212, 64, 256) is open ground, so the
   # pack's legs stand there, 20 blocks above the spawn surface.
   case $pack in
     sevtech) pose="-Dfacet.validation.cameraX=-212.5 -Dfacet.validation.cameraY=84 -Dfacet.validation.cameraZ=256.5" ;;

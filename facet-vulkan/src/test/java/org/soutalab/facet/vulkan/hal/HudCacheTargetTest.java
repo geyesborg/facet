@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * The HUD cache target's allocation arithmetic (q-facet-v041-0010): the cache owns no memory of its
  * own - every image is one claim on the shared slab - and it is 0 bytes while nothing is allocated,
- * which is the ruling's "OFF 時 0 MB、稼働中 vkAllocateMemory 0" stated as numbers.
+ * which is the ruling's "0 MB when OFF, zero vkAllocateMemory while running" stated as numbers.
  */
 class HudCacheTargetTest {
 

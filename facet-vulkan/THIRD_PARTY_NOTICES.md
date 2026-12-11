@@ -1,8 +1,8 @@
 # Third-party notices — facet glcompat layer
 
 For the 2026-12-03 file-level provenance audit of these trees and the
-clean-room replacement of the Actinium-original slice, see `PROVENANCE.md`
-in this directory.
+clean-room replacement of the non-LGPL slice it identified, see
+`PROVENANCE.md` in this directory.
 
 The `org.soutalab.facet.glcompat` tree is facet's direct-GL converter,
 converted natively into facet during Stage S4 of the v0.4.0 overhaul. It is
@@ -11,14 +11,13 @@ not a verbatim transplant: the supplier backend SPI (`RenderBackend` /
 bottoms out on facet's own `DirectGlVulkanSink` through the single internal
 `DirectGlExecutor`.
 
-## Actinium GLSM (LGPL-3.0)
+## Angelica GLSM (LGPL-3.0)
 
 The state machine, FFP emulation, display-list/immediate-mode recording and
-quad conversion derive from the GLSM of Actinium (Actinium-Dev/Actinium @
-ce77eed9), itself ported from Angelica (GTNewHorizons). License: LGPL-3.0.
-Individual files that carry a Mesa origin note in the upstream tree remain
-under the MIT license stated there; the conversion headers in each file point
-here.
+quad conversion derive from the GLSM of Angelica (GTNewHorizons/Angelica).
+License: LGPL-3.0. Individual files that carry a Mesa origin note in the
+upstream tree remain under the MIT license stated there; the conversion
+headers in each file point here.
 
 Not carried over: the backend SPI and its window backends (GLFW/SDL window
 machinery), the LWJGL2 drawable/context machinery (replaced by facet's
@@ -26,25 +25,24 @@ single virtual context and `GlCapabilities`), the Angelica event-bus surface
 (no consumer exists in facet), the Angelica configuration classes, and the
 LWJGL2 GLU quadrics (no users).
 
-## Actinium shader-pack interpreter (LGPL-3.0)
+## Iris shader-pack interpreter (LGPL-3.0)
 
 The `org.soutalab.facet.shader` tree — facet's built-in shader-pack
 interpreter and compiler (pack parsing, the option and profile machinery,
-GLSL preprocessing and the program model) — derives from the `shader/` tree
-of Actinium (Actinium-Dev/Actinium @ ce77eed9), itself the Iris shader-pack
-machinery carried to 1.12.2. License: LGPL-3.0. As with the GLSM above, the
-code was converted natively into facet's own form rather than transplanted:
-execution bottoms out on facet's own Vulkan pack pipeline, and no Actinium
+GLSL preprocessing and the program model) — derives from the Iris
+shader-pack machinery (IrisShaders/Iris, as carried to 1.12.2 by the
+Angelica line). License: LGPL-3.0. As with the GLSM above, the code was
+converted natively into facet's own form rather than transplanted:
+execution bottoms out on facet's own Vulkan pack pipeline, and no upstream
 interface shapes are retained.
 
 ## GTNHLib minimal subset (LGPL-3.0)
 
 `org.soutalab.facet.glcompat.gtnh` contains a file-by-file minimal subset of
-GTNHLib (GTNewHorizons/GTNHLib, as vendored by Actinium @ ce77eed9): the
-bytebuf/memory fork, vertex format types, tessellators, VAO/VBO managers and
-the CEL model-quad types that the converted GLSM references. The library as a
-whole is NOT imported; every file present has a proven consumer in the tree.
-License: LGPL-3.0.
+GTNHLib (GTNewHorizons/GTNHLib): the bytebuf/memory fork, vertex format
+types, tessellators, VAO/VBO managers and the CEL model-quad types that the
+converted GLSM references. The library as a whole is NOT imported; every
+file present has a proven consumer in the tree. License: LGPL-3.0.
 
 ## mitchej123 LWJGL compatibility pieces
 
@@ -64,5 +62,5 @@ profile).
 FFP shader transformation parses GLSL with `org.taumc:glsl-transformation-lib`
 (the Embeddium GLSL tooling by embeddedt, LGPL-3.0) and its ANTLR 4 runtime
 (`org.antlr:antlr4-runtime`, BSD-3-Clause). Both are embedded into the
-distribution jar by the forge122 build, the same way Actinium bundles them;
-they are not source files of this tree.
+distribution jar by the forge122 build; they are not source files of this
+tree.

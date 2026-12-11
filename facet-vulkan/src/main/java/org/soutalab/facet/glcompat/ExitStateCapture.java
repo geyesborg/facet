@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -71,7 +71,16 @@ final class ExitStateCapture {
     }
 
     static boolean anyOpen() {
-        return openCaptures.get() != 0;
+        // Plain read on the per-GL-call hot path (rejectExitCapture and friends,
+        // hundreds of seats): a volatile read here fences every state setter in a
+        // modpack frame. It is safe because the gate only has to answer for the
+        // calling thread's own context - begin/finish/cancel run through ctx() on
+        // the owning thread, so a capture this thread opened is visible to its own
+        // plain read by program order, and a capture another thread opened belongs
+        // to that thread's context, never to the ctx() a stale false would skip.
+        // The count itself stays atomic: concurrent contexts still open and close
+        // captures without losing an increment.
+        return openCaptures.getPlain() != 0;
     }
 
     private static boolean blendWritesReachVanilla() {

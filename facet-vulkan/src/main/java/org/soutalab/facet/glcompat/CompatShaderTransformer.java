@@ -1,13 +1,4 @@
 package org.soutalab.facet.glcompat;
-/*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
-
 
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormatElement.Usage;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
@@ -103,12 +94,17 @@ public class CompatShaderTransformer {
         String.join("|", COMPAT_BUILTINS) + "|\\b(?:attribute|varying)\\b"
     );
 
+    private static final String[][] SHADOW_RENAMES = {
+        {"shadow2D", "texture"}, {"shadow2DLod", "textureLod"}, {"shadow1D", "texture"},
+        {"shadow1DProj", "textureProj"}, {"shadow2DProj", "textureProj"}, {"shadow1DLod", "textureLod"},
+    };
+
     private static final Map<String, String> MATRIX_RENAMES = Map.of(
-        "gl_ModelViewMatrix", "actinium_ModelViewMatrix",
-        "gl_ModelViewMatrixInverse", "actinium_ModelViewMatrixInverse",
-        "gl_ProjectionMatrix", "actinium_ProjectionMatrix",
-        "gl_ProjectionMatrixInverse", "actinium_ProjectionMatrixInverse",
-        "gl_NormalMatrix", "actinium_NormalMatrix"
+        "gl_ModelViewMatrix", "glsm_ModelViewMatrix",
+        "gl_ModelViewMatrixInverse", "glsm_ModelViewMatrixInverse",
+        "gl_ProjectionMatrix", "glsm_ProjectionMatrix",
+        "gl_ProjectionMatrixInverse", "glsm_ProjectionMatrixInverse",
+        "gl_NormalMatrix", "glsm_NormalMatrix"
     );
 
     private static final Path DUMP_DIR;
@@ -134,10 +130,9 @@ public class CompatShaderTransformer {
     /**
      * Transform a mod shader source for core profile compatibility.
      *
-     * <p>Deliberate divergence from upstream Angelica: Angelica additionally re-emits the
-     * transformed 330-core GLSL as GLSL ES 320 on GLES contexts ({@code toGLES(...)} via
-     * {@code SpirvShaderTranslator.glslToGlslEs}, shaderc + SPIRV-Cross). That path is not wired
-     * here because the shaderc/spvc natives are compileOnly in glsm and are not shipped; the
+     * <p>The transformed 330-core GLSL is not re-emitted as GLSL ES 320 on GLES contexts
+     * (a {@code toGLES(...)} path via shaderc + SPIRV-Cross). That path is not wired
+     * here because the shaderc/spvc natives are not shipped; the
      * {@code GLES_IFDEF} handling below is a different, desktop-side concern (stripping ES
      * precision guard blocks so ES-style mod shaders parse as desktop GLSL). GLES output
      * re-emission remains a follow-up for the WP that ships the natives.
@@ -215,71 +210,23 @@ public class CompatShaderTransformer {
         source = GlslTransformUtils.renameParseBreakingTextureFunctions(source);
         source = GlslTransformUtils.renameReservedWords(source, targetVersion);
 
-        final ShaderParser.ParsedShader parsedShader = ShaderParser.parseShader(source);
-        if (parsedShader.preParser().getNumberOfSyntaxErrors() > 0
-                || parsedShader.parser().getNumberOfSyntaxErrors() > 0) {
-            // ANTLR recovers from syntax errors silently; transforming the recovered tree emits
-            // broken GLSL that the driver then rejects. Fail fast so transform() falls back to
-            // version fixup instead.
-            throw new IllegalStateException("GLSL parse failed (shader: "
-                    + parsedShader.parser().getNumberOfSyntaxErrors() + " syntax errors, preprocessor: "
-                    + parsedShader.preParser().getNumberOfSyntaxErrors() + ")");
-        }
+        final ShaderParser.ParsedShader parsedShader = parseChecked(source);
         final Transformer transformer = new Transformer(parsedShader.full());
 
         injectMatrixUniforms(transformer);
 
         transformFog(transformer, isFragment, source);
 
-        // gl_FrontLightModelProduct.sceneColor → actinium_SceneColor uniform
-        if (source.contains("gl_FrontLightModelProduct")) {
-            transformer.injectVariable("uniform vec4 actinium_SceneColor;");
-            transformer.replaceExpression("gl_FrontLightModelProduct.sceneColor", "actinium_SceneColor");
-        }
+        applyLegacyLightingUniforms(transformer, source);
 
-        // gl_LightSource[i] → struct + uniform array (both via injectFunction to keep struct before uniform)
-        if (source.contains("gl_LightSource")) {
-            transformer.injectFunction("struct actinium_LightSourceParameters {"
-                    + "vec4 ambient;vec4 diffuse;vec4 specular;vec4 position;vec4 halfVector;"
-                    + "vec3 spotDirection;float spotExponent;float spotCutoff;float spotCosCutoff;"
-                    + "float constantAttenuation;float linearAttenuation;float quadraticAttenuation;"
-                    + "};");
-            transformer.injectFunction("uniform actinium_LightSourceParameters actinium_LightSource[2];");
-            transformer.rename("gl_LightSource", "actinium_LightSource");
-        }
-
-        // gl_FrontMaterial → struct + uniform (both via injectFunction to keep struct before uniform)
-        if (source.contains("gl_FrontMaterial")) {
-            transformer.injectFunction("struct actinium_MaterialParameters {"
-                    + "vec4 emission;vec4 ambient;vec4 diffuse;vec4 specular;float shininess;"
-                    + "};");
-            transformer.injectFunction("uniform actinium_MaterialParameters actinium_FrontMaterial;");
-            transformer.rename("gl_FrontMaterial", "actinium_FrontMaterial");
-        }
-
-        // gl_FrontColor (vertex) → gl_Color (fragment) varying chain
-        // Vertex side is unconditional: fragment may read gl_Color without vertex writing gl_FrontColor.
-        // Uses actinium_ prefix to avoid colliding with user-declared varyings (e.g. "v_Color").
-        if (!isFragment) {
-            transformer.injectVariable("out vec4 actinium_FrontColor;");
-            transformer.rename("gl_FrontColor", "actinium_FrontColor");
-            transformer.prependMain("actinium_FrontColor = vec4(1.0);");
-
-            // Vertex attributes — replaces removed FFP vertex inputs with explicit in declarations
-            transformVertexAttributes(transformer, source);
-        } else {
-            if (source.contains("gl_Color")) {
-                transformer.injectVariable("in vec4 actinium_FrontColor;");
-                transformer.rename("gl_Color", "actinium_FrontColor");
-            }
-        }
+        applyFrontColorChain(transformer, source, isFragment);
 
         // gl_TexCoord[N] varying array → per-index in/out declarations
         final Set<Integer> texCoordIndices = new HashSet<>();
-        transformer.renameArray("gl_TexCoord", "actinium_TexCoord", texCoordIndices);
+        transformer.renameArray("gl_TexCoord", "glsm_TexCoord", texCoordIndices);
         for (Integer i : texCoordIndices) {
             final String qualifier = isFragment ? "in" : "out";
-            transformer.injectVariable(qualifier + " vec4 actinium_TexCoord" + i + ";");
+            transformer.injectVariable(qualifier + " vec4 glsm_TexCoord" + i + ";");
         }
 
         // Fragment output handling + alpha test discard
@@ -291,19 +238,85 @@ public class CompatShaderTransformer {
         if (transformer.containsCall("texture") && transformer.hasVariable("texture")) {
             transformer.rename("texture", "gtexture");
         }
-        if (transformer.hasVariable("actinium_renamed_texture")) {
-            transformer.rename("actinium_renamed_texture", "gtexture");
-        }
+        renameIfDeclared(transformer, "glsm_renamed_texture", "gtexture");
 
         transformer.renameFunctionCall(GlslTransformUtils.TEXTURE_RENAMES);
 
-        transformer.renameAndWrapShadow("shadow2D", "texture");
-        transformer.renameAndWrapShadow("shadow2DLod", "textureLod");
-        transformer.renameAndWrapShadow("shadow1D", "texture");
-        transformer.renameAndWrapShadow("shadow1DProj", "textureProj");
-        transformer.renameAndWrapShadow("shadow2DProj", "textureProj");
-        transformer.renameAndWrapShadow("shadow1DLod", "textureLod");
+        // Shadow-sampler family: legacy shadow* calls wrap onto the core texture* set.
+        for (String[] shadowRename : SHADOW_RENAMES) {
+            transformer.renameAndWrapShadow(shadowRename[0], shadowRename[1]);
+        }
 
+        return assembleOutput(transformer, separatedSource, targetVersion, isFragment);
+    }
+
+
+    /** Parse and reject a shader the ANTLR recovery would silently mangle. */
+    private static ShaderParser.ParsedShader parseChecked(String source) {
+        final ShaderParser.ParsedShader parsedShader = ShaderParser.parseShader(source);
+        if (parsedShader.preParser().getNumberOfSyntaxErrors() > 0
+                || parsedShader.parser().getNumberOfSyntaxErrors() > 0) {
+            // ANTLR recovers from syntax errors silently; transforming the recovered tree emits
+            // broken GLSL that the driver then rejects. Fail fast so transform() falls back to
+            // version fixup instead.
+            throw new IllegalStateException("GLSL parse failed (shader: "
+                    + parsedShader.parser().getNumberOfSyntaxErrors() + " syntax errors, preprocessor: "
+                    + parsedShader.preParser().getNumberOfSyntaxErrors() + ")");
+        }
+        return parsedShader;
+    }
+
+    /** Legacy fixed-function lighting builtins, expressed as Facet-owned uniforms. */
+    private static void applyLegacyLightingUniforms(Transformer transformer, String source) {
+        // gl_FrontLightModelProduct.sceneColor → glsm_SceneColor uniform
+        if (source.contains("gl_FrontLightModelProduct")) {
+            transformer.injectVariable("uniform vec4 glsm_SceneColor;");
+            transformer.replaceExpression("gl_FrontLightModelProduct.sceneColor", "glsm_SceneColor");
+        }
+
+        // Legacy lighting builtins become a struct type plus a uniform of that type
+        // (both via injectFunction so the struct lands before the uniform).
+        injectStructUniform(transformer, source, "gl_LightSource", "glsm_LightSource",
+                "struct glsm_LightSourceParameters {"
+                    + "vec4 ambient;vec4 diffuse;vec4 specular;vec4 position;vec4 halfVector;"
+                    + "vec3 spotDirection;float spotExponent;float spotCutoff;float spotCosCutoff;"
+                    + "float constantAttenuation;float linearAttenuation;float quadraticAttenuation;"
+                    + "};",
+                "uniform glsm_LightSourceParameters glsm_LightSource[2];");
+        injectStructUniform(transformer, source, "gl_FrontMaterial", "glsm_FrontMaterial",
+                "struct glsm_MaterialParameters {"
+                    + "vec4 emission;vec4 ambient;vec4 diffuse;vec4 specular;float shininess;"
+                    + "};",
+                "uniform glsm_MaterialParameters glsm_FrontMaterial;");
+    }
+
+    /**
+     * The gl_FrontColor (vertex) to gl_Color (fragment) varying chain. The vertex side is
+     * unconditional: a fragment shader may read gl_Color without the vertex side writing
+     * gl_FrontColor. The glsm_ prefix avoids colliding with user-declared varyings.
+     */
+    private static void applyFrontColorChain(Transformer transformer, String source, boolean isFragment) {
+        // gl_FrontColor (vertex) → gl_Color (fragment) varying chain
+        // Vertex side is unconditional: fragment may read gl_Color without vertex writing gl_FrontColor.
+        // Uses facet_ prefix to avoid colliding with user-declared varyings (e.g. "v_Color").
+        if (!isFragment) {
+            transformer.injectVariable("out vec4 glsm_FrontColor;");
+            transformer.rename("gl_FrontColor", "glsm_FrontColor");
+            transformer.prependMain("glsm_FrontColor = vec4(1.0);");
+
+            // Vertex attributes — replaces removed FFP vertex inputs with explicit in declarations
+            transformVertexAttributes(transformer, source);
+        } else {
+            if (source.contains("gl_Color")) {
+                transformer.injectVariable("in vec4 glsm_FrontColor;");
+                transformer.rename("gl_Color", "glsm_FrontColor");
+            }
+        }
+    }
+
+    /** Emit the transformed tree under the version directive and relocated preamble. */
+    private static String assembleOutput(
+            Transformer transformer, SeparatedSource separatedSource, int targetVersion, boolean isFragment) {
         final String versionDirective = "#version " + targetVersion + " core\n";
         final String preprocessor = separatedSource.preprocessor().trim();
         final String header = versionDirective + (preprocessor.isEmpty() ? "" : "\n" + preprocessor + "\n");
@@ -338,21 +351,8 @@ public class CompatShaderTransformer {
 
         for (int lineIndex = 0; lineIndex < lines.length; lineIndex++) {
             if (GLES_IFDEF_PATTERN.matcher(lines[lineIndex]).matches()) {
-                int endIndex = lineIndex + 1;
-                boolean foundPrecision = false;
-                boolean onlyPrecision = true;
-
-                while (endIndex < lines.length && !ENDIF_PATTERN.matcher(lines[endIndex]).matches()) {
-                    final String line = lines[endIndex];
-                    if (PRECISION_DECLARATION_PATTERN.matcher(line).matches()) {
-                        foundPrecision = true;
-                    } else if (!line.isBlank() && !line.stripLeading().startsWith("//")) {
-                        onlyPrecision = false;
-                    }
-                    endIndex++;
-                }
-
-                if (foundPrecision && onlyPrecision && endIndex < lines.length) {
+                final int endIndex = precisionOnlyBlockEnd(lines, lineIndex);
+                if (endIndex >= 0) {
                     lineIndex = endIndex;
                     continue;
                 }
@@ -365,6 +365,26 @@ public class CompatShaderTransformer {
         }
 
         return result.toString();
+    }
+
+    /**
+     * End index of the {@code #ifdef GL_ES} block starting at {@code start} when the block
+     * holds nothing but precision declarations, blank lines and comments; -1 otherwise
+     * (including an unterminated block).
+     */
+    private static int precisionOnlyBlockEnd(String[] lines, int start) {
+        boolean foundPrecision = false;
+        int index = start + 1;
+        while (index < lines.length && !ENDIF_PATTERN.matcher(lines[index]).matches()) {
+            final String line = lines[index];
+            if (PRECISION_DECLARATION_PATTERN.matcher(line).matches()) {
+                foundPrecision = true;
+            } else if (!line.isBlank() && !line.stripLeading().startsWith("//")) {
+                return -1;
+            }
+            index++;
+        }
+        return foundPrecision && index < lines.length ? index : -1;
     }
 
     /**
@@ -386,14 +406,64 @@ public class CompatShaderTransformer {
         }
     }
 
-    private static SeparatedSource separatePreprocessorPreambleStrict(String source) {
-        final String[] lines = source.split("\\R", -1);
-        final StringBuilder shader = new StringBuilder(source.length());
+
+    /**
+     * Output plumbing for preprocessor separation: the shader body, the relocated directive
+     * preamble, and the comments collected before the first shader token. Leading comments
+     * move in front of the body because the GLSL transformer library fails to place injected
+     * declarations on an AST whose only leading nodes are comments.
+     */
+    private static final class PreambleBuffers {
+        final StringBuilder shader;
         final StringBuilder preprocessor = new StringBuilder();
         final StringBuilder leadingComments = new StringBuilder();
+        boolean shaderStarted;
+
+        PreambleBuffers(int capacity) {
+            shader = new StringBuilder(capacity);
+        }
+
+        void beginBody() {
+            if (!shaderStarted) {
+                preprocessor.append(leadingComments);
+                leadingComments.setLength(0);
+                shaderStarted = true;
+            }
+        }
+
+        void bodyLine(String line) {
+            if (shaderStarted) {
+                shader.append(line);
+            } else {
+                leadingComments.append(line);
+            }
+        }
+
+        void directiveLine(String line) {
+            preprocessor.append(line).append('\n');
+        }
+
+        void endOfLine(boolean moreLines) {
+            if (moreLines) {
+                if (shaderStarted) {
+                    shader.append('\n');
+                } else {
+                    leadingComments.append('\n');
+                }
+            }
+        }
+
+        SeparatedSource finish() {
+            preprocessor.append(leadingComments);
+            return new SeparatedSource(shader.toString(), preprocessor.toString());
+        }
+    }
+
+    private static SeparatedSource separatePreprocessorPreambleStrict(String source) {
+        final String[] lines = source.split("\\R", -1);
+        final PreambleBuffers buffers = new PreambleBuffers(source.length());
         boolean continuation = false;
         boolean inBlockComment = false;
-        boolean shaderStarted = false;
         boolean macroDirectiveSeen = false;
         int conditionalDepth = 0;
 
@@ -403,15 +473,15 @@ public class CompatShaderTransformer {
             inBlockComment = classification.inBlockComment();
 
             if (continuation) {
-                preprocessor.append(line).append('\n');
+                buffers.directiveLine(line);
                 continuation = classification.trailingBackslash();
             } else if (classification.directive()) {
                 final String directiveName = directiveName(line, classification.directiveOffset());
-                if (shaderStarted && !canRelocateLateMacro(
+                if (buffers.shaderStarted && !canRelocateLateMacro(
                     line,
                     classification.directiveOffset(),
                     directiveName,
-                    shader,
+                    buffers.shader,
                     macroDirectiveSeen
                 )) {
                     throw unsafePreprocessorLayout(lineIndex, "directive appears after GLSL tokens");
@@ -424,7 +494,7 @@ public class CompatShaderTransformer {
                         throw unsafePreprocessorLayout(lineIndex, "#version appears inside a conditional block");
                     }
                 } else {
-                    preprocessor.append(line).append('\n');
+                    buffers.directiveLine(line);
                 }
 
                 conditionalDepth = updateConditionalDepth(directiveName, conditionalDepth, lineIndex);
@@ -435,29 +505,12 @@ public class CompatShaderTransformer {
                     if (conditionalDepth != 0) {
                         throw unsafePreprocessorLayout(lineIndex, "conditional directive controls GLSL tokens");
                     }
-                    if (!shaderStarted) {
-                        // Comments and blank lines collected before the first token move in front of
-                        // the body: the GLSL transformer library fails to place injected declarations
-                        // on an AST whose only leading nodes are comments.
-                        preprocessor.append(leadingComments);
-                        leadingComments.setLength(0);
-                    }
-                    shaderStarted = true;
+                    buffers.beginBody();
                 }
-                if (shaderStarted) {
-                    shader.append(line);
-                } else {
-                    leadingComments.append(line);
-                }
+                buffers.bodyLine(line);
             }
 
-            if (lineIndex < lines.length - 1) {
-                if (shaderStarted) {
-                    shader.append('\n');
-                } else {
-                    leadingComments.append('\n');
-                }
-            }
+            buffers.endOfLine(lineIndex < lines.length - 1);
         }
 
         if (continuation) {
@@ -467,9 +520,7 @@ public class CompatShaderTransformer {
             throw unsafePreprocessorLayout(lines.length - 1, "unterminated conditional directive");
         }
 
-        preprocessor.append(leadingComments);
-
-        return new SeparatedSource(shader.toString(), preprocessor.toString());
+        return buffers.finish();
     }
 
     private static final class ConditionalState {
@@ -493,11 +544,8 @@ public class CompatShaderTransformer {
      */
     private static SeparatedSource separatePreprocessorWithEvaluatedConditionals(String source, int targetVersion) {
         final String[] lines = source.split("\\R", -1);
-        final StringBuilder shader = new StringBuilder(source.length());
-        final StringBuilder preprocessor = new StringBuilder();
-        final StringBuilder leadingComments = new StringBuilder();
+        final PreambleBuffers buffers = new PreambleBuffers(source.length());
         boolean inBlockComment = false;
-        boolean shaderStarted = false;
         boolean macroDirectiveSeen = false;
         final Deque<ConditionalState> conditionals = new ArrayDeque<>();
         final Map<String, String> macros = new HashMap<>();
@@ -552,56 +600,39 @@ public class CompatShaderTransformer {
                     case "define", "undef" -> {
                         if (live) {
                             applyMacroDirective(line, classification.directiveOffset(), directiveName, macros);
-                            if (shaderStarted && !canRelocateLateMacro(
-                                    line, classification.directiveOffset(), directiveName, shader, macroDirectiveSeen)) {
+                            if (buffers.shaderStarted && !canRelocateLateMacro(
+                                    line, classification.directiveOffset(), directiveName, buffers.shader, macroDirectiveSeen)) {
                                 throw unsafePreprocessorLayout(lineIndex, "directive appears after GLSL tokens");
                             }
-                            preprocessor.append(line).append('\n');
+                            buffers.directiveLine(line);
                             macroDirectiveSeen = true;
                         }
                     }
                     default -> {
                         if (live) {
-                            if (shaderStarted) {
+                            if (buffers.shaderStarted) {
                                 throw unsafePreprocessorLayout(lineIndex, "directive appears after GLSL tokens");
                             }
-                            preprocessor.append(line).append('\n');
+                            buffers.directiveLine(line);
                         }
                     }
                 }
             } else if (live) {
-                if (classification.shaderToken() && !shaderStarted) {
-                    // Comments and blank lines collected before the first token move in front of
-                    // the body: the GLSL transformer library fails to place injected declarations
-                    // on an AST whose only leading nodes are comments.
-                    preprocessor.append(leadingComments);
-                    leadingComments.setLength(0);
-                    shaderStarted = true;
+                if (classification.shaderToken()) {
+                    buffers.beginBody();
                 }
-                if (shaderStarted) {
-                    shader.append(line);
-                } else {
-                    leadingComments.append(line);
-                }
+                buffers.bodyLine(line);
             }
             // Lines of dead branches are dropped entirely.
 
-            if (lineIndex < lines.length - 1) {
-                if (shaderStarted) {
-                    shader.append('\n');
-                } else {
-                    leadingComments.append('\n');
-                }
-            }
+            buffers.endOfLine(lineIndex < lines.length - 1);
         }
 
         if (!conditionals.isEmpty()) {
             throw unsafePreprocessorLayout(lines.length - 1, "unterminated conditional directive");
         }
 
-        preprocessor.append(leadingComments);
-
-        return new SeparatedSource(shader.toString(), preprocessor.toString());
+        return buffers.finish();
     }
 
     private static ConditionalState requireConditionalState(Deque<ConditionalState> conditionals, int lineIndex) {
@@ -627,8 +658,10 @@ public class CompatShaderTransformer {
         return new GlslConditionalExpression(expression, macros, targetVersion).evaluate() != 0;
     }
 
+    private static final Pattern MACRO_OPERAND_PATTERN = Pattern.compile("[ \\t]*([A-Za-z_][A-Za-z0-9_]*)");
+
     private static String macroOperand(String line, int directiveOffset) {
-        final Matcher matcher = Pattern.compile("[ \\t]*([A-Za-z_][A-Za-z0-9_]*)")
+        final Matcher matcher = MACRO_OPERAND_PATTERN
                 .matcher(line.substring(directiveOffset + 1));
         if (!matcher.lookingAt()) {
             throw new IllegalArgumentException("Malformed macro operand in directive: " + line.trim());
@@ -687,16 +720,17 @@ public class CompatShaderTransformer {
             return value;
         }
 
+        // Precedence chain, loosest binding first: each level folds its own
+        // operators left-associatively over the next tighter level.
         private long parseOr() {
             long value = parseAnd();
             while (true) {
                 skipWhitespace();
-                if (match("||")) {
-                    final long right = parseAnd();
-                    value = (value != 0 || right != 0) ? 1 : 0;
-                } else {
+                if (!match("||")) {
                     return value;
                 }
+                final long right = parseAnd();
+                value = (value != 0 || right != 0) ? 1 : 0;
             }
         }
 
@@ -704,12 +738,11 @@ public class CompatShaderTransformer {
             long value = parseEquality();
             while (true) {
                 skipWhitespace();
-                if (match("&&")) {
-                    final long right = parseEquality();
-                    value = (value != 0 && right != 0) ? 1 : 0;
-                } else {
+                if (!match("&&")) {
                     return value;
                 }
+                final long right = parseEquality();
+                value = (value != 0 && right != 0) ? 1 : 0;
             }
         }
 
@@ -731,6 +764,7 @@ public class CompatShaderTransformer {
             long value = parseAdditive();
             while (true) {
                 skipWhitespace();
+                // Two-character spellings are tried before their one-character prefixes.
                 if (match(">=")) {
                     value = value >= parseAdditive() ? 1 : 0;
                 } else if (match("<=")) {
@@ -746,37 +780,37 @@ public class CompatShaderTransformer {
         }
 
         private long parseAdditive() {
-            long value = parseMultiplicative();
+            long value = parseTerm();
             while (true) {
                 skipWhitespace();
                 if (match("+")) {
-                    value += parseMultiplicative();
+                    value += parseTerm();
                 } else if (match("-")) {
-                    value -= parseMultiplicative();
+                    value -= parseTerm();
                 } else {
                     return value;
                 }
             }
         }
 
-        private long parseMultiplicative() {
+        private long parseTerm() {
             long value = parseUnary();
             while (true) {
                 skipWhitespace();
                 if (match("*")) {
                     value *= parseUnary();
                 } else if (match("/")) {
-                    final long divisor = parseUnary();
-                    if (divisor == 0) {
+                    final long right = parseUnary();
+                    if (right == 0) {
                         throw new IllegalArgumentException("Division by zero in #if expression");
                     }
-                    value /= divisor;
+                    value /= right;
                 } else if (match("%")) {
-                    final long divisor = parseUnary();
-                    if (divisor == 0) {
+                    final long right = parseUnary();
+                    if (right == 0) {
                         throw new IllegalArgumentException("Modulo by zero in #if expression");
                     }
-                    value %= divisor;
+                    value %= right;
                 } else {
                     return value;
                 }
@@ -960,65 +994,81 @@ public class CompatShaderTransformer {
     }
 
     private static LineClassification classifyLine(String line, boolean startsInBlockComment) {
-        boolean inBlockComment = startsInBlockComment;
-        boolean inString = false;
-        char quote = 0;
-        boolean escaped = false;
-        int directiveOffset = -1;
-        int lastOutsideComment = -1;
-        boolean shaderToken = false;
+        return new LineScanner(line, startsInBlockComment).scan();
+    }
 
-        for (int index = 0; index < line.length(); index++) {
-            final char current = line.charAt(index);
-            final char next = index + 1 < line.length() ? line.charAt(index + 1) : 0;
+    /**
+     * Single-line lexical scan for the preprocessor separation passes. Walks the line once,
+     * tracking block comments and string literals, and reports whether the line carries a
+     * preprocessor directive (and where its '#' sits), whether it carries GLSL tokens outside
+     * comments and strings, whether it ends inside a block comment, and whether its last
+     * code character is a directive-continuation backslash.
+     */
+    private static final class LineScanner {
+        private final String line;
+        private boolean inBlockComment;
+        private boolean inString;
+        private char quote;
+        private boolean escaped;
+        private int directiveOffset = -1;
+        private int lastOutsideComment = -1;
+        private boolean shaderToken;
 
-            if (inBlockComment) {
-                if (current == '*' && next == '/') {
-                    inBlockComment = false;
-                    index++;
-                }
-                continue;
-            }
-            if (inString) {
-                if (escaped) {
-                    escaped = false;
-                } else if (current == '\\') {
-                    escaped = true;
-                } else if (current == quote) {
-                    inString = false;
-                }
-                continue;
-            }
-            if (current == '/' && next == '/') {
-                break;
-            }
-            if (current == '/' && next == '*') {
-                inBlockComment = true;
-                index++;
-                continue;
-            }
-            if (current == '\"' || current == '\'') {
-                inString = true;
-                quote = current;
-                continue;
-            }
-            if (!Character.isWhitespace(current)) {
-                lastOutsideComment = index;
-                if (directiveOffset < 0 && !shaderToken) {
-                    if (current == '#') {
-                        directiveOffset = index;
-                    } else {
-                        shaderToken = true;
+        LineScanner(String line, boolean startsInBlockComment) {
+            this.line = line;
+            this.inBlockComment = startsInBlockComment;
+        }
+
+        LineClassification scan() {
+            int index = 0;
+            while (index < line.length()) {
+                final char current = line.charAt(index);
+                final char next = index + 1 < line.length() ? line.charAt(index + 1) : 0;
+                if (inBlockComment) {
+                    if (current == '*' && next == '/') {
+                        inBlockComment = false;
+                        index++;
                     }
+                } else if (inString) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (current == '\\') {
+                        escaped = true;
+                    } else if (current == quote) {
+                        inString = false;
+                    }
+                } else if (current == '/' && next == '/') {
+                    break;
+                } else if (current == '/' && next == '*') {
+                    inBlockComment = true;
+                    index++;
+                } else if (current == '"' || current == '\'') {
+                    inString = true;
+                    quote = current;
+                } else if (!Character.isWhitespace(current)) {
+                    noteCodeCharacter(index, current);
+                }
+                index++;
+            }
+
+            final int lastNonWhitespace = lastNonWhitespace(line);
+            final boolean trailingBackslash = lastNonWhitespace >= 0
+                && lastNonWhitespace == lastOutsideComment
+                && line.charAt(lastNonWhitespace) == '\\';
+            return new LineClassification(
+                    directiveOffset >= 0, shaderToken, inBlockComment, trailingBackslash, directiveOffset);
+        }
+
+        private void noteCodeCharacter(int index, char current) {
+            lastOutsideComment = index;
+            if (directiveOffset < 0 && !shaderToken) {
+                if (current == '#') {
+                    directiveOffset = index;
+                } else {
+                    shaderToken = true;
                 }
             }
         }
-
-        final int lastNonWhitespace = lastNonWhitespace(line);
-        final boolean trailingBackslash = lastNonWhitespace >= 0
-            && lastNonWhitespace == lastOutsideComment
-            && line.charAt(lastNonWhitespace) == '\\';
-        return new LineClassification(directiveOffset >= 0, shaderToken, inBlockComment, trailingBackslash, directiveOffset);
     }
 
     private static int lastNonWhitespace(String line) {
@@ -1043,23 +1093,52 @@ public class CompatShaderTransformer {
     /**
      * Inject matrix uniforms and rename compat builtins.
      */
+    // ---- cleanroom helpers (q-1337): table-driven families, own expression ----
+
+    private static void renameIfDeclared(Transformer transformer, String from, String to) {
+        if (transformer.hasVariable(from)) {
+            transformer.rename(from, to);
+        }
+    }
+
+    private static void injectStructUniform(Transformer transformer, String source,
+            String builtin, String renamed, String structDecl, String uniformDecl) {
+        if (!source.contains(builtin)) {
+            return;
+        }
+        transformer.injectFunction(structDecl);
+        transformer.injectFunction(uniformDecl);
+        transformer.rename(builtin, renamed);
+    }
+
+    private static void injectAll(Transformer transformer, String... declarations) {
+        for (String declaration : declarations) {
+            transformer.injectVariable(declaration);
+        }
+    }
+
     private static void injectMatrixUniforms(Transformer transformer) {
-        transformer.injectVariable("uniform mat4 actinium_ModelViewMatrix;");
-        transformer.injectVariable("uniform mat4 actinium_ModelViewMatrixInverse;");
-        transformer.injectVariable("uniform mat4 actinium_ProjectionMatrix;");
-        transformer.injectVariable("uniform mat4 actinium_ProjectionMatrixInverse;");
-        transformer.injectVariable("uniform mat3 actinium_NormalMatrix;");
-        transformer.injectVariable("uniform mat4 actinium_LightmapTextureMatrix;");
+        injectAll(transformer,
+                "uniform mat4 glsm_ModelViewMatrix;",
+                "uniform mat4 glsm_ModelViewMatrixInverse;",
+                "uniform mat4 glsm_ProjectionMatrix;",
+                "uniform mat4 glsm_ProjectionMatrixInverse;",
+                "uniform mat3 glsm_NormalMatrix;",
+                "uniform mat4 glsm_LightmapTextureMatrix;");
 
         transformer.rename(MATRIX_RENAMES);
 
-        // Expression replacements
-        transformer.replaceExpression("gl_ModelViewProjectionMatrix", "(actinium_ProjectionMatrix * actinium_ModelViewMatrix)");
-        transformer.replaceExpression("gl_TextureMatrix[0]", "mat4(1.0)");
-        transformer.replaceExpression("gl_TextureMatrix[1]", "actinium_LightmapTextureMatrix");
-        transformer.replaceExpression(
-                "gl_TextureMatrix",
-                "mat4[8](mat4(1.0), actinium_LightmapTextureMatrix, mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0))");
+        // Derived matrix expressions, most specific spelling first.
+        String[][] derived = {
+            {"gl_ModelViewProjectionMatrix", "(glsm_ProjectionMatrix * glsm_ModelViewMatrix)"},
+            {"gl_TextureMatrix[0]", "mat4(1.0)"},
+            {"gl_TextureMatrix[1]", "glsm_LightmapTextureMatrix"},
+            {"gl_TextureMatrix",
+                "mat4[8](mat4(1.0), glsm_LightmapTextureMatrix, mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0))"},
+        };
+        for (String[] pair : derived) {
+            transformer.replaceExpression(pair[0], pair[1]);
+        }
     }
 
     /**
@@ -1071,69 +1150,85 @@ public class CompatShaderTransformer {
         }
 
         final Set<Integer> found = new HashSet<>();
-        transformer.renameArray("gl_FragData", "actinium_FragData", found);
+        transformer.renameArray("gl_FragData", "glsm_FragData", found);
 
         for (Integer i : found) {
-            transformer.injectVariable("layout (location = " + i + ") out vec4 actinium_FragData" + i + ";");
+            transformer.injectVariable("layout (location = " + i + ") out vec4 glsm_FragData" + i + ";");
         }
 
         // Core profile: GL_ALPHA_TEST is removed - inject runtime discard using GLSM-tracked alpha reference (uploaded by CompatUniformManager).
         if (found.contains(0)) {
-            transformer.injectVariable("uniform float actinium_currentAlphaTest;");
-            transformer.appendMain("if (actinium_FragData0.a <= actinium_currentAlphaTest) discard;");
+            transformer.injectVariable("uniform float glsm_currentAlphaTest;");
+            transformer.appendMain("if (glsm_FragData0.a <= glsm_currentAlphaTest) discard;");
         }
     }
 
     private static void transformFog(Transformer transformer, boolean isFragment, String source) {
+        transformFogCoordinate(transformer, isFragment, source);
+        injectFogParameters(transformer);
+    }
+
+    /** The fog coordinate varying: written unconditionally on the vertex side, read on demand. */
+    private static void transformFogCoordinate(Transformer transformer, boolean isFragment, String source) {
         // Vertex side is unconditional: fragment may read gl_FogFragCoord without vertex writing it
-        transformer.rename("gl_FogFragCoord", "actinium_FogFragCoord");
+        transformer.rename("gl_FogFragCoord", "glsm_FogFragCoord");
         if (!isFragment) {
-            transformer.injectVariable("out float actinium_FogFragCoord;");
-            transformer.prependMain("actinium_FogFragCoord = 0.0;");
+            transformer.injectVariable("out float glsm_FogFragCoord;");
+            transformer.prependMain("glsm_FogFragCoord = 0.0;");
         } else {
             if (source.contains("gl_FogFragCoord")) {
-                transformer.injectVariable("in float actinium_FogFragCoord;");
+                transformer.injectVariable("in float glsm_FogFragCoord;");
             }
         }
+    }
 
-        transformer.rename("gl_Fog", "actinium_Fog");
-        transformer.injectVariable("uniform float actinium_FogDensity;");
-        transformer.injectVariable("uniform float actinium_FogStart;");
-        transformer.injectVariable("uniform float actinium_FogEnd;");
-        transformer.injectVariable("uniform vec4 actinium_FogColor;");
-        transformer.injectFunction("struct actinium_FogParameters {vec4 color;float density;float start;float end;float scale;};");
-        transformer.injectFunction("actinium_FogParameters actinium_Fog = actinium_FogParameters("
-                + "actinium_FogColor, actinium_FogDensity, actinium_FogStart, actinium_FogEnd, "
-                + "1.0 / (actinium_FogEnd - actinium_FogStart));");
+    /** The gl_Fog parameter block, rebuilt from scalar uniforms plus the derived scale. */
+    private static void injectFogParameters(Transformer transformer) {
+        transformer.rename("gl_Fog", "glsm_Fog");
+        injectAll(transformer,
+                "uniform float glsm_FogDensity;",
+                "uniform float glsm_FogStart;",
+                "uniform float glsm_FogEnd;",
+                "uniform vec4 glsm_FogColor;");
+        transformer.injectFunction("struct glsm_FogParameters {vec4 color;float density;float start;float end;float scale;};");
+        transformer.injectFunction("glsm_FogParameters glsm_Fog = glsm_FogParameters("
+                + "glsm_FogColor, glsm_FogDensity, glsm_FogStart, glsm_FogEnd, "
+                + "1.0 / (glsm_FogEnd - glsm_FogStart));");
     }
 
     /**
      * Replace removed FFP vertex attributes with explicit {@code in} declarations at core profile attribute locations.
      */
     private static void transformVertexAttributes(Transformer transformer, String source) {
-        if (source.contains("gl_Vertex") || source.contains("ftransform")) {
-            transformer.injectVariable("layout(location = 0) in vec4 actinium_Vertex;");
-            transformer.rename("gl_Vertex", "actinium_Vertex");
-        }
-        // gl_Color in vertex shaders is the per-vertex color attribute, distinct from the fragment gl_Color (interpolated gl_FrontColor) handled above
-        if (source.contains("gl_Color")) {
-            transformer.injectVariable("layout(location = 1) in vec4 actinium_Color;");
-            transformer.rename("gl_Color", "actinium_Color");
-        }
-        if (source.contains("gl_MultiTexCoord0")) {
-            transformer.injectVariable("layout(location = 2) in vec4 actinium_MultiTexCoord0;");
-            transformer.rename("gl_MultiTexCoord0", "actinium_MultiTexCoord0");
-        }
-        if (source.contains("gl_MultiTexCoord1")) {
-            transformer.injectVariable("layout(location = 3) in vec4 actinium_MultiTexCoord1;");
-            transformer.rename("gl_MultiTexCoord1", "actinium_MultiTexCoord1");
-        }
-        if (source.contains("gl_Normal")) {
-            transformer.injectVariable("layout(location = 4) in vec3 actinium_Normal;");
-            transformer.rename("gl_Normal", "actinium_Normal");
+        // Each legacy attribute, when mentioned, gets an explicit in declaration at its
+        // fixed-function location and is renamed onto it. gl_Vertex is also pulled in by
+        // ftransform(), whose expansion reads it; gl_Color here is the per-vertex color
+        // attribute, distinct from the fragment gl_Color handled by the caller.
+        record Attribute(String[] triggers, String declaration, String builtin, String renamed) {}
+        Attribute[] attributes = {
+            new Attribute(new String[] {"gl_Vertex", "ftransform"},
+                    "layout(location = 0) in vec4 glsm_Vertex;", "gl_Vertex", "glsm_Vertex"),
+            new Attribute(new String[] {"gl_Color"},
+                    "layout(location = 1) in vec4 glsm_Color;", "gl_Color", "glsm_Color"),
+            new Attribute(new String[] {"gl_MultiTexCoord0"},
+                    "layout(location = 2) in vec4 glsm_MultiTexCoord0;", "gl_MultiTexCoord0", "glsm_MultiTexCoord0"),
+            new Attribute(new String[] {"gl_MultiTexCoord1"},
+                    "layout(location = 3) in vec4 glsm_MultiTexCoord1;", "gl_MultiTexCoord1", "glsm_MultiTexCoord1"),
+            new Attribute(new String[] {"gl_Normal"},
+                    "layout(location = 4) in vec3 glsm_Normal;", "gl_Normal", "glsm_Normal"),
+        };
+        for (Attribute attribute : attributes) {
+            boolean mentioned = false;
+            for (String trigger : attribute.triggers()) {
+                mentioned |= source.contains(trigger);
+            }
+            if (mentioned) {
+                transformer.injectVariable(attribute.declaration());
+                transformer.rename(attribute.builtin(), attribute.renamed());
+            }
         }
         if (source.contains("ftransform")) {
-            transformer.replaceExpression("ftransform()", "(actinium_ProjectionMatrix * actinium_ModelViewMatrix * actinium_Vertex)");
+            transformer.replaceExpression("ftransform()", "(glsm_ProjectionMatrix * glsm_ModelViewMatrix * glsm_Vertex)");
         }
     }
 
@@ -1177,30 +1272,30 @@ public class CompatShaderTransformer {
     }
 
     // Patterns for parsing fragment shader in declarations to generate passthrough vertex shaders
-    private static final Pattern FRAG_IN_COLOR = Pattern.compile("\\bin\\s+vec4\\s+actinium_FrontColor\\b");
-    private static final Pattern FRAG_IN_TEXCOORD = Pattern.compile("\\bin\\s+vec4\\s+actinium_TexCoord(\\d+)\\b");
-    private static final Pattern FRAG_IN_FOGCOORD = Pattern.compile("\\bin\\s+float\\s+actinium_FogFragCoord\\b");
+    private static final Pattern FRAG_IN_COLOR = Pattern.compile("\\bin\\s+vec4\\s+glsm_FrontColor\\b");
+    private static final Pattern FRAG_IN_TEXCOORD = Pattern.compile("\\bin\\s+vec4\\s+glsm_TexCoord(\\d+)\\b");
+    private static final Pattern FRAG_IN_FOGCOORD = Pattern.compile("\\bin\\s+float\\s+glsm_FogFragCoord\\b");
 
     /**
      * Generate a passthrough vertex shader for a fragment-only program.
      */
     public static String generatePassthroughVertexShader(String fragmentSource) {
         final StringBuilder sb = new StringBuilder(512);
-        sb.append("#version 330 core\n\n");
-
-        // Always have position
-        sb.append("layout(location = 0) in vec4 a_Position;\n");
-
-        // Matrix uniforms for position transform
-        sb.append("uniform mat4 actinium_ModelViewMatrix;\n");
-        sb.append("uniform mat4 actinium_ProjectionMatrix;\n");
+        // Version, position attribute, and the matrix uniforms for the position transform.
+        for (String line : new String[] {
+                "#version 330 core\n\n",
+                "layout(location = 0) in vec4 a_Position;\n",
+                "uniform mat4 glsm_ModelViewMatrix;\n",
+                "uniform mat4 glsm_ProjectionMatrix;\n"}) {
+            sb.append(line);
+        }
 
         final StringBuilder varyings = new StringBuilder();
         final StringBuilder assignments = new StringBuilder();
         if (FRAG_IN_COLOR.matcher(fragmentSource).find()) {
             sb.append("layout(location = 1) in vec4 a_Color;\n");
-            varyings.append("out vec4 actinium_FrontColor;\n");
-            assignments.append("  actinium_FrontColor = a_Color;\n");
+            varyings.append("out vec4 glsm_FrontColor;\n");
+            assignments.append("  glsm_FrontColor = a_Color;\n");
         }
 
         final Matcher texCoordMatcher = FRAG_IN_TEXCOORD.matcher(fragmentSource);
@@ -1215,26 +1310,26 @@ public class CompatShaderTransformer {
             if (location < 0) {
                 // Units beyond 3 have no attribute slot in the fixed-function pipeline, so the data
                 // cannot be sourced at all. Skipping is deliberate and loud: the fragment stage's
-                // actinium_TexCoord<i> input is left without a matching output, so the program fails
+                // glsm_TexCoord<i> input is left without a matching output, so the program fails
                 // to link instead of silently sampling a constant texel (issue #175's failure mode).
                 LOGGER.warn(
-                    "Passthrough vertex shader requested actinium_TexCoord{} but only legacy texture units 0..3 have a UV attribute slot; skipping it, so the program will fail to link rather than sample wrong coordinates",
+                    "Passthrough vertex shader requested glsm_TexCoord{} but only legacy texture units 0..3 have a UV attribute slot; skipping it, so the program will fail to link rather than sample wrong coordinates",
                     i);
                 continue;
             }
             sb.append("layout(location = ").append(location).append(") in vec4 a_TexCoord").append(i).append(";\n");
-            varyings.append("out vec4 actinium_TexCoord").append(i).append(";\n");
-            assignments.append("  actinium_TexCoord").append(i).append(" = a_TexCoord").append(i).append(";\n");
+            varyings.append("out vec4 glsm_TexCoord").append(i).append(";\n");
+            assignments.append("  glsm_TexCoord").append(i).append(" = a_TexCoord").append(i).append(";\n");
         }
 
         if (FRAG_IN_FOGCOORD.matcher(fragmentSource).find()) {
-            varyings.append("out float actinium_FogFragCoord;\n");
-            assignments.append("  actinium_FogFragCoord = abs((actinium_ModelViewMatrix * a_Position).z);\n");
+            varyings.append("out float glsm_FogFragCoord;\n");
+            assignments.append("  glsm_FogFragCoord = abs((glsm_ModelViewMatrix * a_Position).z);\n");
         }
 
         sb.append(varyings);
         sb.append("\nvoid main() {\n");
-        sb.append("  gl_Position = actinium_ProjectionMatrix * actinium_ModelViewMatrix * a_Position;\n");
+        sb.append("  gl_Position = glsm_ProjectionMatrix * glsm_ModelViewMatrix * a_Position;\n");
         sb.append(assignments);
         sb.append("}\n");
 

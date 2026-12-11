@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.ffp;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -49,7 +49,7 @@ public final class FragmentShaderGenerator {
         emitFog(sb, key);
         if (key.depthPeel()) sb.append("  peelTest();\n");
         if (key.coverageDiscard()) sb.append("  coverageTest(color);\n");
-        sb.append("  color.rgb = mix(color.rgb, vec3(0.0,1.0,0.0), 0.7); fragColor = color;\n"); // instr1256
+        sb.append("  fragColor = color;\n");
         sb.append("}\n");
 
         return sb.toString();

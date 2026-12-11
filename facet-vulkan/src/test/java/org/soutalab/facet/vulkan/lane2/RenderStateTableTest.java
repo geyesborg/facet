@@ -131,6 +131,30 @@ class RenderStateTableTest {
     }
 
     @Test
+    void colorMaskWritesThroughToTheRasterLedgerTheClearSeatsRead() {
+        NativeRasterState raster = NativeRasterState.current();
+        int before = raster.colorMask();
+        try {
+            raster.colorMask(0xF);
+            // VoxelMap's destination-alpha mask pass sets (F,F,F,T) through
+            // GlStateManager, which in single-table mode writes only this table
+            // and cancels its body; the clear seats read the raster ledger, so
+            // the alpha-only mask must be there before the glClear that follows.
+            this.table.setColorMask(false, false, false, true);
+            assertEquals(0x8, raster.colorMask(),
+                    "an alpha-only mask reaches the ledger the clear seats read");
+            this.table.setColorMask(0xF);
+            assertEquals(0xF, raster.colorMask());
+            // A redundant table write still repairs a ledger another route moved.
+            raster.colorMask(0x8);
+            this.table.setColorMask(0xF);
+            assertEquals(0xF, raster.colorMask());
+        } finally {
+            raster.colorMask(before);
+        }
+    }
+
+    @Test
     void matrixStacksPushPopAndComposeLikeTheRegister() {
         float[] top = new float[16];
         this.table.translate(1.0f, 2.0f, 3.0f);
@@ -187,6 +211,44 @@ class RenderStateTableTest {
         float[] modelview = new float[16];
         this.table.modelviewMatrix(modelview);
         assertArrayEquals(identity(), modelview, 0.0f, "ortho addressed the projection stack only");
+    }
+
+    @Test
+    void everyMatrixWriteMovesTheMatrixVersion() {
+        // Issue #955: under the single-table cutover these writes are the only
+        // witness the recorder's captured matrices are stale, so each one must
+        // move the version - a write that does not freezes the captured pair at
+        // the previous batch's transform (the panorama's six faces all baked
+        // with face 0's modelview).
+        long version = this.table.matrixVersion();
+        this.table.rotate(90.0f, 0.0f, 1.0f, 0.0f);
+        assertTrue(this.table.matrixVersion() > version, "rotate moves the version");
+        version = this.table.matrixVersion();
+        this.table.pushMatrix();
+        assertTrue(this.table.matrixVersion() > version, "push moves the version");
+        version = this.table.matrixVersion();
+        this.table.popMatrix();
+        assertTrue(this.table.matrixVersion() > version, "pop moves the version");
+        version = this.table.matrixVersion();
+        this.table.loadIdentity();
+        assertTrue(this.table.matrixVersion() > version, "loadIdentity moves the version");
+        version = this.table.matrixVersion();
+        this.table.translate(1.0f, 0.0f, 0.0f);
+        assertTrue(this.table.matrixVersion() > version, "translate moves the version");
+        version = this.table.matrixVersion();
+        this.table.scale(2.0f, 2.0f, 2.0f);
+        assertTrue(this.table.matrixVersion() > version, "scale moves the version");
+        version = this.table.matrixVersion();
+        this.table.multMatrix(identity());
+        assertTrue(this.table.matrixVersion() > version, "multMatrix moves the version");
+        version = this.table.matrixVersion();
+        this.table.setMatrixMode(RenderStateTable.GL_PROJECTION);
+        this.table.ortho(0.0, 800.0, 600.0, 0.0, 0.1, 1000.0);
+        assertTrue(this.table.matrixVersion() > version, "ortho moves the version");
+        version = this.table.matrixVersion();
+        this.table.setBlendEnabled(true);
+        assertEquals(version, this.table.matrixVersion(),
+                "a non-matrix write leaves the version alone");
     }
 
     @Test

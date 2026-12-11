@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -42,18 +42,28 @@ public final class GLSMBlend {
 
     private GLSMBlend() {}
 
+    /** Records one display-list command; returns true when recording is COMPILE-only. */
+    private static boolean compileOnly(Runnable record) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode == RecordMode.NONE) {
+            return false;
+        }
+        record.run();
+        return mode == RecordMode.COMPILE;
+    }
+
+    /** Whether the state cache must be bypassed for this call. */
+    private static boolean bypassCache(boolean caching) {
+        return BYPASS_CACHE || !caching;
+    }
+
     public static void glBlendColor(float red, float green, float blue, float alpha) {
         rejectExitCapture();
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordBlendColor(red, green, blue, alpha);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
+        if (compileOnly(() -> DisplayListManager.recordBlendColor(red, green, blue, alpha))) {
+            return;
         }
         final boolean caching = isCachingEnabled();
-        final boolean bypass = BYPASS_CACHE || !caching;
-        if (bypass || red != ctx().blendState.getBlendColorR() || green != ctx().blendState.getBlendColorG() || blue != ctx().blendState.getBlendColorB() || alpha != ctx().blendState.getBlendColorA()) {
+        if (bypassCache(caching) || red != ctx().blendState.getBlendColorR() || green != ctx().blendState.getBlendColorG() || blue != ctx().blendState.getBlendColorB() || alpha != ctx().blendState.getBlendColorA()) {
             beforeUncapturedStateChange();
             if (caching) {
                 mod(ctx().blendState);
@@ -68,12 +78,8 @@ public final class GLSMBlend {
 
     public static void glBlendFunc(int srcFactor, int dstFactor) {
         ctx().exitCapture.writeBlend();
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordBlendFunc(srcFactor, dstFactor, srcFactor, dstFactor);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
+        if (compileOnly(() -> DisplayListManager.recordBlendFunc(srcFactor, dstFactor, srcFactor, dstFactor))) {
+            return;
         }
         final boolean snapshotted = snapshotVanillaBlendFunc();
         final DeferredBlendHandler bh = GLSMHooks.blendHandler;
@@ -85,8 +91,7 @@ public final class GLSMBlend {
         }
         // Cache thread check - only update state on main thread, but always make GL call if needed
         final boolean caching = isCachingEnabled();
-        final boolean bypass = BYPASS_CACHE || !caching;
-        if (bypass
+        if (bypassCache(caching)
                 || ctx().blendState.isFuncUnknown()
                 || ctx().blendState.getSrcRgb() != srcFactor
                 || ctx().blendState.getDstRgb() != dstFactor
@@ -104,20 +109,30 @@ public final class GLSMBlend {
     }
 
     public static void glBlendEquationSeparate(int modeRGB, int modeAlpha) {
+        applyBlendEquation(modeRGB, modeAlpha, true,
+                "glBlendEquationSeparate in display lists not yet implemented - if you see this, please report!");
+    }
+
+    private static void applyBlendEquation(int modeRGB, int modeAlpha, boolean separate, String recordingMessage) {
         rejectExitCapture();
         if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("glBlendEquationSeparate in display lists not yet implemented - if you see this, please report!");
+            throw new UnsupportedOperationException(recordingMessage);
         }
         final boolean caching = isCachingEnabled();
-        final boolean bypass = BYPASS_CACHE || !caching;
-        if (bypass || ctx().blendState.getEquationRgb() != modeRGB || ctx().blendState.getEquationAlpha() != modeAlpha) {
+        if (bypassCache(caching) || ctx().blendState.getEquationRgb() != modeRGB || ctx().blendState.getEquationAlpha() != modeAlpha) {
+            // The batch records the blend factors per draw but not the equation, so changing it
+            // has to drain what is already queued.
             beforeUncapturedStateChange();
             if (caching) {
                 mod(ctx().blendState);
                 ctx().blendState.setEquationRgb(modeRGB);
                 ctx().blendState.setEquationAlpha(modeAlpha);
             }
-            EXECUTOR.blendEquationSeparate(modeRGB, modeAlpha);
+            if (separate) {
+                EXECUTOR.blendEquationSeparate(modeRGB, modeAlpha);
+            } else {
+                EXECUTOR.blendEquation(modeRGB);
+            }
         }
     }
 
@@ -126,13 +141,14 @@ public final class GLSMBlend {
     }
 
     public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        glColorMask(red, green, blue, alpha, false);
+    }
+
+    private static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha,
+                                    boolean bufferZeroOnly) {
         ctx().exitCapture.writeDepthColor(ExitStateCapture.COLOR_MASK);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordColorMask(red, green, blue, alpha);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
+        if (compileOnly(() -> DisplayListManager.recordColorMask(red, green, blue, alpha))) {
+            return;
         }
         final DeferredDepthColorHandler dch = GLSMHooks.depthColorHandler;
         if (dch != null && dch.isDepthColorLocked()) {
@@ -142,25 +158,35 @@ public final class GLSMBlend {
         }
         // Cache thread check - only update state on main thread, but always make GL call if needed
         final boolean caching = isCachingEnabled();
-        final boolean bypass = BYPASS_CACHE || !caching;
-        if (bypass || red != ctx().colorMask.red || green != ctx().colorMask.green || blue != ctx().colorMask.blue || alpha != ctx().colorMask.alpha) {
+        if (bypassCache(caching) || red != ctx().colorMask.red || green != ctx().colorMask.green || blue != ctx().colorMask.blue || alpha != ctx().colorMask.alpha) {
             if (caching) mod(ctx().colorMask).setAll(red, green, blue, alpha);
-            EXECUTOR.colorMask(red, green, blue, alpha);
+            if (bufferZeroOnly) {
+                EXECUTOR.colorMaski(0, red, green, blue, alpha);
+            } else {
+                EXECUTOR.colorMask(red, green, blue, alpha);
+            }
+        }
+    }
+
+    /** Indexed colour mask: index 0 takes the unindexed path for the cache/deferred
+     * seats but must not broadcast over the other buffers' recorded masks (q-1224). */
+    public static void glColorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index == 0) {
+            glColorMask(red, green, blue, alpha, true);
+        } else {
+            rejectExitCapture();
+            EXECUTOR.colorMaski(index, red, green, blue, alpha);
         }
     }
 
     public static void glClearColor(float red, float green, float blue, float alpha) {
         rejectExitCapture();
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordClearColor(red, green, blue, alpha);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
+        if (compileOnly(() -> DisplayListManager.recordClearColor(red, green, blue, alpha))) {
+            return;
         }
         org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
         final boolean caching = isCachingEnabled();
-        if (BYPASS_CACHE || !caching || red != ctx().clearColor.getRed() || green != ctx().clearColor.getGreen() || blue != ctx().clearColor.getBlue() || alpha != ctx().clearColor.getAlpha()) {
+        if (bypassCache(caching) || red != ctx().clearColor.getRed() || green != ctx().clearColor.getGreen() || blue != ctx().clearColor.getBlue() || alpha != ctx().clearColor.getAlpha()) {
             if (caching) {
                 mod(ctx().clearColor);
                 ctx().clearColor.setRed(red);
@@ -174,12 +200,8 @@ public final class GLSMBlend {
 
     public static void glLogicOp(int opcode) {
         rejectExitCapture();
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordLogicOp(opcode);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
+        if (compileOnly(() -> DisplayListManager.recordLogicOp(opcode))) {
+            return;
         }
         if (!isCachingEnabled() || ctx().logicOpMode.getValue() != opcode) beforeUncapturedStateChange();
         if (isCachingEnabled()) mod(ctx().logicOpMode).setValue(opcode);
@@ -187,62 +209,50 @@ public final class GLSMBlend {
     }
 
     public static void enableBlend() {
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordEnable(GL11.GL_BLEND);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
-            }
-            final boolean wasEnabled = ctx().blendMode.isEffectivelyEnabled();
-            final DeferredBlendHandler bh = GLSMHooks.blendHandler;
-            if (bh != null && bh.isBlendLocked()) {
-                ctx().exitCapture.capability(GL11.GL_BLEND, -1);
-                ctx().blendMode.beforeModify();
-                bh.deferBlendModeToggle(true);
-            } else {
-                ctx().blendMode.enable();
-            }
-            if (GLSMConfig.hudCacheOverride) {
-                GLSMConfig.hudCacheBlendEnabled = true;
-            }
-            if (!wasEnabled && ctx().blendMode.isEffectivelyEnabled()) {
-                postVanillaBlendChange();
-            }
-        }
+        setBlendEnabled(true);
+    }
 
     public static void disableBlend() {
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordDisable(GL11.GL_BLEND);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
-            }
-            final boolean wasEnabled = ctx().blendMode.isEffectivelyEnabled();
-            final DeferredBlendHandler bh = GLSMHooks.blendHandler;
-            if (bh != null && bh.isBlendLocked()) {
-                ctx().exitCapture.capability(GL11.GL_BLEND, -1);
-                ctx().blendMode.beforeModify();
-                bh.deferBlendModeToggle(false);
+        setBlendEnabled(false);
+    }
+
+    private static void setBlendEnabled(boolean enabled) {
+        if (compileOnly(() -> {
+            if (enabled) {
+                DisplayListManager.recordEnable(GL11.GL_BLEND);
             } else {
-                ctx().blendMode.disable();
+                DisplayListManager.recordDisable(GL11.GL_BLEND);
             }
-            if (GLSMConfig.hudCacheOverride) {
-                GLSMConfig.hudCacheBlendEnabled = false;
-            }
-            if (wasEnabled && !ctx().blendMode.isEffectivelyEnabled()) {
-                postVanillaBlendChange();
-            }
+        })) {
+            return;
         }
+        final boolean wasEnabled = ctx().blendMode.isEffectivelyEnabled();
+        final DeferredBlendHandler bh = GLSMHooks.blendHandler;
+        if (bh != null && bh.isBlendLocked()) {
+            ctx().exitCapture.capability(GL11.GL_BLEND, -1);
+            ctx().blendMode.beforeModify();
+            bh.deferBlendModeToggle(enabled);
+        } else if (enabled) {
+            ctx().blendMode.enable();
+        } else {
+            ctx().blendMode.disable();
+        }
+        if (GLSMConfig.hudCacheOverride) {
+            GLSMConfig.hudCacheBlendEnabled = enabled;
+        }
+        // Directional: only the transition this call asked for is posted.
+        if (wasEnabled != enabled && ctx().blendMode.isEffectivelyEnabled() == enabled) {
+            postVanillaBlendChange();
+        }
+    }
 
     public static boolean isEffectiveBlendEnabled() {
-            return ctx().blendMode.isEffectivelyEnabled();
-        }
+        return ctx().blendMode.isEffectivelyEnabled();
+    }
 
     public static BlendState getEffectiveBlendState(BlendState out) {
-            return ctx().blendState.readEffective(out);
-        }
+        return ctx().blendState.readEffective(out);
+    }
 
     public static ColorMask getEffectiveColorMask(ColorMask out) {
         return ctx().colorMask.readEffective(out);
@@ -298,88 +308,68 @@ public final class GLSMBlend {
     }
 
     public static void glBlendEquation(int mode) {
-        rejectExitCapture();
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glBlendEquation in display lists not yet implemented - if you see this, please report!");
-            }
-            final boolean caching = isCachingEnabled();
-            final boolean bypass = BYPASS_CACHE || !caching;
-            if (bypass || ctx().blendState.getEquationRgb() != mode || ctx().blendState.getEquationAlpha() != mode) {
-                // The batch records the blend factors per draw but not the equation, so changing it
-                // has to drain what is already queued.
-                beforeUncapturedStateChange();
-                if (caching) {
-                    mod(ctx().blendState);
-                    ctx().blendState.setEquationRgb(mode);
-                    ctx().blendState.setEquationAlpha(mode);
-                }
-                EXECUTOR.blendEquation(mode);
-            }
-        }
+        applyBlendEquation(mode, mode, false,
+                "glBlendEquation in display lists not yet implemented - if you see this, please report!");
+    }
 
     public static void tryBlendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
-            final GLContextState glCtx = ctx();
-            glCtx.exitCapture.writeBlend();
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
-            }
-            final boolean snapshotted = snapshotVanillaBlendFunc();
-            final DeferredBlendHandler bh = GLSMHooks.blendHandler;
-            if (bh != null && bh.isBlendLocked()) {
-                ctx().blendState.beforeModify();
-                bh.deferBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
-                postVanillaBlendChangeIfMoved(snapshotted);
-                return;
-            }
-            // Cache thread check - only update state on main thread, but always make GL call if needed
-            final boolean caching = isCachingEnabled();
-            final boolean bypass = BYPASS_CACHE || !caching;
-            final BlendStateStack blend = glCtx.blendState;
-            if (bypass || blend.isFuncUnknown() || blend.getSrcRgb() != srcRgb || blend.getDstRgb() != dstRgb
-                || blend.getSrcAlpha() != srcAlpha || blend.getDstAlpha() != dstAlpha) {
-                if (caching) {
-                    mod(blend).setAll(srcRgb, dstRgb, srcAlpha, dstAlpha);
-                    blend.clearFuncUnknownState();
-                }
-                issueBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
-                postBlendFuncChange(srcRgb, dstRgb, srcAlpha, dstAlpha);
-            }
-            postVanillaBlendChangeIfMoved(snapshotted);
+        final GLContextState glCtx = ctx();
+        glCtx.exitCapture.writeBlend();
+        if (compileOnly(() -> DisplayListManager.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha))) {
+            return;
         }
+        final boolean snapshotted = snapshotVanillaBlendFunc();
+        final DeferredBlendHandler bh = GLSMHooks.blendHandler;
+        if (bh != null && bh.isBlendLocked()) {
+            ctx().blendState.beforeModify();
+            bh.deferBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            postVanillaBlendChangeIfMoved(snapshotted);
+            return;
+        }
+        // Cache thread check - only update state on main thread, but always make GL call if needed
+        final boolean caching = isCachingEnabled();
+        final BlendStateStack blend = glCtx.blendState;
+        if (bypassCache(caching) || blend.isFuncUnknown() || blend.getSrcRgb() != srcRgb || blend.getDstRgb() != dstRgb
+            || blend.getSrcAlpha() != srcAlpha || blend.getDstAlpha() != dstAlpha) {
+            if (caching) {
+                mod(blend).setAll(srcRgb, dstRgb, srcAlpha, dstAlpha);
+                blend.clearFuncUnknownState();
+            }
+            issueBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            postBlendFuncChange(srcRgb, dstRgb, srcAlpha, dstAlpha);
+        }
+        postVanillaBlendChangeIfMoved(snapshotted);
+    }
 
     public static void defaultBlendFunc() {
-            tryBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
-        }
+        tryBlendFuncSeparate(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA, GL11.GL_ONE, GL11.GL_ZERO);
+    }
 
     public static BlendStateStack getBlendState() {
-            return ctx().blendState;
-        }
+        return ctx().blendState;
+    }
 
     public static BooleanStateStack getBlendMode() {
-            return ctx().blendMode;
-        }
+        return ctx().blendMode;
+    }
 
     public static Color4Stack getClearColor() {
-            return ctx().clearColor;
-        }
+        return ctx().clearColor;
+    }
 
     public static ColorMaskStack getColorMask() {
-            return ctx().colorMask;
-        }
+        return ctx().colorMask;
+    }
 
     public static IntegerStateStack getLogicOpMode() {
-            return ctx().logicOpMode;
-        }
+        return ctx().logicOpMode;
+    }
 
     public static BooleanStateStack getColorLogicOpState() {
-            return ctx().colorLogicOpState;
-        }
+        return ctx().colorLogicOpState;
+    }
 
     public static BooleanStateStack getIndexLogicOpState() {
-            return ctx().indexLogicOpState;
-        }
+        return ctx().indexLogicOpState;
+    }
 }

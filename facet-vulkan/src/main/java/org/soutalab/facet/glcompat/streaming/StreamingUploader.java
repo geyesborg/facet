@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.streaming;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -48,43 +48,49 @@ public final class StreamingUploader {
 
     // Package-private for tests; production callers go through upload(...) which supplies the active backend.
     static int upload(DirectGlExecutor backend, UploadStrategy strategy, ByteBuffer data, int capacity) {
-        switch (strategy) {
-            case BUFFER_DATA -> {
-                backend.bufferData(GL15.GL_ARRAY_BUFFER, data, GL15.GL_STREAM_DRAW);
-                return data.remaining();
-            }
-            case BUFFER_SUB_DATA -> {
-                if (data.remaining() > capacity) {
-                    backend.bufferData(GL15.GL_ARRAY_BUFFER, data, GL15.GL_STREAM_DRAW);
-                    return data.remaining();
-                }
-                backend.bufferSubData(GL15.GL_ARRAY_BUFFER, 0, data);
-                return capacity;
-            }
-            case MAP_BUFFER_RANGE -> {
-                if (data.remaining() > capacity) {
-                    backend.bufferData(GL15.GL_ARRAY_BUFFER, data, GL15.GL_STREAM_DRAW);
-                    return data.remaining();
-                }
-                final int dataSize = data.remaining();
-                final long dst = backend.mapBufferRangeAddress(GL15.GL_ARRAY_BUFFER, 0, dataSize, MAP_WRITE_INVALIDATE_BUFFER);
-                if (dst == 0L) {
-                    logMapFailureOnce();
-                    backend.bufferData(GL15.GL_ARRAY_BUFFER, data, GL15.GL_STREAM_DRAW);
-                    return dataSize;
-                }
-                memCopy(memAddress0(data), dst, dataSize);
-                backend.unmapBuffer(GL15.GL_ARRAY_BUFFER);
-                return capacity;
-            }
+        return switch (strategy) {
+            case BUFFER_DATA -> replaceBuffer(backend, data);
+            case BUFFER_SUB_DATA -> uploadSubData(backend, data, capacity);
+            case MAP_BUFFER_RANGE -> uploadMapped(backend, data, capacity);
             default -> throw new UnsupportedOperationException();
+        };
+    }
+
+    /** Reallocates the buffer with {@code data}; the new capacity is read back after the call. */
+    private static int replaceBuffer(DirectGlExecutor backend, ByteBuffer data) {
+        backend.bufferData(GL15.GL_ARRAY_BUFFER, data, GL15.GL_STREAM_DRAW);
+        return data.remaining();
+    }
+
+    private static boolean overflows(ByteBuffer data, int capacity) {
+        return data.remaining() > capacity;
+    }
+
+    private static int uploadSubData(DirectGlExecutor backend, ByteBuffer data, int capacity) {
+        if (overflows(data, capacity)) return replaceBuffer(backend, data);
+        backend.bufferSubData(GL15.GL_ARRAY_BUFFER, 0, data);
+        return capacity;
+    }
+
+    private static int uploadMapped(DirectGlExecutor backend, ByteBuffer data, int capacity) {
+        if (overflows(data, capacity)) return replaceBuffer(backend, data);
+        final int dataSize = data.remaining();
+        final long dst = backend.mapBufferRangeAddress(GL15.GL_ARRAY_BUFFER, 0, dataSize, MAP_WRITE_INVALIDATE_BUFFER);
+        if (dst == 0L) {
+            logMapFailureOnce();
+            backend.bufferData(GL15.GL_ARRAY_BUFFER, data, GL15.GL_STREAM_DRAW);
+            // Pre-captured size, deliberately not re-read after the fallback call.
+            return dataSize;
         }
+        memCopy(memAddress0(data), dst, dataSize);
+        backend.unmapBuffer(GL15.GL_ARRAY_BUFFER);
+        return capacity;
     }
 
     private static void logMapFailureOnce() {
-        if (!mapFailureLogged) {
-            mapFailureLogged = true;
-            LOGGER.warn("glMapBufferRange failed; falling back to bufferData for this streaming upload");
-        }
+        if (mapFailureLogged) return;
+        // Flag first: even a throwing warn suppresses every later report.
+        mapFailureLogged = true;
+        LOGGER.warn("glMapBufferRange failed; falling back to bufferData for this streaming upload");
     }
 }

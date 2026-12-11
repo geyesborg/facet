@@ -7,7 +7,7 @@ default form read "=1" as an explicit OFF - both silent failures for legs that
 pass the vulkan-instrument spelling. Deliberate exceptions stay outside this
 guard by construction: the only-false-opts-out family (form D, pinned by
 BoundTargetRouteDefaultTest), presence checks, value grammars, foreign
-namespaces (angelica / actinium / org.lwjgl), and the harness source set's
+namespaces (angelica / org.lwjgl), and the harness source set's
 master switch (release-21 classpath isolation, see facet-core/build.gradle).
 """
 from pathlib import Path

@@ -142,7 +142,6 @@ import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
  * Render-thread only, like everything it touches.
  */
 public final class VulkanDirectGlSink implements DirectGlVulkanSink {
-    private static int HAND_CENSUS1256;
 
     /** The converter's uniform-block convention: set 0, binding 0, one block per program. */
     static final int UNIFORM_SET = 0;
@@ -167,6 +166,41 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final VkDevice device;
     private final VulkanTextureRegistry textures;
     private final TransientAttachmentSlab attachmentSlab;
+    /**
+     * Opens the frame's recording on demand, installed by the funnel that owns the frame
+     * (item 14-kei). A direct-GL draw can arrive while no recording is open - the menu phase
+     * is the standing example: the GUI draws before any window flush opens the frame, so
+     * CustomMainMenu's raw glBegin/glEnd image quads were refused NO_FRAME every menu frame
+     * (no_frame=1547 by world join in legcamp-e-ftb1211f) while Lane 2 text queued and
+     * presented over the white clear. The opener first drains queued Lane 2 groups (so draw
+     * order against geometry offered before this draw is kept), then opens the recording the
+     * same way the terrain entry does; the frame's ordinary present close ends it.
+     */
+    private java.util.function.BooleanSupplier frameRecordingOpener;
+
+    /** Installs the funnel's frame-recording opener; see {@link #frameRecordingOpener}. */
+    public void setFrameRecordingOpener(java.util.function.BooleanSupplier opener) {
+        this.frameRecordingOpener = opener;
+    }
+
+    /**
+     * The open frame's slot, opening the recording first when none is open and an opener is
+     * installed. Returns -1 when no recording could be opened (the caller refuses NO_FRAME,
+     * as before). The command buffer is re-read by the caller after this returns, since an
+     * opener that just ran is what published it.
+     */
+    private int frameSlotOpeningIfNeeded() {
+        VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
+        int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
+        if (slot >= 0 || this.frameRecordingOpener == null) {
+            return slot;
+        }
+        if (!this.frameRecordingOpener.getAsBoolean()) {
+            return -1;
+        }
+        cmd = DirectGlFrameBridge.commandBuffer();
+        return cmd == null ? -1 : this.context.directGlFrameSlot();
+    }
 
     private final Map<Long, BufferRec> buffers = new HashMap<>();
     private final Map<Long, TextureRec> textureRecs = new HashMap<>();
@@ -248,16 +282,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     public void submitDraw(DirectGlDrawState state, VertexBindingSpan vertices, IndexSpan indices,
                            DrawCommand draw) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
-        if (true) { // instr1256: suppress ALL sink draws
-            if (HAND_CENSUS1256++ < 300) {
-                System.out.println("[Facet] FACET_HAND_SINK1256 program=" + state.programHandle()
-                        + " target=" + state.renderTargetId() + " indexed=" + draw.indexed() + " suppressed=1");
-            }
-            return; // instr1256: suppress hand sink draw
-        }
         flushPendingCompute();
+        int slot = frameSlotOpeningIfNeeded();
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
-        int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
             refuseDraw(NO_FRAME, "draw outside a frame recording");
             return;
@@ -879,8 +906,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     @Override
     public void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DISPATCH);
+        int slot = frameSlotOpeningIfNeeded();
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
-        int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
             DirectGlRefusalCensus.note(NO_FRAME, "compute dispatch outside a frame recording");
             return;
@@ -1813,6 +1840,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     ExtendedFixedState.AttachmentBlend perBuffer = independent
                             && i < ext.perAttachmentBlend().size()
                             ? ext.perAttachmentBlend().get(i) : null;
+                    // colorWriteMask may differ per attachment without the
+                    // independentBlend feature (only the blend enable/factors/ops
+                    // must agree), so a recorded glColorMaski (q-1224) applies even
+                    // where the blend fields above fall back to the uniform form.
+                    ExtendedFixedState.AttachmentBlend maskSource =
+                            i < ext.perAttachmentBlend().size()
+                                    ? ext.perAttachmentBlend().get(i) : null;
                     attachment.get(i)
                             .blendEnable(perBuffer != null
                                     ? perBuffer.blendEnable() : key.blendEnabled())
@@ -1824,7 +1858,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             .dstAlphaBlendFactor(perBuffer != null ? perBuffer.dstAlpha() : ext.dstAlpha())
                             .alphaBlendOp(perBuffer != null
                                     ? perBuffer.equationAlpha() : ext.blendEquationAlpha())
-                            .colorWriteMask(key.colorWriteMask());
+                            .colorWriteMask(maskSource != null
+                                    ? maskSource.colorWriteMask() : key.colorWriteMask());
                 }
                 blending.pAttachments(attachment);
             }

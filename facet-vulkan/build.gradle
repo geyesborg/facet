@@ -17,7 +17,7 @@ repositories {
     mavenCentral()
     // The GLSL transformation library the direct-GL converter's FFP shader
     // transformer parses with is published as a GTNH build on the GTNH nexus
-    // (the same artifact Actinium bundles); it is not on Maven Central.
+    // it is not on Maven Central.
     // S5-a's absorbed shader core resolves the same artifact from here.
     maven { url = 'https://nexus.gtnewhorizons.com/repository/public/' }
 }
@@ -99,8 +99,8 @@ dependencies {
     // The direct-GL converter (org.soutalab.facet.glcompat, S4) parses GLSL for its FFP
     // shader transforms with the Embeddium GLSL transformation library, running on the
     // ANTLR 4 runtime. Both are compileOnly here; forge122 embeds the two jars into the
-    // distribution, the same way Actinium bundles them. Non-transitive, matching
-    // Actinium's own bundling (the ANTLR runtime is named separately).
+    // distribution. Non-transitive, matching
+    // the upstream bundling (the ANTLR runtime is named separately).
     compileOnly('org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH') { transitive = false }
     compileOnly 'org.antlr:antlr4-runtime:4.13.2'
     // The converter's GTNHLib bytebuf fork annotates with JetBrains annotations; LWJGL

@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.shader;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -103,7 +103,7 @@ public final class ProgramBinaryCache {
             packLayer = null;
             return;
         }
-        final String layer = LAYER + '/' + folderName(packName);
+        final String layer = packLayerFor(packName);
         packLayer = layer;
         if (!enabled) return;
         ShaderDiskCache.touchLayer(layer);
@@ -115,7 +115,11 @@ public final class ProgramBinaryCache {
      * does not reorder eviction or trim other packs.
      */
     public static void usePackForPrecompile(String packName) {
-        packLayer = packName == null ? null : LAYER + '/' + folderName(packName);
+        packLayer = packName == null ? null : packLayerFor(packName);
+    }
+
+    private static String packLayerFor(String packName) {
+        return LAYER + '/' + folderName(packName);
     }
 
     public static Key key() {
@@ -156,12 +160,13 @@ public final class ProgramBinaryCache {
     }
 
     public static void save(Key key, int program) {
-        if (!saveBinary(key, program)) {
-            synchronized (WRITE_LOCK) {
-                if (fullCompileWrites != null) {
-                    fullCompileWrites.add(CompletableFuture.completedFuture(false));
-                }
-            }
+        if (!saveBinary(key, program)) trackFullWrite(CompletableFuture.completedFuture(false));
+    }
+
+    /** Records a write with the running whole-pack session, if one is open. */
+    private static void trackFullWrite(CompletableFuture<Boolean> write) {
+        synchronized (WRITE_LOCK) {
+            if (fullCompileWrites != null) fullCompileWrites.add(write);
         }
     }
 
@@ -188,9 +193,7 @@ public final class ProgramBinaryCache {
                     return deletesBefore == deleteCount && ShaderDiskCache.putBlob(diskKey, formatTag, binary);
                 }
             });
-            synchronized (WRITE_LOCK) {
-                if (fullCompileWrites != null) fullCompileWrites.add(write);
-            }
+            trackFullWrite(write);
             creditFolder(diskKey, write);
             return true;
         } finally {
@@ -294,9 +297,7 @@ public final class ProgramBinaryCache {
     public static void deleteAll() {
         synchronized (WRITE_LOCK) {
             deleteCount++;
-            compileGenerations.clear();
-            completedFolderMarkers.clear();
-            completedSettingsMarkers.clear();
+            clearMarkerStateLocked();
             ShaderDiskCache.deleteLayer(LAYER);
         }
     }
@@ -315,11 +316,16 @@ public final class ProgramBinaryCache {
             fullCompileWrites = null;
             fullCompileGeneration = null;
             folderSession = null;
-            compileGenerations.clear();
-            completedFolderMarkers.clear();
-            completedSettingsMarkers.clear();
+            clearMarkerStateLocked();
             rejectWarned.set(false);
         }
+    }
+
+    /** Caller holds WRITE_LOCK. Session fields stay live so stale sessions self-detect. */
+    private static void clearMarkerStateLocked() {
+        compileGenerations.clear();
+        completedFolderMarkers.clear();
+        completedSettingsMarkers.clear();
     }
 
     /** Sets the driver identity the cache keys are salted with, so tests do not need GL. */
@@ -332,7 +338,7 @@ public final class ProgramBinaryCache {
         final String layer = packLayer;
         if (layer == null) return false;
         final ShaderDiskCache.Key marker = compiledSettingsKey(layer, settings);
-        return completedSettingsMarkers.contains(marker.hex()) || ShaderDiskCache.getString(marker) != null;
+        return markerExists(completedSettingsMarkers, marker);
     }
 
     /** Whether a direct precompile session is active, so nested world tracking must not replace it. */
@@ -432,13 +438,13 @@ public final class ProgramBinaryCache {
 
     /** Same check for a pack the player is not currently playing. */
     public static boolean isFolderCompiledFor(String packName, String settings, String folder) {
-        return isFolderCompiledIn(LAYER + '/' + folderName(packName), settings, folder);
+        return isFolderCompiledIn(packLayerFor(packName), settings, folder);
     }
 
     private static boolean isFolderCompiledIn(String layer, String settings, String folder) {
         if (!isStorageEnabled()) return false;
         final ShaderDiskCache.Key marker = folderMarkerKey(layer, settings, folder);
-        return completedFolderMarkers.contains(marker.hex()) || ShaderDiskCache.getString(marker) != null;
+        return markerExists(completedFolderMarkers, marker);
     }
 
     /** Deletes every cache entry the folder marker lists, then the marker itself. */
@@ -449,7 +455,7 @@ public final class ProgramBinaryCache {
 
     /** Same removal for a pack the player is not currently playing. */
     public static void forgetFolderFor(String packName, String settings, String folder) {
-        forgetFolderIn(LAYER + '/' + folderName(packName), settings, folder);
+        forgetFolderIn(packLayerFor(packName), settings, folder);
     }
 
     private static void forgetFolderIn(String layer, String settings, String folder) {
@@ -489,12 +495,21 @@ public final class ProgramBinaryCache {
         }
     }
 
+    private static boolean markerExists(Set<String> completed, ShaderDiskCache.Key marker) {
+        return completed.contains(marker.hex()) || ShaderDiskCache.getString(marker) != null;
+    }
+
+    /** Marker key base: layer suffix, then driver and FFP flag, then the caller's fields. */
+    private static ShaderDiskCache.Key markerKey(String layer, String suffix, String settings) {
+        return ShaderDiskCache.key(layer + suffix).str(driverId()).b(ShaderManager.isEnabled()).str(settings);
+    }
+
     private static ShaderDiskCache.Key compiledSettingsKey(String layer, String settings) {
-        return ShaderDiskCache.key(layer + "/settings").str(driverId()).b(ShaderManager.isEnabled()).str(settings);
+        return markerKey(layer, "/settings", settings);
     }
 
     private static ShaderDiskCache.Key folderMarkerKey(String layer, String settings, String folder) {
-        return ShaderDiskCache.key(layer + FOLDER_MARKERS).str(driverId()).b(ShaderManager.isEnabled()).str(settings).str(folder);
+        return markerKey(layer, FOLDER_MARKERS, settings).str(folder);
     }
 
     private static final class FolderSession {

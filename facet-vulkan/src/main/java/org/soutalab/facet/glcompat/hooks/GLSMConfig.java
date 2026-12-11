@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.hooks;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -14,6 +14,10 @@ import org.soutalab.facet.glcompat.GLContextState;
 import org.soutalab.facet.glcompat.GLStateManager;
 
 public final class GLSMConfig {
+
+    private GLSMConfig() {}
+
+    // Host queries: depth peel selection and lightmap brightness.
 
     /** Selects the FFP depth peel variant for draws in the current context. */
     public static boolean depthPeel() {
@@ -38,6 +42,9 @@ public final class GLSMConfig {
         final GLContextState glCtx = GLStateManager.ctx();
         return packBrightness(glCtx.lastBrightnessX, glCtx.lastBrightnessY);
     }
+
+    // Mutable host switches and tuning values. Volatility is per-field on
+    // purpose: only the fields written across threads are volatile.
 
     /**
      * Forces every depth write off. The deferred entity overlay replay sets it for the duration of
@@ -75,5 +82,4 @@ public final class GLSMConfig {
     /** Whether SDL presentation runs on a dedicated executor. Requires a client restart to change. */
     public static boolean sdlGpuPresenterThread = true;
 
-    private GLSMConfig() {}
 }

@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -452,6 +452,76 @@ public final class GLSMPrograms {
             EXECUTOR.uniform4i(location, v0, v1, v2, v3);
         }
 
+    // DSA program-addressed uniforms (e231): the named program's block is
+    // written whether or not it is bound, per GL 4.1 glProgramUniform*.
+    public static void glProgramUniform1f(int program, int location, float v0) {
+        rejectExitCapture();
+        EXECUTOR.programUniform1f(program, location, v0);
+    }
+
+    public static void glProgramUniform2f(int program, int location, float v0, float v1) {
+        rejectExitCapture();
+        EXECUTOR.programUniform2f(program, location, v0, v1);
+    }
+
+    public static void glProgramUniform3f(int program, int location, float v0, float v1, float v2) {
+        rejectExitCapture();
+        EXECUTOR.programUniform3f(program, location, v0, v1, v2);
+    }
+
+    public static void glProgramUniform4f(int program, int location, float v0, float v1, float v2, float v3) {
+        rejectExitCapture();
+        EXECUTOR.programUniform4f(program, location, v0, v1, v2, v3);
+    }
+
+    public static void glProgramUniform1i(int program, int location, int v0) {
+        rejectExitCapture();
+        EXECUTOR.programUniform1i(program, location, v0);
+    }
+
+    public static void glProgramUniform2i(int program, int location, int v0, int v1) {
+        rejectExitCapture();
+        EXECUTOR.programUniform2i(program, location, v0, v1);
+    }
+
+    public static void glProgramUniform3i(int program, int location, int v0, int v1, int v2) {
+        rejectExitCapture();
+        EXECUTOR.programUniform3i(program, location, v0, v1, v2);
+    }
+
+    public static void glProgramUniform4i(int program, int location, int v0, int v1, int v2, int v3) {
+        rejectExitCapture();
+        EXECUTOR.programUniform4i(program, location, v0, v1, v2, v3);
+    }
+
+    public static void glProgramUniformFloatv(int program, int location, int count, int components,
+                                              FloatBuffer values) {
+        rejectExitCapture();
+        EXECUTOR.programUniformFloatv(program, location, count, components, values);
+    }
+
+    public static void glProgramUniformIntv(int program, int location, int count, int components,
+                                            IntBuffer values) {
+        rejectExitCapture();
+        EXECUTOR.programUniformIntv(program, location, count, components, values);
+    }
+
+    public static void glProgramUniformMatrix(int program, int location, int columns, int rows,
+                                              boolean transpose, FloatBuffer matrices, int count) {
+        rejectExitCapture();
+        EXECUTOR.programUniformMatrix(program, location, columns, rows, transpose, matrices, count);
+    }
+
+    public static void glGetProgramUniformfv(int program, int location, FloatBuffer params) {
+        rejectExitCapture();
+        EXECUTOR.getUniformfv(program, location, params);
+    }
+
+    public static void glGetProgramUniformiv(int program, int location, IntBuffer params) {
+        rejectExitCapture();
+        EXECUTOR.getUniformiv(program, location, params);
+    }
+
     public static void glUniform1(int location, FloatBuffer values) {
         rejectExitCapture();
             EXECUTOR.uniform1fv(location, values);
@@ -593,6 +663,31 @@ public final class GLSMPrograms {
         }
 
     public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) { rejectExitCapture(); EXECUTOR.bindFragDataLocation(program, colorNumber, name); }
+
+    // Program-setup remainder (e230): indexed fragment-output binding (dual-source
+    // blending), shader-storage block binding and subroutine selection have no
+    // execution seat in this engine, and non-square uniform matrices have no
+    // executor upload. Refused by name at the guard seat instead of vanishing
+    // into the transformer's counted fallback, which read as success.
+    public static void glBindFragDataLocationIndexed(int program, int colorNumber, int index, CharSequence name) {
+        GLSMDraws.guardUnsupportedFFP("glBindFragDataLocationIndexed",
+                "Indexed fragment-output binding is not available in this engine.");
+    }
+
+    public static void glShaderStorageBlockBinding(int program, int storageBlockIndex, int storageBlockBinding) {
+        GLSMDraws.guardUnsupportedFFP("glShaderStorageBlockBinding",
+                "Shader storage blocks are not available in this engine.");
+    }
+
+    public static void glUniformSubroutinesiv(int shaderType, IntBuffer indices) {
+        GLSMDraws.guardUnsupportedFFP("glUniformSubroutinesiv",
+                "Shader subroutines are not available in this engine.");
+    }
+
+    public static void glUniformMatrixNonSquarefv(String function) {
+        GLSMDraws.guardUnsupportedFFP(function,
+                "Non-square uniform matrices are not available in this engine.");
+    }
 
     public static int glGetUniformBlockIndex(int program, CharSequence name) { rejectExitCapture(); return EXECUTOR.getUniformBlockIndex(program, name); }
 

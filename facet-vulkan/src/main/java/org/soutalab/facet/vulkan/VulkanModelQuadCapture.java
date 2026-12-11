@@ -559,7 +559,8 @@ public final class VulkanModelQuadCapture {
      * The list with that name is replaced, not extended: whatever the capture held for it belongs to a compile that no
      * longer exists in GL. The geometry is therefore reset under a new global generation, so that
      * <ul>
-     *   <li>a recompile cannot append its quads to the previous compile's (the audit's "再compileでは旧geometryへ追記され得る"),
+     *   <li>a recompile cannot append its quads to the previous compile's (the audit's finding that a
+ *       recompile could append to the old geometry),
      *       and</li>
      *   <li>the mesh the renderer built from the previous compile is recognisably stale - its recorded generation is no
      *       longer this list's - so it is retired and rebuilt rather than reused.</li>

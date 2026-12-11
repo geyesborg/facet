@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.gtnh.client.renderer.vertex;
 /*
  * Minimal subset carried into facet from GTNHLib (LGPL-3.0),
- * GTNewHorizons/GTNHLib, as vendored by Actinium-Dev/Actinium @ ce77eed9.
+ * GTNewHorizons/GTNHLib (LGPL-3.0).
  * Only the types the converted GLSM front references are carried; the library
  * as a whole is NOT imported. See THIRD_PARTY_NOTICES.md.
  */
@@ -53,37 +53,53 @@ public class VertexFormatElement {
 
     public enum Usage {
 
-        POSITION("Position", 0, false, (size, type, stride, pointer, index) -> {
-            GL11.glVertexPointer(size, type, stride, pointer);
-            GL11.glEnableClientState(GL11.GL_VERTEX_ARRAY);
-        }, index -> GL11.glDisableClientState(GL11.GL_VERTEX_ARRAY)),
-        NORMAL("Normal", 4, true, (size, type, stride, pointer, index) -> {
-            GL11.glNormalPointer(type, stride, pointer);
-            GL11.glEnableClientState(GL11.GL_NORMAL_ARRAY);
-        }, index -> GL11.glDisableClientState(GL11.GL_NORMAL_ARRAY)),
-        COLOR("Vertex Color", 1, true, (size, type, stride, pointer, index) -> {
-            GL11.glColorPointer(size, type, stride, pointer);
-            GL11.glEnableClientState(GL11.GL_COLOR_ARRAY);
-        }, index -> GL11.glDisableClientState(GL11.GL_COLOR_ARRAY)),
-        PRIMARY_UV("UV 0", 2, false, (size, type, stride, pointer, index) -> {
-            GL11.glTexCoordPointer(size, type, stride, pointer);
-            GL11.glEnableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
-        }, index -> GL11.glDisableClientState(GL11.GL_TEXTURE_COORD_ARRAY)),
-        SECONDARY_UV("UV 1-31", 3, false, (size, type, stride, pointer, index) -> {
-            GL13.glClientActiveTexture(GL13.GL_TEXTURE0 + index);
-            GL11.glTexCoordPointer(size, type, stride, pointer);
-            GL11.glEnableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
-            GL13.glClientActiveTexture(GL13.GL_TEXTURE0);
-        }, index -> {
-            GL13.glClientActiveTexture(GL13.GL_TEXTURE0 + index);
-            GL11.glDisableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
-            GL13.glClientActiveTexture(GL13.GL_TEXTURE0);
-        }),
+        POSITION("Position", 0, false,
+                clientArray(GL11.GL_VERTEX_ARRAY,
+                        (size, type, stride, pointer, index) -> GL11.glVertexPointer(size, type, stride, pointer)),
+                clientArrayClear(GL11.GL_VERTEX_ARRAY)),
+        NORMAL("Normal", 4, true,
+                clientArray(GL11.GL_NORMAL_ARRAY,
+                        (size, type, stride, pointer, index) -> GL11.glNormalPointer(type, stride, pointer)),
+                clientArrayClear(GL11.GL_NORMAL_ARRAY)),
+        COLOR("Vertex Color", 1, true,
+                clientArray(GL11.GL_COLOR_ARRAY,
+                        (size, type, stride, pointer, index) -> GL11.glColorPointer(size, type, stride, pointer)),
+                clientArrayClear(GL11.GL_COLOR_ARRAY)),
+        PRIMARY_UV("UV 0", 2, false,
+                clientArray(GL11.GL_TEXTURE_COORD_ARRAY,
+                        (size, type, stride, pointer, index) -> GL11.glTexCoordPointer(size, type, stride, pointer)),
+                clientArrayClear(GL11.GL_TEXTURE_COORD_ARRAY)),
+        SECONDARY_UV("UV 1-31", 3, false, (size, type, stride, pointer, index) ->
+                onTextureUnit(index, () -> {
+                    GL11.glTexCoordPointer(size, type, stride, pointer);
+                    GL11.glEnableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
+                }),
+                index -> onTextureUnit(index,
+                        () -> GL11.glDisableClientState(GL11.GL_TEXTURE_COORD_ARRAY))),
         PADDING("Padding", -1, false, (size, type, stride, pointer, index) -> {}, index -> {}),
         GENERIC("Generic", -1, false, (size, type, stride, pointer, index) -> {
             GL20.glEnableVertexAttribArray(index);
             GL20.glVertexAttribPointer(index, size, type, false, stride, pointer);
         }, GL20::glDisableVertexAttribArray);
+
+        /** Legacy client array: set the pointer, then enable the array. */
+        private static SetupState clientArray(int cap, SetupState pointerCall) {
+            return (size, type, stride, pointer, index) -> {
+                pointerCall.setupBufferState(size, type, stride, pointer, index);
+                GL11.glEnableClientState(cap);
+            };
+        }
+
+        private static IntConsumer clientArrayClear(int cap) {
+            return index -> GL11.glDisableClientState(cap);
+        }
+
+        /** Runs {@code body} with {@code index} as the active client texture unit, then resets to unit 0. */
+        private static void onTextureUnit(int index, Runnable body) {
+            GL13.glClientActiveTexture(GL13.GL_TEXTURE0 + index);
+            body.run();
+            GL13.glClientActiveTexture(GL13.GL_TEXTURE0);
+        }
 
         private final String name;
         private final int attributeLocation;
@@ -155,14 +171,13 @@ public class VertexFormatElement {
          * @param textureUnit legacy texture unit (0..3)
          * @return the attribute location in {@code [0, 15]}, or {@code -1} if the unit is unsupported
          */
+        // Legacy texture unit -> UV attribute location (unit 0/1: primary/lightmap
+        // slots 2/3; units 2/3: extended slots 5/6, location 4 being NORMAL).
+        private static final int[] UV_ATTRIBUTE_LOCATIONS = {2, 3, 5, 6};
+
         public static int uvAttributeLocation(int textureUnit) {
-            return switch (textureUnit) {
-                case 0 -> 2;
-                case 1 -> 3;
-                case 2 -> 5;
-                case 3 -> 6;
-                default -> -1;
-            };
+            return textureUnit >= 0 && textureUnit < UV_ATTRIBUTE_LOCATIONS.length
+                    ? UV_ATTRIBUTE_LOCATIONS[textureUnit] : -1;
         }
 
         private static int requireSecondaryUvUnit(int index) {

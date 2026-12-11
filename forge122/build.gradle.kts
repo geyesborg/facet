@@ -171,7 +171,7 @@ dependencies {
     }
     // The direct-GL converter and built-in shader pack interpreter use the GLSL
     // transformation library and its ANTLR 4 runtime. Both jars ship inside the
-    // mod jar, non-transitive as in Actinium's shadowBundle declarations.
+    // mod jar, non-transitive as in the upstream shadowBundle declarations.
     modEmbedDependencies("org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH") {
         isTransitive = false
     }
@@ -185,7 +185,7 @@ dependencies {
     implementation("zone.rong:mixinbooter:10.5")
     // LWJGL is a direct dependency now: the immediate path reads a ByteBuffer address with MemoryUtil instead of
     // calling it reflectively, which matches the pinned runtime (LWJGL 3.4.1) and removes the last reflective call
-    // from the per-batch path (docs/plan.md section 0).
+    // from the per-batch path.
     compileOnly("org.lwjgl:lwjgl:3.4.1")
     compileOnly("com.gtnewhorizons.retrofuturabootstrap:RetroFuturaBootstrap:1.0.11") {
         exclude(group = "org.apache.logging.log4j")
@@ -257,7 +257,7 @@ tasks.named<Jar>("jar") {
     from(file(repositoryRoot)) {
         // COPYING / COPYING.LESSER used to reach the distribution jar through :common's modJar; that supply
         // path died with the module (S2-b), so the project's own licence text is taken from the root here.
-        include("README.md", "docs/upstream-README.md", "COPYING", "COPYING.LESSER")
+        include("README.md", "COPYING", "COPYING.LESSER")
     }
     // LWJGL Vulkan Java bindings are bundled since v0.1.2-alpha; include their BSD-3-Clause notice.
     from(file("$repositoryRoot/licenses/lwjgl-LICENSE")) {
@@ -280,7 +280,6 @@ tasks.named<Jar>("jar") {
         attributes["FMLCorePluginContainsFMLMod"] = "true"
         attributes["ForceLoadAsMod"] = "true"
         // Replaces the stale `Facet-Stage: backend-boundary` (a 2026-10-09 label). These two are true today
-        // and each is enforced by code named in docs/history/scope-and-limits.md section 0.
         attributes["Facet-License"] = "LGPL-3.0"
         attributes["Facet-Vulkan-Minimum"] = "1.3"
     }

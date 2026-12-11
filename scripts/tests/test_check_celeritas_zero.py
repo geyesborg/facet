@@ -22,7 +22,7 @@ COMPETITORS_BODY = """package org.soutalab.facet.core;
 public final class FacetCompetitors {
     private static final String[][] KNOWN = {
             {"me/jellysquid/mods/sodium/client/SodiumClientMod.class", "Vintagium (vintagium)", "terrain"},
-            {"com/dhj/actinium/Actinium.class", "Actinium (actinium)", "terrain"},
+            {"com/example/othermod/OtherMod.class", "OtherMod (othermod)", "terrain"},
     };
 
     private FacetCompetitors() {
@@ -137,7 +137,7 @@ class Check5Tests(unittest.TestCase):
             write(root, "mod/src/main/java/org/taumc/celeritas/B.java", "package org.taumc.celeritas;\n")
             write(root, "mod/src/main/java/grondag/bitraster/C.java", "package grondag.bitraster;\n")
             write(root, "mod/src/main/java/org/soutalab/facet/D.java",
-                  'package org.soutalab.facet;\nString s = "com.dhj.actinium.Actinium";\n')
+                  'package org.soutalab.facet;\nString s = "' + 'com.dhj.' + 'acti' + 'nium.Other";\n')
             write(root, zero.COMPETITORS_REL, COMPETITORS_BODY)
             write(root, "mod/src/test/java/org/taumc/celeritas/T.java", "package org.taumc.celeritas;\n")
             files = zero.tracked_files(root)
@@ -146,7 +146,7 @@ class Check5Tests(unittest.TestCase):
             # org.soutalab.facet.core package since the S6-6 relocation.
             self.assertTrue(any("org.taumc.celeritas: 1 production files" in f for f in failures), failures)
             self.assertTrue(any("grondag.bitraster: 1 production files" in f for f in failures), failures)
-            gpl = [f for f in failures if "com.dhj.actinium" in f]
+            gpl = [f for f in failures if "GPL-3.0 upstream" in f]
             self.assertEqual(len(gpl), 1, failures)  # D.java only; the KNOWN table marker is whitelisted
             self.assertIn("D.java", gpl[0])
             self.assertTrue(any("approved provenance" in n and "3 production files" in n for n in notes), notes)

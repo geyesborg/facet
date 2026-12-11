@@ -41,6 +41,10 @@ public final class FacetGllessHint {
     private static volatile boolean capsProbeAllDone;
 
     static void noteCapsProbe() {
+        if (vanillaFramebufferDepth > 0 && NOTED_ONCE.add("FACET_VOXEL_FBO_DEPTH")) {
+            System.out.println("[Facet] FACET_VOXEL_FBO_DEPTH vanillaDepth=" + vanillaFramebufferDepth
+                    + " (a probe found the vanilla bracket depth non-zero)");
+        }
         if (capsProbeAllDone || probingCaps) {
             return;
         }
@@ -49,7 +53,8 @@ public final class FacetGllessHint {
             boolean lwjgl3 = probeCapabilities("lwjgl3", "org.lwjgl.opengl.GL", "getCapabilities");
             boolean lwjgl2 = probeCapabilities("lwjgl2", "org.lwjgl.opengl.GLContext", "getCapabilities")
                     || probeCapabilities("lwjgl2", "org.lwjglx.opengl.GLContext", "getCapabilities");
-            if (lwjgl3 && lwjgl2) {
+            noteVoxelMapFboState();
+            if (lwjgl3 && lwjgl2 && NOTED_ONCE.contains("FACET_VOXEL_FBO")) {
                 capsProbeAllDone = true;
             }
         } finally {
@@ -76,11 +81,62 @@ public final class FacetGllessHint {
         StringBuilder line = new StringBuilder("[Facet] FACET_CAPS_PROBE surface=").append(surface)
                 .append(" caps=").append(caps.getClass().getName());
         for (String flag : new String[] {"OpenGL33", "OpenGL42", "GL_ARB_shader_image_load_store",
-                "GL_EXT_shader_image_load_store"}) {
+                "GL_EXT_shader_image_load_store", "OpenGL14", "GL_EXT_framebuffer_object",
+                "GL_ARB_framebuffer_object"}) {
             line.append(' ').append(flag).append('=').append(capabilityFlag(caps, flag));
         }
         System.out.println(line.toString());
         return true;
+    }
+
+    /**
+     * One-shot read of VoxelMap's GLUtils statics (item 19): the mod freezes
+     * {@code fboEnabled} at class load from the LWJGL2 capabilities, and whether
+     * that read saw the advertised framebuffer-object flag - and which texture
+     * name its FBO holds - decides which render path the minimap takes. Absent
+     * mod, absent fields and a not-yet-loaded class all stay silent.
+     */
+    private static void noteVoxelMapFboState() {
+        if (NOTED_ONCE.contains("FACET_VOXEL_FBO")) return;
+        try {
+            Class<?> glUtils = Class.forName("com.mamiyaotaru.voxelmap.util.GLUtils", false,
+                    FacetGllessHint.class.getClassLoader());
+            // An uninitialised class reads as all-default: only a state the class
+            // initializer or setupFBO could have written (a flag up, or a name
+            // allocated) is a state worth printing, and only it consumes the note.
+            boolean initialized = false;
+            try {
+                initialized = glUtils.getField("fboTextureID").getInt(null) != 0;
+            } catch (Throwable ignored) {
+            }
+            if (!initialized) return;
+            if (!NOTED_ONCE.add("FACET_VOXEL_FBO")) return;
+            StringBuilder line = new StringBuilder("[Facet] FACET_VOXEL_FBO");
+            for (String field : new String[] {"fboEnabled", "openGL14Enabled", "hasAlphaBits"}) {
+                try {
+                    line.append(' ').append(field).append('=')
+                            .append(glUtils.getField(field).getBoolean(null));
+                } catch (Throwable unreadable) {
+                    line.append(' ').append(field).append("=unreadable");
+                }
+            }
+            for (String field : new String[] {"fboID", "fboTextureID"}) {
+                try {
+                    line.append(' ').append(field).append('=')
+                            .append(glUtils.getField(field).getInt(null));
+                } catch (Throwable unreadable) {
+                    line.append(' ').append(field).append("=unreadable");
+                }
+            }
+            line.append(" vanillaDepth=").append(vanillaFramebufferDepth);
+            System.out.println(line.toString());
+            if (vanillaFramebufferDepth > 0 && NOTED_ONCE.add("FACET_VOXEL_FBO_DEPTH")) {
+                System.out.println("[Facet] FACET_VOXEL_FBO_DEPTH vanillaDepth=" + vanillaFramebufferDepth
+                        + " (a later probe found the vanilla bracket depth non-zero)");
+            }
+        } catch (Throwable absent) {
+            // no VoxelMap in this run
+        }
     }
 
     private static String capabilityFlag(Object caps, String field) {
@@ -235,11 +291,13 @@ public final class FacetGllessHint {
             case 0x1F02: // GL_VERSION - must stay parseable: Cleanroom's Kirino patch reads it
                 value = org.soutalab.facet.glcompat.capture.GlContextTerms.versionString();
                 break;
-            case 0x1F03: // GL_EXTENSIONS - no extension is advertised (issue #437): the storage-image
-                // extension this seat used to name is refused by the Lane 3 compiler
-                value = "";
+            case 0x1F03: // GL_EXTENSIONS - the capture entry's whitelist, the same names the
+                // capability flags claim; naming nothing rebuilt those flags false when the
+                // game recreated its capabilities from this string (item 19, 2026-12-11)
+                value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensionsString();
                 noteHintOnce("FACET_EXT_ANSWER.lwjgl3", "[Facet] FACET_EXT_ANSWER surface=lwjgl3 extensions="
-                        + value + " count=0");
+                        + value + " count="
+                        + org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensions().size());
                 break;
             case 0x8B8C: // GL_SHADING_LANGUAGE_VERSION
                 // From the one terms, like the version string above: this seat used to answer a
@@ -411,6 +469,84 @@ public final class FacetGllessHint {
     public static void glUniform4i(int location, int x, int y, int z, int w) {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniform4i(location, x, y, z, w);
     }
+
+    /** DSA program-addressed scalar uniforms (e231): values belong to the named program, bound or not. */
+    public static void glProgramUniform1f(int program, int location, float x) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform1f(program, location, x);
+    }
+
+    public static void glProgramUniform2f(int program, int location, float x, float y) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform2f(program, location, x, y);
+    }
+
+    public static void glProgramUniform3f(int program, int location, float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform3f(program, location, x, y, z);
+    }
+
+    public static void glProgramUniform4f(int program, int location, float x, float y, float z, float w) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform4f(program, location, x, y, z, w);
+    }
+
+    public static void glProgramUniform1i(int program, int location, int x) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform1i(program, location, x);
+    }
+
+    public static void glProgramUniform2i(int program, int location, int x, int y) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform2i(program, location, x, y);
+    }
+
+    public static void glProgramUniform3i(int program, int location, int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform3i(program, location, x, y, z);
+    }
+
+    public static void glProgramUniform4i(int program, int location, int x, int y, int z, int w) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniform4i(program, location, x, y, z, w);
+    }
+
+    /** {@code nglProgramUniform{1..4}fv} and {@code nglProgramUniformMatrix{2,3,4,2x3,2x4,3x2,3x4,4x2,4x3}fv}. */
+    public static void glProgramUniformFloatv(int program, int location, int count, long values,
+                                              int components, boolean transpose, int columns, int rows) {
+        if (values == 0L || count <= 0) {
+            return;
+        }
+        if (columns > 0) {
+            java.nio.FloatBuffer buffer =
+                    org.lwjgl.system.MemoryUtil.memFloatBuffer(values, count * columns * rows);
+            org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformMatrix(
+                    program, location, columns, rows, transpose, buffer, count);
+            return;
+        }
+        java.nio.FloatBuffer buffer =
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(values, count * components);
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformFloatv(
+                program, location, count, components, buffer);
+    }
+
+    /** {@code nglProgramUniform{1..4}iv}. */
+    public static void glProgramUniformIntv(int program, int location, int count, long values,
+                                            int components) {
+        if (values == 0L || count <= 0) {
+            return;
+        }
+        java.nio.IntBuffer buffer = org.lwjgl.system.MemoryUtil.memIntBuffer(values, count * components);
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramUniformIntv(
+                program, location, count, components, buffer);
+    }
+
+    /** {@code nglGetProgramUniform{iv,fv}}: a real readback of the named program's block. */
+    public static void glGetProgramUniformPtr(int program, int location, long params, boolean floats) {
+        if (params == 0L) {
+            return;
+        }
+        if (floats) {
+            org.soutalab.facet.glcompat.GLSMPrograms.glGetProgramUniformfv(
+                    program, location, org.lwjgl.system.MemoryUtil.memFloatBuffer(params, 16));
+        } else {
+            org.soutalab.facet.glcompat.GLSMPrograms.glGetProgramUniformiv(
+                    program, location, org.lwjgl.system.MemoryUtil.memIntBuffer(params, 16));
+        }
+    }
+
 
     /**
      * The pointer forms ({@code nglUniform{1..4}fv}, {@code nglUniformMatrix{2..4}fv}): {@code components} is the
@@ -595,6 +731,94 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.VulkanTextureRegistry.captureStore().compressedTexImage(
                 org.soutalab.facet.vulkan.CaptureUploadContext.current(), target, level, internal, width, height,
                 border, imageSize, data);
+    }
+
+    // Raw 3D texture remainder (e187 census): the GLStateManager/GLSMTextures seats
+    // already existed and the 2D spellings are routed, but these 3D natives had no
+    // raw route, so a mod uploading a compressed volume, patching a named volume, or
+    // copying into a volume slice straight through LWJGL fell into the counted
+    // fallback and the level never arrived. Compressed forms carry their payload
+    // size explicitly; the DSA form's size follows from format/type/extent.
+
+    /** A raw {@code glCompressedTexImage3D}: defines a compressed volume level. */
+    public static void glCompressedTexImage3DPtr(int target, int level, int internal, int width,
+            int height, int depth, int border, int imageSize, long data) {
+        org.soutalab.facet.glcompat.GLStateManager.glCompressedTexImage3D(target, level, internal,
+                width, height, depth, border, tex3dUploadPixels(data, imageSize));
+    }
+
+    /** A raw {@code glCompressedTexSubImage3D}: patches a compressed sub-volume. */
+    public static void glCompressedTexSubImage3DPtr(int target, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth, int format, int imageSize, long data) {
+        org.soutalab.facet.glcompat.GLStateManager.glCompressedTexSubImage3D(target, level, xoffset,
+                yoffset, zoffset, width, height, depth, format, tex3dUploadPixels(data, imageSize));
+    }
+
+    /** A raw {@code glCompressedTextureSubImage3D}: the DSA compressed sub-volume patch. */
+    public static void glCompressedTextureSubImage3DPtr(int texture, int level, int xoffset,
+            int yoffset, int zoffset, int width, int height, int depth, int format, int imageSize,
+            long data) {
+        org.soutalab.facet.glcompat.GLStateManager.glCompressedTextureSubImage3D(texture, level,
+                xoffset, yoffset, zoffset, width, height, depth, format,
+                tex3dUploadPixels(data, imageSize));
+    }
+
+    /** A raw {@code glTextureSubImage3D}: the DSA sub-volume patch into a named texture. */
+    public static void glTextureSubImage3DPtr(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth, int format, int type, long pixels) {
+        long size = (long) tex3dUploadBytes(format, type, width, height) * Math.max(0, depth);
+        org.soutalab.facet.glcompat.GLStateManager.glTextureSubImage3D(texture, level, xoffset,
+                yoffset, zoffset, width, height, depth, format, type,
+                tex3dUploadPixels(pixels, (int) Math.min(size, Integer.MAX_VALUE - 8)));
+    }
+
+    /** A raw {@code glCopyTexSubImage3D}: copies framebuffer pixels into a volume slice. */
+    public static void glCopyTexSubImage3D(int target, int level, int xoffset, int yoffset,
+            int zoffset, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMTextures.glCopyTexSubImage3D(target, level, xoffset,
+                yoffset, zoffset, x, y, width, height);
+    }
+
+    /** Bytes one uncompressed tex image of this shape carries, honouring unpack row length. */
+    private static int tex3dUploadBytes(int format, int type, int width, int height) {
+        int comps;
+        switch (format) {
+            case 0x1903: case 0x1906: case 0x1909: case 0x1902: case 0x8D94: comps = 1; break;
+            case 0x190A: case 0x8227: case 0x84F9: comps = 2; break;
+            case 0x1907: comps = 3; break;
+            default: comps = 4; break;
+        }
+        int typeSize;
+        switch (type) {
+            case 0x1403: case 0x1402: case 0x140B: typeSize = 2; break;
+            case 0x1405: case 0x1404: case 0x1406: typeSize = 4; break;
+            case 0x1407: typeSize = 8; break;
+            default: typeSize = 1; break;
+        }
+        int row = Math.max(width,
+                org.soutalab.facet.vulkan.PixelUnpackState.current().unpackRowLength());
+        long size = (long) comps * typeSize * ((long) row * Math.max(0, height - 1) + width);
+        return (int) Math.max(1L, Math.min(size, Integer.MAX_VALUE - 8));
+    }
+
+    /** The upload payload as the seat's ByteBuffer; null when the span cannot be resolved. */
+    private static java.nio.ByteBuffer tex3dUploadPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = org.soutalab.facet.vulkan.PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            java.nio.ByteBuffer storage =
+                    org.soutalab.facet.vulkan.PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            java.nio.ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
     }
 
     /** The DSA immutable-storage form: the texture is named instead of bound. */
@@ -795,6 +1019,16 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.NativeRasterState.glSampleCoverage(value, invert);
     }
 
+    /** Raw {@code glProvokingVertex}: recorded in the GLSM provoking-vertex seat (q-1185). */
+    public static void glProvokingVertex(int mode) {
+        org.soutalab.facet.vulkan.NativeRasterState.glProvokingVertex(mode);
+    }
+
+    /** Raw {@code glClampColor}: recorded in the GLSM clamp-color seat (q-1185). */
+    public static void glClampColor(int target, int mode) {
+        org.soutalab.facet.vulkan.NativeRasterState.glClampColor(target, mode);
+    }
+
     /** Raw {@code glLineWidth}: recorded so the narrowing report knows what the caller asked for. */
     public static void glLineWidth(float width) {
         org.soutalab.facet.vulkan.GlsmImmediateState.current().lineWidth(width);
@@ -837,10 +1071,9 @@ public final class FacetGllessHint {
     }
 
     public static void glColorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
-        if (index == 0) {
-            org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
-                    (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
-        }
+        // q-1169: write both seats (executor tracker + native raster), as the unindexed
+        // setter does; writing only the raster seat left Lane3 clears/draws unmasked.
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.colorMaskIndexed(index, red, green, blue, alpha);
     }
 
     /** Indexed enables: index 0 takes the scalar seats; higher indices keep their own record (q-1164). */
@@ -917,12 +1150,19 @@ public final class FacetGllessHint {
     }
 
     /**
-     * Raw {@code glLightfv}: the two pnames the GlStateManager mixin mirrors (position and diffuse), for a mod that
-     * sets its lights straight through GL. Absent, its light change never reached the group payload.
+     * Raw {@code glLightfv}: every pname to the GLSMLighting seat (q-1201; the route
+     * used to mirror only position/diffuse to the backend and drop the rest), plus the
+     * backend position/diffuse mirror the group payload reads for lights 0/1.
      */
     public static void glLightfv(int light, int pname, long address) {
+        int components = org.soutalab.facet.glcompat.GLSMLighting.lightParamComponents(pname);
+        if (components == 0 || address == 0L || light < 0x4000 || light >= 0x4008) {
+            return;
+        }
+        org.soutalab.facet.glcompat.GLSMLighting.glLight(light, pname,
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components));
         int index = light - 0x4000; // GL_LIGHT0
-        if (index < 0 || index >= 2 || address == 0L) {
+        if (index >= 2) {
             return;
         }
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
@@ -942,9 +1182,45 @@ public final class FacetGllessHint {
         }
     }
 
-    /** Raw {@code glLightModelfv}: the scene ambient term the lit evaluation multiplies the vertex colour by. */
+    /** Raw {@code glLightiv}: the integer spelling of {@link #glLightfv} (seat only). */
+    public static void glLightiv(int light, int pname, long address) {
+        int components = org.soutalab.facet.glcompat.GLSMLighting.lightParamComponents(pname);
+        if (components > 0 && address != 0L && light >= 0x4000 && light < 0x4008) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLight(light, pname,
+                    org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
+        }
+    }
+
+    /** Raw {@code glMaterialfv}: ambient/diffuse/specular/emission/shininess to the seat. */
+    public static void glMaterialfv(int face, int pname, long address) {
+        int components = org.soutalab.facet.glcompat.GLSMLighting.materialParamComponents(pname);
+        if (components > 0 && address != 0L && (face == 0x0404 || face == 0x0405 || face == 0x0408)) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMaterial(face, pname,
+                    org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components));
+        }
+    }
+
+    /** Raw {@code glMaterialiv}: the integer spelling of {@link #glMaterialfv}. */
+    public static void glMaterialiv(int face, int pname, long address) {
+        int components = org.soutalab.facet.glcompat.GLSMLighting.materialParamComponents(pname);
+        if (components > 0 && address != 0L && (face == 0x0404 || face == 0x0405 || face == 0x0408)) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMaterial(face, pname,
+                    org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
+        }
+    }
+
+    /**
+     * Raw {@code glLightModelfv}: every pname to the GLSMLighting seat (q-1201), plus
+     * the backend scene-ambient mirror the lit evaluation multiplies the vertex colour by.
+     */
     public static void glLightModelfv(int pname, long address) {
-        if (pname != 0x0B53 || address == 0L) { // GL_LIGHT_MODEL_AMBIENT
+        int components = org.soutalab.facet.glcompat.GLSMLighting.lightModelParamComponents(pname);
+        if (components == 0 || address == 0L) {
+            return;
+        }
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModel(pname,
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components));
+        if (pname != 0x0B53) { // GL_LIGHT_MODEL_AMBIENT
             return;
         }
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
@@ -954,6 +1230,74 @@ public final class FacetGllessHint {
                     org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
                     org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L));
         }
+    }
+
+    /** Raw {@code glLightModeliv}: the integer spelling of {@link #glLightModelfv} (seat only). */
+    public static void glLightModeliv(int pname, long address) {
+        int components = org.soutalab.facet.glcompat.GLSMLighting.lightModelParamComponents(pname);
+        if (components > 0 && address != 0L) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLightModel(pname,
+                    org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
+        }
+    }
+
+    // Raw lighting scalar setters + shade model (e99): each GLSM seat and its capture route
+    // already existed; the transformer answered these names from its no-op set, so a mod
+    // setting them straight through GL11 silently kept the last mirrored value. The hint
+    // forwards to the same seat the mirrored path writes. Guards mirror GL's error cases:
+    // the seats index lightDataStates[light - GL_LIGHT0] unchecked and throw on a bad face.
+
+    /** A raw {@code GL11.glLightf}: spot exponent/cutoff and attenuation terms. */
+    public static void glLightf(int light, int pname, float param) {
+        if (light >= 0x4000 && light < 0x4008) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLightf(light, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glLighti}: the integer spelling of {@link #glLightf}. */
+    public static void glLighti(int light, int pname, int param) {
+        if (light >= 0x4000 && light < 0x4008) {
+            org.soutalab.facet.glcompat.GLSMLighting.glLighti(light, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glLightModelf}: local-viewer / two-side lighting switches. */
+    public static void glLightModelf(int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModelf(pname, param);
+    }
+
+    /** A raw {@code GL11.glLightModeli}: colour control / local-viewer / two-side. */
+    public static void glLightModeli(int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModeli(pname, param);
+    }
+
+    /** A raw {@code GL11.glColorMaterial}: which material term the vertex colour replaces. */
+    public static void glColorMaterial(int face, int mode) {
+        org.soutalab.facet.glcompat.GLSMLighting.glColorMaterial(face, mode);
+    }
+
+    /** A raw {@code GL11.glMaterialf}: shininess, the one scalar material term. */
+    public static void glMaterialf(int face, int pname, float param) {
+        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMaterialf(face, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glMateriali}: the integer spelling of {@link #glMaterialf}. */
+    public static void glMateriali(int face, int pname, int param) {
+        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
+            org.soutalab.facet.glcompat.GLSMLighting.glMateriali(face, pname, param);
+        }
+    }
+
+    /** A raw {@code GL11.glShadeModel}: flat vs smooth interpolation (2.0e4 calls measured). */
+    public static void glShadeModel(int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glShadeModel(mode);
+    }
+
+    /** A raw {@code GL11.glLineStipple}: the stipple factor/pattern the rasterizer seat carries (e103). */
+    public static void glLineStipple(int factor, short pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glLineStipple(factor, pattern);
     }
 
     /**
@@ -1125,10 +1469,8 @@ public final class FacetGllessHint {
             case 0x0D3B: // GL_MAX_CLIENT_ATTRIB_STACK_DEPTH - single value, matching the bounded stack
                 value = 16;
                 break;
-            case 0x821D: // GL_NUM_EXTENSIONS - the extension string is empty (issue #437)
-                value = 0;
-                noteHintOnce("FACET_EXT_ANSWER.lwjgl3", "[Facet] FACET_EXT_ANSWER surface=lwjgl3 extensions="
-                        + " count=0");
+            case 0x821D: // GL_NUM_EXTENSIONS - the whitelist count, matching the string answer
+                value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensions().size();
                 break;
             case 0x8F38: // GL_MAX_IMAGE_UNITS - the served count, from the capture entry's one
                 // constant (issue #437): the Lane 3 compiler refuses storage images, so no
@@ -1353,6 +1695,38 @@ public final class FacetGllessHint {
             }
         } else {
             org.lwjgl.system.MemoryUtil.memPutFloat(out, env.activeParameter(target, pname));
+        }
+    }
+
+    /** {@code nglGetTexGeniv}: the int read-back (mode is one value), through the out pointer. */
+    public static void glGetTexGenInt(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memIntBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetTexGenfv}: mode (one float) or object/eye plane (four floats). */
+    public static void glGetTexGenFloats(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memFloatBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetTexGendv}: mode (one double) or object/eye plane (four doubles). */
+    public static void glGetTexGenDoubles(int coord, int pname, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glGetTexGen(coord, pname,
+                    org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4));
+        }
+    }
+
+    /** {@code nglGetClipPlane}: the eye-space plane equation, four doubles through the out pointer. */
+    public static void glGetClipPlanePtr(int plane, long out) {
+        if (out != 0L) {
+            org.soutalab.facet.glcompat.GLSMRasterizer.glGetClipPlane(plane,
+                    org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4));
         }
     }
 
@@ -2370,7 +2744,7 @@ public final class FacetGllessHint {
      */
     public static int vanillaMatrixCall;
     public static final int MATRIX_PUSH = 1, MATRIX_POP = 2, MATRIX_MODE = 3, MATRIX_IDENTITY = 4, MATRIX_ORTHO = 5,
-            MATRIX_TRANSLATE = 6, MATRIX_SCALE = 7, MATRIX_ROTATE = 8;
+            MATRIX_TRANSLATE = 6, MATRIX_SCALE = 7, MATRIX_ROTATE = 8, MATRIX_FRUSTUM = 10;
 
     /**
      * {@return the backend to mirror a raw GL11 matrix call into}, or null when the call is the one a vanilla
@@ -2722,6 +3096,31 @@ public final class FacetGllessHint {
             org.soutalab.facet.glcompat.GLSMDraws.glVertex3f(x, y, z);
         } finally {
             org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /** {@code glVertex4s}: short locals arrive sign-extended; projects by {@code w} like the other 4-forms. */
+    public static void glLegacyVertex4s(int x, int y, int z, int w) {
+        glLegacyVertex4f(x, y, z, w);
+    }
+
+    /**
+     * {@code glVertex2fv/3fv/4fv} and the dv/iv/sv spellings: the pointer is the first component of one
+     * vertex, and the count says how many components the call names. The texcoord family already routes
+     * its buffer forms; a vertex spelling left unrouted loses the vertex itself, not just its state.
+     */
+    public static void glLegacyVertexV(int type, int count, long address) {
+        if (address == 0L || count < 2) {
+            return;
+        }
+        float x = facet$legacyCoord(type, address, 0);
+        float y = facet$legacyCoord(type, address, 1);
+        if (count == 2) {
+            glLegacyVertex2f(x, y);
+        } else if (count == 3) {
+            glLegacyVertex3f(x, y, facet$legacyCoord(type, address, 2));
+        } else {
+            glLegacyVertex4f(x, y, facet$legacyCoord(type, address, 2), facet$legacyCoord(type, address, 3));
         }
     }
 
@@ -3217,6 +3616,256 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMDraws.glRasterPos4i(x, y, z, w);
     }
 
+    /** Raw glWindowPos and conditional-render/release-compiler verbs (e228): forwarded to the GLSMDraws seats. */
+    public static void glWindowPos2d(double x, double y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2d(x, y);
+    }
+
+    public static void glWindowPos2f(float x, float y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2f(x, y);
+    }
+
+    public static void glWindowPos2i(int x, int y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2i(x, y);
+    }
+
+    public static void glWindowPos2s(short x, short y) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2s(x, y);
+    }
+
+    public static void glWindowPos3d(double x, double y, double z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3d(x, y, z);
+    }
+
+    public static void glWindowPos3f(float x, float y, float z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3f(x, y, z);
+    }
+
+    public static void glWindowPos3i(int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3i(x, y, z);
+    }
+
+    public static void glWindowPos3s(short x, short y, short z) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3s(x, y, z);
+    }
+
+    public static void glWindowPos2dv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2dv(address);
+    }
+
+    public static void glWindowPos2fv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2fv(address);
+    }
+
+    public static void glWindowPos2iv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2iv(address);
+    }
+
+    public static void glWindowPos2sv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos2sv(address);
+    }
+
+    public static void glWindowPos3dv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3dv(address);
+    }
+
+    public static void glWindowPos3fv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3fv(address);
+    }
+
+    public static void glWindowPos3iv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3iv(address);
+    }
+
+    public static void glWindowPos3sv(long address) {
+        org.soutalab.facet.glcompat.GLSMDraws.glWindowPos3sv(address);
+    }
+
+    public static void glBeginConditionalRender(int id, int mode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBeginConditionalRender(id, mode);
+    }
+
+    public static void glEndConditionalRender() {
+        org.soutalab.facet.glcompat.GLSMDraws.glEndConditionalRender();
+    }
+
+    public static void glReleaseShaderCompiler() {
+        org.soutalab.facet.glcompat.GLSMDraws.glReleaseShaderCompiler();
+    }
+
+    /** Raw texture-view/multisample/APPLE-range/LPointer verbs (e232): forwarded to the GLSMDraws guard seats. */
+    public static void glTextureView(int texture, int target, int origtexture, int internalformat,
+            int minlevel, int numlevels, int minlayer, int numlayers) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTextureView(texture, target, origtexture, internalformat,
+                minlevel, numlevels, minlayer, numlayers);
+    }
+
+    public static void glTexImage2DMultisample(int target, int samples, int internalformat,
+            int width, int height, boolean fixedsamplelocations) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTexImage2DMultisample(target, samples, internalformat,
+                width, height, fixedsamplelocations);
+    }
+
+    public static void glVertexArrayRangeAPPLE(int size, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexArrayRangeAPPLE(size, pointer);
+    }
+
+    public static void glVertexArrayRangeEXT(int size, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexArrayRangeEXT(size, pointer);
+    }
+
+    public static void glFlushVertexArrayRangeAPPLE(int length, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlushVertexArrayRangeAPPLE(length, pointer);
+    }
+
+    public static void glFlushVertexArrayRangeEXT(int length, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlushVertexArrayRangeEXT(length, pointer);
+    }
+
+    public static void glClientStorageAPPLE(int pname) {
+        org.soutalab.facet.glcompat.GLSMDraws.glClientStorageAPPLE(pname);
+    }
+
+    public static void glDrawElementArrayAPPLE(int mode, int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawElementArrayAPPLE(mode, first, count);
+    }
+
+    public static void glDrawRangeElementArrayAPPLE(int mode, int start, int end, int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawRangeElementArrayAPPLE(mode, start, end, first, count);
+    }
+
+    public static void glMultiDrawElementArrayAPPLE(int mode, long first, long count, int primcount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMultiDrawElementArrayAPPLE(mode, first, count, primcount);
+    }
+
+    public static void glMultiDrawRangeElementArrayAPPLE(int mode, int start, int end,
+            long first, long count, int primcount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMultiDrawRangeElementArrayAPPLE(mode, start, end,
+                first, count, primcount);
+    }
+
+    public static void glVertexAttribLPointer(int index, int size, int type, boolean normalized,
+            int stride, long pointer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glVertexAttribLPointer(index, size, type, normalized,
+                stride, pointer);
+    }
+
+    /** Float twin of glGetTexLevelParameteriv (e232): same measured answer, written as float. */
+    public static void glGetTexLevelParameterfv(int target, int level, int pname, long params) {
+        int measured = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.texLevelSize(target, level, pname);
+        int value = org.soutalab.facet.vulkan.TextureLevelAnswer.withFallback(measured, pname);
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutFloat(params, (float) value);
+    }
+
+    /** Named float level-parameter query (e232): written zero answer, like the other named getters. */
+    public static void glGetTextureLevelParameterfv(int texture, int level, int pname, long params) {
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** Double generic-attrib query (e232): written zero answer (no LPointer seat exists). */
+    public static void glGetVertexAttribLdv(int index, int pname, long params) {
+        if (params == 0L) {
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutDouble(params, 0.0d);
+    }
+
+    /**
+     * Raw transform-feedback / program-pipeline getter remainder (q-1267):
+     * the varying declaration forwards to the GLSMDraws guard seat, and the
+     * queries write the truthful empty answers for an engine with no TF
+     * capture and no separable-program execution (not active, not paused,
+     * no active program, empty log) instead of leaving caller buffers
+     * untouched for LWJGL to read as uninitialised memory.
+     */
+    public static void glTransformFeedbackVaryings(int program, CharSequence[] varyings, int bufferMode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTransformFeedbackVaryings(program, varyings, bufferMode);
+    }
+
+    public static void glTransformFeedbackVaryingsNative(int program, int count, long varyings, int bufferMode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glTransformFeedbackVaryings(program, null, bufferMode);
+    }
+
+    public static void glGetTransformFeedbackPipelineiv(int object, int pname, long params) {
+        if (params != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+        }
+    }
+
+    public static void glGetProgramPipelineInfoLog(int pipeline, int bufSize, long length, long infoLog) {
+        if (length != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(length, 0);
+        }
+        if (infoLog != 0L && bufSize > 0) {
+            org.lwjgl.system.MemoryUtil.memPutByte(infoLog, (byte) 0);
+        }
+    }
+
+    /**
+     * Raw transform-feedback / program-pipeline verbs (e205 census): forwarded
+     * to the GLSMDraws guard seats so a mod using them raw is told by name
+     * instead of having the capture or pipeline draw silently counted away.
+     */
+    public static void glBindTransformFeedback(int target, int id) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBindTransformFeedback(target, id);
+    }
+
+    public static void glBeginTransformFeedback(int primitiveMode) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBeginTransformFeedback(primitiveMode);
+    }
+
+    public static void glEndTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glEndTransformFeedback();
+    }
+
+    public static void glPauseTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPauseTransformFeedback();
+    }
+
+    public static void glResumeTransformFeedback() {
+        org.soutalab.facet.glcompat.GLSMDraws.glResumeTransformFeedback();
+    }
+
+    public static void glDrawTransformFeedback(int mode, int id) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedback(mode, id);
+    }
+
+    public static void glDrawTransformFeedbackStream(int mode, int id, int stream) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackStream(mode, id, stream);
+    }
+
+    public static void glDrawTransformFeedbackInstanced(int mode, int id, int instanceCount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackInstanced(mode, id, instanceCount);
+    }
+
+    public static void glDrawTransformFeedbackStreamInstanced(int mode, int id, int stream,
+            int instanceCount) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawTransformFeedbackStreamInstanced(mode, id, stream,
+                instanceCount);
+    }
+
+    public static void glBindProgramPipeline(int pipeline) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBindProgramPipeline(pipeline);
+    }
+
+    public static void glUseProgramStages(int pipeline, int stages, int program) {
+        org.soutalab.facet.glcompat.GLSMDraws.glUseProgramStages(pipeline, stages, program);
+    }
+
+    public static void glActiveShaderProgram(int pipeline, int program) {
+        org.soutalab.facet.glcompat.GLSMDraws.glActiveShaderProgram(pipeline, program);
+    }
+
+    public static void glValidateProgramPipeline(int pipeline) {
+        org.soutalab.facet.glcompat.GLSMDraws.glValidateProgramPipeline(pipeline);
+    }
+
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
@@ -3245,6 +3894,25 @@ public final class FacetGllessHint {
     }
 
         /** A raw {@code GL11.glDepthMask}, for the same reason as {@link #glColor4f}: canopies and overlays set it raw. */
+    /** A raw {@code glFramebufferParameteri}: the no-attachments FBO default-shape ledger. */
+    public static void glFramebufferParameteri(int target, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glFramebufferParameteri(target, pname, param);
+    }
+
+    /** A raw {@code glNamedFramebufferParameteri}: the DSA spelling of the same ledger. */
+    public static void glNamedFramebufferParameteri(int framebuffer, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    /** Raw {@code glGetFramebufferParameteriv}/{@code glGetNamedFramebufferParameteriv} readback. */
+    public static void glGetFramebufferParameter(int targetOrFramebuffer, int pname, long params, boolean named) {
+        if (params == 0L) return;
+        int value = named
+                ? org.soutalab.facet.glcompat.GLSMFramebuffer.glGetNamedFramebufferParameteri(targetOrFramebuffer, pname)
+                : org.soutalab.facet.glcompat.GLSMFramebuffer.glGetFramebufferParameteri(targetOrFramebuffer, pname);
+        org.lwjgl.system.MemoryUtil.memPutInt(params, value);
+    }
+
     public static void glDepthMask(boolean mask) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setDepthMask(mask);
@@ -3300,6 +3968,111 @@ public final class FacetGllessHint {
         org.soutalab.facet.glcompat.GLSMTextures.glGenerateMipmap(target);
     }
 
+    /** Raw ARB/NV bindless-texture handle verbs (e254): forwarded to the GLSMTextures seats. */
+    public static long glGetTextureHandleARB(int texture) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureHandle(texture);
+    }
+
+    public static long glGetTextureHandleNV(int texture) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureHandle(texture);
+    }
+
+    public static long glGetTextureSamplerHandleARB(int texture, int sampler) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureSamplerHandle(texture, sampler);
+    }
+
+    public static long glGetTextureSamplerHandleNV(int texture, int sampler) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetTextureSamplerHandle(texture, sampler);
+    }
+
+    public static long glGetImageHandleARB(int texture, int level, boolean layered, int layer, int format) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetImageHandle(texture, level, layered, layer, format);
+    }
+
+    public static long glGetImageHandleNV(int texture, int level, boolean layered, int layer, int format) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glGetImageHandle(texture, level, layered, layer, format);
+    }
+
+    public static void glMakeTextureHandleResidentARB(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleResident(handle);
+    }
+
+    public static void glMakeTextureHandleResidentNV(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleResident(handle);
+    }
+
+    public static void glMakeTextureHandleNonResidentARB(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleNonResident(handle);
+    }
+
+    public static void glMakeTextureHandleNonResidentNV(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeTextureHandleNonResident(handle);
+    }
+
+    public static void glMakeImageHandleResidentARB(long handle, int access) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleResident(handle, access);
+    }
+
+    public static void glMakeImageHandleResidentNV(long handle, int access) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleResident(handle, access);
+    }
+
+    public static void glMakeImageHandleNonResidentARB(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleNonResident(handle);
+    }
+
+    public static void glMakeImageHandleNonResidentNV(long handle) {
+        org.soutalab.facet.glcompat.GLSMTextures.glMakeImageHandleNonResident(handle);
+    }
+
+    public static boolean glIsTextureHandleResidentARB(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsTextureHandleResident(handle);
+    }
+
+    public static boolean glIsTextureHandleResidentNV(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsTextureHandleResident(handle);
+    }
+
+    public static boolean glIsImageHandleResidentARB(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsImageHandleResident(handle);
+    }
+
+    public static boolean glIsImageHandleResidentNV(long handle) {
+        return org.soutalab.facet.glcompat.GLSMTextures.glIsImageHandleResident(handle);
+    }
+
+    public static void glUniformHandleui64ARB(int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64(location, value);
+    }
+
+    public static void glUniformHandleui64NV(int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64(location, value);
+    }
+
+    public static void glProgramUniformHandleui64ARB(int program, int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64(program, location, value);
+    }
+
+    public static void glProgramUniformHandleui64NV(int program, int location, long value) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64(program, location, value);
+    }
+
+    public static void nglUniformHandleui64vARB(int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64v(location, count, address);
+    }
+
+    public static void nglUniformHandleui64vNV(int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glUniformHandleui64v(location, count, address);
+    }
+
+    public static void nglProgramUniformHandleui64vARB(int program, int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64v(program, location, count, address);
+    }
+
+    public static void nglProgramUniformHandleui64vNV(int program, int location, int count, long address) {
+        org.soutalab.facet.glcompat.GLSMTextures.glProgramUniformHandleui64v(program, location, count, address);
+    }
+
     /** A raw {@code GL45.glBindTextureUnit}: binds a texture to a unit without moving the active unit. */
     public static void glBindTextureUnit(int unit, int texture) {
         org.soutalab.facet.glcompat.GLSMTextures.glBindTextureUnit(unit, texture);
@@ -3308,6 +4081,908 @@ public final class FacetGllessHint {
     /** A raw {@code GL31.glUniformBlockBinding}: assigns a uniform block to a binding point. */
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
+    }
+
+    /** A raw {@code GL11.glRenderMode}: the return value reports hits/feedback size, so it must reach the seat. */
+    public static int glRenderMode(int mode) {
+        return org.soutalab.facet.glcompat.GLSMDraws.glRenderMode(mode);
+    }
+
+    /** A raw {@code GL11.glPassThrough}: writes a marker token into the feedback buffer. */
+    public static void glPassThrough(float token) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPassThrough(token);
+    }
+
+    /** A raw {@code GL11.glSelectBuffer}: routed to the seat, which warns selection is not emulated. */
+    public static void glSelectBuffer(int size, long buffer) {
+        if (size <= 0 || buffer == 0L) return;
+        org.soutalab.facet.glcompat.GLSMDraws.glSelectBuffer(
+                org.lwjgl.system.MemoryUtil.memIntBuffer(buffer, size));
+    }
+
+    /** A raw {@code GL11.glFeedbackBuffer}: hands the feedback buffer to the seat. */
+    public static void glFeedbackBuffer(int size, int type, long buffer) {
+        if (size <= 0 || buffer == 0L) return;
+        org.soutalab.facet.glcompat.GLSMDraws.glFeedbackBuffer(type,
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(buffer, size));
+    }
+
+    /** A raw {@code GL11.glInitNames}: name-stack stub seat (deliberate, selection not emulated). */
+    public static void glInitNames() {
+        org.soutalab.facet.glcompat.GLSMDraws.glInitNames();
+    }
+
+    /** A raw {@code GL11.glPushName}: name-stack stub seat. */
+    public static void glPushName(int name) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPushName(name);
+    }
+
+    /** A raw {@code GL11.glPopName}: name-stack stub seat. */
+    public static void glPopName() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPopName();
+    }
+
+    /** A raw {@code GL11.glLoadName}: name-stack stub seat. */
+    public static void glLoadName(int name) {
+        org.soutalab.facet.glcompat.GLSMDraws.glLoadName(name);
+    }
+
+    // Raw GL43 vertex-binding family and image-unit binding: the GLSM seats served the
+    // mirrored path, but no raw route answered these spellings, so a mod setting up a VAO
+    // through GL43 (or binding an image unit through GL42) straight through LWJGL fell into
+    // the counted fallback and the seat kept its previous state (e166 census).
+    public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glBindVertexBuffer(bindingindex, buffer, offset, stride);
+    }
+
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribBinding(attribindex, bindingindex);
+    }
+
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribFormat(attribindex, size, type, normalized, relativeoffset);
+    }
+
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribIFormat(attribindex, size, type, relativeoffset);
+    }
+
+    public static void glBindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
+        org.soutalab.facet.glcompat.GLSMTextures.glBindImageTexture(unit, texture, level, layered, layer, access, format);
+    }
+
+    /** A raw {@code GL15.glBeginQuery}: starts the occlusion/timer query the result routes answer for. */
+    public static void glBeginQuery(int target, int id) {
+        org.soutalab.facet.glcompat.GLSMQueries.glBeginQuery(target, id);
+    }
+
+    /** A raw {@code GL15.glEndQuery}: closes the active query on {@code target}. */
+    public static void glEndQuery(int target) {
+        org.soutalab.facet.glcompat.GLSMQueries.glEndQuery(target);
+    }
+
+    /** A raw {@code GL33.glQueryCounter}: records the timer counter into the query object. */
+    public static void glQueryCounter(int id, int target) {
+        org.soutalab.facet.glcompat.GLSMQueries.glQueryCounter(id, target);
+    }
+
+    /** A raw {@code GL11.glFlush}: submits pending work without waiting for completion. */
+    public static void glFlush() {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlush();
+    }
+
+    /** A raw {@code GL11.glFinish}: the synchronisation point mods wait on before reading back. */
+    public static void glFinish() {
+        org.soutalab.facet.glcompat.GLSMDraws.glFinish();
+    }
+
+    /**
+     * Raw program-setup remainder (e230): attribute/fragment-output location
+     * binding forwards to the existing GLSMPrograms seats (only the raw route
+     * was missing); indexed output binding, shader-storage block binding,
+     * subroutine selection and non-square uniform matrices forward to guard
+     * seats that refuse by name. The introspection queries write the truthful
+     * empty answers (GL_INVALID_INDEX per uniform name, zeroed integers,
+     * empty names) instead of leaving caller buffers untouched.
+     */
+    public static void glBindAttribLocation(int program, int index, CharSequence name) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glBindAttribLocation(program, index, name);
+    }
+
+    public static void glBindAttribLocationNative(int program, int index, long name) {
+        glBindAttribLocation(program, index, name == 0L ? null : org.lwjgl.system.MemoryUtil.memUTF8(name));
+    }
+
+    public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glBindFragDataLocation(program, colorNumber, name);
+    }
+
+    public static void glBindFragDataLocationNative(int program, int colorNumber, long name) {
+        glBindFragDataLocation(program, colorNumber,
+                name == 0L ? null : org.lwjgl.system.MemoryUtil.memUTF8(name));
+    }
+
+    public static void glBindFragDataLocationIndexed(int program, int colorNumber, int index, CharSequence name) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glBindFragDataLocationIndexed(program, colorNumber, index, name);
+    }
+
+    public static void glBindFragDataLocationIndexedNative(int program, int colorNumber, int index, long name) {
+        glBindFragDataLocationIndexed(program, colorNumber, index,
+                name == 0L ? null : org.lwjgl.system.MemoryUtil.memUTF8(name));
+    }
+
+    public static void glShaderStorageBlockBinding(int program, int storageBlockIndex, int storageBlockBinding) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glShaderStorageBlockBinding(
+                program, storageBlockIndex, storageBlockBinding);
+    }
+
+    public static void glUniformSubroutinesiv(int shaderType, java.nio.IntBuffer indices) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformSubroutinesiv(shaderType, indices);
+    }
+
+    public static void glUniformSubroutinesivNative(int shaderType, int count, long indices) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformSubroutinesiv(shaderType, null);
+    }
+
+    public static void glUniformMatrix2x3fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x3fv");
+    }
+
+    public static void glUniformMatrix2x3fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x3fv");
+    }
+
+    public static void glUniformMatrix2x4fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x4fv");
+    }
+
+    public static void glUniformMatrix2x4fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix2x4fv");
+    }
+
+    public static void glUniformMatrix3x2fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x2fv");
+    }
+
+    public static void glUniformMatrix3x2fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x2fv");
+    }
+
+    public static void glUniformMatrix3x4fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x4fv");
+    }
+
+    public static void glUniformMatrix3x4fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix3x4fv");
+    }
+
+    public static void glUniformMatrix4x2fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x2fv");
+    }
+
+    public static void glUniformMatrix4x2fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x2fv");
+    }
+
+    public static void glUniformMatrix4x3fv(int location, boolean transpose, java.nio.FloatBuffer value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x3fv");
+    }
+
+    public static void glUniformMatrix4x3fvNative(int location, int count, boolean transpose, long value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glUniformMatrixNonSquarefv("glUniformMatrix4x3fv");
+    }
+
+    public static void glGetUniformIndices(int program, CharSequence[] uniformNames,
+            java.nio.IntBuffer uniformIndices) {
+        if (uniformIndices == null) {
+            return;
+        }
+        int count = Math.min(uniformNames == null ? 0 : uniformNames.length, uniformIndices.remaining());
+        for (int i = 0; i < count; i++) {
+            uniformIndices.put(uniformIndices.position() + i, -1); // GL_INVALID_INDEX
+        }
+    }
+
+    public static void glGetUniformIndicesNative(int program, int uniformCount, long uniformNames,
+            long uniformIndices) {
+        if (uniformIndices == 0L || uniformCount <= 0) {
+            return;
+        }
+        int bounded = Math.min(uniformCount, 1 << 16);
+        for (int i = 0; i < bounded; i++) {
+            org.lwjgl.system.MemoryUtil.memPutInt(uniformIndices + (long) i * 4L, -1); // GL_INVALID_INDEX
+        }
+    }
+
+    public static void glGetActiveAtomicCounterBufferiv(int program, int bufferIndex, int pname,
+            java.nio.IntBuffer params) {
+        if (params != null && params.hasRemaining()) {
+            params.put(params.position(), 0);
+        }
+    }
+
+    public static void glGetActiveAtomicCounterBufferivNative(int program, int bufferIndex, int pname,
+            long params) {
+        if (params != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformiv(int program, int shaderType, int index, int pname,
+            java.nio.IntBuffer values) {
+        if (values != null && values.hasRemaining()) {
+            values.put(values.position(), 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformivNative(int program, int shaderType, int index, int pname,
+            long values) {
+        if (values != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(values, 0);
+        }
+    }
+
+    public static void glGetProgramStageiv(int program, int shaderType, int pname, java.nio.IntBuffer values) {
+        if (values != null && values.hasRemaining()) {
+            values.put(values.position(), 0);
+        }
+    }
+
+    public static void glGetProgramStageivNative(int program, int shaderType, int pname, long values) {
+        if (values != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(values, 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformName(int program, int shaderType, int index, int bufSize,
+            java.nio.IntBuffer length, java.nio.ByteBuffer name) {
+        if (length != null && length.hasRemaining()) {
+            length.put(length.position(), 0);
+        }
+        if (name != null && bufSize > 0 && name.hasRemaining()) {
+            name.put(name.position(), (byte) 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineUniformNameNative(int program, int shaderType, int index, int bufSize,
+            long length, long name) {
+        glGetSubroutineNameEmpty(bufSize, length, name);
+    }
+
+    public static void glGetActiveSubroutineName(int program, int shaderType, int index, int bufSize,
+            java.nio.IntBuffer length, java.nio.ByteBuffer name) {
+        if (length != null && length.hasRemaining()) {
+            length.put(length.position(), 0);
+        }
+        if (name != null && bufSize > 0 && name.hasRemaining()) {
+            name.put(name.position(), (byte) 0);
+        }
+    }
+
+    public static void glGetActiveSubroutineNameNative(int program, int shaderType, int index, int bufSize,
+            long length, long name) {
+        glGetSubroutineNameEmpty(bufSize, length, name);
+    }
+
+    private static void glGetSubroutineNameEmpty(int bufSize, long length, long name) {
+        if (length != 0L) {
+            org.lwjgl.system.MemoryUtil.memPutInt(length, 0);
+        }
+        if (name != 0L && bufSize > 0) {
+            org.lwjgl.system.MemoryUtil.memPutByte(name, (byte) 0);
+        }
+    }
+
+    /** A raw {@code glColorTable}: ARB_imaging guard seat (e229). */
+    public static void glColorTable(int target, int internalformat, int width, int format, int type, java.nio.ByteBuffer data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorTable(target, internalformat, width, format, type, data);
+    }
+
+    /** A raw {@code nColorTable} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glColorTablePtr(int target, int internalformat, int width, int format, int type, long data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorTable(target, internalformat, width, format, type, null);
+    }
+
+    /** A raw {@code glColorSubTable}: ARB_imaging guard seat (e229). */
+    public static void glColorSubTable(int target, int start, int count, int format, int type, java.nio.ByteBuffer data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorSubTable(target, start, count, format, type, data);
+    }
+
+    /** A raw {@code nColorSubTable} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glColorSubTablePtr(int target, int start, int count, int format, int type, long data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glColorSubTable(target, start, count, format, type, null);
+    }
+
+    /** A raw {@code glCopyColorTable}: ARB_imaging guard seat (e229). */
+    public static void glCopyColorTable(int target, int internalformat, int x, int y, int width) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyColorTable(target, internalformat, x, y, width);
+    }
+
+    /** A raw {@code glCopyColorSubTable}: ARB_imaging guard seat (e229). */
+    public static void glCopyColorSubTable(int target, int start, int x, int y, int width) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyColorSubTable(target, start, x, y, width);
+    }
+
+    /** A raw {@code glGetColorTable}: ARB_imaging guard seat (e229). */
+    public static void glGetColorTable(int target, int format, int type, java.nio.ByteBuffer data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTable(target, format, type, data);
+    }
+
+    /** A raw {@code nGetColorTable} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetColorTablePtr(int target, int format, int type, long data) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTable(target, format, type, null);
+    }
+
+    /** A raw {@code glGetColorTableParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetColorTableParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
+
+    /** A raw {@code glGetColorTableParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetColorTableParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetColorTableParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetColorTableParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glConvolutionFilter1D}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter1D(int target, int internalformat, int width, int format, int type, java.nio.ByteBuffer image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter1D(target, internalformat, width, format, type, image);
+    }
+
+    /** A raw {@code nConvolutionFilter1D} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter1DPtr(int target, int internalformat, int width, int format, int type, long image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter1D(target, internalformat, width, format, type, null);
+    }
+
+    /** A raw {@code glConvolutionFilter2D}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter2D(int target, int internalformat, int width, int height, int format, int type, java.nio.ByteBuffer image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter2D(target, internalformat, width, height, format, type, image);
+    }
+
+    /** A raw {@code nConvolutionFilter2D} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionFilter2DPtr(int target, int internalformat, int width, int height, int format, int type, long image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionFilter2D(target, internalformat, width, height, format, type, null);
+    }
+
+    /** A raw {@code glConvolutionParameterf}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterf(int target, int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameterf(target, pname, param);
+    }
+
+    /** A raw {@code glConvolutionParameteri}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameteri(int target, int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameteri(target, pname, param);
+    }
+
+    /** A raw {@code glConvolutionParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nConvolutionParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameterfv(target, pname, null);
+    }
+
+    /** A raw {@code glConvolutionParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nConvolutionParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glConvolutionParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glConvolutionParameteriv(target, pname, null);
+    }
+
+    /** A raw {@code glCopyConvolutionFilter1D}: ARB_imaging guard seat (e229). */
+    public static void glCopyConvolutionFilter1D(int target, int internalformat, int x, int y, int width) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyConvolutionFilter1D(target, internalformat, x, y, width);
+    }
+
+    /** A raw {@code glCopyConvolutionFilter2D}: ARB_imaging guard seat (e229). */
+    public static void glCopyConvolutionFilter2D(int target, int internalformat, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyConvolutionFilter2D(target, internalformat, x, y, width, height);
+    }
+
+    /** A raw {@code glGetConvolutionFilter}: ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionFilter(int target, int format, int type, java.nio.ByteBuffer image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionFilter(target, format, type, image);
+    }
+
+    /** A raw {@code nGetConvolutionFilter} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionFilterPtr(int target, int format, int type, long image) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionFilter(target, format, type, null);
+    }
+
+    /** A raw {@code glGetConvolutionParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetConvolutionParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glGetConvolutionParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetConvolutionParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetConvolutionParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetConvolutionParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
+
+    /** A raw {@code glSeparableFilter2D}: ARB_imaging guard seat (e229). */
+    public static void glSeparableFilter2D(int target, int internalformat, int width, int height, int format, int type, java.nio.ByteBuffer row, java.nio.ByteBuffer column) {
+        org.soutalab.facet.glcompat.GLSMDraws.glSeparableFilter2D(target, internalformat, width, height, format, type, row, column);
+    }
+
+    /** A raw {@code nSeparableFilter2D} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glSeparableFilter2DPtr(int target, int internalformat, int width, int height, int format, int type, long row, long column) {
+        org.soutalab.facet.glcompat.GLSMDraws.glSeparableFilter2D(target, internalformat, width, height, format, type, null, null);
+    }
+
+    /** A raw {@code glGetSeparableFilter}: ARB_imaging guard seat (e229). */
+    public static void glGetSeparableFilter(int target, int format, int type, java.nio.ByteBuffer row, java.nio.ByteBuffer column, java.nio.ByteBuffer span) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetSeparableFilter(target, format, type, row, column, span);
+    }
+
+    /** A raw {@code nGetSeparableFilter} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetSeparableFilterPtr(int target, int format, int type, long row, long column, long span) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetSeparableFilter(target, format, type, null, null, null);
+    }
+
+    /** A raw {@code glHistogram}: ARB_imaging guard seat (e229). */
+    public static void glHistogram(int target, int width, int internalformat, boolean sink) {
+        org.soutalab.facet.glcompat.GLSMDraws.glHistogram(target, width, internalformat, sink);
+    }
+
+    /** A raw {@code glResetHistogram}: ARB_imaging guard seat (e229). */
+    public static void glResetHistogram(int target) {
+        org.soutalab.facet.glcompat.GLSMDraws.glResetHistogram(target);
+    }
+
+    /** A raw {@code glGetHistogram}: ARB_imaging guard seat (e229). */
+    public static void glGetHistogram(int target, boolean reset, int format, int type, java.nio.ByteBuffer values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogram(target, reset, format, type, values);
+    }
+
+    /** A raw {@code nGetHistogram} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetHistogramPtr(int target, boolean reset, int format, int type, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogram(target, reset, format, type, null);
+    }
+
+    /** A raw {@code glGetHistogramParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetHistogramParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glGetHistogramParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetHistogramParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetHistogramParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetHistogramParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
+
+    /** A raw {@code glMinmax}: ARB_imaging guard seat (e229). */
+    public static void glMinmax(int target, int internalformat, boolean sink) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMinmax(target, internalformat, sink);
+    }
+
+    /** A raw {@code glResetMinmax}: ARB_imaging guard seat (e229). */
+    public static void glResetMinmax(int target) {
+        org.soutalab.facet.glcompat.GLSMDraws.glResetMinmax(target);
+    }
+
+    /** A raw {@code glGetMinmax}: ARB_imaging guard seat (e229). */
+    public static void glGetMinmax(int target, boolean reset, int format, int type, java.nio.ByteBuffer values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmax(target, reset, format, type, values);
+    }
+
+    /** A raw {@code nGetMinmax} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxPtr(int target, boolean reset, int format, int type, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmax(target, reset, format, type, null);
+    }
+
+    /** A raw {@code glGetMinmaxParameterfv}: ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameterfv(int target, int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameterfv(target, pname, params);
+    }
+
+    /** A raw {@code nGetMinmaxParameterfv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameterfvPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameterfv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutFloat(params, 0.0f);
+    }
+
+    /** A raw {@code glGetMinmaxParameteriv}: ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameteriv(int target, int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameteriv(target, pname, params);
+    }
+
+    /** A raw {@code nGetMinmaxParameteriv} (pointer form): ARB_imaging guard seat (e229). */
+    public static void glGetMinmaxParameterivPtr(int target, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMDraws.glGetMinmaxParameteriv(target, pname, null);
+        if (params != 0L) org.lwjgl.system.MemoryUtil.memPutInt(params, 0);
+    }
+    /** A raw {@code GL11.glMap1d} (buffer form): evaluator guard seat. */
+    public static void glMap1d(int target, double u1, double u2, int stride, int order,
+            java.nio.DoubleBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1d(target, u1, u2, stride, order, points);
+    }
+
+    /** A raw {@code GL11.nglMap1d} (pointer form): evaluator guard seat. */
+    public static void glMap1dPtr(int target, double u1, double u2, int stride, int order, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1d(target, u1, u2, stride, order, null);
+    }
+
+    /** A raw {@code GL11.glMap1f} (buffer form): evaluator guard seat. */
+    public static void glMap1f(int target, float u1, float u2, int stride, int order,
+            java.nio.FloatBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1f(target, u1, u2, stride, order, points);
+    }
+
+    /** A raw {@code GL11.nglMap1f} (pointer form): evaluator guard seat. */
+    public static void glMap1fPtr(int target, float u1, float u2, int stride, int order, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap1f(target, u1, u2, stride, order, null);
+    }
+
+    /** A raw {@code GL11.glMap2d} (buffer form): evaluator guard seat. */
+    public static void glMap2d(int target, double u1, double u2, int ustride, int uorder,
+            double v1, double v2, int vstride, int vorder, java.nio.DoubleBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2d(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, points);
+    }
+
+    /** A raw {@code GL11.nglMap2d} (pointer form): evaluator guard seat. */
+    public static void glMap2dPtr(int target, double u1, double u2, int ustride, int uorder,
+            double v1, double v2, int vstride, int vorder, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2d(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, null);
+    }
+
+    /** A raw {@code GL11.glMap2f} (buffer form): evaluator guard seat. */
+    public static void glMap2f(int target, float u1, float u2, int ustride, int uorder,
+            float v1, float v2, int vstride, int vorder, java.nio.FloatBuffer points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2f(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, points);
+    }
+
+    /** A raw {@code GL11.nglMap2f} (pointer form): evaluator guard seat. */
+    public static void glMap2fPtr(int target, float u1, float u2, int ustride, int uorder,
+            float v1, float v2, int vstride, int vorder, long points) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMap2f(target, u1, u2, ustride, uorder,
+                v1, v2, vstride, vorder, null);
+    }
+
+    /** A raw {@code GL11.glMapGrid1d}: evaluator guard seat. */
+    public static void glMapGrid1d(int un, double u1, double u2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid1d(un, u1, u2);
+    }
+
+    /** A raw {@code GL11.glMapGrid1f}: evaluator guard seat. */
+    public static void glMapGrid1f(int un, float u1, float u2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid1f(un, u1, u2);
+    }
+
+    /** A raw {@code GL11.glMapGrid2d}: evaluator guard seat. */
+    public static void glMapGrid2d(int un, double u1, double u2, int vn, double v1, double v2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid2d(un, u1, u2, vn, v1, v2);
+    }
+
+    /** A raw {@code GL11.glMapGrid2f}: evaluator guard seat. */
+    public static void glMapGrid2f(int un, float u1, float u2, int vn, float v1, float v2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glMapGrid2f(un, u1, u2, vn, v1, v2);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1d}: evaluator guard seat. */
+    public static void glEvalCoord1d(double u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(u);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1f}: evaluator guard seat. */
+    public static void glEvalCoord1f(float u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(u);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1dv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord1dv(java.nio.DoubleBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(u == null ? 0.0 : u.get(u.position()));
+    }
+
+    /** A raw {@code GL11.nglEvalCoord1dv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord1dvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1d(0.0);
+    }
+
+    /** A raw {@code GL11.glEvalCoord1fv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord1fv(java.nio.FloatBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(u == null ? 0.0f : u.get(u.position()));
+    }
+
+    /** A raw {@code GL11.nglEvalCoord1fv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord1fvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord1f(0.0f);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2d}: evaluator guard seat. */
+    public static void glEvalCoord2d(double u, double v) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(u, v);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2f}: evaluator guard seat. */
+    public static void glEvalCoord2f(float u, float v) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(u, v);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2dv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord2dv(java.nio.DoubleBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(0.0, 0.0);
+    }
+
+    /** A raw {@code GL11.nglEvalCoord2dv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord2dvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2d(0.0, 0.0);
+    }
+
+    /** A raw {@code GL11.glEvalCoord2fv} (buffer form): evaluator guard seat. */
+    public static void glEvalCoord2fv(java.nio.FloatBuffer u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(0.0f, 0.0f);
+    }
+
+    /** A raw {@code GL11.nglEvalCoord2fv} (pointer form): evaluator guard seat. */
+    public static void glEvalCoord2fvPtr(long u) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalCoord2f(0.0f, 0.0f);
+    }
+
+    /** A raw {@code GL11.glEvalMesh1}: evaluator guard seat. */
+    public static void glEvalMesh1(int mode, int i1, int i2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalMesh1(mode, i1, i2);
+    }
+
+    /** A raw {@code GL11.glEvalMesh2}: evaluator guard seat. */
+    public static void glEvalMesh2(int mode, int i1, int i2, int j1, int j2) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalMesh2(mode, i1, i2, j1, j2);
+    }
+
+    /** A raw {@code GL11.glEvalPoint1}: evaluator guard seat. */
+    public static void glEvalPoint1(int i) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalPoint1(i);
+    }
+
+    /** A raw {@code GL11.glEvalPoint2}: evaluator guard seat. */
+    public static void glEvalPoint2(int i, int j) {
+        org.soutalab.facet.glcompat.GLSMDraws.glEvalPoint2(i, j);
+    }
+
+    /** A raw {@code GL11.glPrioritizeTextures} (buffer form): advisory, explicit no-op seat. */
+    public static void glPrioritizeTextures(java.nio.IntBuffer textures,
+            java.nio.FloatBuffer priorities) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrioritizeTextures(textures, priorities);
+    }
+
+    /** A raw {@code GL11.nglPrioritizeTextures} (pointer form): advisory, explicit no-op seat. */
+    public static void glPrioritizeTexturesPtr(int n, long textures, long priorities) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrioritizeTextures(null, null);
+    }
+
+    /** A raw {@code GL11.glAreTexturesResident} (buffer form): all resident by construction. */
+    public static boolean glAreTexturesResident(java.nio.IntBuffer textures,
+            java.nio.ByteBuffer residences) {
+        return org.soutalab.facet.glcompat.GLSMDraws.glAreTexturesResident(textures, residences);
+    }
+
+    /** A raw {@code GL11.nglAreTexturesResident} (pointer form): all resident by construction. */
+    public static boolean glAreTexturesResidentPtr(int n, long textures, long residences) {
+        if (residences != 0L) {
+            for (int i = 0; i < n; i++) {
+                org.lwjgl.system.MemoryUtil.memPutByte(residences + i, (byte) 1);
+            }
+        }
+        return true;
+    }
+
+    // Raw KHR_debug / GL43 debug family (e185 census): the GLSMDraws seats existed
+    // (explicit no-ops in the executor, like the invalidate family), but the transformer
+    // had no raw route, so a mod labelling objects or pushing debug groups straight
+    // through GL43/KHRDebug/ARBDebugOutput fell into the counted fallback and was
+    // reported as unmapped instead of reaching its seat.
+
+    /** A raw {@code GL43.glObjectLabel} CharSequence form. */
+    public static void glObjectLabel(int identifier, int name, CharSequence label) {
+        org.soutalab.facet.glcompat.GLSMDraws.glObjectLabel(identifier, name, label);
+    }
+
+    /** A raw {@code GL43.glObjectLabel} buffer form; the label is UTF-8 in the buffer. */
+    public static void glObjectLabel(int identifier, int name, java.nio.ByteBuffer label) {
+        glObjectLabel(identifier, name,
+                label == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(label));
+    }
+
+    /** A raw {@code GL43.nglObjectLabel} pointer form; a negative length is NUL-terminated. */
+    public static void glObjectLabelPtr(int identifier, int name, int length, long label) {
+        glObjectLabel(identifier, name, label == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(label)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(label, length));
+    }
+
+    /** A raw {@code GL43.glPushDebugGroup} CharSequence form. */
+    public static void glPushDebugGroup(int source, int id, CharSequence message) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPushDebugGroup(source, id, message);
+    }
+
+    /** A raw {@code GL43.glPushDebugGroup} buffer form; the message is UTF-8 in the buffer. */
+    public static void glPushDebugGroup(int source, int id, java.nio.ByteBuffer message) {
+        glPushDebugGroup(source, id,
+                message == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(message));
+    }
+
+    /** A raw {@code GL43.nglPushDebugGroup} pointer form; a negative length is NUL-terminated. */
+    public static void glPushDebugGroupPtr(int source, int id, int length, long message) {
+        glPushDebugGroup(source, id, message == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(message)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(message, length));
+    }
+
+    /** A raw {@code GL43.glPopDebugGroup}. */
+    public static void glPopDebugGroup() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPopDebugGroup();
+    }
+
+    /** A raw {@code GL43.glDebugMessageInsert} CharSequence form (ARB spelling shares it). */
+    public static void glDebugMessageInsert(int source, int type, int id, int severity,
+            CharSequence buf) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDebugMessageInsert(source, type, id, severity, buf);
+    }
+
+    /** A raw {@code GL43.glDebugMessageInsert} buffer form; the message is UTF-8 in the buffer. */
+    public static void glDebugMessageInsert(int source, int type, int id, int severity,
+            java.nio.ByteBuffer buf) {
+        glDebugMessageInsert(source, type, id, severity,
+                buf == null ? null : org.lwjgl.system.MemoryUtil.memUTF8(buf));
+    }
+
+    /** A raw {@code GL43.nglDebugMessageInsert} pointer form; a negative length is NUL-terminated. */
+    public static void glDebugMessageInsertPtr(int source, int type, int id, int severity,
+            int length, long buf) {
+        glDebugMessageInsert(source, type, id, severity, buf == 0L ? null
+                : length < 0 ? org.lwjgl.system.MemoryUtil.memUTF8(buf)
+                        : org.lwjgl.system.MemoryUtil.memUTF8(buf, length));
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} buffer form (ARB spelling shares it). */
+    public static void glDebugMessageControl(int source, int type, int severity,
+            java.nio.IntBuffer ids, boolean enabled) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDebugMessageControl(
+                source, type, severity, ids, enabled);
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} count form: no id list is supplied. */
+    public static void glDebugMessageControl(int source, int type, int severity, int count,
+            boolean enabled) {
+        glDebugMessageControl(source, type, severity, (java.nio.IntBuffer) null, enabled);
+    }
+
+    /** A raw {@code GL43.glDebugMessageControl} array form. */
+    public static void glDebugMessageControl(int source, int type, int severity, int[] ids,
+            boolean enabled) {
+        glDebugMessageControl(source, type, severity,
+                ids == null ? null : java.nio.IntBuffer.wrap(ids), enabled);
+    }
+
+    /** A raw {@code GL43.nglDebugMessageControl} pointer form. */
+    public static void glDebugMessageControlPtr(int source, int type, int severity, int count,
+            long ids, boolean enabled) {
+        glDebugMessageControl(source, type, severity,
+                ids == 0L || count <= 0 ? null
+                        : org.lwjgl.system.MemoryUtil.memIntBuffer(ids, count),
+                enabled);
+    }
+
+    /** A raw {@code GL11.glClearAccum}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glClearAccum(float red, float green, float blue, float alpha) {
+        org.soutalab.facet.glcompat.GLSMDraws.glClearAccum(red, green, blue, alpha);
+    }
+
+    /** A raw {@code GL11.glPixelZoom}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelZoom(float xfactor, float yfactor) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelZoom(xfactor, yfactor);
+    }
+
+    /** A raw {@code GL11.glPixelMapfv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapfv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapfv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glPixelMapuiv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapuiv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapuiv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glPixelMapusv}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelMapusv(int map, int mapsize, long values) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelMapusv(map, mapsize, values);
+    }
+
+    /** A raw {@code GL11.glCopyPixels}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glCopyPixels(int x, int y, int width, int height, int type) {
+        org.soutalab.facet.glcompat.GLSMDraws.glCopyPixels(x, y, width, height, type);
+    }
+
+    /** A raw {@code GL11.glDrawPixels}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glDrawPixels(int width, int height, int format, int type, long pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    /** A raw {@code GL11.glBitmap}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glBitmap(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, long bitmap) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+    }
+
+    /** A raw {@code EXTCompiledVertexArray.glLockArraysEXT}: routed to the guard seat. */
+    public static void glLockArraysEXT(int first, int count) {
+        org.soutalab.facet.glcompat.GLSMDraws.glLockArraysEXT(first, count);
+    }
+
+    /** A raw {@code EXTCompiledVertexArray.glUnlockArraysEXT}: routed to the guard seat. */
+    public static void glUnlockArraysEXT() {
+        org.soutalab.facet.glcompat.GLSMDraws.glUnlockArraysEXT();
+    }
+
+    // Raw state setters (q-1187): each GLSM seat and its capture route already existed; the
+    // transformer answered these names from its no-op set, so a mod setting them straight
+    // through GL11/GL31 silently kept whichever value the last mirrored call left. The hint
+    // forwards to the same seat the mirrored path writes, so readback and rendering agree.
+
+    /** A raw {@code GL11.glDrawBuffer}: selects the colour attachment later clears and draws land in. */
+    public static void glDrawBuffer(int mode) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glDrawBuffer(mode);
+    }
+
+    /** A raw {@code GL11.glReadBuffer}: selects the attachment later pixel reads take from. */
+    public static void glReadBuffer(int mode) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glReadBuffer(mode);
+    }
+
+    /** A raw {@code GL11.glLogicOp}: the colour logic operation the blend seat carries. */
+    public static void glLogicOp(int opcode) {
+        org.soutalab.facet.glcompat.GLSMBlend.glLogicOp(opcode);
+    }
+
+    /** A raw {@code GL11.glHint}: rasterizer hints (fog/perspective correction and friends). */
+    public static void glHint(int target, int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glHint(target, mode);
+    }
+
+    /** A raw {@code GL31.glPrimitiveRestartIndex}: the index value that restarts a primitive strip. */
+    public static void glPrimitiveRestartIndex(int index) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPrimitiveRestartIndex(index);
     }
 
     /** A raw {@code GL20.glDrawBuffers}: selects which attachments later draws and clears land in. */
@@ -3417,6 +5092,194 @@ public final class FacetGllessHint {
                 org.lwjgl.system.MemoryUtil.memGetInt(address + 8L));
     }
 
+    // Raw generic vertex attributes: the GLSMCurrentAttribs seat existed for the mirrored
+    // path, but no raw route answered these spellings, so a mod setting a constant attribute
+    // straight through GL20 kept the executor's default (0, 0, 0, 1) (e155 census).
+    public static void glVertexAttrib1s(int index, short v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1s(index, v0);
+    }
+
+    public static void glVertexAttrib1f(int index, float v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1f(index, v0);
+    }
+
+    public static void glVertexAttrib1d(int index, double v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1d(index, v0);
+    }
+
+    public static void glVertexAttrib2s(int index, short v0, short v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2s(index, v0, v1);
+    }
+
+    public static void glVertexAttrib2f(int index, float v0, float v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2f(index, v0, v1);
+    }
+
+    public static void glVertexAttrib2d(int index, double v0, double v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2d(index, v0, v1);
+    }
+
+    public static void glVertexAttrib3s(int index, short v0, short v1, short v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3s(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib3f(int index, float v0, float v1, float v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3f(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib3d(int index, double v0, double v1, double v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3d(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib4s(int index, short v0, short v1, short v2, short v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4s(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4d(int index, double v0, double v1, double v2, double v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4d(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4Nub(int index, byte v0, byte v1, byte v2, byte v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4Nub(index, v0, v1, v2, v3);
+    }
+
+    // Raw generic vertex attributes, vector and integer spellings (e222, q-1226; the scalar
+    // float spellings are #1019). The GLSMCurrentAttribs seat existed for the mirrored path,
+    // but no raw route answered these names, so a mod setting a constant attribute through
+    // them kept the executor's default (0, 0, 0, 1). GL fills unnamed components from
+    // (0, 0, 0, 1); the seat's 2f/3f/4f writes apply that fill, so each spelling narrows to
+    // the matching write. The integer spellings convert to float because the executor's
+    // generic-attribute store is float-only: values past 2^24 lose exactness, which is the
+    // seat's stated limit, not a silent drop. A null pointer leaves the seat untouched.
+
+    private static void vertexAttribFill(int index, float v0, float v1, float v2, float v3,
+            int components) {
+        switch (components) {
+            case 1:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2f(index, v0, 0.0f);
+                break;
+            case 2:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2f(index, v0, v1);
+                break;
+            case 3:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3f(index, v0, v1, v2);
+                break;
+            default:
+                org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3);
+                break;
+        }
+    }
+
+    // Component kinds for the vector readers: width in bytes plus the conversion GL applies.
+    private static final int ATTRIB_BYTE = 0;
+    private static final int ATTRIB_SHORT = 1;
+    private static final int ATTRIB_INT = 2;
+    private static final int ATTRIB_FLOAT = 3;
+    private static final int ATTRIB_DOUBLE = 4;
+    private static final int ATTRIB_UBYTE = 5;
+    private static final int ATTRIB_USHORT = 6;
+    private static final int ATTRIB_UINT = 7;
+    private static final int ATTRIB_NBYTE = 8;
+    private static final int ATTRIB_NSHORT = 9;
+    private static final int ATTRIB_NINT = 10;
+    private static final int ATTRIB_NUBYTE = 11;
+    private static final int ATTRIB_NUSHORT = 12;
+    private static final int ATTRIB_NUINT = 13;
+
+    private static float vertexAttribComponent(long address, int kind) {
+        switch (kind) {
+            case ATTRIB_BYTE:
+                return org.lwjgl.system.MemoryUtil.memGetByte(address);
+            case ATTRIB_SHORT:
+                return org.lwjgl.system.MemoryUtil.memGetShort(address);
+            case ATTRIB_INT:
+                return org.lwjgl.system.MemoryUtil.memGetInt(address);
+            case ATTRIB_FLOAT:
+                return org.lwjgl.system.MemoryUtil.memGetFloat(address);
+            case ATTRIB_DOUBLE:
+                return (float) org.lwjgl.system.MemoryUtil.memGetDouble(address);
+            case ATTRIB_UBYTE:
+                return org.lwjgl.system.MemoryUtil.memGetByte(address) & 0xFF;
+            case ATTRIB_USHORT:
+                return org.lwjgl.system.MemoryUtil.memGetShort(address) & 0xFFFF;
+            case ATTRIB_UINT:
+                return (float) (org.lwjgl.system.MemoryUtil.memGetInt(address) & 0xFFFFFFFFL);
+            case ATTRIB_NBYTE:
+                return Math.max(-1.0f, org.lwjgl.system.MemoryUtil.memGetByte(address) / 127.0f);
+            case ATTRIB_NSHORT:
+                return Math.max(-1.0f, org.lwjgl.system.MemoryUtil.memGetShort(address) / 32767.0f);
+            case ATTRIB_NINT:
+                return Math.max(-1.0f, org.lwjgl.system.MemoryUtil.memGetInt(address) / 2147483647.0f);
+            case ATTRIB_NUBYTE:
+                return (org.lwjgl.system.MemoryUtil.memGetByte(address) & 0xFF) / 255.0f;
+            case ATTRIB_NUSHORT:
+                return (org.lwjgl.system.MemoryUtil.memGetShort(address) & 0xFFFF) / 65535.0f;
+            default:
+                return (float) ((org.lwjgl.system.MemoryUtil.memGetInt(address) & 0xFFFFFFFFL)
+                        / 4294967295.0);
+        }
+    }
+
+    private static void vertexAttribV(int index, long address, int components, int kind) {
+        if (address == 0L) return;
+        int width = kind == ATTRIB_BYTE || kind == ATTRIB_UBYTE || kind == ATTRIB_NBYTE
+                || kind == ATTRIB_NUBYTE ? 1
+                : kind == ATTRIB_SHORT || kind == ATTRIB_USHORT || kind == ATTRIB_NSHORT
+                        || kind == ATTRIB_NUSHORT ? 2
+                : kind == ATTRIB_DOUBLE ? 8 : 4;
+        float[] values = {0.0f, 0.0f, 0.0f, 1.0f};
+        for (int i = 0; i < components; i++) {
+            values[i] = vertexAttribComponent(address + (long) i * width, kind);
+        }
+        vertexAttribFill(index, values[0], values[1], values[2], values[3], components);
+    }
+
+    public static void glVertexAttrib1sv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_SHORT); }
+    public static void glVertexAttrib1fv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_FLOAT); }
+    public static void glVertexAttrib1dv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib2sv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_SHORT); }
+    public static void glVertexAttrib2fv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_FLOAT); }
+    public static void glVertexAttrib2dv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib3sv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_SHORT); }
+    public static void glVertexAttrib3fv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_FLOAT); }
+    public static void glVertexAttrib3dv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib4sv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_SHORT); }
+    public static void glVertexAttrib4fv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_FLOAT); }
+    public static void glVertexAttrib4dv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_DOUBLE); }
+    public static void glVertexAttrib4bv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_BYTE); }
+    public static void glVertexAttrib4iv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_INT); }
+    public static void glVertexAttrib4ubv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_UBYTE); }
+    public static void glVertexAttrib4usv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_USHORT); }
+    public static void glVertexAttrib4uiv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_UINT); }
+    public static void glVertexAttrib4Nbv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NBYTE); }
+    public static void glVertexAttrib4Nsv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NSHORT); }
+    public static void glVertexAttrib4Niv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NINT); }
+    public static void glVertexAttrib4Nubv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NUBYTE); }
+    public static void glVertexAttrib4Nusv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NUSHORT); }
+    public static void glVertexAttrib4Nuiv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_NUINT); }
+
+    public static void glVertexAttribI1i(int index, int v0) { vertexAttribFill(index, v0, 0.0f, 0.0f, 1.0f, 1); }
+    public static void glVertexAttribI2i(int index, int v0, int v1) { vertexAttribFill(index, v0, v1, 0.0f, 1.0f, 2); }
+    public static void glVertexAttribI3i(int index, int v0, int v1, int v2) { vertexAttribFill(index, v0, v1, v2, 1.0f, 3); }
+    public static void glVertexAttribI4i(int index, int v0, int v1, int v2, int v3) { vertexAttribFill(index, v0, v1, v2, v3, 4); }
+    public static void glVertexAttribI1ui(int index, int v0) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), 0.0f, 0.0f, 1.0f, 1); }
+    public static void glVertexAttribI2ui(int index, int v0, int v1) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), (float) (v1 & 0xFFFFFFFFL), 0.0f, 1.0f, 2); }
+    public static void glVertexAttribI3ui(int index, int v0, int v1, int v2) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), (float) (v1 & 0xFFFFFFFFL), (float) (v2 & 0xFFFFFFFFL), 1.0f, 3); }
+    public static void glVertexAttribI4ui(int index, int v0, int v1, int v2, int v3) { vertexAttribFill(index, (float) (v0 & 0xFFFFFFFFL), (float) (v1 & 0xFFFFFFFFL), (float) (v2 & 0xFFFFFFFFL), (float) (v3 & 0xFFFFFFFFL), 4); }
+
+    public static void glVertexAttribI1iv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_INT); }
+    public static void glVertexAttribI2iv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_INT); }
+    public static void glVertexAttribI3iv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_INT); }
+    public static void glVertexAttribI4iv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_INT); }
+    public static void glVertexAttribI1uiv(int index, long address) { vertexAttribV(index, address, 1, ATTRIB_UINT); }
+    public static void glVertexAttribI2uiv(int index, long address) { vertexAttribV(index, address, 2, ATTRIB_UINT); }
+    public static void glVertexAttribI3uiv(int index, long address) { vertexAttribV(index, address, 3, ATTRIB_UINT); }
+    public static void glVertexAttribI4uiv(int index, long address) { vertexAttribV(index, address, 4, ATTRIB_UINT); }
+
     /** Maps the bound buffer's storage, as {@code glMapBuffer}/{@code glMapBufferRange} do; 0 is GL's NULL. */
     public static long glMapBuffer(int target, boolean range, long offset, long length, int access) {
         return org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mapBufferRoute(target, range, offset, length, access);
@@ -3472,6 +5335,129 @@ public final class FacetGllessHint {
 
     public static void glDepthRangef(float near, float far) {
         org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthRange(near, far);
+    }
+
+    /** Indexed viewport (glViewportIndexedf, q-1182): index 0 also takes the scalar seat. */
+    public static void glViewportIndexed(int index, float x, float y, float width, float height) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.viewportIndexed(index, x, y, width, height);
+    }
+
+    /** Indexed scissor box (glScissorIndexed, q-1182): index 0 also takes the scalar seat. */
+    public static void glScissorIndexed(int index, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.scissorIndexed(index, x, y, width, height);
+    }
+
+    /** Indexed depth range (glDepthRangeIndexed, q-1182): index 0 also takes the scalar seat. */
+    public static void glDepthRangeIndexed(int index, double near, double far) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.depthRangeIndexed(index, near, far);
+    }
+
+    /** Indexed sample mask word (glSampleMaski, q-1182). */
+    public static void glSampleMaski(int index, int mask) {
+        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().sampleMaski(index, mask);
+    }
+
+    /** Minimum sample shading fraction (glMinSampleShading, q-1182). */
+    public static void glMinSampleShading(float value) {
+        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value);
+        org.soutalab.facet.glcompat.GLSMRasterizer.glMinSampleShading(value);
+    }
+
+    // Indexed array/vector spellings (q-1209): the scalar indexed seats above existed
+    // (q-1182) but the v/Arrayv forms had no raw route, so a mod writing viewports,
+    // scissor boxes or depth ranges through GL41 fell into the counted fallback.
+    // Each element forwards to the same scalar indexed seat, index 0 included.
+
+    /** A raw {@code GL41.nglViewportIndexedv}: one viewport from a float pointer. */
+    public static void glViewportIndexedvPtr(int index, long v) {
+        if (v == 0L) return;
+        glViewportIndexed(index,
+                org.lwjgl.system.MemoryUtil.memGetFloat(v),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 4L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 8L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(v + 12L));
+    }
+
+    /** A raw {@code GL41.glViewportIndexedv}: one viewport from a FloatBuffer. */
+    public static void glViewportIndexedv(int index, java.nio.FloatBuffer v) {
+        if (v == null || v.remaining() < 4) return;
+        int p = v.position();
+        glViewportIndexed(index, v.get(p), v.get(p + 1), v.get(p + 2), v.get(p + 3));
+    }
+
+    /** A raw {@code GL41.nglViewportArrayv}: count viewports from a float pointer. */
+    public static void glViewportArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glViewportIndexedvPtr(first + i, v + 16L * i);
+        }
+    }
+
+    /** A raw {@code GL41.glViewportArrayv}: viewports from a FloatBuffer. */
+    public static void glViewportArrayv(int first, java.nio.FloatBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 4;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glViewportIndexed(first + i, v.get(p + 4 * i), v.get(p + 4 * i + 1),
+                    v.get(p + 4 * i + 2), v.get(p + 4 * i + 3));
+        }
+    }
+
+    /** A raw {@code GL41.nglScissorIndexedv}: one scissor box from an int pointer. */
+    public static void glScissorIndexedvPtr(int index, long v) {
+        if (v == 0L) return;
+        glScissorIndexed(index,
+                org.lwjgl.system.MemoryUtil.memGetInt(v),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 4L),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 8L),
+                org.lwjgl.system.MemoryUtil.memGetInt(v + 12L));
+    }
+
+    /** A raw {@code GL41.glScissorIndexedv}: one scissor box from an IntBuffer. */
+    public static void glScissorIndexedv(int index, java.nio.IntBuffer v) {
+        if (v == null || v.remaining() < 4) return;
+        int p = v.position();
+        glScissorIndexed(index, v.get(p), v.get(p + 1), v.get(p + 2), v.get(p + 3));
+    }
+
+    /** A raw {@code GL41.nglScissorArrayv}: count scissor boxes from an int pointer. */
+    public static void glScissorArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glScissorIndexedvPtr(first + i, v + 16L * i);
+        }
+    }
+
+    /** A raw {@code GL41.glScissorArrayv}: scissor boxes from an IntBuffer. */
+    public static void glScissorArrayv(int first, java.nio.IntBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 4;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glScissorIndexed(first + i, v.get(p + 4 * i), v.get(p + 4 * i + 1),
+                    v.get(p + 4 * i + 2), v.get(p + 4 * i + 3));
+        }
+    }
+
+    /** A raw {@code GL41.nglDepthRangeArrayv}: count depth ranges from a double pointer. */
+    public static void glDepthRangeArrayvPtr(int first, int count, long v) {
+        if (v == 0L) return;
+        for (int i = 0; i < count; i++) {
+            glDepthRangeIndexed(first + i,
+                    org.lwjgl.system.MemoryUtil.memGetDouble(v + 16L * i),
+                    org.lwjgl.system.MemoryUtil.memGetDouble(v + 16L * i + 8L));
+        }
+    }
+
+    /** A raw {@code GL41.glDepthRangeArrayv}: depth ranges from a DoubleBuffer. */
+    public static void glDepthRangeArrayv(int first, java.nio.DoubleBuffer v) {
+        if (v == null) return;
+        int count = v.remaining() / 2;
+        int p = v.position();
+        for (int i = 0; i < count; i++) {
+            glDepthRangeIndexed(first + i, v.get(p + 2 * i), v.get(p + 2 * i + 1));
+        }
     }
 
     /** Raw uniform-block introspection: zeroed integer and empty-name answers. */
@@ -4139,5 +6125,823 @@ public final class FacetGllessHint {
             org.soutalab.facet.forge.mixin.FacetMixinPlugin.LOGGER.warn(
                     "FACET_GLSTUB window hint failed in the transformer path: {}", error.toString());
         }
+    }
+
+    /**
+     * A raw {@code GL11.glTexGeni}: texture-coordinate generation written straight through GL11,
+     * bypassing the GlStateManager mirror. Routed to both seats the mirror maintains: the
+     * rendering seat ({@code NativeTexGen}, as the tex-env writes above go to their native seat)
+     * and the GLSM ledger seat, so a raw write is visible to both lanes (e132).
+     */
+    public static void glTexGeni(int coord, int pname, int param) {
+        texGenMode(coord, pname, param);
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGeni(coord, pname, param);
+    }
+
+    /** A raw {@code GL11.glTexGenf}: the float form of the same write. */
+    public static void glTexGenf(int coord, int pname, float param) {
+        texGenMode(coord, pname, Math.round(param));
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGenf(coord, pname, param);
+    }
+
+    /** A raw {@code GL11.glTexGend}: the double form of the same write. */
+    public static void glTexGend(int coord, int pname, double param) {
+        texGenMode(coord, pname, (int) Math.round(param));
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGend(coord, pname, param);
+    }
+
+    /** A raw {@code GL11.glTexGenfv}: mode or plane through a float buffer, position unmoved. */
+    public static void glTexGenfv(int coord, int pname, java.nio.FloatBuffer params) {
+        if (params != null && params.remaining() >= 1) {
+            int at = params.position();
+            if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+                texGenMode(coord, pname, Math.round(params.get(at)));
+            } else if (params.remaining() >= 4) {
+                texGenPlane(coord, pname, params.get(at), params.get(at + 1),
+                        params.get(at + 2), params.get(at + 3));
+            }
+        }
+        if (params != null) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
+        }
+    }
+
+    /** A raw {@code GL11.glTexGeniv}: the int-buffer form of the same write. */
+    public static void glTexGeniv(int coord, int pname, java.nio.IntBuffer params) {
+        if (params != null && params.remaining() >= 1 && pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            texGenMode(coord, pname, params.get(params.position()));
+        }
+        if (params != null) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
+        }
+    }
+
+    /** A raw {@code GL11.glTexGendv}: the double-buffer form of the same write. */
+    public static void glTexGendv(int coord, int pname, java.nio.DoubleBuffer params) {
+        if (params != null && params.remaining() >= 1) {
+            int at = params.position();
+            if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+                texGenMode(coord, pname, (int) Math.round(params.get(at)));
+            } else if (params.remaining() >= 4) {
+                texGenPlane(coord, pname, (float) params.get(at), (float) params.get(at + 1),
+                        (float) params.get(at + 2), (float) params.get(at + 3));
+            }
+        }
+        if (params != null) {
+            org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, params);
+        }
+    }
+
+    /** {@code nglTexGenfv}: the pointer form of the float-buffer write. */
+    public static void glTexGenPtrF(int coord, int pname, long values) {
+        if (values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            glTexGenf(coord, pname, org.lwjgl.system.MemoryUtil.memGetFloat(values));
+        } else {
+            java.nio.FloatBuffer plane = org.lwjgl.system.MemoryUtil.memFloatBuffer(values, 4);
+            glTexGenfv(coord, pname, plane);
+        }
+    }
+
+    /** {@code nglTexGeniv}: the pointer form of the int-buffer write. */
+    public static void glTexGenPtrI(int coord, int pname, long values) {
+        if (values != 0L && pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            glTexGeni(coord, pname, org.lwjgl.system.MemoryUtil.memGetInt(values));
+        }
+    }
+
+    /** {@code nglTexGendv}: the pointer form of the double-buffer write. */
+    public static void glTexGenPtrD(int coord, int pname, long values) {
+        if (values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) { // GL_TEXTURE_GEN_MODE
+            glTexGend(coord, pname, org.lwjgl.system.MemoryUtil.memGetDouble(values));
+        } else {
+            java.nio.DoubleBuffer plane = org.lwjgl.system.MemoryUtil.memDoubleBuffer(values, 4);
+            glTexGendv(coord, pname, plane);
+        }
+    }
+
+    /** GL_S..GL_Q (0x2000..0x2003) onto the rendering seat's coordinate ordinals. */
+    private static void texGenMode(int coord, int pname, int mode) {
+        if (pname == 0x2500 && coord >= 0x2000 && coord <= 0x2003) { // GL_TEXTURE_GEN_MODE
+            org.soutalab.facet.vulkan.NativeTexGen.current().setMode(coord - 0x2000, mode);
+        }
+    }
+
+    private static void texGenPlane(int coord, int pname, float a, float b, float c, float d) {
+        if (coord >= 0x2000 && coord <= 0x2003) {
+            org.soutalab.facet.vulkan.NativeTexGen.current().setPlane(coord - 0x2000, pname, a, b, c, d);
+        }
+    }
+
+    /** A raw {@code GL46.glPolygonOffsetClamp}: the clamped polygon-offset seat. */
+    public static void glPolygonOffsetClamp(float factor, float units, float clamp) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonOffsetClamp(factor, units, clamp);
+    }
+
+    /** A raw {@code GL11.glPolygonStipple}: the seat's explicit unsupported report, not silence. */
+    public static void glPolygonStipple(java.nio.ByteBuffer pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonStipple(pattern);
+    }
+
+    /** {@code nglPolygonStipple}: the pointer form of the same report. */
+    public static void glPolygonStipplePtr(long pattern) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonStipple(
+                pattern == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(pattern, 128));
+    }
+
+    /** A raw {@code GL11.glPolygonMode}: the front/back fill mode the rasterizer seat tracks. */
+    public static void glPolygonMode(int face, int mode) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonMode(face, mode);
+    }
+
+    /** A raw {@code GL14.glPointParameterf}: point attenuation/threshold state. */
+    public static void glPointParameterf(int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameterf(pname, param);
+    }
+
+    /** A raw {@code GL14.glPointParameteri}: point attenuation/threshold state. */
+    public static void glPointParameteri(int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameteri(pname, param);
+    }
+
+    /** A raw {@code GL14.glPointParameterfv}: the buffer form of the point-parameter seat. */
+    public static void glPointParameterfv(int pname, java.nio.FloatBuffer params) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameter(pname, params);
+    }
+
+    /** A raw {@code GL14.glPointParameteriv}: the buffer form of the point-parameter seat. */
+    public static void glPointParameteriv(int pname, java.nio.IntBuffer params) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointParameter(pname, params);
+    }
+
+    /** A raw {@code GL11.glClipPlane}: the user clip-plane equation the seat transforms. */
+    public static void glClipPlane(int plane, java.nio.DoubleBuffer equation) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glClipPlane(plane, equation);
+    }
+
+    /** A raw {@code GL13.glClientActiveTexture}: selects the unit client texcoord state lands on. */
+    public static void glClientActiveTexture(int texture) {
+        org.soutalab.facet.glcompat.GLSMTextures.glClientActiveTexture(texture);
+    }
+
+    /** A raw {@code GL11.glInterleavedArrays}: enables the interleaved client arrays at {@code pointer}. */
+    public static void glInterleavedArrays(int format, int stride, long pointer) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glInterleavedArrays(format, stride, pointer);
+    }
+
+    /** A raw {@code GL11.glPixelTransferf}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glPixelTransferf(int pname, float param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelTransferf(pname, param);
+    }
+
+    /** A raw {@code GL11.glPixelTransferi}: the integer form of the same write. */
+    public static void glPixelTransferi(int pname, int param) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPixelTransferi(pname, param);
+    }
+
+    /** A raw {@code GL11.glAccum}: routed to the seat, which guards the unsupported FFP op. */
+    public static void glAccum(int op, float value) {
+        org.soutalab.facet.glcompat.GLSMDraws.glAccum(op, value);
+    }
+
+
+    public static void glBindVertexArrayAPPLE(int array) {
+        org.soutalab.facet.glcompat.GLStateManager.glBindVertexArrayAPPLE(array);
+    }
+
+    public static void glBindMultiTextureEXT(int texunit, int target, int texture) {
+        org.soutalab.facet.glcompat.GLStateManager.glBindMultiTextureEXT(texunit, target, texture);
+    }
+
+    public static void glValidateProgram(int program) {
+        org.soutalab.facet.glcompat.GLStateManager.glValidateProgram(program);
+    }
+
+    public static void glProgramParameteri(int program, int pname, int value) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glProgramParameteri(program, pname, value);
+    }
+
+    public static void glNamedFramebufferTextureLayer(int framebuffer, int attachment, int texture, int level, int layer) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureLayer(framebuffer, attachment, texture, level, layer);
+    }
+
+    public static void glNamedFramebufferTextureEXT(int framebuffer, int attachment, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureEXT(framebuffer, attachment, texture, level);
+    }
+
+    public static void glNamedFramebufferTexture1DEXT(int framebuffer, int attachment, int textarget, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture1DEXT(framebuffer, attachment, textarget, texture, level);
+    }
+
+    public static void glNamedFramebufferTexture2DEXT(int framebuffer, int attachment, int textarget, int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture2DEXT(framebuffer, attachment, textarget, texture, level);
+    }
+
+    public static void glNamedFramebufferTexture3DEXT(int framebuffer, int attachment, int textarget, int texture, int level, int zoffset) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTexture3DEXT(framebuffer, attachment, textarget, texture, level, zoffset);
+    }
+
+    public static void glNamedFramebufferTextureFaceEXT(int framebuffer, int attachment, int texture, int level, int face) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferTextureFaceEXT(framebuffer, attachment, texture, level, face);
+    }
+
+    public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferRenderbuffer(framebuffer, attachment, renderbuffertarget, renderbuffer);
+    }
+
+    public static void glNamedRenderbufferStorage(int renderbuffer, int internalformat, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedRenderbufferStorage(renderbuffer, internalformat, width, height);
+    }
+
+    public static void glGenerateTextureMipmap(int texture) {
+        org.soutalab.facet.glcompat.GLStateManager.glGenerateTextureMipmap(texture);
+    }
+
+    public static void glCopyTextureSubImage3D(int texture, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLStateManager.glCopyTextureSubImage3D(texture, level, xoffset, yoffset, zoffset, x, y, width, height);
+    }
+
+    public static void glEdgeFlagPointer(int stride, long pointer) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8079, 1, 0x1401, stride,
+                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glEdgeFlagPointer(stride, pointer);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glSecondaryColorPointer(int size, int type, int stride, long pointer) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x845E, size, type, stride,
+                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glSecondaryColorPointer(size, type, stride, pointer);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glFogCoordPointer(int type, int stride, long pointer) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8457, 1, type, stride,
+                pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glFogCoordPointer(type, stride, pointer);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    /**
+     * The raw current-normal spellings, forwarded to the GLSMCurrentAttribs seats the GlStateManager
+     * hooks use. The seat also feeds the immediate recorder while a legacy draw is open, so a normal
+     * set between glBegin/glEnd lands on the vertices that follow it.
+     */
+    public static void glNormal3f(float nx, float ny, float nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3f(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3b(byte nx, byte ny, byte nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3b(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3s(short nx, short ny, short nz) {
+        glNormal3f(nx / 32767.0f, ny / 32767.0f, nz / 32767.0f);
+    }
+
+    public static void glNormal3d(double nx, double ny, double nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3d(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3i(int nx, int ny, int nz) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3i(nx, ny, nz);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glNormal3fv(long address) {
+        if (address == 0L) {
+            return;
+        }
+        glNormal3f(org.lwjgl.system.MemoryUtil.memGetFloat(address),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 4L),
+                org.lwjgl.system.MemoryUtil.memGetFloat(address + 8L));
+    }
+
+    public static void glEdgeFlag(boolean flag) {
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glEdgeFlag(flag);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
+    public static void glEdgeFlagv(long address) {
+        if (address == 0L) {
+            return;
+        }
+        glEdgeFlag(org.lwjgl.system.MemoryUtil.memGetByte(address) != 0);
+    }
+
+    /** A raw {@code GL30.glUniform1ui}: unsigned-int scalar uniform (the [fi] scalar route never matched ui). */
+    public static void glUniform1ui(int location, int x) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform1ui(location, x);
+    }
+
+    /** A raw {@code GL30.glUniform2ui}. */
+    public static void glUniform2ui(int location, int x, int y) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform2ui(location, x, y);
+    }
+
+    /** A raw {@code GL30.glUniform3ui}. */
+    public static void glUniform3ui(int location, int x, int y, int z) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform3ui(location, x, y, z);
+    }
+
+    /** A raw {@code GL30.glUniform4ui}. */
+    public static void glUniform4ui(int location, int x, int y, int z, int w) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform4ui(location, x, y, z, w);
+    }
+
+    /** A raw {@code GL40.glUniform1d}: double scalar uniform. */
+    public static void glUniform1d(int location, double x) {
+        org.soutalab.facet.glcompat.GLStateManager.glUniform1d(location, x);
+    }
+
+    public static void glTexStorage1D(int target, int levels, int internalFormat, int width) {
+        if (levels > 0 && width > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtent(target, 0, internalFormat, width, 1);
+        }
+    }
+
+    public static void glTexStorageNamed1D(int texture, int levels, int internalFormat, int width) {
+        if (texture > 0 && levels > 0 && width > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtentForName(texture, 0, internalFormat, width, 1);
+        }
+    }
+
+    public static void glTexStorageMultisample(int target, int samples, int internalFormat, int width, int height) {
+        if (samples > 0 && width > 0 && height > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtent(target, 0, internalFormat, width, height);
+        }
+    }
+
+    public static void glTexStorageNamedMultisample(int texture, int samples, int internalFormat, int width, int height) {
+        if (texture > 0 && samples > 0 && width > 0 && height > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().recordExtentForName(texture, 0, internalFormat, width, height);
+        }
+    }
+
+    /** Raw {@code GL40.glPatchParameteri}: recorded in the GLSM patch seat (e192). */
+    public static void glPatchParameteri(int pname, int value) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPatchParameteri(pname, value);
+    }
+
+    /** Raw {@code GL40.glPatchParameterfv} (pointer form): default tessellation levels (e192). */
+    public static void glPatchParameterfvPtr(int pname, long values) {
+        if (values == 0L) return;
+        final int count = pname == 0x8E75 ? 2 : 4;
+        final float[] read = new float[count];
+        for (int i = 0; i < count; i++) {
+            read[i] = org.lwjgl.system.MemoryUtil.memGetFloat(values + 4L * i);
+        }
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPatchParameterfv(pname, read);
+    }
+
+    /** Raw {@code GL11.glFrustum}: a mod building its own projection reached no mirror at all (e189). */
+    public static void glFrustum(double left, double right, double bottom, double top, double near, double far) {
+        var backend = rawMatrix(MATRIX_FRUSTUM);
+        if (backend != null) backend.frustum(left, right, bottom, top, near, far);
+    }
+
+    /** Raw {@code nglTexGeniv} (pointer form). */
+    private static final int GL_TEXTURE_GEN_MODE = 0x2500;
+
+    public static void glTexGenivPtr(int coord, int pname, long params) {
+        if (params == 0L) return;
+        int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
+        int[] values = new int[count];
+        for (int i = 0; i < count; i++) {
+            values[i] = org.lwjgl.system.MemoryUtil.memGetInt(params + (long) i * 4L);
+        }
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, java.nio.IntBuffer.wrap(values));
+    }
+
+    /** Raw {@code nglTexGenfv} (pointer form). */
+    public static void glTexGenfvPtr(int coord, int pname, long params) {
+        if (params == 0L) return;
+        int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
+        float[] values = new float[count];
+        for (int i = 0; i < count; i++) {
+            values[i] = org.lwjgl.system.MemoryUtil.memGetFloat(params + (long) i * 4L);
+        }
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, java.nio.FloatBuffer.wrap(values));
+    }
+
+    /** Raw {@code nglTexGendv} (pointer form). */
+    public static void glTexGendvPtr(int coord, int pname, long params) {
+        if (params == 0L) return;
+        int count = pname == GL_TEXTURE_GEN_MODE ? 1 : 4;
+        double[] values = new double[count];
+        for (int i = 0; i < count; i++) {
+            values[i] = org.lwjgl.system.MemoryUtil.memGetDouble(params + (long) i * 8L);
+        }
+        org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexGen(coord, pname, java.nio.DoubleBuffer.wrap(values));
+    }
+
+    /** A raw {@code GL43.glInvalidateBufferData}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateBufferData(int buffer) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateBufferData(buffer);
+    }
+
+    /** A raw {@code GL43.glInvalidateBufferSubData}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateBufferSubData(int buffer, long offset, long length) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateBufferSubData(buffer, offset, length);
+    }
+
+    /** A raw {@code GL43.glInvalidateTexImage}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateTexImage(int texture, int level) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateTexImage(texture, level);
+    }
+
+    /** A raw {@code GL43.glInvalidateFramebuffer} (pointer form): advisory, explicit no-op seat. */
+    public static void glInvalidateFramebufferPtr(int target, int numAttachments, long attachments) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateFramebuffer(target, numAttachments, attachments);
+    }
+
+    public static void glTexBuffer(int target, int internalFormat, int buffer) {
+        recordBufferTextureExtent(target, 0, internalFormat, buffer, 0L, -1L);
+    }
+
+    public static void glTexBufferRange(int target, int internalFormat, int buffer, long offset, long size) {
+        recordBufferTextureExtent(target, 0, internalFormat, buffer, offset, size);
+    }
+
+    public static void glTextureBufferNamed(int texture, int internalFormat, int buffer) {
+        recordBufferTextureExtent(0, texture, internalFormat, buffer, 0L, -1L);
+    }
+
+    /** Texel size of the sized internal formats legal for buffer textures; 0 for anything else. */
+    private static int bufferTextureTexelBytes(int internalFormat) {
+        return switch (internalFormat) {
+            case 0x8229, 0x8231, 0x8232 -> 1; // R8, R8I, R8UI
+            case 0x822A, 0x822D, 0x8233, 0x8234, 0x822B, 0x8237, 0x8238 -> 2; // R16, R16F, R16I, R16UI, RG8, RG8I, RG8UI
+            case 0x822E, 0x8235, 0x8236, 0x822C, 0x822F, 0x8239, 0x823A, 0x8058, 0x8D8E, 0x8D7C -> 4;
+            // R32F, R32I, R32UI, RG16, RG16F, RG16I, RG16UI, RGBA8, RGBA8I, RGBA8UI
+            case 0x8230, 0x823B, 0x823C, 0x805B, 0x881A, 0x8D88, 0x8D76 -> 8;
+            // RG32F, RG32I, RG32UI, RGBA16, RGBA16F, RGBA16I, RGBA16UI
+            case 0x8815, 0x8D83, 0x8D71 -> 12; // RGB32F, RGB32I, RGB32UI
+            case 0x8814, 0x8D82, 0x8D70 -> 16; // RGBA32F, RGBA32I, RGBA32UI
+            default -> 0;
+        };
+    }
+
+    /** A raw {@code GL45.glFlushMappedNamedBufferRange}: publishes a named mapped range's writes. */
+    public static void glFlushMappedNamedBufferRange(int buffer, long offset, long length) {
+        org.soutalab.facet.glcompat.GLSMBuffers.glFlushMappedNamedBufferRange(buffer, offset, length);
+    }
+
+    public static void glDrawPixelsPtr(int width, int height, int format, int type, long pixels) {
+        org.soutalab.facet.glcompat.GLSMDraws.glDrawPixels(width, height, format, type, pixels);
+    }
+
+    /** Raw DSA vertex-array family: named-object spellings of the bound-VAO seats (e204). */
+    public static void glEnableVertexArrayAttrib(int vaobj, int index) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glEnableVertexArrayAttrib(vaobj, index);
+    }
+
+    public static void glDisableVertexArrayAttrib(int vaobj, int index) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glDisableVertexArrayAttrib(vaobj, index);
+    }
+
+    public static void glVertexArrayElementBuffer(int vaobj, int buffer) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayElementBuffer(vaobj, buffer);
+    }
+
+    public static void glVertexArrayVertexBuffer(int vaobj, int bindingindex, int buffer, long offset, int stride) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayVertexBuffer(vaobj, bindingindex, buffer, offset, stride);
+    }
+
+    public static void glBindVertexBuffersPtr(int first, int count, long buffers, long offsets, long strides) {
+        if (count <= 0 || buffers == 0L || offsets == 0L || strides == 0L) return;
+        java.nio.IntBuffer bufferIds = org.lwjgl.system.MemoryUtil.memIntBuffer(buffers, count);
+        java.nio.LongBuffer offsetValues = org.lwjgl.system.MemoryUtil.memLongBuffer(offsets, count);
+        java.nio.IntBuffer strideValues = org.lwjgl.system.MemoryUtil.memIntBuffer(strides, count);
+        for (int i = 0; i < count; i++) {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glBindVertexBuffer(first + i,
+                    bufferIds.get(i), offsetValues.get(i), strideValues.get(i));
+        }
+    }
+
+    public static void glVertexArrayAttribIFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribIFormat(vaobj, attribindex, size, type,
+                relativeoffset);
+    }
+
+    public static void glVertexArrayAttribLFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribLFormat(vaobj, attribindex, size, type,
+                relativeoffset);
+    }
+
+    public static void glVertexArrayAttribBinding(int vaobj, int attribindex, int bindingindex) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribBinding(vaobj, attribindex, bindingindex);
+    }
+
+    public static void glVertexArrayBindingDivisor(int vaobj, int bindingindex, int divisor) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayBindingDivisor(vaobj, bindingindex, divisor);
+    }
+
+    public static void glGetVertexArrayiv(int vaobj, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glGetVertexArrayiv(vaobj, pname, params);
+    }
+
+    public static void glGetVertexArrayIndexediv(int vaobj, int index, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glGetVertexArrayIndexediv(vaobj, index, pname, params);
+    }
+
+    public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glGetVertexArrayIndexed64iv(vaobj, index, pname, params);
+    }
+
+    /** A raw {@code GL43.glInvalidateSubFramebuffer} (pointer form): advisory, explicit no-op seat. */
+    public static void glInvalidateSubFramebufferPtr(int target, int numAttachments, long attachments,
+            int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateSubFramebuffer(target, numAttachments,
+                attachments, x, y, width, height);
+    }
+
+    /** A raw {@code GL43.glInvalidateTexSubImage}: advisory invalidation, explicit no-op seat. */
+    public static void glInvalidateTexSubImage(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth) {
+        org.soutalab.facet.glcompat.GLSMDraws.glInvalidateTexSubImage(texture, level, xoffset, yoffset,
+                zoffset, width, height, depth);
+    }
+
+    /** Raw {@code glPrimitiveBoundingBox}: recorded in the GLSM bounding-box seat (e192). */
+    public static void glPrimitiveBoundingBox(float minX, float minY, float minZ, float minW,
+            float maxX, float maxY, float maxZ, float maxW) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPrimitiveBoundingBox(minX, minY, minZ, minW,
+                maxX, maxY, maxZ, maxW);
+    }
+
+    public static void glBitmapPtr(int width, int height, float xorig, float yorig,
+            float xmove, float ymove, long bitmap) {
+        org.soutalab.facet.glcompat.GLSMDraws.glBitmap(width, height, xorig, yorig, xmove, ymove, bitmap);
+    }
+
+    public static void glTextureBufferRangeNamed(int texture, int internalFormat, int buffer, long offset,
+            long size) {
+        recordBufferTextureExtent(0, texture, internalFormat, buffer, offset, size);
+    }
+
+    public static void glVertexArrayAttribFormat(int vaobj, int attribindex, int size, int type, boolean normalized,
+            int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayAttribFormat(vaobj, attribindex, size, type,
+                normalized, relativeoffset);
+    }
+
+    public static void glVertexArrayVertexBuffersPtr(int vaobj, int first, int count, long buffers, long offsets,
+            long strides) {
+        if (count <= 0 || buffers == 0L || offsets == 0L || strides == 0L) return;
+        java.nio.IntBuffer bufferIds = org.lwjgl.system.MemoryUtil.memIntBuffer(buffers, count);
+        java.nio.LongBuffer offsetValues = org.lwjgl.system.MemoryUtil.memLongBuffer(offsets, count);
+        java.nio.IntBuffer strideValues = org.lwjgl.system.MemoryUtil.memIntBuffer(strides, count);
+        for (int i = 0; i < count; i++) {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glVertexArrayVertexBuffer(vaobj, first + i,
+                    bufferIds.get(i), offsetValues.get(i), strideValues.get(i));
+        }
+    }
+
+    /**
+     * The rest of the program lifecycle (e170 census): create/attach/link/deleteProgram were
+     * routed, but deleteShader, detach, validate, programParameteri and the attrib/frag-data
+     * location bindings fell into the counted fallback, so a mod program's attribute and
+     * output assignments silently vanished before link. Seats and capture cases already exist
+     * (GLSMPrograms / DirectGlCaptureEntry); only this raw route was missing.
+     */
+    public static void glDeleteShader(int shader) {
+        // Ledger retirement, as in glDeleteProgram above and the capture delete seat.
+        org.soutalab.facet.vulkan.GlsmNameLedger.current().removeName(shader);
+        org.soutalab.facet.glcompat.GLSMPrograms.glDeleteShader(shader);
+    }
+
+    public static void glDetachShader(int program, int shader) {
+        org.soutalab.facet.glcompat.GLSMPrograms.glDetachShader(program, shader);
+    }
+
+    public static void glBindAttribLocationPtr(int program, int index, long name) {
+        if (name != 0L) {
+            org.soutalab.facet.glcompat.GLSMPrograms.glBindAttribLocation(program, index,
+                    org.lwjgl.system.MemoryUtil.memUTF8(name));
+        }
+    }
+
+    public static void glBindFragDataLocationPtr(int program, int colorNumber, long name) {
+        if (name != 0L) {
+            org.soutalab.facet.glcompat.GLSMPrograms.glBindFragDataLocation(program, colorNumber,
+                    org.lwjgl.system.MemoryUtil.memUTF8(name));
+        }
+    }
+
+    private static int texUploadBytes(int format, int type, int width, int height) {
+        int comps;
+        switch (format) {
+            case 0x1903: case 0x1906: case 0x1909: case 0x1902: case 0x8D94: comps = 1; break;
+            case 0x190A: case 0x8227: case 0x84F9: comps = 2; break;
+            case 0x1907: comps = 3; break;
+            default: comps = 4; break;
+        }
+        int typeSize;
+        switch (type) {
+            case 0x1403: case 0x1402: case 0x140B: typeSize = 2; break;
+            case 0x1405: case 0x1404: case 0x1406: typeSize = 4; break;
+            case 0x1407: typeSize = 8; break;
+            default: typeSize = 1; break;
+        }
+        int row = Math.max(width,
+                org.soutalab.facet.vulkan.PixelUnpackState.current().unpackRowLength());
+        long size = (long) comps * typeSize * ((long) row * Math.max(0, height - 1) + width);
+        return (int) Math.max(1L, Math.min(size, Integer.MAX_VALUE - 8));
+    }
+
+    public static void glWaitSync(long sync, int flags, long timeout) {
+        org.soutalab.facet.glcompat.GLSMBuffers.glWaitSync(sync, flags, timeout);
+    }
+
+    public static void glFlushMappedBufferRange(int target, long offset, long length) {
+        org.soutalab.facet.glcompat.GLSMBuffers.glFlushMappedBufferRange(target, offset, length);
+    }
+
+    public static void glBindSamplers(int first, int count, long samplers) {
+        if (count <= 0) return;
+        org.soutalab.facet.glcompat.GLSMTextures.glBindSamplers(first, count,
+                samplers == 0L ? null : org.lwjgl.system.MemoryUtil.memIntBuffer(samplers, count));
+    }
+
+    public static void glBindTextures(int first, int count, long textures) {
+        if (count <= 0) return;
+        org.soutalab.facet.glcompat.GLSMTextures.glBindTextures(first, count,
+                textures == 0L ? null : org.lwjgl.system.MemoryUtil.memIntBuffer(textures, count));
+    }
+
+    public static void glBindImageTextures(int first, int count, long textures) {
+        if (count <= 0) return;
+        org.soutalab.facet.glcompat.GLSMTextures.glBindImageTextures(first, count,
+                textures == 0L ? null : org.lwjgl.system.MemoryUtil.memIntBuffer(textures, count));
+    }
+
+    public static void glCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
+        org.soutalab.facet.glcompat.GLSMTextures.glCopyTexSubImage1D(target, level, xoffset, x, y, width);
+    }
+
+    public static void glCompressedTexSubImage2DPtr(int target, int level, int xoffset, int yoffset,
+            int width, int height, int format, int imageSize, long data) {
+        org.soutalab.facet.glcompat.GLStateManager.glCompressedTexSubImage2D(
+                target, level, xoffset, yoffset, width, height, format,
+                compressedPixels(data, imageSize));
+    }
+
+    public static void glCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width,
+            int border) {
+        org.soutalab.facet.glcompat.GLSMTextures.glCopyTexImage1D(target, level, internalFormat, x, y, width,
+                border);
+    }
+
+    public static void glDrawRangeElementsBaseVertex(int mode, int start, int end, int count, int type,
+            long indices, int baseVertex) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.drawRangeElementsBaseVertexRoute(mode, start,
+                end, count, type, indices, baseVertex);
+    }
+
+    public static void glMultiDrawElementsBaseVertex(int mode, long counts, int type, long indices,
+            int drawcount, long baseVertex) {
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.multiDrawElementsBaseVertexRoute(mode, counts,
+                type, indices, drawcount, baseVertex);
+    }
+
+    /** A raw {@code glTexImage1D}: defines a 1D level and uploads its pixels. */
+    public static void glTexImage1DPtr(int target, int level, int internal, int width, int border,
+            int format, int type, long pixels) {
+        org.soutalab.facet.glcompat.GLSMTextures.glTexImage1D(target, level, internal, width, border,
+                format, type, texUploadPixels(pixels, texUploadBytes(format, type, width, 1)));
+    }
+
+    /** A raw {@code glTexImage3D}: defines a volume level and uploads its slices. */
+    public static void glTexImage3DPtr(int target, int level, int internal, int width, int height,
+            int depth, int border, int format, int type, long pixels) {
+        long size = (long) texUploadBytes(format, type, width, height) * Math.max(1, depth);
+        org.soutalab.facet.glcompat.GLSMTextures.glTexImage3D(target, level, internal, width, height,
+                depth, border, format, type,
+                texUploadPixels(pixels, (int) Math.min(size, Integer.MAX_VALUE - 8)));
+    }
+
+    /** A raw {@code glTexSubImage1D}: patches a span of a 1D level. */
+    public static void glTexSubImage1DPtr(int target, int level, int xoffset, int width,
+            int format, int type, long pixels) {
+        org.soutalab.facet.glcompat.GLSMTextures.glTexSubImage1D(target, level, xoffset, width,
+                format, type, texUploadPixels(pixels, texUploadBytes(format, type, width, 1)));
+    }
+
+    /** A raw {@code glTexSubImage3D}: patches a sub-volume of a level. */
+    public static void glTexSubImage3DPtr(int target, int level, int xoffset, int yoffset, int zoffset,
+            int width, int height, int depth, int format, int type, long pixels) {
+        long size = (long) texUploadBytes(format, type, width, height) * Math.max(0, depth);
+        org.soutalab.facet.glcompat.GLSMTextures.glTexSubImage3D(target, level, xoffset, yoffset,
+                zoffset, width, height, depth, format, type,
+                texUploadPixels(pixels, (int) Math.min(size, Integer.MAX_VALUE - 8)));
+    }
+    private static void recordBufferTextureExtent(int target, int texture, int internalFormat, int buffer,
+            long offset, long size) {
+        int texelBytes = bufferTextureTexelBytes(internalFormat);
+        if (texelBytes <= 0 || buffer <= 0 || offset < 0) {
+            return;
+        }
+        long bytes = size >= 0 ? size
+                : (long) org.soutalab.facet.vulkan.BufferStorageRecord.current().logicalSizeOf(buffer, 0) - offset;
+        if (bytes <= 0) {
+            return;
+        }
+        int width = (int) Math.min(Integer.MAX_VALUE, bytes / texelBytes);
+        if (width <= 0) {
+            return;
+        }
+        if (texture > 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current()
+                    .recordExtentForName(texture, 0, internalFormat, width, 1);
+        } else if (target != 0) {
+            org.soutalab.facet.vulkan.CaptureUploadContext.current()
+                    .recordExtent(target, 0, internalFormat, width, 1);
+        }
+    }
+
+    /**
+     * The compressed payload as the seat's ByteBuffer: a client pointer, or an offset into
+     * the bound pixel-unpack buffer - the same resolution the capture entry's uploadPixels
+     * performs for its own surface. (Restored: definition dropped in train6 union, call
+     * sites in glCompressedTexSubImage2D/3DPtr remained - train10-cleanup-1211.)
+     */
+    private static java.nio.ByteBuffer compressedPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = org.soutalab.facet.vulkan.PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            java.nio.ByteBuffer storage =
+                    org.soutalab.facet.vulkan.PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            java.nio.ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
+    }
+
+    /** The upload payload as the seat's ByteBuffer; null when the span cannot be resolved. */
+    private static java.nio.ByteBuffer texUploadPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = org.soutalab.facet.vulkan.PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            java.nio.ByteBuffer storage =
+                    org.soutalab.facet.vulkan.PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            java.nio.ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
     }
 }

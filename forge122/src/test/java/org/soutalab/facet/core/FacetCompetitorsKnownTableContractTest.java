@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
  *
  * <p>The refusal at startup is only as good as the table behind it: each entry is a marker class
  * resource, the mod's name, and what it replaces. The table has grown since (Phosphor, the
- * Celeritas addons, Actinium, Demonica), but the eight refusals the 0.2.5 line shipped -
+ * Celeritas addons, Demonica), but the eight refusals the 0.2.5 line shipped -
  * OptiFine, Vintagium and Relictium from the release itself, plus Custom Loading Screen,
  * SmoothFont, Gnetum, Nothirium and Naughthirium from its compatibility notes - are the floor:
  * if one of them silently fell out of the table, the mod it names would load alongside and the

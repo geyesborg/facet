@@ -329,6 +329,29 @@ class FramebufferColorAttachmentTest {
         }
     }
 
+    /**
+     * An attach arriving through the capture dispatch itself (the EXT spelling
+     * VoxelMap's minimap framebuffer uses) files the same attachment record the
+     * transformer route files: before this, the dispatch executed only the GLSM
+     * destination, the table stayed empty, and the bind registered an identity
+     * with no colour texture (item 19's black minimap).
+     */
+    @Test
+    void aDispatchAttachFilesTheAttachmentRecord() throws Exception {
+        Object previous = previousEntry();
+        DirectGlCaptureEntry entry = installEntry();
+        try {
+            DirectGlCaptureEntry.bindFramebufferRoute(0x8D40, 10); // GL_FRAMEBUFFER_EXT
+            dispatch(entry, "glFramebufferTexture2DEXT", 0x8D40, 0x8CE0, 0x0DE1, 100, 0);
+            assertEquals(100, FramebufferAttachmentTable.current().colorTexture(10),
+                    "the EXT dispatch attach records the colour texture under the bound framebuffer");
+            dispatch(entry, "glFramebufferTexture2D", 0x8D40, 0x8CE1, 0x0DE1, 101, 0);
+            assertEquals(101, slots(10)[1], "the core spelling files its slot the same way");
+        } finally {
+            restoreEntry(previous);
+        }
+    }
+
     @Test
     void aMipLevelAttachmentIsRefusedByNameAndCounted() throws Exception {
         Field refusals = DirectGlCaptureEntry.class.getDeclaredField("framebufferLevelRefusals");

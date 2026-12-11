@@ -15,6 +15,7 @@ import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.soutalab.facet.forge.ui.ShaderPackAccess;
 import org.soutalab.facet.vulkan.hud.HudCacheRuntime;
+import org.soutalab.facet.vulkan.hud.HudPassPartition;
 
 import java.util.Collection;
 import java.util.HashSet;
@@ -51,6 +52,10 @@ public final class HudCacheController {
         void setRedirectToBackFace(boolean active);
         void onFrameEnd(long guiNanos);
         void compositeFrontIfReady();
+        /** The pass range the scheduler handed out at this frame's head, or null on a HIT frame. */
+        HudPassPartition.Range currentPassRange();
+        /** Whether a completed front face exists to cover elements this pass suppresses. */
+        boolean presentable();
     }
 
     private static final RuntimeBridge PRODUCTION_BRIDGE = new RuntimeBridge() {
@@ -78,7 +83,52 @@ public final class HudCacheController {
         public void compositeFrontIfReady() {
             HudCacheRuntime.compositeFrontIfReady();
         }
+
+        @Override
+        public HudPassPartition.Range currentPassRange() {
+            return HudCacheRuntime.currentPassRange();
+        }
+
+        @Override
+        public boolean presentable() {
+            return HudCacheRuntime.presentable();
+        }
     };
+
+    /**
+     * The capture slots one HUD redraw is partitioned over (q-facet-v040-1365): every cached
+     * element type in the fixed order below, plus one trailing slot for the {@code Post(ALL)} bus
+     * post. The scheduler's partition ranges index these slots, so a pass boundary is a statement
+     * about elements, not about the recorder's gui groups. The order is fixed so a slot names the
+     * same element in every cycle; an element a user exclusion turns Live keeps its slot (the
+     * pass that owns it simply captures one element less).
+     */
+    static final java.util.List<RenderGameOverlayEvent.ElementType> CAPTURE_SLOTS = java.util.List.of(
+            RenderGameOverlayEvent.ElementType.HOTBAR,
+            RenderGameOverlayEvent.ElementType.HEALTH,
+            RenderGameOverlayEvent.ElementType.ARMOR,
+            RenderGameOverlayEvent.ElementType.FOOD,
+            RenderGameOverlayEvent.ElementType.AIR,
+            RenderGameOverlayEvent.ElementType.EXPERIENCE,
+            RenderGameOverlayEvent.ElementType.BOSSHEALTH,
+            RenderGameOverlayEvent.ElementType.TEXT,
+            RenderGameOverlayEvent.ElementType.HEALTHMOUNT,
+            RenderGameOverlayEvent.ElementType.JUMPBAR,
+            RenderGameOverlayEvent.ElementType.CHAT,
+            RenderGameOverlayEvent.ElementType.PLAYER_LIST,
+            RenderGameOverlayEvent.ElementType.POTION_ICONS,
+            RenderGameOverlayEvent.ElementType.SUBTITLES);
+
+    /** The capture slot of the {@code Post(ALL)} bus post: the last slot of every cycle. */
+    static final int POST_ALL_SLOT = CAPTURE_SLOTS.size();
+
+    /** How many capture slots one cycle is partitioned over, Post(ALL) included. */
+    static final int CAPTURE_SLOT_COUNT = POST_ALL_SLOT + 1;
+
+    /** {@return the capture slot of {@code type}, or -1 when the type holds no slot}. */
+    static int captureSlot(RenderGameOverlayEvent.ElementType type) {
+        return CAPTURE_SLOTS.indexOf(type);
+    }
 
     /** The one instance: registered on the event bus by FacetMod, driven by GuiIngameMixin. */
     public static final HudCacheController INSTANCE = new HudCacheController(PRODUCTION_BRIDGE);
@@ -190,8 +240,25 @@ public final class HudCacheController {
      * so Post(ALL) listeners (Xaero, JourneyMap, WAILA, ...) pay no Java CPU, no self-FBO
      * switching and no GPU draw at all on cached frames.
      */
+    /**
+     * Whether the pass split gates slot {@code slot} on this frame. Gating engages only on a
+     * rebuilding frame behind a completed front face: the front face is what covers a suppressed
+     * element's presentation, so while no cycle has completed yet (the first cycle after the
+     * cache enables) nothing is gated and every pass captures every element - a slower first
+     * capture, never a hole. A slot with no range (HIT frame) or no slot at all (-1) is never
+     * gated.
+     */
+    private boolean slotGatedOut(int slot) {
+        if (slot < 0 || !this.bridge.rebuilding() || !this.bridge.presentable()) {
+            return false;
+        }
+        HudPassPartition.Range range = this.bridge.currentPassRange();
+        return range != null && !range.contains(slot);
+    }
+
     public boolean shouldSkipPostAll() {
-        boolean skip = this.active && isPostAllCached() && this.bridge.canSkipCachedElements();
+        boolean skip = this.active && isPostAllCached()
+                && (this.bridge.canSkipCachedElements() || slotGatedOut(POST_ALL_SLOT));
         if (skip) {
             HudCacheRuntime.notePostAllSkipped();
         }
@@ -208,7 +275,7 @@ public final class HudCacheController {
         if (!this.active) {
             return;
         }
-        boolean capture = isPostAllCached() && this.bridge.rebuilding();
+        boolean capture = isPostAllCached() && this.bridge.rebuilding() && !slotGatedOut(POST_ALL_SLOT);
         if (capture) {
             HudCacheRuntime.notePostAllCaptured();
         }
@@ -241,7 +308,15 @@ public final class HudCacheController {
         if (this.bridge.canSkipCachedElements()) {
             event.setCanceled(true);
         } else if (this.bridge.rebuilding()) {
-            this.bridge.setRedirectToBackFace(true);
+            if (slotGatedOut(captureSlot(event.getType()))) {
+                // Not this pass's element: suppress it for this frame. The completed front
+                // face keeps presenting it (slotGatedOut only engages behind one), and the
+                // pass that owns its slot captures it later in this same cycle.
+                event.setCanceled(true);
+                this.bridge.setRedirectToBackFace(false);
+            } else {
+                this.bridge.setRedirectToBackFace(true);
+            }
         }
     }
 
@@ -317,7 +392,7 @@ public final class HudCacheController {
             this.lastRefreshNanos = now;
         }
 
-        HudCacheRuntime.onFrameHead(fbWidth, fbHeight, HudCacheRuntime.groupCountHint());
+        HudCacheRuntime.onFrameHead(fbWidth, fbHeight, CAPTURE_SLOT_COUNT);
     }
 
     /** Frame tail, called from GuiIngameMixin at the return of func_175180_a. */

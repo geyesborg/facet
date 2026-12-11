@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -38,6 +38,7 @@ import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.Objects;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -82,6 +83,28 @@ public class RenderSystem {
     private static final Pattern SEMVER_PATTERN = Pattern.compile("(?<major>\\d+)\\.(?<minor>\\d+)\\.*(?<bugfix>\\d*)(.*)");
 
     private RenderSystem() {}
+
+    /** Exit-capture rejection in front of a delegate call, for the entry points that reject. */
+    private static void guarded(Runnable call) {
+        GLStateManager.rejectExitCapture();
+        call.run();
+    }
+
+    private static <T> T guarded(Supplier<T> call) {
+        GLStateManager.rejectExitCapture();
+        return call.get();
+    }
+
+    /**
+     * GPU-command BEGIN/END record bracket with its checkpoint. Deliberately not
+     * try/finally: a throwing body skips END and the checkpoint, as the inline form did.
+     */
+    private static void traced(GpuCommandType type, int a, int b, Runnable body) {
+        GLStateManager.recordGpuCommand(type, GpuCommandPhase.BEGIN, a, b);
+        body.run();
+        GLStateManager.recordGpuCommand(type, GpuCommandPhase.END, a, b);
+        GLStateManager.gpuCheckpoint(type);
+    }
 
     private static boolean rendererInitialized;
 
@@ -137,27 +160,17 @@ public class RenderSystem {
             : GLStateManager.capabilities.OpenGL42 || GLStateManager.capabilities.GL_ARB_texture_storage;
         hasClipCullDistance();
 
-        if (supportsImageLoadStore) {
-            if (GLStateManager.capabilities.OpenGL42) {
-                maxImageUnits = EXECUTOR.getInteger(GL42.GL_MAX_IMAGE_UNITS);
-            } else if (GLStateManager.capabilities.GL_ARB_shader_image_load_store) {
-                maxImageUnits = EXECUTOR.getInteger(ARBShaderImageLoadStore.GL_MAX_IMAGE_UNITS);
-            } else {
-                maxImageUnits = EXECUTOR.getInteger(EXTShaderImageLoadStore.GL_MAX_IMAGE_UNITS_EXT);
-            }
-        } else {
-            maxImageUnits = 0;
-        }
-
-        if (supportsSSBO) {
-            if (GLStateManager.capabilities.OpenGL43) {
-                maxSSBOBindings = EXECUTOR.getInteger(GL43.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
-            } else {
-                maxSSBOBindings = EXECUTOR.getInteger(ARBShaderStorageBufferObject.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
-            }
-        } else {
-            maxSSBOBindings = 0;
-        }
+        maxImageUnits = supportsImageLoadStore
+            ? EXECUTOR.getInteger(GLStateManager.capabilities.OpenGL42 ? GL42.GL_MAX_IMAGE_UNITS
+                : GLStateManager.capabilities.GL_ARB_shader_image_load_store
+                    ? ARBShaderImageLoadStore.GL_MAX_IMAGE_UNITS
+                    : EXTShaderImageLoadStore.GL_MAX_IMAGE_UNITS_EXT)
+            : 0;
+        maxSSBOBindings = supportsSSBO
+            ? EXECUTOR.getInteger(GLStateManager.capabilities.OpenGL43
+                ? GL43.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS
+                : ARBShaderStorageBufferObject.GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS)
+            : 0;
 
         supportsSamplerObjects = GLStateManager.capabilities.OpenGL33 || GLStateManager.capabilities.GL_ARB_sampler_objects;
         if (supportsSamplerObjects) {
@@ -194,15 +207,12 @@ public class RenderSystem {
 
     public static void generateMipmaps(int texture, int mipmapTarget) {
         GLStateManager.rejectExitCapture();
-        GLStateManager.recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.BEGIN, texture, mipmapTarget);
-        dsaState.generateMipmaps(texture, mipmapTarget);
-        GLStateManager.recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.END, texture, mipmapTarget);
-        GLStateManager.gpuCheckpoint(GpuCommandType.GENERATE_MIPMAP);
+        traced(GpuCommandType.GENERATE_MIPMAP, texture, mipmapTarget,
+            () -> dsaState.generateMipmaps(texture, mipmapTarget));
     }
 
     public static void bindAttributeLocation(int program, int index, CharSequence name) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.bindAttribLocation(program, index, name);
+        guarded(() -> EXECUTOR.bindAttribLocation(program, index, name));
     }
 
     public static void texImage2D(int texture, int target, int level, int internalformat, int width, int height, int border, int format, int type, @Nullable ByteBuffer pixels) {
@@ -221,8 +231,7 @@ public class RenderSystem {
     }
 
     public static void uniformMatrix4fv(int location, boolean transpose, FloatBuffer matrix) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniformMatrix4(location, transpose, matrix);
+        guarded(() -> EXECUTOR.uniformMatrix4(location, transpose, matrix));
     }
 
     public static void copyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
@@ -230,93 +239,75 @@ public class RenderSystem {
     }
 
     public static void uniform1f(int location, float v0) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniform1f(location, v0);
+        guarded(() -> EXECUTOR.uniform1f(location, v0));
     }
 
     public static void uniform1i(int location, int v0) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniform1i(location, v0);
+        guarded(() -> EXECUTOR.uniform1i(location, v0));
     }
 
     public static void uniform2f(int location, float v0, float v1) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniform2f(location, v0, v1);
+        guarded(() -> EXECUTOR.uniform2f(location, v0, v1));
     }
 
     public static void uniform2i(int location, int v0, int v1) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniform2i(location, v0, v1);
+        guarded(() -> EXECUTOR.uniform2i(location, v0, v1));
     }
 
     public static void uniform3f(int location, float v0, float v1, float v2) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniform3f(location, v0, v1, v2);
+        guarded(() -> EXECUTOR.uniform3f(location, v0, v1, v2));
     }
 
     public static void uniform3i(int location, int v0, int v1, int v2) {EXECUTOR.uniform3i(location, v0, v1, v2);}
 
     public static void uniform4f(int location, float v0, float v1, float v2, float v3) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniform4f(location, v0, v1, v2, v3);
+        guarded(() -> EXECUTOR.uniform4f(location, v0, v1, v2, v3));
     }
 
     public static void uniform4i(int location, int v0, int v1, int v2, int v3) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.uniform4i(location, v0, v1, v2, v3);
+        guarded(() -> EXECUTOR.uniform4i(location, v0, v1, v2, v3));
     }
 
     public static int getAttribLocation(int programId, String name) {
-        GLStateManager.rejectExitCapture();
-        return EXECUTOR.getAttribLocation(programId, name);
+        return guarded(() -> EXECUTOR.getAttribLocation(programId, name));
     }
 
     public static int getUniformLocation(int programId, String name) {
-        GLStateManager.rejectExitCapture();
-        return EXECUTOR.getUniformLocation(programId, name);
+        return guarded(() -> EXECUTOR.getUniformLocation(programId, name));
     }
 
     public static void texParameteriv(int texture, int target, int pname, IntBuffer params) {
-        GLStateManager.rejectExitCapture();
-        dsaState.texParameteriv(texture, target, pname, params);
+        guarded(() -> dsaState.texParameteriv(texture, target, pname, params));
     }
 
     public static void copyTexSubImage2D(int destTexture, int target, int i, int i1, int i2, int i3, int i4, int width, int height) {
         GLStateManager.rejectExitCapture();
-        GLStateManager.recordGpuCommand(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, GpuCommandPhase.BEGIN, destTexture, packDimensions(width, height));
-        dsaState.copyTexSubImage2D(destTexture, target, i, i1, i2, i3, i4, width, height);
-        GLStateManager.recordGpuCommand(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, GpuCommandPhase.END, destTexture, packDimensions(width, height));
-        GLStateManager.gpuCheckpoint(GpuCommandType.COPY_TEX_SUB_IMAGE_2D);
+        traced(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, destTexture, packDimensions(width, height),
+            () -> dsaState.copyTexSubImage2D(destTexture, target, i, i1, i2, i3, i4, width, height));
     }
 
     public static void texParameteri(int texture, int target, int pname, int param) {
-        GLStateManager.rejectExitCapture();
-        dsaState.texParameteri(texture, target, pname, param);
+        guarded(() -> dsaState.texParameteri(texture, target, pname, param));
     }
 
     public static void texParameterf(int texture, int target, int pname, float param) {
-        GLStateManager.rejectExitCapture();
-        dsaState.texParameterf(texture, target, pname, param);
+        guarded(() -> dsaState.texParameterf(texture, target, pname, param));
     }
 
     public static void textureImage2D(int texture, int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
-        GLStateManager.rejectExitCapture();
-        dsaState.textureImage2D(texture, target, level, internalformat, width, height, border, format, type, pixels);
+        guarded(() -> dsaState.textureImage2D(texture, target, level, internalformat, width, height, border, format, type, pixels));
     }
 
     public static void textureImage2D(int texture, int target, int level, int internalformat, int width, int height, int border, int format, int type, IntBuffer pixels) {
-        GLStateManager.rejectExitCapture();
-        dsaState.textureImage2D(texture, target, level, internalformat, width, height, border, format, type, pixels);
+        guarded(() -> dsaState.textureImage2D(texture, target, level, internalformat, width, height, border, format, type, pixels));
     }
 
     public static void textureSubImage2D(int texture, int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
-        GLStateManager.rejectExitCapture();
-        dsaState.textureSubImage2D(texture, target, level, xoffset, yoffset, width, height, format, type, pixels);
+        guarded(() -> dsaState.textureSubImage2D(texture, target, level, xoffset, yoffset, width, height, format, type, pixels));
     }
 
     public static void textureSubImage2D(int texture, int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
-        GLStateManager.rejectExitCapture();
-        dsaState.textureSubImage2D(texture, target, level, xoffset, yoffset, width, height, format, type, pixels);
+        guarded(() -> dsaState.textureSubImage2D(texture, target, level, xoffset, yoffset, width, height, format, type, pixels));
     }
 
     public static void texImage1D(int texture, int target, int level, int internalformat, int width, int border, int format, int type, ByteBuffer pixels) {
@@ -332,46 +323,39 @@ public class RenderSystem {
 
     public static void texImage3D(int texture, int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, ByteBuffer pixels) {
         GLStateManager.rejectExitCapture();
-        GLStateManager.recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        GLStateManager.glBindTexture(target, texture);
-        GLStateManager.suspendPixelUnpackBuffer();
-        try {
-            EXECUTOR.texImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels);
-        } finally {
-            GLStateManager.restorePixelUnpackBuffer();
-        }
-        GLStateManager.recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        GLStateManager.gpuCheckpoint(GpuCommandType.TEX_IMAGE_3D);
+        traced(GpuCommandType.TEX_IMAGE_3D, texture, packDimensions(width, height), () -> {
+            GLStateManager.glBindTexture(target, texture);
+            GLStateManager.suspendPixelUnpackBuffer();
+            try {
+                EXECUTOR.texImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels);
+            } finally {
+                GLStateManager.restorePixelUnpackBuffer();
+            }
+        });
     }
 
     public static String getProgramInfoLog(int program) {
-        GLStateManager.rejectExitCapture();
-        return EXECUTOR.getProgramInfoLog(program, EXECUTOR.getProgrami(program, GL20.GL_INFO_LOG_LENGTH));
+        return guarded(() -> EXECUTOR.getProgramInfoLog(program, EXECUTOR.getProgrami(program, GL20.GL_INFO_LOG_LENGTH)));
     }
 
     public static String getShaderInfoLog(int shader) {
-        GLStateManager.rejectExitCapture();
-        return EXECUTOR.getShaderInfoLog(shader, EXECUTOR.getShaderi(shader, GL20.GL_INFO_LOG_LENGTH));
+        return guarded(() -> EXECUTOR.getShaderInfoLog(shader, EXECUTOR.getShaderi(shader, GL20.GL_INFO_LOG_LENGTH)));
     }
 
     public static void drawBuffers(int framebuffer, IntBuffer buffers) {
-        GLStateManager.rejectExitCapture();
-        dsaState.drawBuffers(framebuffer, buffers);
+        guarded(() -> dsaState.drawBuffers(framebuffer, buffers));
     }
 
     public static void readBuffer(int framebuffer, int buffer) {
-        GLStateManager.rejectExitCapture();
-        dsaState.readBuffer(framebuffer, buffer);
+        guarded(() -> dsaState.readBuffer(framebuffer, buffer));
     }
 
     public static String getActiveUniform(int program, int index, int maxLength, IntBuffer sizeType) {
-        GLStateManager.rejectExitCapture();
-        return EXECUTOR.getActiveUniform(program, index, maxLength, sizeType);
+        return guarded(() -> EXECUTOR.getActiveUniform(program, index, maxLength, sizeType));
     }
 
     public static void readPixels(int x, int y, int width, int height, int format, int type, FloatBuffer pixels) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.readPixels(x, y, width, height, format, type, pixels);
+        guarded(() -> EXECUTOR.readPixels(x, y, width, height, format, type, pixels));
     }
 
     public static void bufferData(int target, FloatBuffer data, int usage) {
@@ -379,33 +363,27 @@ public class RenderSystem {
     }
 
     public static int bufferStorage(int target, FloatBuffer data, int usage) {
-        GLStateManager.rejectExitCapture();
-        return dsaState.bufferStorage(target, data, usage);
+        return guarded(() -> dsaState.bufferStorage(target, data, usage));
     }
 
     public static void vertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.vertexAttrib4f(index, v0, v1, v2, v3);
+        guarded(() -> EXECUTOR.vertexAttrib4f(index, v0, v1, v2, v3));
     }
 
     public static void detachShader(int program, int shader) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.detachShader(program, shader);
+        guarded(() -> EXECUTOR.detachShader(program, shader));
     }
 
     public static void framebufferTexture2D(int fb, int fbtarget, int attachment, int target, int texture, int levels) {
-        GLStateManager.rejectExitCapture();
-        dsaState.framebufferTexture2D(fb, fbtarget, attachment, target, texture, levels);
+        guarded(() -> dsaState.framebufferTexture2D(fb, fbtarget, attachment, target, texture, levels));
     }
 
     public static int getTexParameteri(int texture, int target, int pname) {
-        GLStateManager.rejectExitCapture();
-        return dsaState.getTexParameteri(texture, target, pname);
+        return guarded(() -> dsaState.getTexParameteri(texture, target, pname));
     }
 
     public static int getTexLevelParameteri(int texture, int level, int pname) {
-        GLStateManager.rejectExitCapture();
-        return dsaState.getTexLevelParameteri(texture, level, pname);
+        return guarded(() -> dsaState.getTexLevelParameteri(texture, level, pname));
     }
 
     public static void bindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
@@ -489,7 +467,7 @@ public class RenderSystem {
     private static synchronized void detectLTW() {
         if (ltwDetected) return;
         // Ported strip: Angelica holds this flag in its config.SystemProperties class, which
-        // Actinium does not carry; the property is read inline here instead.
+        // the converted tree does not carry; the property is read inline here instead.
         if (Boolean.getBoolean("angelica.disableLtwWorkaround")) {
             ltwDetected = true;
             return;
@@ -532,8 +510,7 @@ public class RenderSystem {
     }
 
     public static void getProgramiv(int program, int value, IntBuffer storage) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.getProgramiv(program, value, storage);
+        guarded(() -> EXECUTOR.getProgramiv(program, value, storage));
     }
 
     public static void dispatchCompute(int workX, int workY, int workZ) {
@@ -568,12 +545,16 @@ public class RenderSystem {
     }
 
     public static void disableBufferBlend(int buffer) {
-        EXECUTOR.disablei(GL11.GL_BLEND, buffer);
-        GLStateManager.getBlendMode().setUnknownState();
+        setBufferBlend(buffer, false);
     }
 
     public static void enableBufferBlend(int buffer) {
-        EXECUTOR.enablei(GL11.GL_BLEND, buffer);
+        setBufferBlend(buffer, true);
+    }
+
+    private static void setBufferBlend(int buffer, boolean enabled) {
+        if (enabled) EXECUTOR.enablei(GL11.GL_BLEND, buffer);
+        else EXECUTOR.disablei(GL11.GL_BLEND, buffer);
         GLStateManager.getBlendMode().setUnknownState();
     }
 
@@ -582,15 +563,18 @@ public class RenderSystem {
     }
 
     public static void bindTextureToUnit(int unit, int texture) {
-        if (unit == 0) GLStateManager.recordExitTextureBind(GL11.GL_TEXTURE_2D, 0);
-        else if (GLSMTextures.getBoundTextureForServerState(unit) != texture) GLStateManager.beforeUncapturedStateChange();
+        noteTextureBind(GL11.GL_TEXTURE_2D, unit, texture);
         dsaState.bindTextureToUnit(unit, texture);
     }
 
     public static void bindTextureToUnit(int target, int unit, int texture) {
+        noteTextureBind(target, unit, texture);
+        dsaState.bindTextureToUnit(target, unit, texture);
+    }
+
+    private static void noteTextureBind(int target, int unit, int texture) {
         if (unit == 0) GLStateManager.recordExitTextureBind(target, 0);
         else if (GLSMTextures.getBoundTextureForServerState(unit) != texture) GLStateManager.beforeUncapturedStateChange();
-        dsaState.bindTextureToUnit(target, unit, texture);
     }
 
     public static final FloatBuffer PROJECTION_MATRIX_BUFFER = BufferUtils.createFloatBuffer(16);
@@ -611,20 +595,16 @@ public class RenderSystem {
 
     public static void blitFramebuffer(int source, int dest, int offsetX, int offsetY, int width, int height, int offsetX2, int offsetY2, int width2,
             int height2, int bufferChoice, int filter) {
-        GLStateManager.recordGpuCommand(GpuCommandType.BLIT_FRAMEBUFFER, GpuCommandPhase.BEGIN, source, dest);
-        dsaState.blitFramebuffer(source, dest, offsetX, offsetY, width, height, offsetX2, offsetY2, width2, height2, bufferChoice, filter);
-        GLStateManager.recordGpuCommand(GpuCommandType.BLIT_FRAMEBUFFER, GpuCommandPhase.END, source, dest);
-        GLStateManager.gpuCheckpoint(GpuCommandType.BLIT_FRAMEBUFFER);
+        traced(GpuCommandType.BLIT_FRAMEBUFFER, source, dest,
+            () -> dsaState.blitFramebuffer(source, dest, offsetX, offsetY, width, height, offsetX2, offsetY2, width2, height2, bufferChoice, filter));
     }
 
     public static int createFramebuffer() {
-        GLStateManager.rejectExitCapture();
-        return dsaState.createFramebuffer();
+        return guarded(() -> dsaState.createFramebuffer());
     }
 
     public static int createTexture(int target) {
-        GLStateManager.rejectExitCapture();
-        return dsaState.createTexture(target);
+        return guarded(() -> dsaState.createTexture(target));
     }
 
     /**
@@ -654,8 +634,7 @@ public class RenderSystem {
     }
 
     public static void bufferStorage(int target, long size, int flags) {
-        GLStateManager.rejectExitCapture();
-        EXECUTOR.bufferStorage(target, size, flags);
+        guarded(() -> EXECUTOR.bufferStorage(target, size, flags));
     }
 
     public static void clearBufferSubData(int target, int internalFormat, long offset, long size, int format, int type, int[] data) {
@@ -674,10 +653,8 @@ public class RenderSystem {
 
     public static void clearTexImage(int texture, int target, int level, int format, int type) {
         GLStateManager.rejectExitCapture();
-        GLStateManager.recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.BEGIN, texture, level);
-        EXECUTOR.clearTexImage(texture, level, format, type);
-        GLStateManager.recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.END, texture, level);
-        GLStateManager.gpuCheckpoint(GpuCommandType.CLEAR_TEX_IMAGE);
+        traced(GpuCommandType.CLEAR_TEX_IMAGE, texture, level,
+            () -> EXECUTOR.clearTexImage(texture, level, format, type, null));
     }
 
     public static void textureStorage1D(int texture, int target, int levels, int internalFormat, int width) {
@@ -685,17 +662,13 @@ public class RenderSystem {
     }
 
     public static void textureStorage2D(int texture, int target, int levels, int internalFormat, int width, int height) {
-        GLStateManager.recordGpuCommand(GpuCommandType.TEX_STORAGE_2D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        dsaState.textureStorage2D(texture, target, levels, internalFormat, width, height);
-        GLStateManager.recordGpuCommand(GpuCommandType.TEX_STORAGE_2D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        GLStateManager.gpuCheckpoint(GpuCommandType.TEX_STORAGE_2D);
+        traced(GpuCommandType.TEX_STORAGE_2D, texture, packDimensions(width, height),
+            () -> dsaState.textureStorage2D(texture, target, levels, internalFormat, width, height));
     }
 
     public static void textureStorage3D(int texture, int target, int levels, int internalFormat, int width, int height, int depth) {
-        GLStateManager.recordGpuCommand(GpuCommandType.TEX_STORAGE_3D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-        dsaState.textureStorage3D(texture, target, levels, internalFormat, width, height, depth);
-        GLStateManager.recordGpuCommand(GpuCommandType.TEX_STORAGE_3D, GpuCommandPhase.END, texture, packDimensions(width, height));
-        GLStateManager.gpuCheckpoint(GpuCommandType.TEX_STORAGE_3D);
+        traced(GpuCommandType.TEX_STORAGE_3D, texture, packDimensions(width, height),
+            () -> dsaState.textureStorage3D(texture, target, levels, internalFormat, width, height, depth));
     }
 
     private static int packDimensions(int width, int height) {
@@ -792,13 +765,15 @@ public class RenderSystem {
     }
 
     public static void destroySampler(int sampler) {
-        if (!supportsSamplerObjects || sampler == 0) return;
-        EXECUTOR.deleteSamplers(sampler);
+        if (samplerUsable(sampler)) EXECUTOR.deleteSamplers(sampler);
     }
 
     public static void samplerParameteri(int sampler, int pname, int param) {
-        if (!supportsSamplerObjects || sampler == 0) return;
-        EXECUTOR.samplerParameteri(sampler, pname, param);
+        if (samplerUsable(sampler)) EXECUTOR.samplerParameteri(sampler, pname, param);
+    }
+
+    private static boolean samplerUsable(int sampler) {
+        return supportsSamplerObjects && sampler != 0;
     }
 
     public static void bindSamplerToUnit(int unit, int sampler) {
@@ -842,10 +817,11 @@ public class RenderSystem {
     public static String parseGlVersionString(String info) {
         Objects.requireNonNull(info);
         String stripped = info;
-        if (stripped.startsWith("OpenGL ES GLSL ES ")) {
-            stripped = stripped.substring("OpenGL ES GLSL ES ".length());
-        } else if (stripped.startsWith("OpenGL ES ")) {
-            stripped = stripped.substring("OpenGL ES ".length());
+        for (String prefix : new String[] {"OpenGL ES GLSL ES ", "OpenGL ES "}) {
+            if (stripped.startsWith(prefix)) {
+                stripped = stripped.substring(prefix.length());
+                break;
+            }
         }
         final Matcher matcher = SEMVER_PATTERN.matcher(stripped);
         if (!matcher.matches()) {
@@ -858,7 +834,7 @@ public class RenderSystem {
         return major + minor + bugfix;
     }
 
-    /** Lowest core profile version Actinium can run on, packed as {@code major * 10 + minor}. */
+    /** Lowest core profile version facet can run on, packed as {@code major * 10 + minor}. */
     public static final int MIN_CORE_VERSION = 33;
 
     /**

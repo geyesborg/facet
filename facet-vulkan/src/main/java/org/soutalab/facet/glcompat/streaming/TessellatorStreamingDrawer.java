@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.streaming;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -247,20 +247,20 @@ public class TessellatorStreamingDrawer {
             defaultTexV = 0;
         }
 
+        // {slot index, default} for each attribute the caller did not supply.
+        final int[][] fills = new int[5][];
+        int fillCount = 0;
+        if (!tess.hasTexture()) {
+            fills[fillCount++] = new int[] {ModelQuadUtil.TEX_X_INDEX, defaultTexU};
+            fills[fillCount++] = new int[] {ModelQuadUtil.TEX_Y_INDEX, defaultTexV};
+        }
+        if (!tess.hasColor()) fills[fillCount++] = new int[] {ModelQuadUtil.COLOR_INDEX, defaultColor};
+        if (fillNormal) fills[fillCount++] = new int[] {ModelQuadUtil.NORMAL_INDEX, defaultNormal};
+        if (!tess.hasBrightness()) fills[fillCount++] = new int[] {ModelQuadUtil.LIGHT_INDEX, defaultBrightness};
         for (int i = 0; i < vertexCount; i++) {
             final int base = i * ModelQuadUtil.VERTEX_SIZE;
-            if (!tess.hasTexture()) {
-                rawBuffer[base | ModelQuadUtil.TEX_X_INDEX] = defaultTexU;
-                rawBuffer[base | ModelQuadUtil.TEX_Y_INDEX] = defaultTexV;
-            }
-            if (!tess.hasColor()) {
-                rawBuffer[base | ModelQuadUtil.COLOR_INDEX] = defaultColor;
-            }
-            if (fillNormal) {
-                rawBuffer[base | ModelQuadUtil.NORMAL_INDEX] = defaultNormal;
-            }
-            if (!tess.hasBrightness()) {
-                rawBuffer[base | ModelQuadUtil.LIGHT_INDEX] = defaultBrightness;
+            for (int f = 0; f < fillCount; f++) {
+                rawBuffer[base | fills[f][0]] = fills[f][1];
             }
         }
         if (faceNormals) {
@@ -520,13 +520,18 @@ public class TessellatorStreamingDrawer {
         }
     }
 
+    private static int growPow2(int floor, int current, int required) {
+        int capacity = Math.max(floor, current);
+        while (capacity < required) {
+            capacity *= 2;
+        }
+        return capacity;
+    }
+
     private static void ensureLineQuadCapacity(int requiredBytes) {
         if (lineQuadBuffer != null && requiredBytes <= lineQuadCapacity) return;
 
-        int newCapacity = Math.max(0x4000, lineQuadCapacity);
-        while (newCapacity < requiredBytes) {
-            newCapacity *= 2;
-        }
+        final int newCapacity = growPow2(0x4000, lineQuadCapacity, requiredBytes);
         if (lineQuadBuffer != null) memFree(lineQuadBuffer);
         lineQuadBuffer = memAlloc(newCapacity);
         lineQuadAddress = memAddress0(lineQuadBuffer);
@@ -639,25 +644,28 @@ public class TessellatorStreamingDrawer {
         ShaderManager.getInstance().clearClientVertexFlags();
     }
 
-    private static void ensureExtendedVAOs(StreamingVaos vaos, int flags, VertexFormat format) {
-        if (vaos.extendedOrphanVAOs[flags] == 0) {
-            vaos.extendedOrphanVAOs[flags] = GLSMVertexInput.glGenVertexArrays();
-            GLSMVertexInput.glBindVertexArray(vaos.extendedOrphanVAOs[flags]);
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, orphanBuffers[flags].getBufferId());
+    // One VAO slot of the gen/bind/setup/attach-EBO/unbind sequence shared by
+    // the plain and extended, persistent and orphan sets. The trailing
+    // buffer-0/VAO-0 rebinds are deliberate: caller state must not leak.
+    private static void ensureOneVAO(int[] vaos, int flags, int bufferId, VertexFormat format, boolean extended) {
+        if (vaos[flags] != 0) return;
+        vaos[flags] = GLSMVertexInput.glGenVertexArrays();
+        GLSMVertexInput.glBindVertexArray(vaos[flags]);
+        GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, bufferId);
+        if (extended) {
             setupExtendedBufferState(format);
-            QuadConverter.attachSharedEboToCurrentVao();
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GLSMVertexInput.glBindVertexArray(0);
+        } else {
+            format.setupBufferState(0L);
         }
+        QuadConverter.attachSharedEboToCurrentVao();
+        GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+        GLSMVertexInput.glBindVertexArray(0);
+    }
 
-        if (persistentBuffer != null && vaos.extendedPersistentVAOs[flags] == 0) {
-            vaos.extendedPersistentVAOs[flags] = GLSMVertexInput.glGenVertexArrays();
-            GLSMVertexInput.glBindVertexArray(vaos.extendedPersistentVAOs[flags]);
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, persistentBuffer.getBufferId());
-            setupExtendedBufferState(format);
-            QuadConverter.attachSharedEboToCurrentVao();
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GLSMVertexInput.glBindVertexArray(0);
+    private static void ensureExtendedVAOs(StreamingVaos vaos, int flags, VertexFormat format) {
+        ensureOneVAO(vaos.extendedOrphanVAOs, flags, orphanBuffers[flags].getBufferId(), format, true);
+        if (persistentBuffer != null) {
+            ensureOneVAO(vaos.extendedPersistentVAOs, flags, persistentBuffer.getBufferId(), format, true);
         }
     }
 
@@ -676,10 +684,7 @@ public class TessellatorStreamingDrawer {
     private static void ensureExtScratch(int requiredBytes) {
         if (extScratch != null && requiredBytes <= extScratchCapacity) return;
 
-        int newCapacity = Math.max(0x4000, extScratchCapacity);
-        while (newCapacity < requiredBytes) {
-            newCapacity *= 2;
-        }
+        final int newCapacity = growPow2(0x4000, extScratchCapacity, requiredBytes);
         if (extScratch != null) memFree(extScratch);
         extScratch = memAlloc(newCapacity);
         extScratchAddress = memAddress0(extScratch);
@@ -781,14 +786,20 @@ public class TessellatorStreamingDrawer {
         if ((flags & VertexFlags.TEXTURE_BIT) != 0 && !isParallelogram(rawBuffer, 3)) {
             return false;
         }
-        if ((flags & VertexFlags.COLOR_BIT) != 0 && !hasConstantAttribute(rawBuffer, 5)) {
-            return false;
-        }
-        if ((flags & VertexFlags.NORMAL_BIT) != 0 && !hasConstantAttribute(rawBuffer, 6)) {
-            return false;
+        // Flat-sensitive slots must be constant across the quad.
+        for (int[] slot : CONSTANT_SLOTS) {
+            if ((flags & slot[0]) != 0 && !hasConstantAttribute(rawBuffer, slot[1])) {
+                return false;
+            }
         }
         return (flags & VertexFlags.BRIGHTNESS_BIT) == 0 || hasConstantAttribute(rawBuffer, 7);
     }
+
+    // {flag bit, raw slot} pairs isSingleQuadFastPath requires constant.
+    private static final int[][] CONSTANT_SLOTS = {
+        {VertexFlags.COLOR_BIT, 5},
+        {VertexFlags.NORMAL_BIT, 6},
+    };
 
     private static boolean hasConstantAttribute(int[] rawBuffer, int attributeOffset) {
         final int first = rawBuffer[attributeOffset];
@@ -812,13 +823,9 @@ public class TessellatorStreamingDrawer {
 
     /** Calculates the next power-of-two repack capacity, including after a full drawer destroy. */
     static int nextRepackCapacity(int currentCapacity, int requiredBytes) {
-        if (requiredBytes <= currentCapacity) return currentCapacity;
-
-        int newCapacity = Math.max(INITIAL_REPACK_CAPACITY, currentCapacity);
-        while (newCapacity < requiredBytes) {
-            newCapacity *= 2;
-        }
-        return newCapacity;
+        return requiredBytes <= currentCapacity
+                ? currentCapacity
+                : growPow2(INITIAL_REPACK_CAPACITY, currentCapacity, requiredBytes);
     }
 
     /** Get the repack buffer's native address. Valid until next {@link #ensureRepackCapacity} call. */
@@ -835,24 +842,9 @@ public class TessellatorStreamingDrawer {
         init();
         if (orphanBuffers[flags] == null) orphanBuffers[flags] = new OrphanStreamingBuffer();
 
-        if (orphanVAOs[flags] == 0) {
-            orphanVAOs[flags] = GLSMVertexInput.glGenVertexArrays();
-            GLSMVertexInput.glBindVertexArray(orphanVAOs[flags]);
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, orphanBuffers[flags].getBufferId());
-            format.setupBufferState(0L);
-            QuadConverter.attachSharedEboToCurrentVao();
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GLSMVertexInput.glBindVertexArray(0);
-        }
-
-        if (persistentBuffer != null && persistentVAOs[flags] == 0) {
-            persistentVAOs[flags] = GLSMVertexInput.glGenVertexArrays();
-            GLSMVertexInput.glBindVertexArray(persistentVAOs[flags]);
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, persistentBuffer.getBufferId());
-            format.setupBufferState(0L);
-            QuadConverter.attachSharedEboToCurrentVao();
-            GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
-            GLSMVertexInput.glBindVertexArray(0);
+        ensureOneVAO(orphanVAOs, flags, orphanBuffers[flags].getBufferId(), format, false);
+        if (persistentBuffer != null) {
+            ensureOneVAO(persistentVAOs, flags, persistentBuffer.getBufferId(), format, false);
         }
     }
 
@@ -863,22 +855,15 @@ public class TessellatorStreamingDrawer {
             vaos.reset();
             return;
         }
+        final int[][] vaoSets = {
+            vaos.persistentVAOs, vaos.orphanVAOs, vaos.extendedPersistentVAOs, vaos.extendedOrphanVAOs,
+        };
         for (int i = 0; i < FORMAT_COUNT; i++) {
-            if (vaos.persistentVAOs[i] != 0) {
-                GLSMVertexInput.glDeleteVertexArrays(vaos.persistentVAOs[i]);
-                vaos.persistentVAOs[i] = 0;
-            }
-            if (vaos.orphanVAOs[i] != 0) {
-                GLSMVertexInput.glDeleteVertexArrays(vaos.orphanVAOs[i]);
-                vaos.orphanVAOs[i] = 0;
-            }
-            if (vaos.extendedPersistentVAOs[i] != 0) {
-                GLSMVertexInput.glDeleteVertexArrays(vaos.extendedPersistentVAOs[i]);
-                vaos.extendedPersistentVAOs[i] = 0;
-            }
-            if (vaos.extendedOrphanVAOs[i] != 0) {
-                GLSMVertexInput.glDeleteVertexArrays(vaos.extendedOrphanVAOs[i]);
-                vaos.extendedOrphanVAOs[i] = 0;
+            for (int[] vaoSet : vaoSets) {
+                if (vaoSet[i] != 0) {
+                    GLSMVertexInput.glDeleteVertexArrays(vaoSet[i]);
+                    vaoSet[i] = 0;
+                }
             }
             if (orphanBuffers[i] != null) { orphanBuffers[i].destroy(); orphanBuffers[i] = null; }
         }

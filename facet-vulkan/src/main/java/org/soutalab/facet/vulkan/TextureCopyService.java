@@ -552,39 +552,124 @@ public final class TextureCopyService {
                 // against 122.1 for a panorama-only frame) and the blur chain magnified it across the background.
                 boolean pendingBeforeCopy = this.host.hasPendingImmediateWork();
                 this.host.flushPendingBeforeGlDraw();
-                if (COPY_ORDER_PROBE && this.copyOrderLogs < 20) {
+                if (COPY_ORDER_PROBE && this.copyOrderLogs < 40 && this.host.presentSerial() >= 50) {
                     this.copyOrderLogs++;
                     // What the corner holds *after* the flush: the copy's own source, measured before the copy takes it.
                     // A landscape here means the draws land where they should and the blit reads elsewhere; the overlay's
                     // text means the panorama is not drawn yet at this point in the frame.
                     String corner = "unread";
-                    if (this.host.frameTarget() != null && x == 0 && y == 0 && width <= 256 && height <= 256) {
+                    if (x == 0 && y == 0 && width <= 256 && height <= 256) {
                         // Wait first: without it the read can see the image as it stood before this frame's draws were
                         // executed, which is how "the corner holds text" was measured on schedules that had simply not
-                        // run yet.
-                        this.host.waitForIdle();
-                        int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, width, height,
-                                this.host.frameTarget().colorImageLayout());
+                        // run yet. Read the copy's own source image, not the frame target: on the borrowed-window
+                        // route they are different images, and the frame target's corner is the previous present's
+                        // composite (measured 2026-12-11: corner RGB matched the final frame's top-left, logo
+                        // fragment included, identical across all seven blur copies).
+                        // The rectangle needs the same row flip the host route applies below: GL's (0,0) corner is
+                        // the bottom-left, which in a borrowed frame image sits at flipY(height, y, height), not at
+                        // row 0. Reading row 0 measured the presented frame's top-left (logo included) on every
+                        // copy, which is the identical-across-copies reading above - a probe seat, not a copy seat.
+                        // A declined submit likewise leaves the source unsubmitted, so the read is skipped and
+                        // named instead of reporting the stale corner as this copy's source.
+                        boolean submitted = this.host.submitCopySource();
+                        boolean idle = submitted && this.host.waitForIdle();
+                        int probeY = facet$borrowedFrameImage(image)
+                                ? PresentFlip.flipY(sourceImageHeight, y, height) : y;
+                        int[] probe = idle ? readImageRectangle(image, x, probeY, width, height,
+                                facet$readRestingLayout(image)) : null;
+                        if (!idle) {
+                            corner = "unsubmitted";
+                        }
                         if (probe != null && probe.length > 0) {
-                            long sum = 0L;
+                            long sumR = 0L;
+                            long sumG = 0L;
+                            long sumB = 0L;
+                            long sumA = 0L;
                             int bright = 0;
                             for (int pixel : probe) {
                                 int r = (pixel >> 16) & 0xFF;
                                 int g = (pixel >> 8) & 0xFF;
                                 int b = pixel & 0xFF;
-                                sum += r + g + b;
+                                sumR += r;
+                                sumG += g;
+                                sumB += b;
+                                sumA += (pixel >>> 24) & 0xFF;
                                 if (r + g + b > 690) {
                                     bright++;
                                 }
                             }
-                            corner = String.format(java.util.Locale.ROOT, "mean=%.1f bright=%.4f",
-                                    Float.valueOf((float) ((double) sum / (double) (probe.length * 3))),
+                            corner = String.format(java.util.Locale.ROOT,
+                                    "mean=%.1f rgb=%.1f,%.1f,%.1f alpha=%.1f bright=%.4f",
+                                    Float.valueOf((float) ((double) (sumR + sumG + sumB)
+                                            / (double) (probe.length * 3))),
+                                    Float.valueOf((float) ((double) sumR / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumG / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumB / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumA / (double) probe.length)),
                                     Float.valueOf((float) bright / (float) probe.length));
+                            if (VulkanGlTexture.mirrorDumpConfigured()) {
+                                java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil
+                                        .memAlloc(width * height * 4);
+                                try {
+                                    for (int index = 0; index < probe.length; index++) {
+                                        int value = probe[index];
+                                        rgba.put(index * 4, (byte) ((value >> 16) & 0xFF));
+                                        rgba.put(index * 4 + 1, (byte) ((value >> 8) & 0xFF));
+                                        rgba.put(index * 4 + 2, (byte) (value & 0xFF));
+                                        rgba.put(index * 4 + 3, (byte) ((value >>> 24) & 0xFF));
+                                    }
+                                    VulkanGlTexture.dumpStageImage(
+                                            "corner-p" + this.host.presentSerial() + "-c"
+                                                    + (this.copiesThisPresent + 1),
+                                            rgba, width, height);
+                                } finally {
+                                    org.lwjgl.system.MemoryUtil.memFree(rgba);
+                                }
+                            }
                         }
                     }
                     System.out.println("[Facet] FACET_COPY_ORDER present=" + this.host.presentSerial()
-                            + " call=" + (this.copiesThisPresent + 1) + " pending=" + pendingBeforeCopy
+                            + " call=" + (this.copiesThisPresent + 1)
+                            + " pending=" + pendingBeforeCopy
                             + " src=" + x + "," + y + " " + width + "x" + height + " corner=" + corner);
+                    // #1178: the depth counterpart of the corner read, on the route the panorama copy actually
+                    // takes. The existing FACET_DEPTH_END readback sits on the host route behind a hard-coded
+                    // present window and the mirror-dump switch, so the native blit route - the menu's usual
+                    // path - never reaches it, and a leg cannot separate "the copy reads stale colour" from
+                    // "the depth the cube tested against is stale" on the copies that matter. Same helper, same
+                    // line shape, gated by this probe's own flag: the first copy of a present (right after this
+                    // frame's cube) and the seventh (after the blurs, the state the next frame's cube inherits).
+                    // A failed submit or read is named on the line instead of staying silent, so an absent
+                    // sample is never read as a cleared box.
+                    if (windowSource && (this.copiesThisPresent == 0 || this.copiesThisPresent == 6)
+                            && this.host.frameTarget() != null
+                            && this.host.frameTarget().depthImage() != 0L) {
+                        boolean depthSubmitted = this.host.submitCopySource();
+                        boolean depthIdle = depthSubmitted && this.host.waitForIdle();
+                        int depthWidth = Math.min(256, this.host.targetWidth());
+                        int depthHeight = Math.min(256, this.host.targetHeight());
+                        float[] depthBox = depthIdle ? readDepthRectangle(this.host.frameTarget().depthImage(),
+                                0, 0, depthWidth, depthHeight, VulkanDepthFormat.chosen(),
+                                this.host.frameTarget().depthLayout(), this.host.frameTarget().depthLayout())
+                                : null;
+                        if (depthBox != null) {
+                            float depthMin = Float.MAX_VALUE;
+                            int depthAtOne = 0;
+                            for (float value : depthBox) {
+                                depthMin = Math.min(depthMin, value);
+                                if (value >= 0.999F) {
+                                    depthAtOne++;
+                                }
+                            }
+                            System.out.println("[Facet] FACET_DEPTH_END present=" + this.host.presentSerial()
+                                    + " call=" + (this.copiesThisPresent + 1) + " route=native"
+                                    + " min=" + depth3(depthMin) + " atOne=" + depthAtOne + "/" + depthBox.length);
+                        } else {
+                            System.out.println("[Facet] FACET_DEPTH_END present=" + this.host.presentSerial()
+                                    + " call=" + (this.copiesThisPresent + 1) + " route=native"
+                                    + " read=" + (depthIdle ? "unread" : "unsubmitted"));
+                        }
+                    }
                 }
                 if (!this.host.submitCopySource()) {
                     blitRefusal = "the source's recordings could not be submitted before the native copy";
@@ -621,7 +706,10 @@ public final class TextureCopyService {
                         this.textureCopyBlits++;
                         putCopyCache(copyCacheIndex, destName, level, xoffset, yoffset, x, y, width, height, image,
                                 copyMarker);
+                        this.copiesThisPresent++;
+                        this.copyCallsThisPresent++;
                         this.textureCopiesServed++;
+                        this.textureCopiesServedThisPresent++;
                         this.textureCopiesServedLastPresent++;
                         return "served";
                     }

@@ -1,0 +1,101 @@
+package org.soutalab.facet.impl.font;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Field;
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The supersampled glyph atlas (q-facet-v040-1317, the SmoothFont replacement): the factor budget and the UV
+ * geometry at a supersampled cell size. The rasteriser itself needs a resource manager, so what is pinned here
+ * is the pure factor choice and the UV helpers' contract - scaled cell geometry, half-texel inset for the
+ * linear filter, and advances untouched by the factor.
+ */
+class FacetFontAtlasSupersampleTest {
+
+    private final Map<String, Object> saved = new HashMap<>();
+
+    @BeforeEach
+    void saveStatics() throws Exception {
+        for (String name : new String[] {"unicodeDim", "asciiDim", "atlasW", "atlasH", "packing", "supersample"}) {
+            Field field = FacetFontAtlas.class.getDeclaredField(name);
+            field.setAccessible(true);
+            saved.put(name, field.get(null));
+        }
+    }
+
+    @AfterEach
+    void restoreStatics() throws Exception {
+        for (Map.Entry<String, Object> entry : saved.entrySet()) {
+            Field field = FacetFontAtlas.class.getDeclaredField(entry.getKey());
+            field.setAccessible(true);
+            field.set(null, entry.getValue());
+        }
+    }
+
+    private static void set(String name, Object value) throws Exception {
+        Field field = FacetFontAtlas.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(null, value);
+    }
+
+    @Test
+    void vanillaPageSetSupersamplesByFourAndLargeAtlasesStepDown() {
+        // Vanilla: 16 pages compact to 1280x1152 at source size.
+        assertEquals(4, FacetFontAtlas.chooseSupersample(1280, 1152));
+        // A Japanese-capable pack (~60 pages, 2048x2176): 4x would pass the 8192 edge cap.
+        assertEquals(2, FacetFontAtlas.chooseSupersample(2048, 2176));
+        // Every page shipped (4096x4224) or an HD pack: no supersampling, the texels are already there.
+        assertEquals(1, FacetFontAtlas.chooseSupersample(4096, 4224));
+        assertEquals(1, FacetFontAtlas.chooseSupersample(5120, 4608));
+        // The texel budget binds even when both edges fit.
+        assertEquals(2, FacetFontAtlas.chooseSupersample(2048, 2048));
+    }
+
+    @Test
+    void unicodeUvScalesWithTheCellAndInsetsHalfATexel() throws Exception {
+        // Supersample 4: unicode cell 1024, atlas 5120x4608, no packing (fixed-grid origins).
+        set("unicodeDim", 1024);
+        set("asciiDim", 512);
+        set("atlasW", 5120);
+        set("atlasH", 4608);
+        set("packing", null);
+        set("supersample", 4);
+        byte[] glyphWidth = new byte[65536];
+        glyphWidth['A'] = 0x07; // ink from x=0 to x=8 inside its 16px cell
+        float[] uv = new float[4];
+        FacetFontAtlas.unicodeUV('A', glyphWidth, uv);
+        // 'A' is cell (1, 4) of page 0: source x = 16, y = 64; scaled by 4, inset by half an atlas texel.
+        assertEquals((16 * 4 + 0.5F) / 5120, uv[0], 1e-7);
+        assertEquals((64 * 4 + 0.5F) / 4608, uv[1], 1e-7);
+        assertEquals((16 * 4 + 7.98F * 4 - 0.5F) / 5120, uv[2], 1e-7);
+        assertEquals((64 * 4 + 15.98F * 4 - 0.5F) / 4608, uv[3], 1e-7);
+        assertTrue(uv[2] > uv[0] && uv[3] > uv[1]);
+        // The advance is a layout metric, not a texel count: the factor must not touch it.
+        assertEquals(5.0F, FacetFontAtlas.unicodeAdvance(glyphWidth, 'A'), 1e-7);
+    }
+
+    @Test
+    void asciiUvScalesWithTheStripAndInsetsHalfATexel() throws Exception {
+        set("unicodeDim", 1024);
+        set("asciiDim", 512);
+        set("atlasW", 5120);
+        set("atlasH", 4608);
+        set("packing", null);
+        set("supersample", 4);
+        float[] uv = new float[4];
+        // Index 33 ('A' in the sheet layout the caller passes): cell (1, 2), width 6.
+        FacetFontAtlas.asciiUV(33, 6, uv);
+        float stripY = 16 * 1024;
+        assertEquals((8 * 4 + 0.5F) / 5120, uv[0], 1e-7);
+        assertEquals((stripY + 16 * 4 + 0.5F) / 4608, uv[1], 1e-7);
+        assertEquals((8 * 4 + 4.99F * 4 - 0.5F) / 5120, uv[2], 1e-7);
+        assertEquals((stripY + 16 * 4 + 7.99F * 4 - 0.5F) / 4608, uv[3], 1e-7);
+    }
+}

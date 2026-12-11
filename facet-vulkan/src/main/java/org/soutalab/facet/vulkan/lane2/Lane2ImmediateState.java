@@ -11,7 +11,7 @@ import org.soutalab.facet.vulkan.VulkanDiagnostics;
 /**
  * The renderer state that Minecraft's and Forge's {@code GlStateManager} calls are translated into.
  * <p>
- * This is the state half of the Forge API swap ({@code docs/history/forge-api-vulkan-inventory.md}). A mod calls
+ * This is the state half of the Forge API swap. A mod calls
  * {@code GlStateManager.func_179147_l()} (blend on) or pushes a matrix; those calls must not reach OpenGL. They land
  * here instead, and the draw entry turns the accumulated state plus the batch's vertex format into a pipeline key,
  * so a pipeline is only created when a draw actually needs it - the deferred selection the policy asks for.
@@ -743,6 +743,17 @@ public final class Lane2ImmediateState {
     /** {@return the version of the texture-matrix stacks, both units; see {@link #stateVersion()}. */
     public long textureMatrixVersion() {
         return this.table != null ? this.table.textureMatrixVersion() : this.textureMatrixVersion;
+    }
+
+    /**
+     * {@return the version of every matrix stack together}, for the recorder's
+     * captured-matrix freshness check. On the legacy route every matrix write also
+     * reaches the backend and sets its dirty flag, so a constant is exact there;
+     * under the single-table cutover the table is the only writer and its version
+     * is the only witness that the tops moved (issue #955).
+     */
+    public long matrixVersion() {
+        return this.table != null ? this.table.matrixVersion() : 0L;
     }
 
     /** Records that a matrix on the active stack moved: the mode decides which version that is. */

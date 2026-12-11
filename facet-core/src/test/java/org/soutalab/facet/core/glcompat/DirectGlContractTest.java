@@ -173,14 +173,16 @@ class DirectGlContractTest {
                 7, 0, -1, -1, 0, 0, 0,
                 true, false, 0.0f, 0.0f, 0, 0, 0, 0, false, 0, 0, -1, -1, 1.0f, 0.0f, 1.0f, 1.0f,
                 List.of(new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
-                        true, 1, 0, 1, 0, 0, 0),
+                        true, 1, 0, 1, 0, 0, 0, 0xF),
                         new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
-                                false, 6, 7, 1, 0, 0, 0)));
+                                false, 6, 7, 1, 0, 0, 0, 0x5)));
         assertNotEquals(state, perBuffer);
         assertNotEquals(state.hash(), perBuffer.hash());
         assertEquals(perBuffer.perAttachmentBlend(),
                 perBuffer.withDynamic(4, 5, 640, 480, 0, 0, 640, 480, 2.0f, 0.25f, 0.75f)
                         .perAttachmentBlend());
+        assertEquals(0x5, perBuffer.perAttachmentBlend().get(1).colorWriteMask(),
+                "the per-buffer glColorMaski bits ride the attachment form (q-1224)");
     }
 
     @Test

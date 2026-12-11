@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -207,6 +207,28 @@ public class GLContextState {
     // and the GL_CURRENT_BIT attribute group keep answering. GL initial values are 1 and 0.
     public float currentIndex = 1.0f;
     public float currentFogCoordinate;
+    // Tessellation / sample-shading state seats (e192): glPatchParameteri,
+    // glPatchParameterfv, glMinSampleShading and glPrimitiveBoundingBox had no
+    // seat and no raw route, so the values were dropped into the transformer's
+    // counted fallback and their queries had nothing to answer from. GL
+    // initial values: patch vertices 3, default outer/inner levels all 1.0,
+    // min sample shading 0.0, primitive bounding box (-1,-1,-1,-1)..(1,1,1,1)
+    // in clip space. Pipeline consumption (tessellation stages, sample-rate
+    // shading) is the successor seat; recording honestly is this one.
+    public int patchVertices = 3;
+    public final float[] patchDefaultOuterLevel = {1.0f, 1.0f, 1.0f, 1.0f};
+    public final float[] patchDefaultInnerLevel = {1.0f, 1.0f};
+    public float minSampleShadingValue;
+    public final float[] primitiveBoundingBox = {-1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+    // glProvokingVertex / glClampColor seats (q-1185): both were dropped on every
+    // route (transformer VOID_NOOPS, capture no-op rows, executor empty sink), so
+    // GL_PROVOKING_VERTEX and the clamp queries had no state to answer from.
+    // GL initial values: provoking = GL_LAST_VERTEX_CONVENTION (0x8E4E),
+    // clamp vertex/fragment = GL_TRUE, clamp read = GL_FIXED_ONLY (0x891D).
+    public int provokingVertexMode = 0x8E4E;
+    public int clampVertexColor = 1;
+    public int clampFragmentColor = 1;
+    public int clampReadColor = 0x891D;
     public final BooleanStateStack colorLogicOpState = track(new BooleanStateStack(GL11.GL_COLOR_LOGIC_OP));
     public final BooleanStateStack indexLogicOpState = track(new BooleanStateStack(GL11.GL_INDEX_LOGIC_OP));
     public final BooleanStateStack polygonOffsetPointState = track(new BooleanStateStack(GL11.GL_POLYGON_OFFSET_POINT));

@@ -2619,51 +2619,103 @@ public final class FacetTerrainDriver {
                 // rebuild from the current world state.
                 continue;
             }
-            unmarkDirty(k);
-            snapshots++;
             int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
-            WorldSectionSnapshot snapshot = scheduler.acquireSnapshot();
-            RawSectionNeighborhood raw = scheduler.acquireRawNeighborhood();
+            // The cold-fill warm split (item 21, q-facet-v040-1321; background
+            // form q-facet-v040-1362): queue the neighbourhood palettes' cold
+            // lazy face-table rows for the background row warmer before
+            // capturing, inside stAsync so the span stays honest. A section
+            // whose rows are not all warm stays dirty and defers to a later
+            // frame; the next pick still schedules if its rows are warm. A
+            // single cold row measured ~90 ms of render-thread CPU, so no
+            // render-thread budget could bound it - population moved off the
+            // render thread instead.
+            WorldSectionSnapshot snapshot = null;
+            RawSectionNeighborhood raw = null;
             boolean usedRaw = false;
-            // A fill that throws leaves the snapshot half-written: it is dropped, not
-            // returned to the pool (the pre-pool code dropped it the same way). Once the
-            // build is handed off, the future's completion - success, failure, or the
-            // cancellation an unload triggers - returns both snapshot and raw to the pool.
-            // The scan is stAsync's seat: the per-section world read the build waits on.
-            boolean filled;
+            boolean filled = false;
+            boolean deferred = false;
+            // The scan is stAsync's seat: the per-section world read the build waits
+            // on, warm split included, so the span stays honest. A fill that throws
+            // leaves the snapshot half-written: it is dropped, not returned to the
+            // pool (the pre-pool code dropped it the same way). Once the build is
+            // handed off, the future's completion - success, failure, or the
+            // cancellation an unload triggers - returns both snapshot and raw to
+            // the pool.
             org.soutalab.facet.vulkan.FramePassTimings.begin("stAsync");
             try {
-                usedRaw = ForgeSectionScanner.captureRaw(
-                        sharedRawCache,
-                        raw, snapshot, world, faceData, fluids, sx, sy, sz);
-                if (!usedRaw) {
-                    scheduler.releaseRawNeighborhood(raw);
-                    raw = null;
-                    ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                boolean warm;
+                boolean warmFailed = false;
+                org.soutalab.facet.vulkan.FramePassTimings.begin("stWarm");
+                try {
+                    warm = ForgeSectionScanner.warmNeighbourhoodStates(
+                            sharedRawCache, world, faceData, sx, sy, sz);
+                } catch (Throwable warmFailure) {
+                    fillFailures++;
+                    buildFailureSurface.note(sx, sy, sz, warmFailure);
+                    warm = false;
+                    warmFailed = true;
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("stWarm");
                 }
-                filled = true;
-            } catch (Throwable fillFailure) {
-                filled = false;
-                if (raw != null) {
-                    scheduler.releaseRawNeighborhood(raw);
-                    raw = null;
+                if (!warm) {
+                    // The key was never un-dirtied, so a deferral leaves its dirty
+                    // age and the markDirty funnel's side effects untouched. Both
+                    // a cold-row deferral and a throwing scan move on to the
+                    // next pick; this section retries next frame.
+                    deferred = !warmFailed;
+                } else {
+                    unmarkDirty(k);
+                    snapshots++;
+                    snapshot = scheduler.acquireSnapshot();
+                    raw = scheduler.acquireRawNeighborhood();
+                    try {
+                        org.soutalab.facet.vulkan.FramePassTimings.begin("stCapture");
+                        try {
+                            usedRaw = ForgeSectionScanner.captureRaw(
+                                    sharedRawCache,
+                                    raw, snapshot, world, faceData, fluids, sx, sy, sz);
+                        } finally {
+                            org.soutalab.facet.vulkan.FramePassTimings.end("stCapture");
+                        }
+                        if (!usedRaw) {
+                            scheduler.releaseRawNeighborhood(raw);
+                            raw = null;
+                            org.soutalab.facet.vulkan.FramePassTimings.begin("stFill");
+                            try {
+                                ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                            } finally {
+                                org.soutalab.facet.vulkan.FramePassTimings.end("stFill");
+                            }
+                        }
+                        filled = true;
+                    } catch (Throwable fillFailure) {
+                        if (raw != null) {
+                            scheduler.releaseRawNeighborhood(raw);
+                            raw = null;
+                        }
+                        // Isolate the failure to this section (BH7-1): without the
+                        // catch the exception escaped scheduleBuilds - and because
+                        // the key was already un-dirtied and never reached pending,
+                        // a resident section whose fill keeps throwing lost its
+                        // rebuild permanently (no path re-queues a resident
+                        // section; the diff's appear loop skips residents).
+                        // Re-dirty it instead, the recovery the upload-refusal path
+                        // uses, and surface what threw on the build failure
+                        // surface. The half-written snapshot is dropped per the
+                        // discipline above. No starvedUntil cooldown: an exception
+                        // is not the expected-refusal case that cooldown exists
+                        // for, and the drain's exception path - the other recovery
+                        // this mirrors - has none either.
+                        fillFailures++;
+                        buildFailureSurface.note(sx, sy, sz, fillFailure);
+                        markDirty(k);
+                    }
                 }
-                // Isolate the failure to this section (BH7-1): without the catch the
-                // exception escaped scheduleBuilds - and because the key was already
-                // un-dirtied and never reached pending, a resident section whose fill
-                // keeps throwing lost its rebuild permanently (no path re-queues a
-                // resident section; the diff's appear loop skips residents). Re-dirty
-                // it instead, the recovery the upload-refusal path uses, and surface
-                // what threw on the build failure surface. The half-written snapshot
-                // is dropped per the discipline above. No starvedUntil cooldown: an
-                // exception is not the expected-refusal case that cooldown exists
-                // for, and the drain's exception path - the other recovery this
-                // mirrors - has none either.
-                fillFailures++;
-                buildFailureSurface.note(sx, sy, sz, fillFailure);
-                markDirty(k);
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stAsync");
+            }
+            if (deferred) {
+                continue;
             }
             if (!filled) {
                 continue;
@@ -2705,24 +2757,25 @@ public final class FacetTerrainDriver {
             } else {
                 awaitingLight.remove(k);
             }
+            final WorldSectionSnapshot capturedSnapshot = snapshot;
             final ForgeBlockFaceData capturedFaceData = faceData;
             CompletableFuture<MeshBuffers> future;
             org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
             try {
                 if (capturedRaw != null) {
-                    future = scheduler.build(snapshot, capturedFaceData, buildOptions(),
+                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
                             () -> {
                                 rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
-                                ForgeSectionScanner.unpackRaw(capturedRaw, snapshot, capturedFaceData);
+                                ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
                             });
                 } else {
-                    future = scheduler.build(snapshot, capturedFaceData, buildOptions());
+                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions());
                 }
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
             }
             future.whenComplete((buffers, error) -> {
-                scheduler.releaseSnapshot(snapshot);
+                scheduler.releaseSnapshot(capturedSnapshot);
                 if (capturedRaw != null) {
                     if (capturedRaw.heldSlices != null) {
                         sharedRawCache.releaseAll(capturedRaw);
@@ -2769,6 +2822,7 @@ public final class FacetTerrainDriver {
                 ? SNAPSHOT_BUDGET_LOAD_NANOS
                 : SNAPSHOT_BUDGET_NANOS;
     }
+
 
     /**
      * Selects the {@code limit} nearest schedulable sections out of {@code dirty} into

@@ -1368,7 +1368,7 @@ public final class ModGlslTranslator {
                     // A varying only the fragment stage declares. Desktop GL links this shape: the
                     // vertex stage simply never writes the input, and the fragment stage reads an
                     // undefined-but-harmless value. The per-stage transformers upstream are not
-                    // symmetric here - the GLSM transformer injects its actinium_TexCoordN
+                    // symmetric here - the GLSM transformer injects its glsm_TexCoordN
                     // declarations from each stage's own usage indices, so an index only the
                     // fragment stage reads (Colored Lux's lightmap coordinate, index 1) arrives
                     // with no vertex output even though the vertex stage's source computed it.
@@ -1948,7 +1948,7 @@ public final class ModGlslTranslator {
 
     // -- synthesized vertex outputs for fragment-only varyings ----------------------------------
 
-    private static final Pattern SYNTHESIZED_TEXCOORD = Pattern.compile("^(actinium|facet)_TexCoord(\\d+)$");
+    private static final Pattern SYNTHESIZED_TEXCOORD = Pattern.compile("^(glsm|facet)_TexCoord(\\d+)$");
 
     /**
      * The vertex output a fragment-only varying is synthesized from: the fragment declaration's own

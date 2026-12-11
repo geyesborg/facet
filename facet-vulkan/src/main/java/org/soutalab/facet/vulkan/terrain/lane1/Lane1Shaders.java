@@ -377,13 +377,10 @@ public final class Lane1Shaders {
                 const float CUTOUT_RING_AXIS_MID_DIST2 = 1024.0;
                 const float CUTOUT_RING_AXIS_FAR_DIST2 = 4096.0;
                 const float CUTOUT_RING_GENERAL_FAR_DIST2 = 2304.0;
-                // C4 (distant cutout -> opaque program): past 96 blocks, cutout texels sit
-                // at/below mip resolution, so drawing them with the SOLID program drops the
-                // alpha-test discard and restores early_fragment_tests on the far foliage tail.
-                const float CUTOUT_DISTANT_MIN_DIST2 = 576.0;
+                // Cutout always keeps alpha-test discard at every distance (C4 opaque
+                // routing caused black alpha=0 cutout artifacts and mismatched stream sets).
                 uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u
-                        : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u
-                        : (dist2 < CUTOUT_DISTANT_MIN_DIST2 ? 9u : 11u));
+                        : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u : 9u);
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
@@ -399,7 +396,6 @@ public final class Lane1Shaders {
                         emitAxisRuns(axisRegion, slot, axisBase, faceKeepMask(mn), layer * 6u);
                     }
                     uint genRegion = (layer == 0u && dist2 >= 2304.0) ? 7u
-                            : (layer == 1u && dist2 >= CUTOUT_DISTANT_MIN_DIST2) ? 12u
                             : (layer == 1u && dist2 >= CUTOUT_RING_GENERAL_FAR_DIST2) ? 10u
                             : (layer * 2u + 1u);
                     emitCommand(genRegion, ranges[range + 3u],
@@ -1138,10 +1134,7 @@ public final class Lane1Shaders {
                 if (fragTiled > 0.5) {
                     // Per-block tiling: explicit gradients of UNWRAPPED local coordinate (S6 moire fix).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    vec2 du = dFdx(fragLocalUv);
-                    vec2 dv = dFdy(fragLocalUv);
-                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 0.00390625)) + 4.0;
-                    texel = textureLod(atlas, uv, lod);
+                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
                 } else {
                     // Single cell: affine UV, implicit-derivative texture() avoids sample_d/dFdx/dFdy overhead.
                     uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
@@ -1205,10 +1198,7 @@ public final class Lane1Shaders {
                     // Merged face: per-block tiling, explicit gradients of the
                     // UNWRAPPED local coordinate (the S6 moire fix, unchanged).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    vec2 du = dFdx(fragLocalUv);
-                    vec2 dv = dFdy(fragLocalUv);
-                    float lod = 0.5 * log2(max(max(dot(du, du), dot(dv, dv)), 0.00390625)) + 4.0;
-                    texel = textureLod(atlas, uv, lod);
+                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
                 } else {
                     // Single cell: fract() is the identity across the face, so the
                     // directly composed UV is the same coordinate the tiled path

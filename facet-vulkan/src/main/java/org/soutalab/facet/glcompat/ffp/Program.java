@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.ffp;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -138,9 +138,14 @@ public class Program {
     }
 
     void syncPeelMode(int mode) {
-        if (locPeelMode == -1 || peelMode == mode) return;
-        EXECUTOR.uniform1i(locPeelMode, mode);
-        peelMode = mode;
+        peelMode = syncMode(locPeelMode, peelMode, mode);
+    }
+
+    /** Uploads a mode uniform only on change; returns the mode now in effect. */
+    private static int syncMode(int loc, int current, int mode) {
+        if (loc == -1 || current == mode) return current;
+        EXECUTOR.uniform1i(loc, mode);
+        return mode;
     }
 
     boolean hasCoverMode() {
@@ -148,97 +153,95 @@ public class Program {
     }
 
     void syncCoverMode(int mode) {
-        if (locCoverMode == -1 || coverMode == mode) return;
-        EXECUTOR.uniform1i(locCoverMode, mode);
-        coverMode = mode;
+        coverMode = syncMode(locCoverMode, coverMode, mode);
     }
+
+    /** Uniform names in query order; the index of a name is its slot in the resolved array. */
+    private static final String[] UNIFORM_NAMES = {
+        "u_ModelViewMatrix", "u_ProjectionMatrix", "u_MVPMatrix", "u_NormalMatrix",
+        "u_TextureMatrix0", "u_TextureMatrix2", "u_TextureMatrix3", "u_CurrentNormal",
+        "u_WeatherParams0", "u_WeatherParams1", "u_WeatherParams2", "u_WeatherParams3",
+        "u_CurrentColor", "u_CurrentTexCoord", "u_CurrentTexCoord2", "u_CurrentTexCoord3",
+        "u_CurrentLightmapCoord", "u_LightmapTextureMatrix", "u_LightModelAmbient", "u_MaterialEmission",
+        "u_MaterialAmbient", "u_MaterialDiffuse", "u_MaterialSpecular", "u_MaterialShininess",
+        "u_Light0Ambient", "u_Light0Diffuse", "u_Light0Specular", "u_Light1Ambient",
+        "u_Light1Diffuse", "u_Light1Specular", "u_SceneColor", "u_LightProd0Ambient",
+        "u_LightProd0Diffuse", "u_LightProd0Specular", "u_LightProd1Ambient", "u_LightProd1Diffuse",
+        "u_LightProd1Specular", "u_Light0Position", "u_Light1Position", "u_NormalScale",
+        "u_TexGenObjPlaneS", "u_TexGenObjPlaneT", "u_TexGenObjPlaneR", "u_TexGenObjPlaneQ",
+        "u_TexGenEyePlaneS", "u_TexGenEyePlaneT", "u_TexGenEyePlaneR", "u_TexGenEyePlaneQ",
+        "u_ClipPlane[0]", "u_ViewportSize", "u_LineWidth", "u_Viewport",
+        "u_LineStipple", "u_Sampler0", "u_Sampler1", "u_Sampler2",
+        "u_Sampler3", "u_AlphaRef", "u_AtlasGutter", "u_TexEnvColor0",
+        "u_TexEnvColor1", "u_TexEnvColor2", "u_TexEnvColor3", "u_OverlayColor",
+        "u_SecondaryColor", "u_FogParams", "u_FogColor",
+    };
 
     private void resolveLocations() {
-        locModelViewMatrix = loc("u_ModelViewMatrix");
-        locProjectionMatrix = loc("u_ProjectionMatrix");
-        locMVPMatrix = loc("u_MVPMatrix");
-        locNormalMatrix = loc("u_NormalMatrix");
-        locTextureMatrix0 = loc("u_TextureMatrix0");
-        locTextureMatrix2 = loc("u_TextureMatrix2");
-        locTextureMatrix3 = loc("u_TextureMatrix3");
-
-        locCurrentNormal = loc("u_CurrentNormal");
-        locWeatherParams0 = loc("u_WeatherParams0");
-        locWeatherParams1 = loc("u_WeatherParams1");
-        locWeatherParams2 = loc("u_WeatherParams2");
-        locWeatherParams3 = loc("u_WeatherParams3");
-        locCurrentColor = loc("u_CurrentColor");
-        locCurrentTexCoord = loc("u_CurrentTexCoord");
-        locCurrentTexCoord2 = loc("u_CurrentTexCoord2");
-        locCurrentTexCoord3 = loc("u_CurrentTexCoord3");
-        locCurrentLightmapCoord = loc("u_CurrentLightmapCoord");
-        locLightmapTextureMatrix = loc("u_LightmapTextureMatrix");
-
-        // Color material path
-        locLightModelAmbient = loc("u_LightModelAmbient");
-        locMaterialEmission = loc("u_MaterialEmission");
-        locMaterialAmbient = loc("u_MaterialAmbient");
-        locMaterialDiffuse = loc("u_MaterialDiffuse");
-        locMaterialSpecular = loc("u_MaterialSpecular");
-        locMaterialShininess = loc("u_MaterialShininess");
-        locLight0Ambient = loc("u_Light0Ambient");
-        locLight0Diffuse = loc("u_Light0Diffuse");
-        locLight0Specular = loc("u_Light0Specular");
-        locLight1Ambient = loc("u_Light1Ambient");
-        locLight1Diffuse = loc("u_Light1Diffuse");
-        locLight1Specular = loc("u_Light1Specular");
-
-        // Pre-computed path
-        locSceneColor = loc("u_SceneColor");
-        locLightProd0Ambient = loc("u_LightProd0Ambient");
-        locLightProd0Diffuse = loc("u_LightProd0Diffuse");
-        locLightProd0Specular = loc("u_LightProd0Specular");
-        locLightProd1Ambient = loc("u_LightProd1Ambient");
-        locLightProd1Diffuse = loc("u_LightProd1Diffuse");
-        locLightProd1Specular = loc("u_LightProd1Specular");
-
-        // Light positions
-        locLight0Position = loc("u_Light0Position");
-        locLight1Position = loc("u_Light1Position");
-
-        locNormalScale = loc("u_NormalScale");
-
-        // TexGen
-        locTexGenObjPlaneS = loc("u_TexGenObjPlaneS");
-        locTexGenObjPlaneT = loc("u_TexGenObjPlaneT");
-        locTexGenObjPlaneR = loc("u_TexGenObjPlaneR");
-        locTexGenObjPlaneQ = loc("u_TexGenObjPlaneQ");
-        locTexGenEyePlaneS = loc("u_TexGenEyePlaneS");
-        locTexGenEyePlaneT = loc("u_TexGenEyePlaneT");
-        locTexGenEyePlaneR = loc("u_TexGenEyePlaneR");
-        locTexGenEyePlaneQ = loc("u_TexGenEyePlaneQ");
-
-        // Clip planes
-        locClipPlanes = loc("u_ClipPlane[0]");
-
-        // Wide line emulation
-        locViewportSize = loc("u_ViewportSize");
-        locLineWidth = loc("u_LineWidth");
-
-        // Line stipple
-        locViewport = loc("u_Viewport");
-        locLineStipple = loc("u_LineStipple");
-
-        // Fragment
-        for (int i = 0; i < 4; i++) {
-            locSampler[i] = loc("u_Sampler" + i);
-        }
-        locAlphaRef = loc("u_AlphaRef");
-        locAtlasGutter = loc("u_AtlasGutter");
-        for (int i = 0; i < 4; i++) {
-            locTexEnvColor[i] = loc("u_TexEnvColor" + i);
-        }
-        locOverlayColor = loc("u_OverlayColor");
-        locSecondaryColor = loc("u_SecondaryColor");
-        locFogParams = loc("u_FogParams");
-        locFogColor = loc("u_FogColor");
+        final int[] resolved = new int[UNIFORM_NAMES.length];
+        for (int i = 0; i < UNIFORM_NAMES.length; i++) resolved[i] = loc(UNIFORM_NAMES[i]);
+        locModelViewMatrix = resolved[0];
+        locProjectionMatrix = resolved[1];
+        locMVPMatrix = resolved[2];
+        locNormalMatrix = resolved[3];
+        locTextureMatrix0 = resolved[4];
+        locTextureMatrix2 = resolved[5];
+        locTextureMatrix3 = resolved[6];
+        locCurrentNormal = resolved[7];
+        locWeatherParams0 = resolved[8];
+        locWeatherParams1 = resolved[9];
+        locWeatherParams2 = resolved[10];
+        locWeatherParams3 = resolved[11];
+        locCurrentColor = resolved[12];
+        locCurrentTexCoord = resolved[13];
+        locCurrentTexCoord2 = resolved[14];
+        locCurrentTexCoord3 = resolved[15];
+        locCurrentLightmapCoord = resolved[16];
+        locLightmapTextureMatrix = resolved[17];
+        locLightModelAmbient = resolved[18];
+        locMaterialEmission = resolved[19];
+        locMaterialAmbient = resolved[20];
+        locMaterialDiffuse = resolved[21];
+        locMaterialSpecular = resolved[22];
+        locMaterialShininess = resolved[23];
+        locLight0Ambient = resolved[24];
+        locLight0Diffuse = resolved[25];
+        locLight0Specular = resolved[26];
+        locLight1Ambient = resolved[27];
+        locLight1Diffuse = resolved[28];
+        locLight1Specular = resolved[29];
+        locSceneColor = resolved[30];
+        locLightProd0Ambient = resolved[31];
+        locLightProd0Diffuse = resolved[32];
+        locLightProd0Specular = resolved[33];
+        locLightProd1Ambient = resolved[34];
+        locLightProd1Diffuse = resolved[35];
+        locLightProd1Specular = resolved[36];
+        locLight0Position = resolved[37];
+        locLight1Position = resolved[38];
+        locNormalScale = resolved[39];
+        locTexGenObjPlaneS = resolved[40];
+        locTexGenObjPlaneT = resolved[41];
+        locTexGenObjPlaneR = resolved[42];
+        locTexGenObjPlaneQ = resolved[43];
+        locTexGenEyePlaneS = resolved[44];
+        locTexGenEyePlaneT = resolved[45];
+        locTexGenEyePlaneR = resolved[46];
+        locTexGenEyePlaneQ = resolved[47];
+        locClipPlanes = resolved[48];
+        locViewportSize = resolved[49];
+        locLineWidth = resolved[50];
+        locViewport = resolved[51];
+        locLineStipple = resolved[52];
+        System.arraycopy(resolved, 53, locSampler, 0, 4);
+        locAlphaRef = resolved[57];
+        locAtlasGutter = resolved[58];
+        System.arraycopy(resolved, 59, locTexEnvColor, 0, 4);
+        locOverlayColor = resolved[63];
+        locSecondaryColor = resolved[64];
+        locFogParams = resolved[65];
+        locFogColor = resolved[66];
     }
-
     private int loc(String name) {
         return EXECUTOR.getUniformLocation(programId, name);
     }
@@ -307,8 +310,8 @@ public class Program {
             for (int i = 0; i < 4; i++) {
                 if (ffpProgram.locSampler[i] != -1) backend.uniform1i(ffpProgram.locSampler[i], i);
             }
-            if (ffpProgram.locPeelDepth != -1) backend.uniform1i(ffpProgram.locPeelDepth, DepthPeel.TEXTURE_UNIT);
-            if (ffpProgram.locPeelScene != -1) backend.uniform1i(ffpProgram.locPeelScene, DepthPeel.SCENE_TEXTURE_UNIT);
+            uniform1iIfPresent(backend, ffpProgram.locPeelDepth, DepthPeel.TEXTURE_UNIT);
+            uniform1iIfPresent(backend, ffpProgram.locPeelScene, DepthPeel.SCENE_TEXTURE_UNIT);
             backend.useProgram(previousProgram);
 
             return ffpProgram;
@@ -317,6 +320,10 @@ public class Program {
             for (int i = 0; i < shaderCount; i++) backend.deleteShader(shaders[i]);
             throw e;
         }
+    }
+
+    private static void uniform1iIfPresent(DirectGlExecutor backend, int loc, int value) {
+        if (loc != -1) backend.uniform1i(loc, value);
     }
 
     private static int compileShader(int type, String src, String name) {

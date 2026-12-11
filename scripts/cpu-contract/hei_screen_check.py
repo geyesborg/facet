@@ -10,7 +10,7 @@ Two measurements, both of them things a wrong renderer changes:
 
 * **cell fill fraction.** Every item slot draws a 16x16 icon into an 18x18 slot. An isometric block icon
   covers roughly 70 % of that square; a *flat* texture filled edge to edge covers ~1.0, and that is the
-  shape the user's own JEI screenshots had (`docs/plan.md`, task-50: candidate `0.736, 0.722, ...`
+  shape the user's own JEI screenshots had (, task-50: candidate `0.736, 0.722, ...`
   against reference `0.692, 0.722, ...`). The grid geometry is *detected*, not hard-coded: the slot
   background colour is found as the modal colour of the panel, its row pitch from the runs of that
   colour, so a different GUI scale or window size does not silently measure the wrong squares.

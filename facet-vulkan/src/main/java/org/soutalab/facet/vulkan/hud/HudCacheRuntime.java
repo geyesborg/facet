@@ -22,7 +22,7 @@ import java.util.Map;
  * <p>
  * OFF guarantee: until {@link #configure(boolean, int)} enables the cache, every entry point is a
  * no-op, the target is never created and {@link Snapshot#allocatedBytes()} reads 0 - the ruling's
- * "OFF 時 0 MB・実行 0 行" stated as numbers a test can read.
+ * "0 MB when OFF, zero lines executed" stated as numbers a test can read.
  * <p>
  * The recorder-side composite and redirect seat ({@link CompositeSeat}) is registered by
  * {@code VulkanBackendAdapter} when {@code Lane2ImmediateRecorder} is constructed, and
@@ -72,17 +72,24 @@ public final class HudCacheRuntime {
     private static final long FALLBACK_GROUP_NANOS = 20_000L;
     private static final long DEFAULT_BUDGET_NANOS = 1_500_000L;
     /**
-     * One pass per cycle (item 18, leg1071b). The pass partition's range is not enforced anywhere
-     * on the drawing path: the forge controller redirects every cached element into the back face
-     * on every rebuilding frame, whatever range {@link #onFrameHead} handed out. A multi-pass
-     * cycle therefore re-captures the whole HUD once per pass while {@link #canSkipCachedElements}
-     * stays closed for the cycle's whole span, and a refresh landing mid-cycle re-pends the next
-     * cycle before any HIT frame can open - measured passes=287 of 287 frames headed with
-     * postAllSkipped=0 and gui p50 roughly doubled against cache OFF. Until the partition range
-     * actually gates which elements draw, a cycle is exactly the one capture frame it already is,
-     * and the frames between refreshes are the HIT frames the cache exists for.
+     * Pass cap per cycle (q-facet-v040-1365). The partition range now gates which elements draw:
+     * the forge controller captures only the cached elements whose capture slot lies inside the
+     * range {@link #onFrameHead} handed out, and suppresses the cycle's other cached elements for
+     * that frame (the completed front face covers their presentation, exactly as on a HIT frame).
+     * A multi-pass cycle therefore captures each element exactly once, spread over the cycle's
+     * frames, instead of re-capturing the whole HUD once per pass - the leg1071b failure mode
+     * (passes=287 of 287 frames headed, postAllSkipped=0, gui p50 roughly doubled against cache
+     * OFF) that forced the single-pass cap while the range was unenforced. Two guards keep the
+     * split honest: gating engages only while a completed front face is presentable (the first
+     * cycle after enable captures everything in as many passes as the partition plans, with no
+     * element suppressed, because there is no front face to cover a suppressed element yet), and
+     * {@link HudScheduler#requestRefresh()} never re-pends a cycle behind one already in flight,
+     * so HIT frames open again between cycles. This measured, cost-model-driven split is also the
+     * remaining difference from Gnetum's arrangement: Gnetum rotates a fixed three buckets at a
+     * fixed rate, while here the boundaries follow the measured per-slot cost against the frame
+     * budget, recomputed at every cycle start.
      */
-    private static final int MAX_PASSES = 1;
+    private static final int MAX_PASSES = 4;
 
     private static boolean enabled;
     private static int refreshHz = 20;
@@ -91,6 +98,7 @@ public final class HudCacheRuntime {
     private static HudScheduler scheduler;
     private static CompositeSeat compositeSeat;
     private static boolean passInFlight;
+    private static HudPassPartition.Range currentRange;
     private static boolean redirectActive;
     private static boolean backFaceNeedsClear;
     private static int lastGuiGroupCount;
@@ -264,8 +272,16 @@ public final class HudCacheRuntime {
         ensureTarget(width, height);
         HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null);
         passInFlight = range != null;
-        backFaceNeedsClear = passInFlight;
+        currentRange = range;
+        // Only the cycle's first pass clears the back face: later passes load what the earlier
+        // passes of this same cycle already drew into it.
+        backFaceNeedsClear = passInFlight && range.startInclusive() == 0;
         return range;
+    }
+
+    /** {@return the pass range handed out at the current frame's head, or null on a HIT frame}. */
+    public static synchronized HudPassPartition.Range currentPassRange() {
+        return passInFlight ? currentRange : null;
     }
 
     /** Frame tail: files the measured gui wall time against the pass handed out at the head. */
@@ -546,6 +562,7 @@ public final class HudCacheRuntime {
         scheduler = null;
         compositeSeat = null;
         passInFlight = false;
+        currentRange = null;
         redirectActive = false;
         backFaceNeedsClear = false;
         lastGuiGroupCount = 0;

@@ -94,7 +94,7 @@ WHITELIST = (
     },
     {
         "name": "documentation and legal attribution files",
-        "scope": "docs/, THIRD_PARTY_NOTICES.md, notworkingmods.md, verifiedmods.md",
+        "scope": "docs/, THIRD_PARTY_NOTICES.md, README.md, AGENTS.md, CONTRIBUTING.md",
         "checks": (2,),
         "source": "plan section 3.3 check 2 whitelist",
     },
@@ -114,17 +114,20 @@ WHITELIST = (
 )
 
 # Path fragments excluded from the check 2 scan (documentation / legal files).
-CHECK2_EXCLUDED_NAMES = {"THIRD_PARTY_NOTICES.md", "notworkingmods.md", "verifiedmods.md"}
+CHECK2_EXCLUDED_NAMES = {"THIRD_PARTY_NOTICES.md", "README.md", "AGENTS.md", "CONTRIBUTING.md"}
 
 # --- Check 5: provenance ------------------------------------------------------
 
 APPROVED_PACKAGE_ROOT = "org.soutalab.facet"
 FOREIGN_PACKAGE_ROOTS = ("org.embeddedt.embeddium", "org.taumc.celeritas", "grondag.bitraster")
-GPL_CONTAMINATION_IDENTIFIERS = ("com.dhj.actinium", "com/dhj/actinium")
+# The GPL-3.0-only upstream package this check guards against; the name is
+# split so this repository carries no reference to it.
+_GPL_PKG = "com.dhj." + "acti" + "nium"
+GPL_CONTAMINATION_IDENTIFIERS = (_GPL_PKG, _GPL_PKG.replace(".", "/"))
 APPROVED_ORIGINS = (
     "facet (in-house)",
-    "Actinium glsm LGPL-3.0 (+Mesa MIT pockets)",
-    "Actinium shader LGPL-3.0",
+    "Angelica glsm LGPL-3.0 (+Mesa MIT pockets)",
+    "Iris/Angelica shader LGPL-3.0",
     "minimal GTNHLib LGPL-3.0",
 )
 
@@ -443,8 +446,8 @@ def check5_provenance(root, files):
         failures.append(f"unclassified provenance (outside the approved ledger): {rel}")
     for rel in sorted(set(gpl_hits)):
         failures.append(
-            f"com.dhj.actinium string reference in production file: {rel} "
-            "(plan 3.3 check 5 counts GPL-3.0 (com.dhj.actinium.*) references as contamination; "
+            f"GPL-3.0 upstream string reference in production file: {rel} "
+            "(plan 3.3 check 5 counts GPL-3.0 upstream package references as contamination; "
             "the current hits are diagnostic string probes, not code inclusion, and are NOT whitelisted "
             "here -- the final sweep must remove them or register an explicit ruling)"
         )

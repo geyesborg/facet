@@ -324,6 +324,112 @@ public final class ForgeSectionScanner {
         }
     }
 
+    /** How many palette entries a capture scans: the linear palette's live size when readable. */
+    private static int paletteScanLength(IBlockStatePalette palette, int bits) {
+        int paletteCap = 1 << bits;
+        if (LINEAR_PALETTE_SIZE != null
+                && palette instanceof net.minecraft.world.chunk.BlockStatePaletteLinear linearPalette) {
+            try {
+                int linearLen = (int) LINEAR_PALETTE_SIZE.invokeExact(linearPalette);
+                if (linearLen >= 0 && linearLen <= paletteCap) {
+                    return linearLen;
+                }
+            } catch (Throwable ignored) {
+                // keep paletteCap bound
+            }
+        }
+        return paletteCap;
+    }
+
+    /**
+     * The cold-fill warm split (item 21, q-facet-v040-1321; background form
+     * q-facet-v040-1362): answers whether every lazy face-table row of this
+     * section's 3x3x3 neighbourhood palettes is populated, queueing the cold
+     * ones for the table's background row warmer. A false answer means the
+     * caller defers the section to a later frame instead of letting
+     * {@link #captureRaw} (or the synchronous {@link #fill} fallback) pay a
+     * cold row inside one frame's stAsync span.
+     * <p>
+     * The first form populated rows on the render thread under a per-frame
+     * warm budget, but the agera join leg measured a single cold row at
+     * ~90 ms of render-thread CPU (stWarmRow p95 93.9 ms / worst 107.8 ms,
+     * frames=200 window, capture p95 0.6 ms and fill 0 beside it): the
+     * deadline check runs before the row, so the budget could never bound
+     * the row itself, and stAsync p95 stayed at 95-99 ms after PR #1167.
+     * Population therefore runs on the warmer thread and this scan only
+     * prices rows (palette reads and dense-id lookups) and queues them; it
+     * installs nothing and takes no cache hold, so a deferred section
+     * leaves no state behind but the queued rows. Sections whose slice the
+     * shared cache already holds are skipped: their palette rows were
+     * populated when the slice was installed. When raw capture is
+     * unavailable the palette internals cannot be read either, so this
+     * answers true and the old unbounded fill behaviour stands.
+     */
+    static boolean warmNeighbourhoodStates(RawSectionCache cache, IBlockAccess world,
+            ForgeBlockFaceData table, int sectionX, int sectionY, int sectionZ) {
+        if (!RAW_CAPTURE_AVAILABLE || !(world instanceof net.minecraft.world.World realWorld)) {
+            return true;
+        }
+        table.refreshColumnTintCacheable();
+        long epoch = table.columnTintCacheEpoch();
+        boolean allWarm = true;
+        for (int ci = 0; ci < 9; ci++) {
+            int cx = CAPTURE_COLUMN_ORDER_CX[ci];
+            int cz = CAPTURE_COLUMN_ORDER_CZ[ci];
+            int worldCx = sectionX + cx - 1;
+            int worldCz = sectionZ + cz - 1;
+            Chunk chunk = realWorld.getChunk(worldCx, worldCz);
+            net.minecraft.world.chunk.storage.ExtendedBlockStorage[] sections =
+                    chunk == null ? null : chunk.getBlockStorageArray();
+            if (sections == null) {
+                continue;
+            }
+            for (int sy = 0; sy < 3; sy++) {
+                int sectionIndex = sectionY + sy - 1;
+                if (cache != null && cache.peekSection(
+                        RawSectionCache.packSection(worldCx, sectionIndex, worldCz),
+                        table, epoch)) {
+                    continue;
+                }
+                net.minecraft.world.chunk.storage.ExtendedBlockStorage storage =
+                        (sectionIndex >= 0 && sectionIndex < sections.length)
+                                ? sections[sectionIndex] : null;
+                if (storage == null || storage.isEmpty()) {
+                    continue;
+                }
+                BlockStateContainer data = storage.getData();
+                IBlockStatePalette palette;
+                int bits;
+                try {
+                    palette = (IBlockStatePalette) BSC_PALETTE.invokeExact(data);
+                    bits = (int) BSC_BITS.invokeExact(data);
+                } catch (Throwable ignored) {
+                    continue;
+                }
+                if (palette == null || bits < 1 || bits > 8) {
+                    continue;
+                }
+                int paletteScan = paletteScanLength(palette, bits);
+                for (int i = 0; i < paletteScan; i++) {
+                    IBlockState state = palette.getBlockState(i);
+                    if (state == null) {
+                        continue;
+                    }
+                    int id = table.denseIdOfState(state);
+                    if (id < 0) {
+                        id = table.denseIdOfState(state.getBlock().getDefaultState());
+                    }
+                    if (id < 0 || table.isRowPopulated(id)) {
+                        continue;
+                    }
+                    table.requestPopulate(id);
+                    allWarm = false;
+                }
+            }
+        }
+        return allWarm;
+    }
+
     /**
      * Prepares the snapshot header and captures static block entities on the render thread
      * (chunks[1][1].getTileEntityMap() is render-thread owned; unpackRaw preserves these).
@@ -503,19 +609,7 @@ public final class ForgeSectionScanner {
         if (bitArray == null || palette == null || bits < 1 || bits > 8) {
             return false;
         }
-        int paletteCap = 1 << bits;
-        int paletteScan = paletteCap;
-        if (LINEAR_PALETTE_SIZE != null
-                && palette instanceof net.minecraft.world.chunk.BlockStatePaletteLinear linearPalette) {
-            try {
-                int linearLen = (int) LINEAR_PALETTE_SIZE.invokeExact(linearPalette);
-                if (linearLen >= 0 && linearLen <= paletteCap) {
-                    paletteScan = linearLen;
-                }
-            } catch (Throwable ignored) {
-                // keep paletteCap bound
-            }
-        }
+        int paletteScan = paletteScanLength(palette, bits);
         IBlockState[] pStates = slice.paletteStates;
         int[] pIds = slice.paletteDenseIds;
         boolean[] pDyn = slice.paletteDynamic;

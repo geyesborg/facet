@@ -14,7 +14,7 @@ body:
       label: Pre-flight checklist
       options:
         - label: I searched the existing issues and this bug has not been reported yet.
-        - label: I checked [notworkingmods.md](https://github.com/souta-lab/facet/blob/main/notworkingmods.md) and the mod(s) involved are not listed as unsupported.
+        - label: I checked the [Compatibility section of the README](https://github.com/souta-lab/facet#compatibility) and the mod(s) involved are not listed as unsupported.
         - label: I tried to reproduce the problem with Facet as the only renderer-related mod (no other rendering mods installed), or I explain below why that is not possible.
   - type: input
     id: facet-version
@@ -22,6 +22,31 @@ body:
       label: Facet version or commit
       description: The release version, or the commit hash of the build you are running.
       placeholder: "e.g. v0.4.0 or bd82711d"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: OS and version. On Linux, also say Wayland or X11 and your compositor.
+      placeholder: "e.g. Windows 11 / Arch Linux, Wayland (KWin) / macOS 15"
+    validations:
+      required: true
+  - type: input
+    id: cleanroom-version
+    attributes:
+      label: Cleanroom version
+      placeholder: "e.g. 0.7.18-alpha"
+    validations:
+      required: true
+  - type: input
+    id: modpack
+    attributes:
+      label: Modpack
+      description: >-
+        If you play a modpack, give its name, version, and mod count. Write
+        "None (Facet alone)" if it reproduces without a pack.
+      placeholder: "e.g. Supersymmetry 0.2.0.2, 188 mods / None (Facet alone)"
     validations:
       required: true
   - type: input
@@ -64,6 +89,13 @@ body:
       description: >-
         What happened, and what did you expect to happen instead? Screenshots or videos can be
         attached here — for rendering bugs they are often the clearest evidence.
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
     validations:
       required: true
   - type: textarea

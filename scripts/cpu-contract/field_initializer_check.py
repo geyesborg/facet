@@ -8,7 +8,7 @@ extracted classes as bare declarations, so the first leg that printed the verifi
 a NullPointerException - and the screen never appeared.
 
 This check is the cheap half of that lesson: it compares every field declaration in the package
-against the baseline revision (the R0 freeze, docs/plan.md section 0.383) and reports any field
+against the baseline revision (the R0 freeze) and reports any field
 whose baseline form carried an initializer and whose current form does not. It cannot prove the
 initializer was *needed* - only a leg can - but it makes the loss impossible to miss.
 

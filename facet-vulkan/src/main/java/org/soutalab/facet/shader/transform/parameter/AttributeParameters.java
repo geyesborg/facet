@@ -27,7 +27,7 @@ public class AttributeParameters extends Parameters {
 	public final boolean clipDiscard;
 	/**
 	 * Whether the vertex stage carries the GL user clip-plane emulation (the
-	 * {@code actinium_ClipPlane} block {@code CommonTransformer} injects: every
+	 * {@code glsm_ClipPlane} block {@code CommonTransformer} injects: every
 	 * converted vertex program writes all eight {@code gl_ClipDistance} planes
 	 * from live GL state). It defaults on: the direct-GL route feeds the
 	 * planes for real through {@code CompatUniformManager}, and on the pack

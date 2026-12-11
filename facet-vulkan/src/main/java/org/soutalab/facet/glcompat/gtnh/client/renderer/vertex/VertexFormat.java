@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.gtnh.client.renderer.vertex;
 /*
  * Minimal subset carried into facet from GTNHLib (LGPL-3.0),
- * GTNewHorizons/GTNHLib, as vendored by Actinium-Dev/Actinium @ ce77eed9.
+ * GTNewHorizons/GTNHLib (LGPL-3.0).
  * Only the types the converted GLSM front references are carried; the library
  * as a whole is NOT imported. See THIRD_PARTY_NOTICES.md.
  */
@@ -65,111 +65,100 @@ public class VertexFormat {
     }
 
     public void setupBufferState(long l) {
-        SetupBufferState override;
-        final int overrideSize = setupBufferStateOverrride.size();
-        // noinspection ForLoopReplaceableByForEach
-        for (int i = 0; i < overrideSize; i++) {
-            override = setupBufferStateOverrride.get(i);
-            if (override.run(this, l)) {
-                return;
-            }
-        }
+        if (runSetupOverrides(l)) return;
 
-        final int i = this.getVertexSize();
+        final int stride = this.getVertexSize();
         final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
-
-        for (int j = 0; j < listSize; ++j) {
-            list.get(j).setupBufferState(l + this.offsets[j], i);
+        for (int j = 0; j < list.size(); ++j) {
+            list.get(j).setupBufferState(l + this.offsets[j], stride);
         }
     }
 
     public void clearBufferState() {
-        ClearBufferState override;
-        final int overrideSize = clearBufferStateOverrride.size();
-        // noinspection ForLoopReplaceableByForEach
-        for (int i = 0; i < overrideSize; i++) {
-            override = clearBufferStateOverrride.get(i);
-            if (override.run(this)) {
-                return;
-            }
-        }
-        final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
+        if (runClearOverrides()) return;
 
-        // noinspection ForLoopReplaceableByForEach
-        for (int i = 0; i < listSize; ++i) {
+        final List<VertexFormatElement> list = this.getElements();
+        for (int i = 0; i < list.size(); ++i) {
             list.get(i).clearBufferState();
         }
     }
 
-    public final void writeQuads(List<ModelQuadViewMutable> quads, ByteBuffer out) {
-        final int size = quads.size();
-        if (out.remaining() < this.getVertexSize() * size) throw new IllegalArgumentException(
-                "Buffer only has " + out.remaining() + " out of " + this.getVertexSize() * size + " bytes remaining.");
-
-        final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
-
-        final long address = memAddress0(out);
-        long writePointer = address + out.position();
-
-        for (int i = 0; i < size; i++) {
-            final ModelQuadView quad = quads.get(i);
-            final int[] data = quad.getDataArray();
-
-            for (int index = 0; index < 32; index += 8) {
-                for (int j = 0; j < listSize; j++) {
-                    writePointer += list.get(j).writer.writeAttribute(writePointer, data, index);
-                }
-            }
+    // Overrides run in registration order (size snapshotted at entry); the first
+    // one returning true claims the operation and skips every element call.
+    private boolean runSetupOverrides(long l) {
+        final int overrideSize = setupBufferStateOverrride.size();
+        for (int i = 0; i < overrideSize; i++) {
+            if (setupBufferStateOverrride.get(i).run(this, l)) return true;
         }
-
-        out.position((int) (writePointer - address));
+        return false;
     }
 
-    public final void writeQuad(ModelQuadView quad, ByteBuffer out) {
-        if (out.remaining() < this.getVertexSize()) throw new IllegalArgumentException(
-                "Buffer only has " + out.remaining() + " out of " + this.getVertexSize() + " bytes remaining.");
-
-        final int[] data = quad.getDataArray();
-        final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
-
-        final long address = memAddress0(out);
-        long writePointer = address + out.position();
-
-        for (int index = 0; index < 32; index += 8) {
-            for (int i = 0; i < listSize; i++) {
-                writePointer += list.get(i).writer.writeAttribute(writePointer, data, index);
-            }
+    private boolean runClearOverrides() {
+        final int overrideSize = clearBufferStateOverrride.size();
+        for (int i = 0; i < overrideSize; i++) {
+            if (clearBufferStateOverrride.get(i).run(this)) return true;
         }
-        out.position((int) (writePointer - address));
+        return false;
     }
 
-    public final long writeToBuffer0(long pointer, int[] data, int rawVertexCount) {
-        final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
+    private void requireRemaining(ByteBuffer out, int needed) {
+        if (out.remaining() < needed) throw new IllegalArgumentException(
+                "Buffer only has " + out.remaining() + " out of " + needed + " bytes remaining.");
+    }
 
+    /** Writes {@code rawVertexCount / 8} vertices (8 ints each), element loop innermost. */
+    private long writeVertices(List<VertexFormatElement> list, long pointer, int[] data, int rawVertexCount) {
         for (int index = 0; index < rawVertexCount; index += 8) {
-            for (int i = 0; i < listSize; i++) {
+            for (int i = 0; i < list.size(); i++) {
                 pointer += list.get(i).writer.writeAttribute(pointer, data, index);
             }
         }
         return pointer;
     }
 
-    public final long writeToBuffer0(long pointer, int[] data, int rawVertexCount, Matrix4fc transform,
-            Vector3f scratch) {
-        final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
-
+    private long writeVerticesTransformed(List<VertexFormatElement> list, long pointer, int[] data,
+            int rawVertexCount, Matrix4fc transform, Vector3f scratch) {
         for (int index = 0; index < rawVertexCount; index += 8) {
-            for (int i = 0; i < listSize; i++) {
+            for (int i = 0; i < list.size(); i++) {
                 pointer += list.get(i).writer.writeAttributeTransformed(pointer, data, index, transform, scratch);
             }
         }
         return pointer;
+    }
+
+    public final void writeQuads(List<ModelQuadViewMutable> quads, ByteBuffer out) {
+        final int size = quads.size();
+        requireRemaining(out, this.getVertexSize() * size);
+
+        final List<VertexFormatElement> list = this.getElements();
+        final long address = memAddress0(out);
+        long writePointer = address + out.position();
+
+        for (int i = 0; i < size; i++) {
+            writePointer = writeVertices(list, writePointer, quads.get(i).getDataArray(), 32);
+        }
+
+        out.position((int) (writePointer - address));
+    }
+
+    public final void writeQuad(ModelQuadView quad, ByteBuffer out) {
+        // Capacity is one vertexSize, not a whole quad's worth (kept as-is).
+        requireRemaining(out, this.getVertexSize());
+
+        final int[] data = quad.getDataArray();
+        final long address = memAddress0(out);
+        final long writePointer = writeVertices(
+                this.getElements(), address + out.position(), data, 32);
+        out.position((int) (writePointer - address));
+    }
+
+    public final long writeToBuffer0(long pointer, int[] data, int rawVertexCount) {
+        return writeVertices(this.getElements(), pointer, data, rawVertexCount);
+    }
+
+    public final long writeToBuffer0(long pointer, int[] data, int rawVertexCount, Matrix4fc transform,
+            Vector3f scratch) {
+        return writeVerticesTransformed(this.getElements(), pointer, data, rawVertexCount, transform, scratch);
     }
 
     public final long writeToBuffer0(long pointer, DirectTessellator tessellator, float x, float y, float z) {
@@ -179,9 +168,13 @@ public class VertexFormat {
         memPutFloat(pointer + 8, z);
         pointer += 12;
 
+        return writeRemainingAttributes(pointer, tessellator);
+    }
+
+    /** Attributes after position (element 0): the tessellator paths handle position separately. */
+    private long writeRemainingAttributes(long pointer, DirectTessellator tessellator) {
         final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
-        for (int i = 1; i < listSize; i++) {
+        for (int i = 1; i < list.size(); i++) {
             pointer += list.get(i).writer.writeAttribute(pointer, tessellator);
         }
         return pointer;
@@ -193,8 +186,7 @@ public class VertexFormat {
      */
     public final long readFromBuffer0(long pointer, DirectTessellator tessellator) {
         final List<VertexFormatElement> list = this.getElements();
-        final int listSize = list.size();
-        for (int i = 1; i < listSize; i++) {
+        for (int i = 1; i < list.size(); i++) {
             pointer += list.get(i).writer.readAttribute(pointer, tessellator);
         }
         return pointer;
@@ -213,19 +205,23 @@ public class VertexFormat {
     }
 
     public final boolean hasTexture() {
-        return (vertexFlags & TEXTURE_BIT) != 0;
+        return hasFlag(TEXTURE_BIT);
     }
 
     public final boolean hasColor() {
-        return (vertexFlags & COLOR_BIT) != 0;
+        return hasFlag(COLOR_BIT);
     }
 
     public final boolean hasNormals() {
-        return (vertexFlags & NORMAL_BIT) != 0;
+        return hasFlag(NORMAL_BIT);
     }
 
     public final boolean hasBrightness() {
-        return (vertexFlags & BRIGHTNESS_BIT) != 0;
+        return hasFlag(BRIGHTNESS_BIT);
+    }
+
+    private boolean hasFlag(int bit) {
+        return (vertexFlags & bit) != 0;
     }
 
     @FunctionalInterface

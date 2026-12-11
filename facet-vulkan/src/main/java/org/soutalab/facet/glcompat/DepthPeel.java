@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -46,24 +46,46 @@ public final class DepthPeel {
         }
         """.formatted(UNBOUNDED, PASS_COLOR);
 
-    public enum Pass { OFF, DEPTH, COLOR, REST, APPLICATION }
+    public enum Pass {
+        OFF(0), DEPTH(0), COLOR(PASS_COLOR), REST(0), APPLICATION(0);
+
+        /** Value reported to the shader for this pass, before the unbounded override. */
+        private final int shaderMode;
+
+        Pass(int shaderMode) {
+            this.shaderMode = shaderMode;
+        }
+    }
 
     private static final ThreadLocal<Scope> SCOPES = new ThreadLocal<>();
 
     private DepthPeel() {}
 
+    /** Per-thread peel state, pinned to the context that opened it. */
     private static final class Scope {
         private final GLContextState context = GLStateManager.ctx();
         private Pass pass;
         private boolean unbounded;
         private boolean skippedApplicationDraws;
+
+        private boolean onCurrentContext() {
+            return context == GLStateManager.ctx();
+        }
+
+        private void moveTo(Pass nextPass, boolean nextUnbounded) {
+            pass = nextPass;
+            unbounded = nextUnbounded;
+        }
     }
 
     /** Checks for the desktop FFP pipeline and the depth and query features required by the peel passes. */
     public static boolean supported() {
-        return !EXECUTOR.isSDLGPU() && EXECUTOR.hasContextOnThread() && !RenderSystem.isGLES()
-            && LWJGL.isOpenGLVersionSupported(3, 3) && ShaderManager.isEnabled()
-            && GLStateManager.MAX_TEXTURE_UNITS > TEXTURE_UNIT;
+        if (EXECUTOR.isSDLGPU()) return false;
+        if (!EXECUTOR.hasContextOnThread()) return false;
+        if (RenderSystem.isGLES()) return false;
+        if (!LWJGL.isOpenGLVersionSupported(3, 3)) return false;
+        if (!ShaderManager.isEnabled()) return false;
+        return GLStateManager.MAX_TEXTURE_UNITS > TEXTURE_UNIT;
     }
 
     /** Switches passes on the render thread. The caller owns the framebuffer, viewport and sampler bindings. */
@@ -72,23 +94,29 @@ public final class DepthPeel {
             SCOPES.remove();
             return;
         }
-        Scope scope = SCOPES.get();
-        if (scope == null) {
+        openOrReuseScope().moveTo(pass, unbounded);
+    }
+
+    private static Scope openOrReuseScope() {
+        final Scope existing = SCOPES.get();
+        if (existing == null) {
             if (!supported() || DepthEcho.replaying()) {
                 throw new IllegalStateException("Depth peeling requires desktop OpenGL outside depth echo replay");
             }
-            scope = new Scope();
-            SCOPES.set(scope);
-        } else if (scope.context != GLStateManager.ctx()) {
+            final Scope opened = new Scope();
+            SCOPES.set(opened);
+            return opened;
+        }
+        if (!existing.onCurrentContext()) {
             throw new IllegalStateException("Depth peel passes must use the same OpenGL context");
         }
-        scope.pass = pass;
-        scope.unbounded = unbounded;
+        return existing;
     }
 
+    /** The live scope, or null when absent or pinned to another context (never throws, never evicts). */
     private static Scope current() {
         final Scope scope = SCOPES.get();
-        return scope != null && scope.context == GLStateManager.ctx() ? scope : null;
+        return scope != null && scope.onCurrentContext() ? scope : null;
     }
 
     public static boolean active() {
@@ -108,11 +136,9 @@ public final class DepthPeel {
     public static int shaderMode() {
         final Scope scope = current();
         if (scope == null) return 0;
-        return switch (scope.pass) {
-            case DEPTH -> scope.unbounded ? UNBOUNDED : 0;
-            case COLOR -> PASS_COLOR;
-            default -> 0;
-        };
+        // Only an unbounded DEPTH pass overrides the per-pass table value.
+        if (scope.pass == Pass.DEPTH && scope.unbounded) return UNBOUNDED;
+        return scope.pass.shaderMode;
     }
 
     /** Submits a native desktop draw with temporary driver state while preserving GLSM's cached state. */
@@ -131,11 +157,15 @@ public final class DepthPeel {
             scope.skippedApplicationDraws = true;
             return;
         }
-        switch (scope.pass) {
+        routeFixedFunction(scope.pass, draw);
+    }
+
+    private static void routeFixedFunction(Pass pass, Runnable draw) {
+        switch (pass) {
             case DEPTH -> drawDepth(draw);
             case COLOR -> DepthEcho.submit(() -> drawColor(draw), draw);
             case REST -> DepthEcho.submit(draw);
-            default -> throw new IllegalStateException("Unexpected depth peel pass: " + scope.pass);
+            default -> throw new IllegalStateException("Unexpected depth peel pass: " + pass);
         }
     }
 
@@ -144,23 +174,36 @@ public final class DepthPeel {
         final DepthStateStack depth = GLSMDepthStencilAlpha.getDepthState();
         final boolean depthTest = GLSMDepthStencilAlpha.getDepthTest().isEnabled();
         try {
-            if (!depthTest) EXECUTOR.enable(GL11.GL_DEPTH_TEST);
-            EXECUTOR.colorMask(false, false, false, false);
-            EXECUTOR.depthMask(true);
-            EXECUTOR.depthFunc(GL11.GL_GREATER);
+            applyDepthPassState(depthTest);
             draw.run();
         } finally {
-            EXECUTOR.depthFunc(depth.getFunc());
-            EXECUTOR.depthMask(depth.isMaskEnabled());
-            EXECUTOR.colorMask(mask.red, mask.green, mask.blue, mask.alpha);
-            if (!depthTest) EXECUTOR.disable(GL11.GL_DEPTH_TEST);
+            restoreDepthPassState(mask, depth, depthTest);
         }
     }
 
+    private static void applyDepthPassState(boolean depthTest) {
+        if (!depthTest) EXECUTOR.enable(GL11.GL_DEPTH_TEST);
+        EXECUTOR.colorMask(false, false, false, false);
+        EXECUTOR.depthMask(true);
+        EXECUTOR.depthFunc(GL11.GL_GREATER);
+    }
+
+    private static void restoreDepthPassState(ColorMaskStack mask, DepthStateStack depth, boolean depthTest) {
+        EXECUTOR.depthFunc(depth.getFunc());
+        EXECUTOR.depthMask(depth.isMaskEnabled());
+        EXECUTOR.colorMask(mask.red, mask.green, mask.blue, mask.alpha);
+        if (!depthTest) EXECUTOR.disable(GL11.GL_DEPTH_TEST);
+    }
+
     private static void drawColor(Runnable draw) {
+        withDepthFunc(GL11.GL_ALWAYS, draw);
+    }
+
+    /** Runs {@code draw} under a temporary depth function, restoring the cached one afterwards. */
+    private static void withDepthFunc(int func, Runnable draw) {
         final int depthFunc = GLSMDepthStencilAlpha.getDepthState().getFunc();
         try {
-            EXECUTOR.depthFunc(GL11.GL_ALWAYS);
+            EXECUTOR.depthFunc(func);
             draw.run();
         } finally {
             EXECUTOR.depthFunc(depthFunc);

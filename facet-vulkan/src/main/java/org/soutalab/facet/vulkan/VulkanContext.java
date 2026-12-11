@@ -960,18 +960,9 @@ public final class VulkanContext {
         }
         VkCommandBuffer commandBuffer = beginCommands();
         long batchBytes = 0L;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            for (TextureUploadService.ResolvedUpload resolved : batch) {
-                TextureUploadService.UploadRequest request = resolved.request;
-                MemoryUtil.memCopy(request.sourceAddress,
-                        this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
-                if (request.generateMips) {
-                    facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
-                } else {
-                    facet$recordTextureUploadLevel(commandBuffer, stack, request, resolved.stagingOffset);
-                }
-                batchBytes += request.byteCount;
-            }
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            facet$recordTextureUpload(commandBuffer, resolved);
+            batchBytes += resolved.request.byteCount;
         }
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
@@ -1021,19 +1012,10 @@ public final class VulkanContext {
     private long facet$recordTextureBatchIntoFrame(VkCommandBuffer frameBuffer,
             java.util.List<TextureUploadService.ResolvedUpload> batch) {
         long batchBytes = 0L;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            for (TextureUploadService.ResolvedUpload resolved : batch) {
-                TextureUploadService.UploadRequest request = resolved.request;
-                MemoryUtil.memCopy(request.sourceAddress,
-                        this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
-                if (request.generateMips) {
-                    facet$recordTextureUploadWhole(frameBuffer, stack, request, resolved.stagingOffset);
-                } else {
-                    facet$recordTextureUploadLevel(frameBuffer, stack, request, resolved.stagingOffset);
-                }
-                this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
-                batchBytes += request.byteCount;
-            }
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            facet$recordTextureUpload(frameBuffer, resolved);
+            this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
+            batchBytes += resolved.request.byteCount;
         }
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
@@ -1044,6 +1026,31 @@ public final class VulkanContext {
         }
         this.texturePreludeBatches++;
         return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+    }
+
+    /**
+     * Records one resolved upload: the staging write, then the whole-image or single-level
+     * recording under a stack frame of its own. The per-upload push/pop is load-bearing
+     * (q-facet-v040-1331): a whole upload allocates a barrier, a copy, and a blit plus a
+     * barrier per mip level from the stack, so one frame shared across a batch grows with
+     * the batch - a loading-finish drain carrying dozens of mipped textures exhausted the
+     * 64 KiB stack and crashed with {@code OutOfMemoryError: Out of stack space} inside
+     * {@code VkImageBlit.calloc}. Popping per upload is safe because the {@code vkCmd*}
+     * recordings copy their structs by value at record time; the batch-wide frame this
+     * replaced already popped before submission on the same assumption.
+     */
+    private void facet$recordTextureUpload(VkCommandBuffer commandBuffer,
+            TextureUploadService.ResolvedUpload resolved) {
+        TextureUploadService.UploadRequest request = resolved.request;
+        MemoryUtil.memCopy(request.sourceAddress,
+                this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            if (request.generateMips) {
+                facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
+            } else {
+                facet$recordTextureUploadLevel(commandBuffer, stack, request, resolved.stagingOffset);
+            }
+        }
     }
 
     /** The shader stages that may sample a mirrored texture (the texture path's SAMPLING_STAGES). */
@@ -1407,18 +1414,18 @@ public final class VulkanContext {
     }
 
     /**
-     * Supplies the exact frame key for the budget window (layer 2): the terrain backend's
-     * {@code frameId}, the same key {@code TerrainFrameBudget.beginFrame} runs on, so the terrain
-     * budget and the upload budget share one definition of a frame. Called at the frame's definition
-     * points - the deferred-upload drain at the head of {@code setupTerrain} (which runs inside the
-     * frame, before {@code frameId} advances) and the frame's own flush points in
-     * {@code FrameCoordinator}. A flush outside any frame (the settle paths) takes the last supplied
-     * key: it belongs to no frame by definition, and attributing it to the most recent one is the
-     * same lateness layer 1 had, never worse.
+     * Supplies the exact frame key for the budget window (layer 2): the coordinator's
+     * {@code uploadBudgetWindowSerial}, advanced once per frame at the swap-point boundary flush.
+     * It is deliberately not the terrain backend's {@code frameId} (issue #955): that counter
+     * advances only at the world snapshot boundary, so keying the window by it left the key at 0
+     * through loading and the start screen, the window never rolled, and deferrable texture
+     * uploads past the first window's budget starved permanently. Called at the frame's own flush
+     * points in {@code FrameCoordinator}. A flush outside any frame (the settle paths) takes the
+     * last supplied key: it belongs to no frame by definition, and attributing it to the most
+     * recent one is the same lateness layer 1 had, never worse.
      * <p>
-     * The key restarts with the backend's {@code frameId} when a world is released and a new backend
-     * is created; the ledger reads a changed key as a fresh window, which is the correct attribution
-     * for a new world's frames.
+     * The serial is monotonic for the coordinator's lifetime; the ledger reads a changed key as
+     * a fresh window, which is the correct attribution for each presented frame.
      */
     void facet$supplyUploadBudgetFrameKey(long frameKey) {
         this.uploadBudgetFrameKey = frameKey;
@@ -3085,8 +3092,48 @@ public final class VulkanContext {
         return graphicsDone && computeDone;
     }
 
-    /** About 14 KiB of MemoryStack per chunk, leaving room for frames the callers already hold. */
+    /** Entry-count cap per submit chunk; the byte budget below is the binding limit. */
     private static final int SUBMIT_CHUNK = 128;
+
+    /**
+     * Estimated MemoryStack budget for one {@link #submitChunk} scope (q-facet-v040-1333).
+     * The scope holds the whole {@code VkSubmitInfo} array plus every group's command-pointer,
+     * semaphore-handle, stage and timeline-value buffers until {@code vkQueueSubmit} returns,
+     * so its size grows with the chunk - the same batch-accumulation shape that crashed the
+     * texture drain in q-facet-v040-1331. Chunking by entry count alone did not bound it:
+     * 128 groups already estimate 18-27 KiB, and per-entry semaphore counts are uncapped.
+     * 16 KiB leaves most of the 64 KiB stack to frames the caller already holds.
+     */
+    static final int SUBMIT_CHUNK_STACK_BUDGET = 16 * 1024;
+
+    /**
+     * Conservative per-entry stack estimate for {@link #submitChunk}: one {@code VkSubmitInfo}
+     * (72 B), one command pointer (8 B) and alignment/slack, plus per wait semaphore a handle,
+     * a stage and a timeline value (8+4+8 B) and per signal semaphore a handle and a value
+     * (8+8 B). Group coalescing only makes the real scope smaller than the sum.
+     */
+    static int submitEntryStackBytes(int waitSemaphores, int signalSemaphores) {
+        return 128 + waitSemaphores * 20 + signalSemaphores * 16;
+    }
+
+    /**
+     * End index (exclusive) of the next submit chunk starting at {@code from}: at most
+     * {@link #SUBMIT_CHUNK} entries and at most {@link #SUBMIT_CHUNK_STACK_BUDGET} estimated
+     * stack bytes, but always at least one entry so a single oversize entry still submits.
+     */
+    static int planSubmitChunkEnd(int[] entryBytes, int from, int limit) {
+        int end = from;
+        int bytes = 0;
+        while (end < limit && end - from < SUBMIT_CHUNK) {
+            int entry = entryBytes[end];
+            if (end > from && bytes + entry > SUBMIT_CHUNK_STACK_BUDGET) {
+                break;
+            }
+            bytes += entry;
+            end++;
+        }
+        return end;
+    }
 
     /** {@return the filled prefix count}, writing group sizes into {@code sizes} instead of allocating one. */
     /** Writes group sizes into {@code sizes} and {@return how many were written}. */
@@ -3145,6 +3192,7 @@ public final class VulkanContext {
     private boolean[] submitChunkWaits = new boolean[SUBMIT_CHUNK];
     private boolean[] submitChunkSignals = new boolean[SUBMIT_CHUNK];
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
+    private int[] submitChunkEntryBytes = new int[SUBMIT_CHUNK];
 
     /**
      * Batch composition counters (item 529, I3/I4), accumulated by {@link #submitChunk}'s per-entry
@@ -3324,8 +3372,17 @@ public final class VulkanContext {
         // queue signals after every earlier submission - the same completion the single call gave.
         this.submitChunkFrameEntries = 0;
         this.submitChunkSemaphoreEntries = 0;
-        for (int from = 0; from < entries.size(); from += SUBMIT_CHUNK) {
-            int to = Math.min(entries.size(), from + SUBMIT_CHUNK);
+        if (this.submitChunkEntryBytes.length < entries.size()) {
+            this.submitChunkEntryBytes = new int[entries.size()];
+        }
+        for (int i = 0; i < entries.size(); i++) {
+            DeferredSubmit e = entries.get(i);
+            this.submitChunkEntryBytes[i] = submitEntryStackBytes(
+                    e.waitSemaphores == null ? 0 : e.waitSemaphores.length,
+                    e.signalSemaphores == null ? 0 : e.signalSemaphores.length);
+        }
+        for (int from = 0; from < entries.size();) {
+            int to = planSubmitChunkEnd(this.submitChunkEntryBytes, from, entries.size());
             boolean firstChunk = from == 0;
             boolean lastChunk = to == entries.size();
             Throwable failure = submitChunk(entries, from, to, lastChunk ? batch.fence : VK_NULL_HANDLE,
@@ -3339,6 +3396,7 @@ public final class VulkanContext {
                 // same kind of entries just succeeded); the caller's free-everything path is then the lost-device one.
                 return failure;
             }
+            from = to;
         }
         batchedFlushCalls++;
         this.batchedFlushes++;
@@ -6330,11 +6388,10 @@ public final class VulkanContext {
             if (this.memoryBudgetSupported) {
                 deviceExtensions.add(org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             }
-            // Wave 3B: VK_KHR_fragment_shading_rate (pipelineFragmentShadingRate) for hardware
-            // distance-ring VRS on RDNA2+ / modern GPUs. Guarded by extension + feature query
-            // and kill-switch -Dfacet.vulkan.vrs=false; Intel UHD 630 / Lavapipe do not advertise it.
-            boolean vrsDisabled = "false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.vrs"));
-            if (!vrsDisabled && advertised.contains(
+            // VK_KHR_fragment_shading_rate is strictly opt-in (-Dfacet.vulkan.vrs=true)
+            // so native 1x1 shading sharpness is always preserved by default.
+            boolean vrsEnabled = "true".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.vrs"));
+            if (vrsEnabled && advertised.contains(
                     org.lwjgl.vulkan.KHRFragmentShadingRate.VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)) {
                 org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR fsrQuery =
                         org.lwjgl.vulkan.VkPhysicalDeviceFragmentShadingRateFeaturesKHR.calloc(stack)

@@ -93,6 +93,9 @@ final class DirectGlStateTracker {
     final Map<Integer, int[]> blendFuncPerBuffer = new HashMap<>();
     // Same record for the per-buffer blend equations (glBlendEquationi family).
     final Map<Integer, int[]> blendEquationPerBuffer = new HashMap<>();
+    // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
+    // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
+    final Map<Integer, Integer> colorMaskPerBuffer = new HashMap<>();
     final int[] viewport = {0, 0, 0, 0};
     final int[] scissor = {0, 0, 0, 0};
     final double[] depthRange = {0.0, 1.0};
@@ -242,7 +245,15 @@ final class DirectGlStateTracker {
                 unitBinding.beforeModify();
                 unitBinding.setBinding(name, GL_TEXTURE_2D);
             }
-            glsmTextures.getTextureUnitStates(unit).setEnabled(household.texture2dEnabled(unit));
+            // Item 29(b): unit 1's enable is the EntityRenderer lightmap bracket's, not the
+            // household per-unit flag's - at the hand excursion's entry the household flag
+            // reads disabled (the bracket's enableTexture2D lands through routes the table
+            // does not keep for unit 1), so the FFP variant was built without a lightmap
+            // sampler and the gun shaded full-bright at night. The bracket flag is the
+            // state real GL modulates by.
+            glsmTextures.getTextureUnitStates(unit).setEnabled(unit == 1
+                    ? Lane2StateMirror.current().lightmapUnitEnabled()
+                    : household.texture2dEnabled(unit));
         }
         Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {
@@ -561,6 +572,7 @@ final class DirectGlStateTracker {
     java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> perAttachmentBlend() {
         boolean deviates = !this.blendFuncPerBuffer.isEmpty()
                 || !this.blendEquationPerBuffer.isEmpty()
+                || !this.colorMaskPerBuffer.isEmpty()
                 || this.enabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
                         .anyMatch(index -> index > 0)
                 || this.disabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
@@ -577,7 +589,8 @@ final class DirectGlStateTracker {
                     isEnabledIndexed(GL_BLEND, buf),
                     blendFactor(factors[0]), blendFactor(factors[1]),
                     blendFactor(factors[2]), blendFactor(factors[3]),
-                    blendOp(equations[0]), blendOp(equations[1])));
+                    blendOp(equations[0]), blendOp(equations[1]),
+                    colorMaskForBuffer(buf)));
         }
         return attachments;
     }
@@ -801,10 +814,45 @@ final class DirectGlStateTracker {
     }
 
     public void colorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        // The unindexed form sets every draw buffer, so per-buffer deviations end here.
+        this.colorMaskPerBuffer.clear();
+        setColorMask(red, green, blue, alpha);
+    }
+
+    private void setColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         this.colorMask[0] = red;
         this.colorMask[1] = green;
         this.colorMask[2] = blue;
         this.colorMask[3] = alpha;
+    }
+
+    /** Indexed colour mask (q-1224): buffer 0 alone, or a recorded per-buffer mask. */
+    public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index == 0) {
+            // Buffer 0 alone: the other buffers' recorded masks must survive this call.
+            setColorMask(red, green, blue, alpha);
+        } else if (index > 0) {
+            this.colorMaskPerBuffer.put(index, (red ? 0x1 : 0) | (green ? 0x2 : 0)
+                    | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
+        }
+    }
+
+    /** {@return the RGBA write bits for one draw buffer} - buffer 0's live mask, a
+     * recorded per-buffer mask, or buffer 0's where none was recorded. */
+    int colorMaskForBuffer(int buf) {
+        if (buf > 0) {
+            Integer recorded = this.colorMaskPerBuffer.get(buf);
+            if (recorded != null) {
+                return recorded;
+            }
+        }
+        int mask = 0;
+        for (int i = 0; i < 4; i++) {
+            if (this.colorMask[i]) {
+                mask |= 1 << i;
+            }
+        }
+        return mask;
     }
 
     public void cullFace(int mode) {
@@ -1149,13 +1197,19 @@ final class DirectGlStateTracker {
             case GL_VERSION -> org.soutalab.facet.glcompat.capture.GlContextTerms.versionString();
             case GL_SHADING_LANGUAGE_VERSION ->
                     org.soutalab.facet.glcompat.capture.GlContextTerms.current().glslVersionString();
-            case GL_EXTENSIONS -> "";
+            case GL_EXTENSIONS ->
+                    org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensionsString();
             default -> "";
         };
     }
 
     public String getStringi(int name, int index) {
-        return "";
+        if (name != GL_EXTENSIONS) {
+            return "";
+        }
+        java.util.List<String> extensions =
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensions();
+        return index >= 0 && index < extensions.size() ? extensions.get(index) : "";
     }
 
     private int errorFlag = GL_NO_ERROR;

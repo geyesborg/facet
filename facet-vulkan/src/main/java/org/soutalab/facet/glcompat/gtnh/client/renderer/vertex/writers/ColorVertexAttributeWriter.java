@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.writers;
 /*
  * Minimal subset carried into facet from GTNHLib (LGPL-3.0),
- * GTNewHorizons/GTNHLib, as vendored by Actinium-Dev/Actinium @ ce77eed9.
+ * GTNewHorizons/GTNHLib (LGPL-3.0).
  * Only the types the converted GLSM front references are carried; the library
  * as a whole is NOT imported. See THIRD_PARTY_NOTICES.md.
  */
@@ -14,21 +14,27 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.DirectTessellator;
 
 public final class ColorVertexAttributeWriter implements IVertexAttributeWriter {
 
+    /** One packed 4-byte word, stored verbatim. */
+    private static final int BYTE_SIZE = 4;
+
+    private static int writePacked(long pointer, int packed) {
+        memPutInt(pointer, packed);
+        return BYTE_SIZE;
+    }
+
     @Override
     public int writeAttribute(long pointer, int[] data, int index) {
-        memPutInt(pointer, data[index | COLOR_INDEX]);
-        return 4;
+        return writePacked(pointer, data[index | COLOR_INDEX]);
     }
 
     @Override
     public int writeAttribute(long pointer, DirectTessellator tessellator) {
-        memPutInt(pointer, tessellator.getPackedColor());
-        return 4;
+        return writePacked(pointer, tessellator.getPackedColor());
     }
 
     @Override
     public int readAttribute(long pointer, DirectTessellator tessellator) {
         tessellator.setPackedColorRaw(memGetInt(pointer));
-        return 4;
+        return BYTE_SIZE;
     }
 }

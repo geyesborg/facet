@@ -146,7 +146,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] dynamicModel;  // per state: model reads the extended state (R-143)
     private final Tables tables;
     private final org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings;
-    private final byte[] rowPopulated;     // 0 = unbuilt, 1 = built on demand
+    // 0 = unbuilt, 1 = built on demand. Atomic so the background row warmer's
+    // release-store publishes the row's table writes to the render thread's
+    // acquire-load in isRowPopulated (q-facet-v040-1362).
+    private final java.util.concurrent.atomic.AtomicIntegerArray rowPopulated;
+    private final java.util.concurrent.atomic.AtomicIntegerArray populateQueued;
     private final java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> stateQuads;
     private final it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet quadLru =
             new it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet();
@@ -164,6 +168,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private long bakeCensusDuplicateQuads;
     private final boolean[] bakeCensusCounted;
     private long bakeCensusLastPrintedPopulatedRows;
+    private long rescueCensusLastPrintedPopulatedRows;
+    private int rescueCensusLastPrintedCandidates = -1;
 
     /** Populated-row cadence at which populateStateRow re-prints the bake census line. */
     static final long BAKE_CENSUS_REPRINT_ROWS = 1000L;
@@ -223,7 +229,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.stateIds = tables.stateIds;
         this.resolvesActual = tables.resolvesActual;
         this.stateCount = tables.size;
-        this.rowPopulated = new byte[tables.size];
+        this.rowPopulated = new java.util.concurrent.atomic.AtomicIntegerArray(tables.size);
+        this.populateQueued = new java.util.concurrent.atomic.AtomicIntegerArray(tables.size);
         this.bakeCensusCounted = new boolean[tables.size];
         this.stateQuads = new java.util.concurrent.atomic.AtomicReferenceArray<>(tables.size);
         this.air = tables.air;
@@ -508,6 +515,80 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     /**
+     * The dense table id of a registered block state, or -1, WITHOUT populating
+     * its lazy row. The cold-fill warm split (item 21, q-facet-v040-1321) scans a
+     * neighbourhood's palettes with this so it can price the unpopulated rows
+     * before the capture pays for them all inside one frame's stAsync span;
+     * every other caller wants {@link #idOfState}, whose population guarantee
+     * the mesher relies on.
+     */
+    int denseIdOfState(IBlockState state) {
+        Integer boxed = stateIds.get(state);
+        return boxed == null ? -1 : boxed.intValue();
+    }
+
+    /** Whether state {@code id}'s lazy row is already populated. */
+    boolean isRowPopulated(int id) {
+        return id >= 0 && id < stateCount && rowPopulated.get(id) != 0;
+    }
+
+    /**
+     * The background row warmer (q-facet-v040-1362): one daemon thread that
+     * populates lazy rows off the render thread. Measured on the agera join
+     * leg, a single cold row's populate burned ~90 ms of render-thread CPU
+     * (stWarmRow p95 93.9 ms, worst 107.8 ms, frames=200 window), so no
+     * per-frame budget on the render thread can bound it - the deadline
+     * check runs before the row, and the row itself is the spike. Vanilla
+     * chunk meshing already calls model getQuads on worker threads, so row
+     * population has the same thread precedent. populateStateRow stays
+     * synchronized, so rows still populate one at a time; only the seat
+     * moves. Sections whose rows are cold defer until the warmer lands
+     * them, trading load-in wall time for frame smoothness.
+     */
+    private static final java.util.concurrent.ExecutorService ROW_WARMER =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "facet-row-warmer");
+                thread.setDaemon(true);
+                thread.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
+                return thread;
+            });
+
+    /**
+     * Queues state {@code id}'s row for background population if it is cold
+     * and not already queued. Returns immediately; {@link #isRowPopulated}
+     * answers when the row has landed.
+     */
+    void requestPopulate(int id) {
+        if (id < 0 || id >= stateCount || rowPopulated.get(id) != 0) {
+            return;
+        }
+        if (!populateQueued.compareAndSet(id, 0, 1)) {
+            return;
+        }
+        ROW_WARMER.execute(() -> {
+            try {
+                populateRow(id);
+            } catch (Throwable ignored) {
+                // A throwing row stays cold; the next warm scan re-queues it
+                // and the capture path surfaces the failure as before.
+            } finally {
+                populateQueued.set(id, 0);
+            }
+        });
+    }
+
+    /** Populates state {@code id}'s lazy row now (the warmer's one-row unit). */
+    void populateRow(int id) {
+        long start = System.nanoTime();
+        ensurePopulated(id);
+        long ms = (System.nanoTime() - start) / 1_000_000L;
+        if (ms >= 2) {
+            System.out.println("[Facet] FACET_SLOW_ROW id=" + id + " ms=" + ms
+                    + " state=" + (id >= 0 && id < states.size() ? states.get(id) : null));
+        }
+    }
+
+    /**
      * Ensures state {@code id}'s face table row and general quads are populated on demand.
      * Called on the client thread from {@link #idOfState(IBlockState)} before any snapshot
      * referencing {@code id} is handed to background mesher workers.
@@ -517,7 +598,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return;
         }
         long epoch = ++currentEpoch;
-        if (rowPopulated[id] != 0) {
+        if (rowPopulated.get(id) != 0) {
             StateQuads existing = stateQuads.get(id);
             if (existing != null) {
                 existing.lastUsedEpoch = epoch;
@@ -531,13 +612,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     private synchronized void populateStateRow(int id, long epoch) {
-        if (rowPopulated[id] != 0) {
+        if (rowPopulated.get(id) != 0) {
             return;
         }
         IBlockState state = states.get(id);
         if (state == null) {
             tables.air[id] = true;
-            rowPopulated[id] = 1;
+            rowPopulated.set(id, 1);
             return;
         }
         // Reset per-face defaults in case this row was previously evicted and is being rebuilt.
@@ -611,7 +692,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (!rowTintScratch.isEmpty()) {
             tables.tintIndices[id] = rowTintScratch.toIntArray();
         }
-        rowPopulated[id] = 1;
+        rowPopulated.set(id, 1);
         populatedRowsCount++;
         // Population is lazy, so the build-time census line only ever carries
         // the eagerly populated probe states. Re-print the accumulated line on
@@ -621,6 +702,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (populatedRowsCount - bakeCensusLastPrintedPopulatedRows >= BAKE_CENSUS_REPRINT_ROWS) {
             bakeCensusLastPrintedPopulatedRows = populatedRowsCount;
             System.out.println(bakeCensusLine());
+        }
+        // The belt-rescue branch census: its counters accumulate in appendQuad
+        // as rows populate, and without a print seat the instrument never
+        // reaches a leg log (found unwired 2026-12-11, N2 acceptance leg
+        // q-facet-v040-1075). Print when the candidate count moves, throttled
+        // to one line per ten populated rows so a subset scene still leaves a
+        // late line and a modpack build does not spam.
+        if (rescueCensusCandidates != rescueCensusLastPrintedCandidates
+                && populatedRowsCount - rescueCensusLastPrintedPopulatedRows >= 10L) {
+            rescueCensusLastPrintedPopulatedRows = populatedRowsCount;
+            rescueCensusLastPrintedCandidates = rescueCensusCandidates;
+            printRescueCensus();
         }
 
         if (builtQuads != null) {
@@ -649,7 +742,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             quadLru.removeFirstInt();
             stateQuads.set(oldestId, null);
             tables.generalCount[oldestId] = 0;
-            rowPopulated[oldestId] = 0;
+            rowPopulated.set(oldestId, 0);
             residentQuadBytes -= oldest.approxBytes;
             evictedQuadRowsCount++;
         }
@@ -767,6 +860,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // line carries their totals; populateStateRow re-prints the line with
         // the accumulated real totals as lazy population grows.
         System.out.println(data.bakeCensusLine());
+        printRescueCensus();
         return data;
     }
 

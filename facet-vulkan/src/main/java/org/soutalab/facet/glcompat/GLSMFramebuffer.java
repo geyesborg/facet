@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -198,6 +198,42 @@ public final class GLSMFramebuffer {
     public static int glCheckFramebufferStatus(int target) {
         rejectExitCapture();
         return EXECUTOR.checkFramebufferStatus(target);
+    }
+
+    public static void glFramebufferParameteri(int target, int pname, int param) {
+        rejectExitCapture();
+        EXECUTOR.framebufferParameteri(target, pname, param);
+    }
+
+    public static void glNamedFramebufferParameteri(int framebuffer, int pname, int param) {
+        rejectExitCapture();
+        EXECUTOR.namedFramebufferParameteri(framebuffer, pname, param);
+    }
+
+    public static int glGetFramebufferParameteri(int target, int pname) {
+        rejectExitCapture();
+        return EXECUTOR.getFramebufferParameteri(target, pname);
+    }
+
+    public static void glGetFramebufferParameteriv(int target, int pname, IntBuffer params) {
+        params.put(params.position(), glGetFramebufferParameteri(target, pname));
+    }
+
+    public static void glGetFramebufferParameteriv(int target, int pname, int[] params) {
+        params[0] = glGetFramebufferParameteri(target, pname);
+    }
+
+    public static int glGetNamedFramebufferParameteri(int framebuffer, int pname) {
+        rejectExitCapture();
+        return EXECUTOR.getNamedFramebufferParameteri(framebuffer, pname);
+    }
+
+    public static void glGetNamedFramebufferParameteriv(int framebuffer, int pname, IntBuffer params) {
+        params.put(params.position(), glGetNamedFramebufferParameteri(framebuffer, pname));
+    }
+
+    public static void glGetNamedFramebufferParameteriv(int framebuffer, int pname, int[] params) {
+        params[0] = glGetNamedFramebufferParameteri(framebuffer, pname);
     }
 
     public static int glGetFramebufferAttachmentParameteri(int target, int attachment, int pname) {

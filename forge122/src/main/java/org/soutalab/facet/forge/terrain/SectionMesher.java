@@ -1425,14 +1425,21 @@ public final class SectionMesher {
             if ((visibleMask & (1 << dir)) == 0) {
                 continue;
             }
-            // Vanilla BlockFluidRenderer.renderFluid samples blockPosIn (own cell i) for the
-            // UP surface (both top and underside), blockPosIn.down() for DOWN, and blockpos
-            // (the horizontal neighbour) for the four sides, with flat per-face lightmap and
-            // no smooth corner AO. Sampling ni for an open UP face read the air cell above the
-            // water (sky=15) instead of the water cell itself (sky=12), brightening the water
-            // surface to ~2.1x vanilla when viewed from underwater (item 28 / leg727).
+            // The UP surface takes the light of the cell above it (ni), falling back to
+            // the liquid's own cell only under an occluding ceiling; DOWN and the four
+            // sides sample their facing neighbour. Flat per-face lightmap, no smooth
+            // corner AO on the UP face. Sampling the own cell (raw sky=12 under open
+            // air, attenuated by the liquid's light opacity) rendered the surface at
+            // ~0.55x vanilla uniformly in every channel (q-facet-v040-1351, measured
+            // above-water against a vanilla control): vanilla's effective surface
+            // light is the unattenuated sky above the surface. The earlier own-cell
+            // form (aa86889b1) rested on item 28's underwater brightening, whose seat
+            // proved to be the missing back-face cull on the TRANSLUCENT general
+            // draw, not the light sample.
             boolean upFace = dir == TerrainDirs.UP;
-            int lightIndex = upFace ? i : i + WorldSectionSnapshot.offset(dir);
+            int ni = i + WorldSectionSnapshot.offset(dir);
+            int lightIndex = upFace && data.occludes(snapshot.stateAt(ni), TerrainDirs.DOWN)
+                    ? i : ni;
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);
             int lightWord = (sky * 17) | ((block * 17) << 8);

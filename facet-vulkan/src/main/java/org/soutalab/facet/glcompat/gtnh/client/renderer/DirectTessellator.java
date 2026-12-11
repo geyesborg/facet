@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.gtnh.client.renderer;
 /*
  * Minimal subset carried into facet from GTNHLib (LGPL-3.0),
- * GTNewHorizons/GTNHLib, as vendored by Actinium-Dev/Actinium @ ce77eed9.
+ * GTNewHorizons/GTNHLib (LGPL-3.0).
  * Only the types the converted GLSM front references are carried; the library
  * as a whole is NOT imported. See THIRD_PARTY_NOTICES.md.
  */
@@ -22,9 +22,10 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormat;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexOptimizer;
 
 /**
- * A Tessellator implementation that directly populates a ByteBuffer, which can then be used for VBO uploads.
- * <br>
- *
+ * Immediate-mode vertex sink writing straight into a native buffer that can
+ * be uploaded to a VBO. Attribute setters record the current texture/normal/
+ * colour/brightness state; the vertex format is derived from which of them
+ * have been supplied (or pinned up front with {@link #setVertexFormat}).
  */
 public class DirectTessellator {
 
@@ -49,7 +50,7 @@ public class DirectTessellator {
 
     protected VertexFormat preDefinedFormat;
 
-    protected final ByteBuffer baseBuffer; // never resized, only freed if deleteAfter is true
+    protected final ByteBuffer baseBuffer; // never resized; freed only when deleteAfter
     protected final long baseAddress;
     protected final boolean deleteAfter;
 
@@ -82,8 +83,7 @@ public class DirectTessellator {
 
     public int draw() {
         this.isDrawing = false;
-        // Note that this does not represent the actual byte size of the data,
-        // but rather it returns the same as Tessellator.draw() would
+        // Vanilla Tessellator.draw() accounting: 32 per vertex, not a byte size.
         return this.vertexCount * 32;
     }
 
@@ -91,9 +91,7 @@ public class DirectTessellator {
         return format.writeToBuffer0(writePtr, rawBuffer, rawBufferIndex);
     }
 
-    /**
-     * Clears the tessellator state in preparation for new drawing.
-     */
+    /** Back to a clean slate for the next batch; a grown buffer is freed. */
     public void reset() {
         this.vertexCount = 0;
         this.isDrawing = false;
@@ -177,89 +175,65 @@ public class DirectTessellator {
         this.addVertex(x, y, z);
     }
 
-    public final void setTextureUV(double p_78385_1_, double p_78385_3_) {
-        if (!hasTexture) {
-            if (preDefinedFormat != null) return;
+    // Attribute slots for admitAttribute.
+    private static final int ATTR_TEXTURE = 0, ATTR_NORMAL = 1, ATTR_COLOR = 2, ATTR_BRIGHTNESS = 3;
 
-            this.hasTexture = true;
-
-            if (format != null) {
-                fixBufferFormat();
-            }
+    /**
+     * First supply of an attribute fixes it into the format. Returns false
+     * when a predefined format does not carry the attribute, in which case
+     * the setter must drop the value entirely. The flag flips before
+     * fixBufferFormat so the re-derived format includes the new attribute.
+     */
+    private boolean admitAttribute(int attribute) {
+        final boolean present = switch (attribute) {
+            case ATTR_TEXTURE -> hasTexture;
+            case ATTR_NORMAL -> hasNormals;
+            case ATTR_COLOR -> hasColor;
+            default -> hasBrightness;
+        };
+        if (present) return true;
+        if (preDefinedFormat != null) return false;
+        switch (attribute) {
+            case ATTR_TEXTURE -> hasTexture = true;
+            case ATTR_NORMAL -> hasNormals = true;
+            case ATTR_COLOR -> hasColor = true;
+            default -> hasBrightness = true;
         }
+        if (format != null) {
+            fixBufferFormat();
+        }
+        return true;
+    }
 
+    private static int clamp255(int value) {
+        return value > 255 ? 255 : Math.max(value, 0);
+    }
+
+    private static int packNormalComponent(float value) {
+        return (byte) ((int) (value * 127.0F)) & 255;
+    }
+
+    public final void setTextureUV(double p_78385_1_, double p_78385_3_) {
+        if (!admitAttribute(ATTR_TEXTURE)) return;
         this.textureU = p_78385_1_;
         this.textureV = p_78385_3_;
     }
 
     public void setNormal(float nx, float ny, float nz) {
-        if (!hasNormals) {
-            if (preDefinedFormat != null) return;
-
-            this.hasNormals = true;
-
-            if (format != null) {
-                fixBufferFormat();
-            }
-        }
-
-        byte b0 = (byte) ((int) (nx * 127.0F));
-        byte b1 = (byte) ((int) (ny * 127.0F));
-        byte b2 = (byte) ((int) (nz * 127.0F));
-        this.normal = b0 & 255 | (b1 & 255) << 8 | (b2 & 255) << 16;
+        if (!admitAttribute(ATTR_NORMAL)) return;
+        this.normal = packNormalComponent(nx)
+                | packNormalComponent(ny) << 8
+                | packNormalComponent(nz) << 16;
     }
 
     public final void setColorRGBA(int red, int green, int blue, int alpha) {
         if (this.isColorDisabled) return;
-
-        if (!this.hasColor) {
-            if (preDefinedFormat != null) return;
-
-            this.hasColor = true;
-
-            if (format != null) {
-                fixBufferFormat();
-            }
-        }
-
-        if (red > 255) {
-            red = 255;
-        } else if (red < 0) {
-            red = 0;
-        }
-
-        if (green > 255) {
-            green = 255;
-        } else if (green < 0) {
-            green = 0;
-        }
-
-        if (blue > 255) {
-            blue = 255;
-        } else if (blue < 0) {
-            blue = 0;
-        }
-
-        if (alpha > 255) {
-            alpha = 255;
-        } else if (alpha < 0) {
-            alpha = 0;
-        }
-
-        this.color = alpha << 24 | blue << 16 | green << 8 | red;
+        if (!admitAttribute(ATTR_COLOR)) return;
+        this.color = clamp255(alpha) << 24 | clamp255(blue) << 16 | clamp255(green) << 8 | clamp255(red);
     }
 
     public final void setBrightness(int p_78380_1_) {
-        if (!this.hasBrightness) {
-            if (preDefinedFormat != null) return;
-
-            this.hasBrightness = true;
-
-            if (format != null) {
-                fixBufferFormat();
-            }
-        }
-
+        if (!admitAttribute(ATTR_BRIGHTNESS)) return;
         this.brightness = p_78380_1_;
     }
 
@@ -270,28 +244,17 @@ public class DirectTessellator {
         return bufferType.allocate(this.format, this.drawMode, getWriteBuffer(), vertexCount);
     }
 
-    /**
-     * Uploads the data to the vbo via {@link IVertexBuffer#update}. Requires the data to already be allocated once.
-     * <p>
-     * May throw {@link UnsupportedOperationException}.
-     */
+    /** Re-upload into an already allocated VBO; may throw {@link UnsupportedOperationException}. */
     public final void updateToVBO(IVertexBuffer vbo) {
         vbo.update(getWriteBuffer());
     }
 
-    /**
-     * Allocates the data to the vbo via {@link IVertexBuffer#allocate}.
-     * <p>
-     * Note that, depending on the {@link IVertexBuffer} type, it may not allow further allocations.
-     */
+    /** Allocate-and-upload; some VBO kinds allow this only once. */
     public final void allocateToVBO(IVertexBuffer vbo) {
         vbo.allocate(getWriteBuffer(), this.vertexCount);
     }
 
-    /**
-     * Uploads the data to the VBO & uploads the needed indices to the EBO.
-     */
-    // May change in the future
+    /** Upload vertices to the VAO's VBO and the matching indices to the EBO. */
     public final void allocateToVBO(IVertexArrayObject vao, IndexBuffer ebo) {
         vao.getVBO().allocate(getWriteBuffer(), this.vertexCount / 4 * 6);
         ebo.upload(vertexCount);
@@ -303,10 +266,7 @@ public class DirectTessellator {
         return buffer;
     }
 
-    /**
-     * Allocates a new ByteBuffer with the contents of the tessellator's draw. <br>
-     * The buffer needs to be freed with {@link org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities#memFree}
-     */
+    /** A native copy of the drawn bytes; free it with {@code MemoryUtilities.memFree}. */
     public final ByteBuffer allocateBufferCopy() {
         final int size = bufferLimit();
         final ByteBuffer copy = memAlloc(size);
@@ -314,8 +274,8 @@ public class DirectTessellator {
         return copy;
     }
 
-    // If some mod does something illegal (like calling setColor after a vertex has been emitted), this will result in
-    // undefined behavior, but I still have to take that into account here.
+    // An attribute first supplied after vertices exist (illegal in vanilla,
+    // seen in the wild) re-packs the emitted vertices into the wider format.
     protected final void fixBufferFormat() {
         final VertexFormat oldFormat = this.format;
         final VertexFormat newFormat = this.getOptimalVertexFormat();
@@ -335,15 +295,11 @@ public class DirectTessellator {
             float z = memGetFloat(readPtr + 8);
             readPtr += 12;
 
-            // Read other attributes from old format
             readPtr = oldFormat.readFromBuffer0(readPtr, this);
-
-            // Write vertex into temporary buffer using new format
             writePtrTemp = newFormat.writeToBuffer0(writePtrTemp, this, x, y, z);
         }
 
-        // Copy back to main buffer
-        ensureCapacity(newBufferSize); // make sure the main buffer is large enough
+        ensureCapacity(newBufferSize);
         memCopy(tempPtr, startPtr, newBufferSize);
         writePtr = startPtr + newBufferSize;
 
@@ -371,7 +327,7 @@ public class DirectTessellator {
         return (int) (endPtr - startPtr);
     }
 
-    protected final int bufferLimit() { // same as position
+    protected final int bufferLimit() {
         return (int) (writePtr - startPtr);
     }
 
@@ -460,17 +416,14 @@ public class DirectTessellator {
         return this.drawMode;
     }
 
-    /** X translation applied to every vertex, in world units. */
     public final double getXOffset() {
         return this.xOffset;
     }
 
-    /** Y translation applied to every vertex, in world units. */
     public final double getYOffset() {
         return this.yOffset;
     }
 
-    /** Z translation applied to every vertex, in world units. */
     public final double getZOffset() {
         return this.zOffset;
     }
@@ -482,15 +435,13 @@ public class DirectTessellator {
         }
     }
 
-    /**
-     * Deletes the allocated byte buffer.
-     */
+    /** Reset and free the backing buffer. */
     public void delete() {
         reset();
         nmemFree(baseAddress);
     }
 
-    // TessellatorManager delegates
+    // Capture entry points, forwarded to TessellatorManager.
 
     public static DirectTessellator startCapturing() {
         return TessellatorManager.startCapturingDirect();
@@ -508,7 +459,6 @@ public class DirectTessellator {
         return TessellatorManager.startCapturingDirect(format);
     }
 
-    // Not a stable API. May change in the future.
     public static CallbackTessellator startCapturing(DirectDrawCallback callback) {
         return TessellatorManager.startCapturingDirect(callback);
     }

@@ -33,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * failure after assignment (program registration) rolls back through the
  * ordinary {@code close()}.
  * <p>
- * Execution split (docs/test-contracts.md): the rollback helper
+ * Execution split: the rollback helper
  * {@code closePartlyBuilt} is a pure function of its parts, so it is executed
  * below. The rest are structural exceptions: every other seat here calls
  * Vulkan creation functions on a live {@code VkDevice} (image/view creation,

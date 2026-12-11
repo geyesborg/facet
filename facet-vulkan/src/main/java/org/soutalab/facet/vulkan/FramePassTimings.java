@@ -9,7 +9,7 @@ import java.util.Arrays;
  * Attributes the frame's own time to the passes inside it, so the profiler's unattributed
  * {@code gameRenderer} residual has a name.
  * <p>
- * Why this exists: the user's lag-spike capture (perf-ring's decode, {@code docs/plan.md} §0.227) shows 358 frames
+ * Why this exists: the user's lag-spike capture (perf-ring's decode, §0.227) shows 358 frames
  * over 20 s with a mean of 55.9 ms and spikes whose {@code gameRenderer} self time is 318.6 ms against 25.0 ms in
  * median frames - and the profiler's named children explain only about 72 ms of it. Roughly 246 ms per spike frame
  * belongs to no section at all, and {@code frameFenceWaitMillis} is 0.14 ms per wait, orders of magnitude too small.
@@ -68,7 +68,10 @@ public final class FramePassTimings {
             // (the concatenated columns), stSlabAlloc the regions' allocation calls, stSlabWrite the
             // segment writes (the layer writers plus the four auxiliary columns), and stSortedPut the
             // sorted residency insert. All six are inclusive INSIDE names: reported, never subtracted.
-            "stLightFingerprint", "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut", "sky", "terrainHandoff", "terrainRecord", "terrainSubmit", "recordPrepare",
+            "stLightFingerprint", "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut",
+            // Item 21 residual (q-facet-v040-1362): stAsync interior split - warm split vs raw capture
+            // vs synchronous fill fallback, so a p95 frame names which unit burned the CPU.
+            "stWarm", "stCapture", "stFill", "sky", "terrainHandoff", "terrainRecord", "terrainSubmit", "recordPrepare",
             "recordBatch", "prepDescriptors", "prepBarriers", "prepBegin",
             // Item 673: recordPrepare's three brackets at their real seams, so the next census can name which
             // driver-visible call owns the fixed cost instead of re-measuring the aggregate. prepUniformCap is
@@ -1677,7 +1680,7 @@ public final class FramePassTimings {
      */
     private static final String[] SETUP_TICK_SPLIT = {"setupTerrain", "stGraph", "stEvents", "stAsync",
             "stPrepare", "stUpload", "stUpdate", "stVisible", "stReclaim", "stLightFingerprint",
-            "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut"};
+            "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite", "stSortedPut", "stWarm", "stCapture", "stFill"};
 
     /**
      * {@return the ring window's setupTerrain brackets split by tick frame against plain frame}, as

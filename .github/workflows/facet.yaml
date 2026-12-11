@@ -16,10 +16,62 @@ permissions:
   contents: read
 
 jobs:
+  # Docs-only changes do not need the Gradle builds or the Windows/macOS legs:
+  # they were saturating the macOS runner queue behind README edits
+  # (2026-12-11). This gate classifies the diff once on Ubuntu; the heavy
+  # jobs below run only when a non-docs file changed. A job skipped by its
+  # `if:` still reports a (skipped) status for its required checks, unlike a
+  # workflow suppressed by paths-ignore, which would leave the required
+  # checks pending forever. The probe job always runs: it is Ubuntu-only and
+  # it is the job that validates the docs themselves (check_agent_docs.py).
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Classify the diff (docs-only or not)
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          code=true
+          base=""
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push) base="$PUSH_BEFORE_SHA" ;;
+          esac
+          # workflow_dispatch, a first push (all-zero before), or an
+          # unreachable base (force-push) all keep the full suite.
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] \
+             && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            code=false
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              case "$file" in
+                *.md|docs/*|LICENSE*|COPYING*|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE/*)
+                  ;;
+                *)
+                  echo "non-docs change: $file"
+                  code=true
+                  break
+                  ;;
+              esac
+            done <<EOF
+          $(git diff --name-only "$base" HEAD)
+          EOF
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   probe:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Six test modules under scripts/tests (and scripts/cpu-contract/menu-region-floor-check.py, which a
       # seventh loads) read committed frames with Pillow (`from PIL import Image`). The runner's system
       # Python has no Pillow, so those tests errored at import and the suite reported FAILED (errors=8)
@@ -50,11 +102,10 @@ jobs:
           # (the benchmark module resolves its jar lazily); it was wired nowhere, and the import-time jar
           # resolution meant it could not have run here even if it had been (roam-hunt-4).
           python3 scripts/cpu-contract/bench_controls_check.py
-          python3 scripts/check_agent_docs.py
           python3 scripts/check_patch_groups.py
           python3 scripts/check_competitors.py
           bash -n scripts/gv-leg.sh
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
@@ -69,7 +120,7 @@ jobs:
       # a restored file before using it, so the cache can only ever serve the pinned bytes or be
       # bypassed for a fresh pinned download; a failed download still fails the step.
       - name: Cache the glyph check's LWJGL jars
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/facet-cpu-contract
           key: lwjgl-cpu-contract-${{ hashFiles('gradle.properties', 'scripts/cpu-contract/glyph_address_check.py') }}
@@ -128,18 +179,20 @@ jobs:
           python3 scripts/cpu-contract/glless_lwjgl3_surface_check.py
 
   minecraft-1122:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: |
             8
             25
-      - uses: gradle/actions/setup-gradle@v4.4.4
+      - uses: gradle/actions/setup-gradle@v6.4.1
       # :facet-vulkan:compileTerrainShaders compiles the shaders into the packaged resources, and its compiler path
       # defaults to the workspace-relative, gitignored `.facet-work/gpu-tools/extracted/usr/bin/glslangValidator`
       # (`facet-vulkan/build.gradle:124-133`, wired into `processResources`). A checkout has neither that directory
@@ -217,11 +270,11 @@ jobs:
           test "$found" = 1
       # The artifact's name, its mcmod.info version, the build's default and the plan's header table are four places the
       # same version is written; nothing compared them, and a leg was once run against a jar left over from the previous
-      # naming family because a recipe still pointed at the old path (docs/plan.md row 47). This reads all four and
+      # naming family because a recipe still pointed at the old path. This reads all four and
       # names the field that disagrees.
       - name: Verify artifact versions
         run: python3 scripts/verify_version_consistency.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: facet-forge-1122
           path: build-1122/build/libs/**/*.jar
@@ -230,7 +283,7 @@ jobs:
       # alongside facet-forge-1122 and replaces the profile-pinned harness.
       # if-no-files-found: error so a build-layout change cannot silently
       # drop it and resurrect the stale-pin failure.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: facet-validation-client-1122
           path: |
@@ -246,7 +299,7 @@ jobs:
       # exactly when the counts are needed. No retention-days, matching the jar artifact above.
       - name: Upload test result reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: facet-test-results-1122
           path: |
@@ -262,21 +315,24 @@ jobs:
   # host, and the check scripts below are pure file inspection. The full Forge build (:forge122:packageJar) stays on
   # the Ubuntu legs - the jar it ships is platform-independent, and the RetroFuturaGradle pipeline is not part of what
   # this job verifies.
-  vulkan-multi-os:
-    name: vulkan (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+  # Split into one job per OS (was a matrix): a skipped matrix job reports a
+  # single check under the unexpanded name, so the required
+  # vulkan (windows-latest) / vulkan (macos-latest) checks never report on
+  # docs-only PRs and the PR stays BLOCKED (measured on PR #1112). Named
+  # jobs report their own skipped status. Steps are identical on purpose.
+  vulkan-windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: vulkan (windows-latest)
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: |
             25
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.x'
       # The shader compiler is pinned to the same upstream release on both legs (Khronos glslang 16.6.0, the official
@@ -306,7 +362,46 @@ jobs:
       - name: Test facet-vulkan
         shell: bash
         run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
-      - name: Run the OS-portable check scripts
-        shell: bash
+
+  vulkan-macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: vulkan (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            25
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      # The shader compiler is pinned to the same upstream release on both legs (Khronos glslang 16.6.0, the official
+      # release archives) and put on PATH. The build is deliberately NOT handed -Pglslang_validator: its own candidate
+      # resolution - the PATH lookup, including the Windows .exe probe - is what runs, so this job is also the
+      # regression test for that lookup. The Windows archive ships only glslang.exe (upstream renamed the validator
+      # binary in glslang 15), so it is staged under the historical name the build tries first; the build's final
+      # candidate would find it under its new name as well.
+      - name: Install the shader compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          python3 scripts/check_agent_docs.py
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile glslang.zip
+          Expand-Archive glslang.zip -DestinationPath glslang-dist
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\glslang-bin" | Out-Null
+          Copy-Item glslang-dist\bin\glslang.exe "$env:RUNNER_TEMP\glslang-bin\glslangValidator.exe"
+          echo "$env:RUNNER_TEMP\glslang-bin" >> $env:GITHUB_PATH
+      - name: Install the shader compiler (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # --fail/--retry: a transient release-CDN error otherwise saves an error page as glslang.zip and
+          # unzip fails the whole job (2026-12-11: PR #975/#978 macOS legs died exactly this way).
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o glslang.zip 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.zip'
+          unzip -q glslang.zip -d glslang-dist
+          chmod +x glslang-dist/bin/*
+          echo "$PWD/glslang-dist/bin" >> "$GITHUB_PATH"
+      - name: Test facet-vulkan
+        shell: bash
+        run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace

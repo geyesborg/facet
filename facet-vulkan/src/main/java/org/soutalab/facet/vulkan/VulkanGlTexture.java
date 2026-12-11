@@ -504,11 +504,14 @@ public final class VulkanGlTexture {
      * block atlas (GL_NEAREST_MIPMAP_LINEAR) but not for the {@code *_MIPMAP_NEAREST} filters, where GL picks one mip
      * level instead of blending two. The filter is only read from the record; with nothing recorded the previous
      * behaviour (LINEAR) stands, so a texture whose parameters the stub never saw is unchanged. The min filter's other
-     * meaning - GL_NEAREST/GL_LINEAR sample level 0 only - is deliberately not turned into a maxLod of 0 here: the
-     * record's GL_TEXTURE_MAX_LEVEL is the authoritative statement about the chain (that is what the atlas and font
-     * measurements use), and deriving it from the filter as well would move textures whose clamp was measured.
+     * meaning - GL_NEAREST/GL_LINEAR sample level 0 only - is turned into a maxLod of 0 in
+     * {@link #confirmSamplerStateFromRecord}: the title-screen panorama faces (GL_NEAREST) and its 256x256 viewport
+     * texture (GL_LINEAR) kept the default reach of 1, so their generated mip 1 was blended in where GL reads level 0
+     * only, and the menu background came out darker, desaturated and blurrier than vanilla (2026-12-11).
      */
     private boolean mipmapNearest;
+    /** Whether the current reach of 0 was forced by a non-mipmap min filter, so a later mipmap filter restores it. */
+    private boolean reachForcedByMinFilter;
     /**
      * BH-32: the anisotropy this texture's sampler is asked for - the value the game recorded in
      * {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, read by {@link #confirmSamplerStateFromRecord} like
@@ -3382,9 +3385,11 @@ public final class VulkanGlTexture {
                     org.lwjgl.opengl.GL11.GL_TEXTURE_MAG_FILTER) == org.lwjgl.opengl.GL11.GL_NEAREST;
         }
         boolean mipmapNearest = this.mipmapNearest;
+        int recordedMinFilter = -1;
         if (minRecorded) {
             int min = VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
                     org.lwjgl.opengl.GL11.GL_TEXTURE_MIN_FILTER);
+            recordedMinFilter = min;
             minNearest = min == org.lwjgl.opengl.GL11.GL_NEAREST
                     || min == org.lwjgl.opengl.GL11.GL_NEAREST_MIPMAP_NEAREST
                     || min == org.lwjgl.opengl.GL11.GL_NEAREST_MIPMAP_LINEAR;
@@ -3409,8 +3414,16 @@ public final class VulkanGlTexture {
                 GL_TEXTURE_MAX_LEVEL);
         int recordedMaxLevel = maxLevelRecorded
                 ? VulkanTextureRegistry.captureStore().textureParameter(glTextureId, GL_TEXTURE_MAX_LEVEL) : -1;
-        boolean reachChanges = maxLevelRecorded && recordedMaxLevel >= 0
-                && recordedMaxLevel != this.samplerMaxLod;
+        // A recorded non-mipmap min filter (GL_NEAREST/GL_LINEAR) is GL's own statement that only the base level is
+        // sampled, whatever chain the mirror generated: the panorama faces and viewport texture are the measured
+        // case (default reach 1 blended generated mip 1 into the menu background). It wins over MAX_LEVEL, and a
+        // later mipmap filter restores the reach the record otherwise justifies.
+        boolean nonMipmapMinFilter = minRecorded
+                && (recordedMinFilter == org.lwjgl.opengl.GL11.GL_NEAREST
+                        || recordedMinFilter == org.lwjgl.opengl.GL11.GL_LINEAR);
+        int desiredReach = desiredSamplerReach(this.samplerMaxLod, nonMipmapMinFilter, maxLevelRecorded,
+                recordedMaxLevel, this.mipLevels, this.reachForcedByMinFilter);
+        boolean reachChanges = desiredReach != this.samplerMaxLod;
         // BH-32: the anisotropy request, from the same record as the filters above. The capture
         // seat records the float spellings rounded to the int record (FacetGllessHint), so the
         // recorded int is the request; an unrecorded parameter is GL's initial value 1.0, which
@@ -3444,6 +3457,7 @@ public final class VulkanGlTexture {
         boolean prevMipmapNearest = this.mipmapNearest;
         float prevAnisotropy = this.samplerAnisotropy;
         int reachWas = this.samplerMaxLod;
+        boolean prevReachForcedByMinFilter = this.reachForcedByMinFilter;
         this.wrapRepeatU = repeatU;
         this.wrapRepeatV = repeatV;
         this.nearestFilter = magNearest;
@@ -3451,8 +3465,9 @@ public final class VulkanGlTexture {
         this.mipmapNearest = mipmapNearest;
         this.samplerAnisotropy = recordedAnisotropy;
         if (reachChanges) {
-            this.samplerMaxLod = Math.max(0, Math.min(recordedMaxLevel, Math.max(1, this.mipLevels) - 1));
+            this.samplerMaxLod = desiredReach;
         }
+        this.reachForcedByMinFilter = nonMipmapMinFilter;
         long createdSampler;
         try {
             createdSampler = createSamplerHandle();
@@ -3464,6 +3479,7 @@ public final class VulkanGlTexture {
             this.mipmapNearest = prevMipmapNearest;
             this.samplerAnisotropy = prevAnisotropy;
             this.samplerMaxLod = reachWas;
+            this.reachForcedByMinFilter = prevReachForcedByMinFilter;
             throw failure;
         }
         retireSampler();
@@ -3492,9 +3508,30 @@ public final class VulkanGlTexture {
                 + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
                 + " mipmapMode=" + (this.mipmapNearest ? "NEAREST" : "LINEAR") + " maxLod=" + this.samplerMaxLod
                 + " aniso=" + this.samplerAnisotropy
-                + (reachChanges ? " (maxLod was " + reachWas + ", now from the record's GL_TEXTURE_MAX_LEVEL "
-                        + recordedMaxLevel + ")" : "")
+                + (reachChanges ? " (maxLod was " + reachWas + ", now " + desiredReach
+                        + (nonMipmapMinFilter ? " from the recorded non-mipmap min filter"
+                                : " from the record's GL_TEXTURE_MAX_LEVEL " + recordedMaxLevel) + ")" : "")
                 + " (" + source + "; the sampler was built before the game set it) " + was);
+    }
+
+    /**
+     * The sampler reach the recorded parameters justify. Pure, so the contract test drives it without a device.
+     * A non-mipmap min filter samples the base level only in GL, so it forces reach 0 even when the mirror
+     * generated a chain; a recorded {@code GL_TEXTURE_MAX_LEVEL} otherwise caps the reach at the game's chain;
+     * and when a min filter that forced 0 later becomes a mipmap filter, the default reach returns.
+     */
+    static int desiredSamplerReach(int currentReach, boolean nonMipmapMinFilter, boolean maxLevelRecorded,
+            int recordedMaxLevel, int mipLevels, boolean reachForcedByMinFilter) {
+        if (nonMipmapMinFilter) {
+            return 0;
+        }
+        if (maxLevelRecorded && recordedMaxLevel >= 0) {
+            return Math.max(0, Math.min(recordedMaxLevel, Math.max(1, mipLevels) - 1));
+        }
+        if (reachForcedByMinFilter) {
+            return SAMPLER_MAX_LOD_DEFAULT;
+        }
+        return currentReach;
     }
 
     /**

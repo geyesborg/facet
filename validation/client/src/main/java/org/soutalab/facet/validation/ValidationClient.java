@@ -1065,6 +1065,20 @@ public final class ValidationClient {
      */
     private final int facet$iconifyAtTick = HarnessConfig.integer("iconifyAtTick", 0);
     private boolean facet$iconifyRequested;
+    /**
+     * Key injection inside the harness (q-facet-v040-1349): {@code -Dfacet.validation.pressKey=F10}
+     * with {@code -Dfacet.validation.pressKeyAtTick=<worldTick>} presses the named LWJGL2 key
+     * (or a raw key code) at a fixed world tick through {@code KeyBinding.onTick} +
+     * {@code setKeyBindState}, released one tick later. This replaces xdotool injection from
+     * outside the process, whose arrival could not be proven: the injection tick is exact, the
+     * report records it, and when Flan's Mod is present the {@code FlansMod.DEBUG} state is read
+     * by reflection before and after as the positive control that the debug key landed.
+     * Off unless both knobs are set.
+     */
+    private final String facet$pressKey = HarnessConfig.string("pressKey", "");
+    private final int facet$pressKeyAtTick = HarnessConfig.integer("pressKeyAtTick", 0);
+    private boolean facet$pressKeyDone;
+    private int facet$pressKeyCode = -1;
     private long facet$resourceReloadElapsedMillis = -1L;
     private final int facet$resizeAtTick = HarnessConfig.integer("resizeAtTick", 0);
     private final String facet$resizeTo = HarnessConfig.string("resizeTo", "1024x640");
@@ -1813,7 +1827,7 @@ public final class ValidationClient {
      * what makes these floors a gate rather than a copy of one arm. The candidate's world frame is the one place the
      * two arms differ by eye: the reference's lamps glow (bloom halo, near-white fraction 0.128 in the band above
      * them) and Facet's do not (0.028) - the floors do not encode that difference, and the picture is where it is
-     * read (docs/evidence/gregtech-lamp-bloom-2026-11-04.png).
+     * read.
      */
     private static SceneGate facet$gregtechGate() {
         String runs = "gl-bridge r3-gtref2 (2026-11-04 18:03), scene=gregtech at x=0.5 y=6.0 z=0.5 yaw=180 pitch=15,"
@@ -2287,6 +2301,17 @@ public final class ValidationClient {
     private boolean facet$interopChecked;
     /** Set once the named-screen knob has been acted on, so the screen is opened once per leg. */
     private boolean facet$namedScreenOpened;
+    /**
+     * Pause-screen cycle state (issue #1121): with {@code screen=gamemenu} and
+     * {@code screenCyclePeriod>0} the pause screen is opened and closed repeatedly instead of
+     * once, so a leg can judge terrain presentation across repeated open/close - the acceptance
+     * shape for the intermittent terrain dropout behind the pause screen, which a single open
+     * at tick 30 (terrain still loading) cannot measure. Default period 0 keeps every existing
+     * leg's single-open behaviour unchanged.
+     */
+    private int facet$screenCycleOpens;
+    private int facet$screenCycleCloses;
+    private int facet$screenCycleNextTick = -1;
     /** The tick the named screen opened and the requested scroll amount, so the scroll runs once, five ticks later. */
     private int facet$namedScreenScrollTicks;
     private int facet$namedScreenScrollBy;
@@ -3657,7 +3682,7 @@ public final class ValidationClient {
         // The compactVertexFormat fixture switch was removed (D-13 disposition, 2026-12-07): its target field
         // FacetConfig.PerformanceSettings.useCompactVertexFormat no longer exists, and the current lane1
         // vertex-pulling terrain path has no 24B/32B vertex-format selection to switch, so the reader only
-        // ever recorded "unavailable" and changed nothing. See docs/verification-traps.md (compact vertex).
+        // ever recorded "unavailable" and changed nothing.
         if (enabled) MinecraftForge.EVENT_BUS.register(this);
         if (enabled && HarnessConfig.bool("cameraEventProbe", false)) {
             MinecraftForge.EVENT_BUS.register(new CameraEventProbe());
@@ -5252,6 +5277,58 @@ public final class ValidationClient {
                             error.getClass().getName() + ": " + error.getMessage());
                     facet$resizeTrace("FACET_RESOURCE_RELOAD_FAILED " + error);
                 }
+            }
+            // Harness key injection: see the pressKey field note. Press at the fixed tick,
+            // release one tick later; read FlansMod.DEBUG around it when present so the log
+            // itself carries the positive control that the key arrived.
+            if (!facet$pressKey.isEmpty() && facet$pressKeyAtTick > 0
+                    && worldTicks >= facet$pressKeyAtTick && !facet$pressKeyDone) {
+                facet$pressKeyDone = true;
+                int code;
+                try {
+                    code = Integer.parseInt(facet$pressKey.trim());
+                } catch (NumberFormatException notNumeric) {
+                    code = org.lwjgl.input.Keyboard.getKeyIndex(facet$pressKey.trim().toUpperCase());
+                }
+                facet$pressKeyCode = code;
+                String debugBefore = facet$flansDebugState();
+                if (code > 0) {
+                    // Flan's debugKey is consumed from checkEventKeys, which only runs on
+                    // Forge's KeyInputEvent, and enabling DEBUG round-trips through the
+                    // server, which requires the player to be op. A synthetic
+                    // KeyBinding press alone therefore never arrives: grant op on the
+                    // integrated server and post the key event the real keyboard path
+                    // would have produced.
+                    facet$grantIntegratedOp(mc);
+                    net.minecraft.client.settings.KeyBinding.setKeyBindState(code, true);
+                    net.minecraft.client.settings.KeyBinding.onTick(code);
+                    facet$postKeyInputEvent();
+                }
+                report.addProperty("pressKey", facet$pressKey);
+                report.addProperty("pressKeyCode", Integer.valueOf(code));
+                report.addProperty("pressKeyAtTick", Integer.valueOf(worldTicks));
+                report.addProperty("pressKeyFlansDebugBefore", debugBefore);
+                System.out.println("[Facet] FACET_PRESSKEY key=" + facet$pressKey
+                    + " code=" + code + " tick=" + worldTicks
+                    + " flansDebugBefore=" + debugBefore);
+            }
+            if (facet$pressKeyDone && facet$pressKeyCode > 0
+                    && worldTicks == facet$pressKeyAtTick + 1) {
+                net.minecraft.client.settings.KeyBinding.setKeyBindState(facet$pressKeyCode, false);
+                String debugAfter = facet$flansDebugState();
+                report.addProperty("pressKeyFlansDebugAfter", debugAfter);
+                System.out.println("[Facet] FACET_PRESSKEY_RELEASED code=" + facet$pressKeyCode
+                    + " tick=" + worldTicks + " flansDebugAfter=" + debugAfter);
+                facet$pressKeyCode = -1;
+            }
+            // The DEBUG flip round-trips through the server, so the release-tick read
+            // above can still show the old value; read again once the reply has had
+            // time to land. This late read is the positive control.
+            if (facet$pressKeyDone && worldTicks == facet$pressKeyAtTick + 20) {
+                String debugLate = facet$flansDebugState();
+                report.addProperty("pressKeyFlansDebugLate", debugLate);
+                System.out.println("[Facet] FACET_PRESSKEY_DEBUG_LATE tick=" + worldTicks
+                    + " flansDebug=" + debugLate);
             }
             // The one-way minimize, after everything else in the leg: see the field's note for why it cannot be
             // undone on Wayland and why the picture must already exist by the time it runs.
@@ -7101,7 +7178,40 @@ public final class ValidationClient {
         // options screen, so three legs read lineBatchesNarrowed=0 and the counter could not be accepted in principle.
         // This opens one of them by name, defaulting to nothing so no existing leg or calibration key moves.
         String screenRequest = HarnessConfig.string("screen", "");
-        if (worldTicks >= 30 && !facet$namedScreenOpened && !screenRequest.isEmpty()) {
+        int screenCyclePeriod = HarnessConfig.integer("screenCyclePeriod", 0);
+        boolean screenCycle = screenCyclePeriod > 0 && "gamemenu".equalsIgnoreCase(screenRequest);
+        if (screenCycle) {
+            int cycleStartTick = HarnessConfig.integer("screenCycleStartTick", 200);
+            int cycleCount = HarnessConfig.integer("screenCycleCount", 5);
+            if (this.facet$screenCycleNextTick < 0) {
+                this.facet$screenCycleNextTick = cycleStartTick;
+            }
+            if (worldTicks >= this.facet$screenCycleNextTick
+                    && this.facet$screenCycleCloses < cycleCount) {
+                boolean open = mc.currentScreen instanceof net.minecraft.client.gui.GuiIngameMenu;
+                if (!open && this.facet$screenCycleOpens < cycleCount) {
+                    mc.displayGuiScreen(new net.minecraft.client.gui.GuiIngameMenu());
+                    this.facet$screenCycleOpens++;
+                    if (this.facet$screenCycleOpens == 1) {
+                        report.addProperty("namedScreenOpened",
+                                net.minecraft.client.gui.GuiIngameMenu.class.getName());
+                        report.addProperty("namedScreenOpenedAtTick", worldTicks);
+                    }
+                    System.out.println("[Facet] FACET_SCREEN_CYCLE open=" + this.facet$screenCycleOpens
+                            + " tick=" + worldTicks);
+                } else if (open) {
+                    mc.displayGuiScreen(null);
+                    this.facet$screenCycleCloses++;
+                    System.out.println("[Facet] FACET_SCREEN_CYCLE close=" + this.facet$screenCycleCloses
+                            + " tick=" + worldTicks);
+                }
+                report.addProperty("screenCycleOpens", Integer.valueOf(this.facet$screenCycleOpens));
+                report.addProperty("screenCycleCloses", Integer.valueOf(this.facet$screenCycleCloses));
+                report.addProperty("screenCycleLastTick", Integer.valueOf(worldTicks));
+                this.facet$screenCycleNextTick = worldTicks + screenCyclePeriod;
+            }
+        }
+        if (!screenCycle && worldTicks >= 30 && !facet$namedScreenOpened && !screenRequest.isEmpty()) {
             facet$namedScreenOpened = true;
             try {
                 net.minecraft.client.gui.GuiScreen requested = null;
@@ -9294,6 +9404,59 @@ public final class ValidationClient {
         // window instance. The world() hook detects that restart, which is the start this comparison is measured from.
         System.out.println("[Facet] FACET_WORLD_START reason=" + reason + " worldStarts=" + facet$worldStarts
                 + " worldFrames=" + worldFrames + " presented=" + facet$presentedFrameCount());
+    }
+
+    /**
+     * Flan's Mod debug flag by reflection, or why it could not be read. The pressKey knob's
+     * positive control: F10 is Flan's debugKey, so a before/after flip proves arrival.
+     */
+    private static String facet$flansDebugState() {
+        try {
+            Class<?> flans = Class.forName("com.flansmod.common.FlansMod");
+            java.lang.reflect.Field debug = flans.getField("DEBUG");
+            return String.valueOf(debug.getBoolean(null));
+        } catch (Throwable absent) {
+            return "unreadable:" + absent.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * Grant the local player op on the integrated server. Flan's debug toggle is
+     * server-gated (PacketRequestDebug only answers op players), and the
+     * validation world is not created with cheats, so without this the F10 press
+     * is silently dropped server-side. Best-effort: a failure is logged, not fatal.
+     */
+    private static void facet$grantIntegratedOp(Minecraft mc) {
+        try {
+            net.minecraft.server.integrated.IntegratedServer server = mc.getIntegratedServer();
+            if (server != null && mc.player != null) {
+                server.getPlayerList().addOp(mc.player.getGameProfile());
+                System.out.println("[Facet] FACET_PRESSKEY_OP_GRANTED player="
+                    + mc.player.getGameProfile().getName());
+            }
+        } catch (Throwable failure) {
+            System.out.println("[Facet] FACET_PRESSKEY_OP_FAILED " + failure);
+        }
+    }
+
+    /**
+     * Post Forge's KeyInputEvent, the event a real keyboard press produces and the
+     * one Flan's checkEventKeys (debugKey included) is subscribed to. Reflection so
+     * the harness keeps no compile-time Forge event dependency beyond what it has.
+     */
+    private static void facet$postKeyInputEvent() {
+        try {
+            Class<?> busClass = Class.forName("net.minecraftforge.common.MinecraftForge");
+            Object bus = busClass.getField("EVENT_BUS").get(null);
+            Class<?> eventClass =
+                Class.forName("net.minecraftforge.fml.common.gameevent.InputEvent$KeyInputEvent");
+            Object event = eventClass.getDeclaredConstructor().newInstance();
+            bus.getClass().getMethod("post", Class.forName("net.minecraftforge.fml.common.eventhandler.Event"))
+                .invoke(bus, event);
+            System.out.println("[Facet] FACET_PRESSKEY_EVENT_POSTED");
+        } catch (Throwable failure) {
+            System.out.println("[Facet] FACET_PRESSKEY_EVENT_FAILED " + failure);
+        }
     }
 
     /** Set once the GLFW lookup has failed; see {@link #facet$windowHandle()}. */

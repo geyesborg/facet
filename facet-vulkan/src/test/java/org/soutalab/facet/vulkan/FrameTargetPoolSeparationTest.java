@@ -1,51 +1,134 @@
 package org.soutalab.facet.vulkan;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.VK10;
+import org.lwjgl.vulkan.VkDevice;
+import org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties;
+import org.soutalab.facet.vulkan.hal.SlabAllocator;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.HashMap;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Prescription (f), pinned without a device: the GL-less frame target's chain-pair population gets a
- * slab pool of its own, so a shader pack's framebuffer identities cannot starve the bounded image
- * tenants again.
+ * Prescription (f): the GL-less frame target's chain-pair population gets a slab pool of its own,
+ * so a shader pack's framebuffer identities cannot starve the bounded image tenants again.
  * <p>
- * The failure this answers was arithmetic, not fragmentation: at the cap-8 refusal the shared
- * device-local image pool sat at 96.4 % occupancy, and 97.8 % of the holding was the frame-target
- * family R-54 had housed into it; raising the cap to 12 only moved the refusal to 773 MB live, because
- * chain pairs are held per framebuffer identity with no count bound and a pack build keeps minting
- * identities until it completes. These pins read the sources so the separation cannot dissolve
- * silently: the context owns a {@code frameTargetImage} pool capped at 48 slabs beside the shared
- * image pool (cap unchanged at 8), the one allocator dispatches on the caller's pool flag, chain pairs
- * and the shared depth store are the dedicated population, the frame itself and the default pair stay
- * in the shared pool, and the dedicated pool is destroyed, collected and summarised with the others.
+ * The pool factories are pure CPU wiring - they read the memory properties struct, pick the
+ * device-local type, and cache one {@link SlabAllocator} per pool per type - so the separation
+ * arithmetic is executed here against a real properties struct: the dedicated pool and the shared
+ * pool come back as distinct, correctly named, correctly capped allocators for the same memory
+ * type. What remains structural is the population marks inside {@code GllessFrameTarget}'s
+ * device-bound allocation paths, documented
  */
 class FrameTargetPoolSeparationTest {
 
+    private final VkPhysicalDeviceMemoryProperties memoryProperties =
+            VkPhysicalDeviceMemoryProperties.calloc();
+
+    @AfterEach
+    void freeMemoryProperties() {
+        this.memoryProperties.free();
+    }
+
+    private static void setField(Object target, String name, Object value) throws ReflectiveOperationException {
+        Field field = VulkanContext.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private static Object field(Object target, String name) throws ReflectiveOperationException {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private static int intField(Object target, String name) throws ReflectiveOperationException {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.getInt(target);
+    }
+
+    /** A shell context whose memory properties advertise two device-local memory types. */
+    private VulkanContext contextShell() throws ReflectiveOperationException {
+        long base = this.memoryProperties.address();
+        org.lwjgl.system.MemoryUtil.memPutInt(base + VkPhysicalDeviceMemoryProperties.MEMORYTYPECOUNT, 2);
+        for (int i = 0; i < 2; i++) {
+            org.lwjgl.system.MemoryUtil.memPutInt(base + VkPhysicalDeviceMemoryProperties.MEMORYTYPES
+                    + (long) i * org.lwjgl.vulkan.VkMemoryType.SIZEOF
+                    + org.lwjgl.vulkan.VkMemoryType.PROPERTYFLAGS,
+                    VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        }
+        VulkanContext context = TestInstances.allocate(VulkanContext.class);
+        setField(context, "memoryProperties", this.memoryProperties);
+        setField(context, "device", TestInstances.allocate(VkDevice.class));
+        setField(context, "commandPool", 42L);
+        setField(context, "usable", true);
+        setField(context, "frameTargetImageSlabsByType", new HashMap<Integer, SlabAllocator>());
+        setField(context, "deviceLocalImageSlabsByType", new HashMap<Integer, SlabAllocator>());
+        setField(context, "deviceName", "test-device");
+        return context;
+    }
+
+    // ---- Execution tests ----------------------------------------------------------
+
     @Test
-    void theContextOwnsADedicatedFrameTargetImagePoolCappedAt48() throws IOException {
-        String factory = methodSlice(contextSource(),
-                "public SlabAllocator facet$frameTargetImageSlabs(int memoryTypeBits)", 1200);
-        assertTrue(factory.contains("new SlabAllocator(this, \"frameTargetImage\", type, "
-                        + "SlabAllocator.DEFAULT_SLAB_SIZE, 48,"),
-                "the dedicated pool is named frameTargetImage, uses the standard 64 MiB slab and caps at 48");
-        assertTrue(factory.contains("this.frameTargetImageSlabsByType"),
-                "the dedicated pool is held per memory type, like the other image pool");
+    void theContextOwnsADedicatedFrameTargetImagePoolCappedAt48() throws ReflectiveOperationException {
+        VulkanContext context = contextShell();
+        SlabAllocator dedicated = context.facet$frameTargetImageSlabs(0x3);
+
+        assertEquals("frameTargetImage", dedicated.name(),
+                "the dedicated pool is named frameTargetImage, so a refusal is attributable");
+        assertEquals(48, intField(dedicated, "maxSlabs"),
+                "the dedicated pool caps at 48 slabs");
+        assertEquals(SlabAllocator.DEFAULT_SLAB_SIZE, (long) field(dedicated, "slabSizeBytes"),
+                "the dedicated pool uses the standard 64 MiB slab");
+        assertSame(dedicated, context.facet$frameTargetImageSlabs(0x3),
+                "the dedicated pool is cached per memory type - a second ask does not mint another");
     }
 
     @Test
-    void theSharedImagePoolKeepsItsCapOf8() throws IOException {
-        String factory = methodSlice(contextSource(),
-                "public SlabAllocator facet$deviceLocalImageSlabs(int memoryTypeBits)", 1200);
-        assertTrue(factory.contains("new SlabAllocator(this, \"deviceLocalImage\", type, "
-                        + "SlabAllocator.DEFAULT_SLAB_SIZE, 8,"),
+    void theSharedImagePoolKeepsItsCapOf8() throws ReflectiveOperationException {
+        VulkanContext context = contextShell();
+        SlabAllocator shared = context.facet$deviceLocalImageSlabs(0x3);
+
+        assertEquals("deviceLocalImage", shared.name(),
+                "separating the chain pairs does not rename the shared image pool");
+        assertEquals(8, intField(shared, "maxSlabs"),
                 "separating the chain pairs does not raise the shared image pool's cap");
+        assertSame(shared, context.facet$deviceLocalImageSlabs(0x3),
+                "the shared pool is cached per memory type");
     }
 
+    @Test
+    void theTwoPoolsAreSeparateLedgersForTheSameMemoryType() throws ReflectiveOperationException {
+        VulkanContext context = contextShell();
+        SlabAllocator dedicated = context.facet$frameTargetImageSlabs(0x3);
+        SlabAllocator shared = context.facet$deviceLocalImageSlabs(0x3);
+
+        assertNotSame(dedicated, shared,
+                "the separation itself: one memory type answers two distinct pool ledgers,"
+                        + " so chain-pair holdings cannot occupy the bounded tenants' slabs");
+    }
+
+    // ---- Documented structural exceptions -------------------
+
+    /**
+     * Structural exception: the pool-choice dispatch inside {@code allocateImage} and the
+     * population marks (chain pairs and the shared depth store in the dedicated pool, the frame
+     * itself and the default pair in the shared pool) sit inside device-bound image creation -
+     * a slab allocation performs {@code vkAllocateMemory}, so no CPU-only run can observe which
+     * pool a given image landed in. The pins below keep the marks and the dispatch legible.
+     */
     @Test
     void theOneAllocatorDispatchesOnThePoolFlag() throws IOException {
         String allocator = methodSlice(frameTargetSource(),

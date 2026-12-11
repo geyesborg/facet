@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.profiling;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -50,7 +50,16 @@ public final class DebugCounters {
      * decide whether a report is worth building.
      */
     public static Delta deltaSinceLastReport() {
-        return snapshot().since(lastReported);
+        return deltaSince(snapshot());
+    }
+
+    private static boolean changed(LongAdder counter, long baseline) {
+        return counter.sum() != baseline;
+    }
+
+    /** Delta of an already-taken snapshot against the report baseline. */
+    private static Delta deltaSince(Snapshot current) {
+        return current.since(lastReported);
     }
 
     /**
@@ -59,12 +68,12 @@ public final class DebugCounters {
      */
     public static boolean hasDeltaSinceLastReport() {
         final Snapshot baseline = lastReported;
-        return TRANSFER_WAIT_NANOS.sum() != baseline.transferWaitNanos()
-            || PRESENTS.sum() != baseline.presents()
-            || EMPTY_ACQUIRES.sum() != baseline.emptyAcquires()
-            || PBR_ANIM_UPDATES.sum() != baseline.pbrAnimUpdates()
-            || PBR_ANIM_DRY_RUNS.sum() != baseline.pbrAnimDryRuns()
-            || FENCE_WAIT_NANOS.sum() != baseline.fenceWaitNanos();
+        return changed(TRANSFER_WAIT_NANOS, baseline.transferWaitNanos())
+            || changed(PRESENTS, baseline.presents())
+            || changed(EMPTY_ACQUIRES, baseline.emptyAcquires())
+            || changed(PBR_ANIM_UPDATES, baseline.pbrAnimUpdates())
+            || changed(PBR_ANIM_DRY_RUNS, baseline.pbrAnimDryRuns())
+            || changed(FENCE_WAIT_NANOS, baseline.fenceWaitNanos());
     }
 
     /**
@@ -73,7 +82,7 @@ public final class DebugCounters {
      */
     public static String dumpDeltaAndAdvance() {
         final Snapshot current = snapshot();
-        final Delta delta = current.since(lastReported);
+        final Delta delta = deltaSince(current);
         lastReported = current;
         return delta.describe();
     }

@@ -26,15 +26,20 @@ class FacetGllessHintAdvertisingTest {
     }
 
     @Test
-    void extensionsStringIsEmpty() {
+    void extensionsStringNamesTheWhitelist() {
         long address = FacetGllessHint.glStringPointer(0x1F03); // GL_EXTENSIONS
-        assertEquals("", MemoryUtil.memUTF8(address),
-                "no extension is advertised: the storage-image extension is refused by the compiler");
+        assertEquals(
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensionsString(),
+                MemoryUtil.memUTF8(address),
+                "the string names the same whitelist the capability flags claim - naming "
+                        + "nothing rebuilt those flags false (item 19)");
     }
 
     @Test
-    void numExtensionsIsZero() {
-        assertEquals(0, hintInteger(0x821D)); // GL_NUM_EXTENSIONS
+    void numExtensionsIsTheWhitelistCount() {
+        assertEquals(
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensions().size(),
+                hintInteger(0x821D)); // GL_NUM_EXTENSIONS
     }
 
     @Test

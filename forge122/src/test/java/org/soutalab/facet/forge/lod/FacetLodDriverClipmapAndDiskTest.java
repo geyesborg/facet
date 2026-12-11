@@ -24,6 +24,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class FacetLodDriverClipmapAndDiskTest {
 
+    /**
+     * Runs ring scans as successive frames (q-facet-v040-1357): disk probes
+     * are budgeted per frame and negative results are TTL-cached, so a tile
+     * far from the ring center schedules over several frames, not one scan.
+     */
+    private static void scanRingFrames(FacetLodDriver driver, int dim, int level,
+                                       double camX, double camZ, FacetBackend backend) {
+        for (int frame = 0; frame < 64; frame++) {
+            driver.beginFrameDiskProbeBudget();
+            driver.updateClipmapRing(dim, level, camX, camZ, backend);
+        }
+    }
+
     private static class StubBackend implements FacetBackend {
         @Override
         public String getName() {
@@ -80,9 +93,18 @@ class FacetLodDriverClipmapAndDiskTest {
                 LodQuad.MATERIAL_SAND_STONE, false);
         LodDiskStore writer = new LodDiskStore(tmp);
         // Surface layer at y=32 => topmost span lives in section sy=2.
-        writer.writeChunk(0, 0, 0, chunkGridAtLayer(palette, stone, 32, 48), palette);
+        ColumnarSpan.ColumnGrid grid = chunkGridAtLayer(palette, stone, 32, 48);
+        writer.writeChunk(0, 0, 0, grid, palette);
 
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            // q-facet-v040-1357: the mask refresh is a cache-only peek. The grid
+            // exists on .flod but not in RAM, so the frame thread must not load
+            // it: coverage stays unprovable and the cache stays empty.
+            assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0, new SectionStubBackend(2)),
+                    "disk-only grid must not be loaded by the mask refresh");
+            assertEquals(0L, driver.chunkCacheBytes(),
+                    "mask refresh performs no disk load into the RAM cache");
+            driver.cacheChunk(0, 0, grid);
             assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0, new SectionStubBackend(0)),
                     "only an underground section (sy=0) resident must not mask the surface");
             assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0, new SectionStubBackend()),
@@ -110,10 +132,12 @@ class FacetLodDriverClipmapAndDiskTest {
             }
         }
         LodDiskStore writer = new LodDiskStore(tmp);
-        writer.writeChunk(0, 0, 0,
-                LodColumnIngester.ingestDenseGrid(w, h, mats, null, null, null, palette), palette);
+        ColumnarSpan.ColumnGrid grid =
+                LodColumnIngester.ingestDenseGrid(w, h, mats, null, null, null, palette);
+        writer.writeChunk(0, 0, 0, grid, palette);
 
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            driver.cacheChunk(0, 0, grid);
             assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0, new SectionStubBackend(2)),
                     "half-covered surface (sy=2 resident, sy=3 not) must not mask");
             assertEquals(1, driver.computeNearOverlapMask16(0, 0, 0, new SectionStubBackend(2, 3)),
@@ -142,9 +166,11 @@ class FacetLodDriverClipmapAndDiskTest {
         int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
                 LodQuad.MATERIAL_SAND_STONE, false);
         LodDiskStore writer = new LodDiskStore(tmp);
-        writer.writeChunk(0, 0, 0, chunkGridAtLayer(palette, stone, 32, 48), palette);
+        ColumnarSpan.ColumnGrid grid = chunkGridAtLayer(palette, stone, 32, 48);
+        writer.writeChunk(0, 0, 0, grid, palette);
 
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            driver.cacheChunk(0, 0, grid);
             assertEquals(0, driver.computeNearOverlapMask16(0, 0, 0,
                             new ResidentNotPresentedBackend(2)),
                     "surface section resident but not presented must not mask");
@@ -192,7 +218,7 @@ class FacetLodDriverClipmapAndDiskTest {
             }
         }
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
-            driver.updateClipmapRing(0, 1, 0.0, 0.0, new StubBackend());
+            scanRingFrames(driver, 0, 1, 0.0, 0.0, new StubBackend());
             // L1 ring: center tile (0,0), radius 8 tiles of 64 blocks => coverage [-512, 576).
             assertEquals(0xFFFF, driver.computeInnerCoverageMask16(2, 3, 0),
                     "offset-3 L2 tile lies fully inside the L1 ring's actual coverage, even though "
@@ -229,7 +255,7 @@ class FacetLodDriverClipmapAndDiskTest {
             }
         }
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
-            driver.updateClipmapRing(0, 2, 0.0, 0.0, new StubBackend());
+            scanRingFrames(driver, 0, 2, 0.0, 0.0, new StubBackend());
             // L2 ring: center tile (0,0), radius 8 tiles of 128 blocks => coverage [-1024, 1152).
             assertEquals(0xFFFF, driver.computeInnerCoverageMask16(3, 3, 0),
                     "offset-3 L3 tile [768, 1024) is fully inside the L2 ring's actual coverage");
@@ -258,8 +284,8 @@ class FacetLodDriverClipmapAndDiskTest {
 
         try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
             MaskRecordingBackend backend = new MaskRecordingBackend();
-            driver.updateClipmapRing(0, 1, 0.0, 0.0, backend);
-            driver.updateClipmapRing(0, 2, 0.0, 0.0, backend);
+            scanRingFrames(driver, 0, 1, 0.0, 0.0, backend);
+            scanRingFrames(driver, 0, 2, 0.0, 0.0, backend);
             assertTrue(driver.isTileResidentOrQueued(2, 3, 0),
                     "band tile (3,0) is outside the scheduling exclusion and gets generated");
             // Second scan: the now-resident band tile gets its mask refreshed.
@@ -319,7 +345,7 @@ class FacetLodDriverClipmapAndDiskTest {
             assertFalse(driver.isCoveredByInnerRing(1, 0, 0),
                     "L1 itself is never excluded");
 
-            driver.updateClipmapRing(0, 2, 0.0, 0.0, new StubBackend());
+            scanRingFrames(driver, 0, 2, 0.0, 0.0, new StubBackend());
             assertFalse(driver.isTileResidentOrQueued(2, 0, 0),
                     "L2 tile (0,0) is fully covered by the L1 ring and must not be scheduled");
             assertTrue(driver.isTileResidentOrQueued(2, 3, 0),
@@ -372,5 +398,67 @@ class FacetLodDriverClipmapAndDiskTest {
             assertTrue(e.usesBiomeTint());
         }
         assertTrue(sawSpan, "the chunk grid carries at least one span");
+    }
+
+    @Test
+    void negativeDiskProbeIsTtlCachedAndRamHitBypassesIt(@TempDir Path tmp) throws Exception {
+        // q-facet-v040-1357: an unscheduled tile must not re-probe disk every
+        // frame. A negative answer is cached per tile for the TTL; a chunk
+        // appearing on disk inside the TTL is picked up after expiry, while a
+        // RAM-cached chunk (live load) is discovered immediately.
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            long t0 = 1_000_000L;
+            assertFalse(driver.hasAnyCachedChunkForTile(0, 1, 3, 3, t0),
+                    "empty tile probes disk and answers no");
+            LodDiskStore writer = new LodDiskStore(tmp);
+            writer.writeChunk(0, 12, 12, chunkGrid(palette, stone), palette);
+            driver.beginFrameDiskProbeBudget();
+            assertFalse(driver.hasAnyCachedChunkForTile(0, 1, 3, 3, t0 + 1),
+                    "inside the TTL the cached negative answer stands");
+            driver.beginFrameDiskProbeBudget();
+            assertTrue(driver.hasAnyCachedChunkForTile(0, 1, 3, 3,
+                            t0 + FacetLodDriver.DISK_PROBE_NEGATIVE_TTL_MS + 1),
+                    "after TTL expiry the disk is asked again and finds the chunk");
+            // RAM hit bypasses both TTL and budget: live ingest is immediate.
+            assertFalse(driver.hasAnyCachedChunkForTile(0, 1, 5, 5, t0),
+                    "second empty tile caches its negative answer");
+            driver.cacheChunk(20, 20, chunkGrid(palette, stone));
+            assertTrue(driver.hasAnyCachedChunkForTile(0, 1, 5, 5, t0 + 1),
+                    "RAM-cached chunk is discovered inside the negative TTL");
+        }
+    }
+
+    @Test
+    void diskProbesAreBudgetedPerFrameAndRefusalIsNotCached(@TempDir Path tmp) throws Exception {
+        // q-facet-v040-1357: at most DISK_PROBES_PER_FRAME disk probes run in
+        // one frame, however many unscheduled tiles the ring holds; a tile
+        // refused by the budget records no negative answer and is found on
+        // the next frame.
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        LodDiskStore writer = new LodDiskStore(tmp);
+        int tiles = FacetLodDriver.DISK_PROBES_PER_FRAME + 4;
+        for (int tx = 0; tx < tiles; tx++) {
+            writer.writeChunk(0, tx * 4, 0, chunkGrid(palette, stone), palette);
+        }
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            int found = 0;
+            for (int tx = 0; tx < tiles; tx++) {
+                if (driver.hasAnyCachedChunkForTile(0, 1, tx, 0)) {
+                    found++;
+                }
+            }
+            assertEquals(FacetLodDriver.DISK_PROBES_PER_FRAME, found,
+                    "one frame probes at most the budget, even with data everywhere");
+            driver.beginFrameDiskProbeBudget();
+            for (int tx = FacetLodDriver.DISK_PROBES_PER_FRAME; tx < tiles; tx++) {
+                assertTrue(driver.hasAnyCachedChunkForTile(0, 1, tx, 0),
+                        "budget-refused tile " + tx + " is probed on the next frame");
+            }
+        }
     }
 }

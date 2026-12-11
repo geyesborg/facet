@@ -122,7 +122,9 @@ public final class GuiDrawCensus {
     private static int[] parseRect(String raw) {
         int[] rect = {520, 5, 585, 205};
         if (raw != null) {
-            String[] parts = raw.split(",");
+            // 'x' as well as ',': a probe value cannot carry commas (the probes
+            // property itself is comma-separated), so legs spell the rect 0x0x3840x2160.
+            String[] parts = raw.split("[,x]");
             if (parts.length == 4) {
                 try {
                     for (int i = 0; i < 4; i++) {

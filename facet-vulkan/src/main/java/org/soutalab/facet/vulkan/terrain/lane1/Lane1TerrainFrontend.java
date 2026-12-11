@@ -180,8 +180,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * positive-height), and Vulkan's framebuffer Y axis runs the other way from
      * OpenGL's window coordinates - so GL's counter-clockwise front faces are
      * Vulkan's clockwise ones. This is the same mapping {@code VulkanCullState}
-     * encodes for the immediate path, verified against real GL in
-     * docs/evidence/cull-face-2026-11-03.md. Declaring the OpenGL value here
+     * encodes for the immediate path, verified against real GL. Declaring the OpenGL value here
      * marks every outward terrain face as back-facing and culls it (the inside-out
      * terrain of 2026-11-29); {@code Lane1FrontFaceContractTest} pins this value
      * together with the shader's winding arithmetic.
@@ -489,6 +488,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private final int[] fogTupleScratch = new int[11];
     private int[] c4PartitionScratch = new int[0];
+    // tds staging scratch (e261): indirect records / sorted indices are built
+    // in heap arrays and land in the mapped segments with one
+    // MemorySegment.copy per run, instead of 5-6 bounds/alignment-checked
+    // FFM setAtIndex writes per command/quad. Grow-on-demand, retained.
+    private int[] tdsIndirectScratch = new int[0];
+    private short[] tdsSortedScratch = new short[0];
+    private int coalescedCmdCount;
+    private long coalescedVertexSum;
     private byte[] c4BucketScratch = new byte[0];
     private final long[] uploadedVisMaskEpoch = new long[FRAME_SLOTS];
     private final int[] uploadedVisMaskWords = new int[FRAME_SLOTS];
@@ -1891,8 +1898,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // one run is carried into the next run instead of being re-read from packed[].
         boolean nextGeneral = commandCount > 0 && packed[offset * 4 + 3] != 0;
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrologue");
-        CameraPose c4Pose = (kind == TerrainPassKind.MAIN_CUTOUT && shell != null && !sampleCaptureArmed)
-                ? world.mainPose() : null;
+        // Cutout always keeps alpha-test discard (C4 opaque routing disabled).
+        CameraPose c4Pose = null;
         List<org.soutalab.facet.core.geometry.SectionDesc> c4Descs =
                 c4Pose != null ? store.descriptors() : null;
         double c4CamX = c4Pose != null ? c4Pose.x() : 0.0;
@@ -2043,7 +2050,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     sortedIndexSegments[slot] = sortedSeg;
                     sortedIndexSegmentAddresses[slot] = sortedAddr;
                 }
-                long tEpoch = (index == 0 && base == 0 && sortedIndexCursor[slot] == 0)
+                long tEpoch = (kind == TerrainPassKind.MAIN_TRANSLUCENT
+                        && index == 0 && base == 0 && sortedIndexCursor[slot] == 0)
                         ? drawStage.mainTranslucentPackedEpoch() : 0L;
                 if (tEpoch > 0L && stagedTranslucentEpoch[slot] == tEpoch
                         && stagedTranslucentGeneral[slot] == general
@@ -2057,12 +2065,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     usedSortedIndices = true;
                 } else {
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
-                    long[] coalescedResult = facet$stageCoalescedTranslucent(
+                    boolean coalesced = facet$stageCoalescedTranslucent(
                             slot, general, packed, index, end, base, segment, sortedSeg);
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
-                    if (coalescedResult != null) {
-                        count = (int) coalescedResult[0];
-                        vertexSum += coalescedResult[1];
+                    if (coalesced) {
+                        count = coalescedCmdCount;
+                        vertexSum += coalescedVertexSum;
                         consumedCommands = end - index;
                         usedSortedIndices = true;
                         if (tEpoch > 0L) {
@@ -2070,7 +2078,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             stagedTranslucentGeneral[slot] = general;
                             stagedTranslucentEnd[slot] = end;
                             stagedTranslucentCmdCount[slot] = count;
-                            stagedTranslucentVertexSum[slot] = coalescedResult[1];
+                            stagedTranslucentVertexSum[slot] = coalescedVertexSum;
                             stagedTranslucentIdxCursor[slot] = sortedIndexCursor[slot];
                             stagedTranslucentSortedAddr[slot] = sortedAddr;
                             stagedTranslucentIndirectAddr[slot] = mappedAddr;
@@ -2100,21 +2108,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         indirectSegmentAddresses[slot] = mappedAddr;
                     }
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
-                    long dstBase = (long) base * 5L;
+                    int words = count * 5;
+                    if (tdsIndirectScratch.length < words) {
+                        tdsIndirectScratch = new int[Math.max(words, tdsIndirectScratch.length * 2)];
+                    }
+                    int[] stage = tdsIndirectScratch;
                     for (int i = 0; i < count; i++) {
                         int command = (index + i) * 4;
-                        long dst = dstBase + i * 5L;
                         int indexCount = packed[command];
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst, indexCount);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, 0);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, packed[command + 1] * 4);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, packed[command + 2]);
+                        fillIndirectRecord(stage, i * 5, indexCount, 0,
+                                packed[command + 1] * 4, packed[command + 2]);
                         if (fuseScan) {
                             largestIndexCount = Math.max(largestIndexCount, indexCount);
                             vertexSum += indexCount;
                         }
                     }
+                    MemorySegment.copy(stage, 0, segment, ValueLayout.JAVA_INT,
+                            (long) base * COMMAND_STRIDE, words);
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
                     if (sampleCaptureArmed) {
                         anyIndirect = true;
@@ -2197,10 +2207,37 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkEpilogue");
     }
 
-    private long[] facet$stageCoalescedTranslucent(
+    /** One VkDrawIndexedIndirectCommand record (5 words) into a heap scratch. */
+    static void fillIndirectRecord(int[] dst, int off, int indexCount, int firstIndex,
+                                   int vertexOffset, int firstInstance) {
+        dst[off] = indexCount;
+        dst[off + 1] = 1;
+        dst[off + 2] = firstIndex;
+        dst[off + 3] = vertexOffset;
+        dst[off + 4] = firstInstance;
+    }
+
+    /** One sorted quad (6 indices); winding flips between general/axis streams. */
+    static void fillSortedQuad(short[] dst, int off, int v, boolean general) {
+        dst[off] = (short) v;
+        dst[off + 1] = (short) (v + 1);
+        dst[off + 2] = (short) (v + 2);
+        if (general) {
+            dst[off + 3] = (short) v;
+            dst[off + 4] = (short) (v + 2);
+            dst[off + 5] = (short) (v + 3);
+        } else {
+            dst[off + 3] = (short) (v + 2);
+            dst[off + 4] = (short) (v + 1);
+            dst[off + 5] = (short) (v + 3);
+        }
+    }
+
+    private boolean facet$stageCoalescedTranslucent(
             int slot, boolean general, int[] packed, int index, int end, int indirectBase,
             MemorySegment indirectSeg, MemorySegment sortedSeg) {
         int idxCursor = sortedIndexCursor[slot];
+        int startIdxCursor = idxCursor;
         int cmdCursor = indirectBase;
         long vSum = 0L;
         int k = index;
@@ -2224,42 +2261,44 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             int totalIndices = totalQuads * 6;
             if (span > 16_383 || idxCursor + totalIndices > SORTED_INDEX_MAX_INDICES
                     || cmdCursor >= MAX_INDIRECT_COMMANDS) {
-                return null;
+                // Nothing has been copied into the mapped segments yet, so
+                // the caller's fallback staging starts from a clean slate
+                // (previously partial setAtIndex writes were overwritten).
+                return false;
+            }
+            int scratchIdx = idxCursor - startIdxCursor;
+            if (tdsSortedScratch.length < scratchIdx + totalIndices) {
+                tdsSortedScratch = new short[Math.max(scratchIdx + totalIndices,
+                        tdsSortedScratch.length * 2)];
+            }
+            int cmdWords = (cmdCursor - indirectBase + 1) * 5;
+            if (tdsIndirectScratch.length < cmdWords) {
+                tdsIndirectScratch = new int[Math.max(cmdWords, tdsIndirectScratch.length * 2)];
             }
             int firstIndex = idxCursor;
             for (int c = k; c < gEnd; c++) {
                 int qCount = packed[c * 4] / 6;
                 int relBase = packed[c * 4 + 1] - minQuad;
                 for (int q = 0; q < qCount; q++) {
-                    int v = (relBase + q) * 4;
-                    long off = idxCursor;
-                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off, (short) v);
-                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 1L, (short) (v + 1));
-                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 2L, (short) (v + 2));
-                    if (general) {
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 3L, (short) v);
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 4L, (short) (v + 2));
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 5L, (short) (v + 3));
-                    } else {
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 3L, (short) (v + 2));
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 4L, (short) (v + 1));
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 5L, (short) (v + 3));
-                    }
+                    fillSortedQuad(tdsSortedScratch, idxCursor - startIdxCursor,
+                            (relBase + q) * 4, general);
                     idxCursor += 6;
                 }
             }
-            long dst = (long) cmdCursor * 5L;
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst, totalIndices);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, firstIndex);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, minQuad * 4);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, sectionSlot);
+            fillIndirectRecord(tdsIndirectScratch, (cmdCursor - indirectBase) * 5,
+                    totalIndices, firstIndex, minQuad * 4, sectionSlot);
             cmdCursor++;
             vSum += totalIndices;
             k = gEnd;
         }
+        MemorySegment.copy(tdsSortedScratch, 0, sortedSeg, ValueLayout.JAVA_SHORT,
+                (long) startIdxCursor * Short.BYTES, idxCursor - startIdxCursor);
+        MemorySegment.copy(tdsIndirectScratch, 0, indirectSeg, ValueLayout.JAVA_INT,
+                (long) indirectBase * COMMAND_STRIDE, (cmdCursor - indirectBase) * 5);
         sortedIndexCursor[slot] = idxCursor;
-        return new long[]{cmdCursor - indirectBase, vSum};
+        coalescedCmdCount = cmdCursor - indirectBase;
+        coalescedVertexSum = vSum;
+        return true;
     }
 
     /**
@@ -3731,16 +3770,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     : (!kind.isShadow() && region == 1) ? 2
                     : (!kind.isShadow() && region == 2) ? 4
                     : (!kind.isShadow() && region == 3) ? 3 : 1;
-            int vrsLevel = (!context.pipelineFragmentShadingRateSupported() || kind.isShadow())
-                    ? 0
-                    : (shell != null ? 3
-                            : (stream instanceof Lane1CommandStream lcs ? lcs.coarseShadingRateLevel() : 0));
-            if (vrsLevel == 1 && kind == TerrainPassKind.MAIN_CUTOUT) {
-                vrsLevel = 2;
-            }
-            boolean vrsActive = vrsLevel > 0;
-            int curVrsW = 1;
-            int curVrsH = 1;
+            // Native 1x1 shading rate for terrain (no coarse VRS quality degradation).
             for (int ring = 0; ring < ringCount; ring++) {
                 int drawRegion;
                 int drawBase;
@@ -3770,40 +3800,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     drawRegion = 7;
                     drawBase = 4 * MAX_AXIS_RUNS_PER_SECTION + 2;
                 }
-                // C4: distant CUTOUT sections (>= 96 blocks) render through the SOLID
-                // programs on the built-in vanilla path (no alpha-test discard, early-Z
-                // restored). Under a shader pack (shell == null) the pack program stays
-                // bound so pack cutout semantics are preserved. Keeps the single
-                // vkCmdDrawIndexedIndirectCount call site required by Lane1SinkTraceWiringTest.
-                if (shell != null && (drawRegion == 11 || drawRegion == 12)) {
-                    shell.bindTerrainProgram(streamIndex == 0
-                            ? axisPrograms[kind.ordinal() - 1]
-                            : generalPrograms[kind.ordinal() - 1]);
-                }
-                if (vrsActive) {
-                    // Distance-ring hardware VRS (Wave 3B):
-                    //   Near (<32 blk: 0,1,2,3) -> 1x1 (native sharpness)
-                    //   Mid  (32..64 blk: 4,8)  -> 2x1
-                    //   Far  (>64 blk: 5,7,9,10,11,12) -> 2x2
-                    // Note: ShellStream.bindTerrainProgram above resets VRS to 1x1 if it rebinds for region 11/12.
-                    if (shell != null && (drawRegion == 11 || drawRegion == 12)) {
-                        curVrsW = 1;
-                        curVrsH = 1;
-                    }
-                    int targetW = (drawRegion <= 3) ? (vrsLevel >= 2 ? 2 : 1) : 2;
-                    int targetH = (drawRegion <= 3) ? (vrsLevel >= 3 ? 2 : 1) : 2;
-                    if (targetW != curVrsW || targetH != curVrsH) {
-                        VulkanContext.setFragmentShadingRate(cmd, targetW, targetH);
-                        curVrsW = targetW;
-                        curVrsH = targetH;
-                    }
-                }
                 VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                         (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                         (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);
-            }
-            if (vrsActive && (curVrsW != 1 || curVrsH != 1)) {
-                VulkanContext.setFragmentShadingRate(cmd, 1, 1);
             }
             Lane1SinkTrace.noteCountDraw(this.frameId, layer);
             ShadowVertexCensus.noteGpuCullDraw(kind.isShadow());
@@ -4712,7 +4711,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 // are unaffected: the dedupe never outlives this stream.
                 return;
             }
-            boolean general = program == generalPrograms[kindOrdinal];
+            boolean general = program == generalPrograms[kindOrdinal]
+                    || (kindOrdinal > 0 && program == generalPrograms[kindOrdinal - 1]);
             long pipeline = pipelineFor(colorFormat, depthFormat, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             // P21: the terrain pipelines declare VK_DYNAMIC_STATE_FRONT_FACE. A main-view pass
@@ -4725,14 +4725,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(commandBuffer,
                     org.soutalab.facet.vulkan.PresentFlip.frontFace(FRONT_FACE, flip));
             if (context.pipelineFragmentShadingRateSupported()) {
-                if (kindOrdinal == TerrainPassKind.MAIN_TRANSLUCENT.ordinal()) {
-                    VulkanContext.setFragmentShadingRate(commandBuffer, 2, 2);
-                } else if (kindOrdinal == TerrainPassKind.MAIN_SOLID.ordinal()
-                        || kindOrdinal == TerrainPassKind.MAIN_CUTOUT.ordinal()) {
-                    VulkanContext.setFragmentShadingRate(commandBuffer, 2, 1);
-                } else {
-                    VulkanContext.setFragmentShadingRate(commandBuffer, 1, 1);
-                }
+                VulkanContext.setFragmentShadingRate(commandBuffer, 1, 1);
             }
             // R-125 sampling instrument: armed draws bind the capture set family
             // through the capture pipeline layout; off, the production pair as before.
@@ -4825,12 +4818,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // (pipelineFor reads faceCullEnabled and nothing else): the axis stream
             // culls back faces - its winding guarantee (see pipelineFor) makes every
             // packed quad front-facing from its outward side only. The general stream
-            // likewise culls back faces for SOLID and CUTOUT (!translucent), matching
-            // vanilla OpenGL's GL_CULL_FACE and FacetPackCompiler: cross-model plants
+            // likewise culls back faces for every kind, matching vanilla OpenGL's
+            // GL_CULL_FACE and FacetPackCompiler (whose terrain programs cull for
+            // every non-shadow kind, gbuffers_water included): cross-model plants
             // (tallgrass, flowers) bake coplanar front/back quad pairs with mirrored
             // UVs, so leaving culling off causes 1-ULP Z-fighting flicker while moving.
-            // TRANSLUCENT general draws keep culling off so underwater views of the
-            // single-sided top water surface remain visible.
+            // TRANSLUCENT general draws cull too: the liquid top surface is a
+            // single-sided quad wound for viewing from above, and vanilla does not
+            // draw its underside - keeping culling off here rendered the bright
+            // saturated water surface from underwater at ~2.1x vanilla's blue
+            // (item 28, leg727/leg743).
             axisPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(axisWords,
                             solid ? solidFragmentWords : cutout ? cutoutFragmentWords : fragmentWords),
@@ -4838,7 +4835,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     alphaCutoff(kind), !translucent, true, plan);
             generalPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(generalWords, solid ? solidGeneralFragmentWords : generalFragmentWords), formats, blend,
-                    alphaCutoff(kind), !translucent, !translucent, plan);
+                    alphaCutoff(kind), !translucent, true, plan);
         }
     }
 
@@ -5295,11 +5292,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private void writeBufferDescriptors(long[][][] target, boolean capture, boolean vertexCapture, boolean fragmentCapture) {
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            List<VkWriteDescriptorSet> writes = new ArrayList<>();
-            for (int slot = 0; slot < FRAME_SLOTS; slot++) {
-                for (int kind = 0; kind < KIND_COUNT; kind++) {
-                    for (int stream = 0; stream < 2; stream++) {
+        // One stack frame and one vkUpdateDescriptorSets per set (q-facet-v040-1333): every
+        // write and its buffer-info live on the stack until the update call, so building all
+        // FRAME_SLOTS x KIND_COUNT x 2 sets first held 33-44 KiB in one scope. Per set it is
+        // 9-12 writes, about 1 KiB, and the update consumes them before the frame pops.
+        for (int slot = 0; slot < FRAME_SLOTS; slot++) {
+            for (int kind = 0; kind < KIND_COUNT; kind++) {
+                for (int stream = 0; stream < 2; stream++) {
+                    try (MemoryStack stack = MemoryStack.stackPush()) {
+                        List<VkWriteDescriptorSet> writes = new ArrayList<>();
                         long set = target[slot][kind][stream];
                         writes.add(bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
                         writes.add(bufferWrite(stack, set, 1, stream == 0
@@ -5327,14 +5328,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             writes.add(bufferWrite(stack, set, FragmentLightCapture.CAPTURE_BINDING,
                                     fragmentCaptureBuffer.buffer(), FragmentLightCapture.BUFFER_BYTES));
                         }
+                        VkWriteDescriptorSet.Buffer buffer =
+                                VkWriteDescriptorSet.calloc(writes.size(), stack);
+                        for (int i = 0; i < writes.size(); i++) {
+                            buffer.put(i, writes.get(i));
+                        }
+                        VK10.vkUpdateDescriptorSets(context.device(), buffer, null);
                     }
                 }
             }
-            VkWriteDescriptorSet.Buffer buffer = VkWriteDescriptorSet.calloc(writes.size(), stack);
-            for (int i = 0; i < writes.size(); i++) {
-                buffer.put(i, writes.get(i));
-            }
-            VK10.vkUpdateDescriptorSets(context.device(), buffer, null);
         }
     }
 
@@ -5481,9 +5483,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * handed in by the pass; 1.0 disables the filtering, which is the placeholder's form.
      */
     private long createAtlasSampler(int maxLod, float anisotropy) {
-        int mipMode = context.deviceType() == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
-                ? VK10.VK_SAMPLER_MIPMAP_MODE_NEAREST : VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        return createSampler(VK10.VK_FILTER_NEAREST, mipMode,
+        return createSampler(VK10.VK_FILTER_NEAREST, VK10.VK_SAMPLER_MIPMAP_MODE_LINEAR,
                 (float) maxLod, anisotropy);
     }
 

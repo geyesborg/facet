@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,6 +49,10 @@ class SelfBlitBypassGateTest {
                 + Paths.get("").toAbsolutePath());
     }
 
+    // ---- Documented structural exceptions -------------------
+    // The mixin seats below bind at runtime inside a running game, so no CPU instance can drive
+    // them; they remain source pins. The downstream guarantee they rely on is executed above.
+
     @Test
     void bypassIsProbeGatedAndBorrowGated() throws IOException {
         String mixin = read(MIXIN);
@@ -82,11 +87,77 @@ class SelfBlitBypassGateTest {
                 "and asks the target whether its present borrow is live");
     }
 
+    // ---- Execution tests: the downstream guarantee itself -------------------------
+
+    /**
+     * The compositor's refusal paths are CPU logic in front of any device work - they read the
+     * target registry, count, print and return or throw before a single Vulkan call - so the
+     * guarantee the mixin bypass relies on is executed here, not just pinned: a main-to-main
+     * composite is refused and counted, a degenerate composite is dropped silently, and a
+     * native-less source is refused with its print before the throw.
+     */
     @Test
-    void compositorSelfCopyRefusalStaysAsTheDownstreamGuarantee() throws IOException {
-        String compositor = read(COMPOSITOR);
-        assertTrue(compositor.contains("this.selfCopiesSkipped++;"),
+    void theCompositorRefusesAMainToMainCompositeItself() throws ReflectiveOperationException {
+        NativeFramebufferCompositor compositor = compositor();
+
+        compositor.submit(0L, true, 5, 100, 100, 128, 128, 854, 480, true);
+
+        assertEquals(1L, counter(compositor, "selfCopiesSkipped"),
                 "the compositor still refuses a main-to-main composite itself: the mixin bypass only "
                         + "removes the cost of issuing a call whose draw was already refused");
+        assertTrue(compositor.describe().contains("nativeSelfCopiesSkipped=1"),
+                "the refusal is counted into the verify line: " + compositor.describe());
+    }
+
+    @Test
+    void aDegenerateCompositeDropsSilently() throws ReflectiveOperationException {
+        NativeFramebufferCompositor compositor = compositor();
+
+        compositor.submit(0L, false, 5, 100, 100, 128, 128, 0, 480, true);
+        compositor.submit(0L, false, 5, 100, 100, 128, 128, 854, -1, true);
+
+        assertEquals(0L, counter(compositor, "selfCopiesSkipped"));
+        assertEquals(0L, counter(compositor, "compositeRefusals"));
+    }
+
+    @Test
+    void aNativelessSourceIsCountedPrintedAndThrown() throws ReflectiveOperationException {
+        NativeFramebufferCompositor compositor = compositor();
+
+        java.io.PrintStream saved = System.out;
+        java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        System.setOut(new java.io.PrintStream(captured));
+        IllegalArgumentException thrown = null;
+        try {
+            compositor.submit(0xA11CE, false, 0, 100, 100, 128, 128, 854, 480, true);
+        } catch (IllegalArgumentException e) {
+            thrown = e;
+        } finally {
+            System.setOut(saved);
+        }
+
+        assertTrue(thrown != null, "the refusal still propagates as before");
+        assertEquals(1L, counter(compositor, "compositeRefusals"),
+                "a refusal like the material one, not a silent throw: counted");
+        assertTrue(captured.toString().contains("FACET_COMPOSITE_REFUSED texture=0")
+                        && captured.toString().contains("sourceIsMain=false"),
+                "printed under the same event name before the exception: " + captured);
+        assertTrue(compositor.describe().contains("nativeCompositeRefusals=1"),
+                "the refusal rides the verify line: " + compositor.describe());
+    }
+
+    private static NativeFramebufferCompositor compositor() throws ReflectiveOperationException {
+        Lane2ImmediateRecorder backend = TestInstances.allocate(Lane2ImmediateRecorder.class);
+        java.lang.reflect.Field registryField = Lane2ImmediateRecorder.class.getDeclaredField("targetRegistry");
+        registryField.setAccessible(true);
+        registryField.set(backend, new RenderTargetRegistry());
+        return new NativeFramebufferCompositor(backend);
+    }
+
+    private static long counter(NativeFramebufferCompositor compositor, String name)
+            throws ReflectiveOperationException {
+        java.lang.reflect.Field field = NativeFramebufferCompositor.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.getLong(compositor);
     }
 }

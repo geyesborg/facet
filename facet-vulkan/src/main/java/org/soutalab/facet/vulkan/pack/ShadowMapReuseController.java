@@ -120,7 +120,7 @@ final class ShadowMapReuseController {
      * An explicit property value of {@code 1} still disables the cadence layer
      * (the strict A/B form); see {@link #parseInterval(String)}.
      */
-    static final int DEFAULT_UPDATE_INTERVAL = 12;
+    static final int DEFAULT_UPDATE_INTERVAL = 2;
 
     /** Parse floor for an explicit interval value: {@code 1} keeps the cadence layer inert. */
     static final int MIN_UPDATE_INTERVAL = 1;
@@ -129,8 +129,7 @@ final class ShadowMapReuseController {
      * Cadence ceiling: staleness is bounded by {@code interval - 1} frames, and the
      * #429 §9 ruling caps {@code maxStaleFrames} at 4, so the interval caps at 5.
      */
-    static final int MAX_UPDATE_INTERVAL = 24;
-    static final int IGPU_DEFAULT_UPDATE_INTERVAL = 24;
+    static final int MAX_UPDATE_INTERVAL = 5;
 
     /** Cadence-mode teleport guard: camera travel beyond this rebuilds immediately (blocks). */
     static final double CADENCE_TELEPORT_GUARD_BLOCKS = 16.0d;
@@ -153,14 +152,14 @@ final class ShadowMapReuseController {
      * stays within {@link #FLY_REUSE_MOVE_BUDGET_BLOCKS} (and {@code 1.5%} of
      * {@code shadowDistance}) and no near terrain or rotation invalidation fires.
      */
-    static final int MAX_REUSE_FRAMES_FLY = 12;
+    static final int MAX_REUSE_FRAMES_FLY = 4;
 
     /**
      * Maximum physical camera displacement (blocks) allowed while reusing a cached
      * shadow map in fly mode before forcing a full shadow re-render. Matrix rebasing
      * keeps interior shadows exact; this bounds far shadow-distance edge drift.
      */
-    static final double FLY_REUSE_MOVE_BUDGET_BLOCKS = 6.0d;
+    static final double FLY_REUSE_MOVE_BUDGET_BLOCKS = 1.5d;
 
     /** Maximum fraction of {@code shadowDistance} allowed for fly-mode reuse travel. */
     static final double FLY_REUSE_DISTANCE_FRACTION = 0.015d;
@@ -273,7 +272,6 @@ final class ShadowMapReuseController {
     }
 
     private final boolean packCompatible;
-    private final boolean integratedGpu;
     private boolean cacheValid;
     private int framesSinceRender;
 
@@ -337,20 +335,11 @@ final class ShadowMapReuseController {
     private InvalidationReason lastInvalidationReason = InvalidationReason.COLD_CACHE;
 
     ShadowMapReuseController(PackExecutionPlan plan) {
-        this(isPlanCompatible(plan), false);
-    }
-
-    ShadowMapReuseController(PackExecutionPlan plan, boolean integratedGpu) {
-        this(isPlanCompatible(plan), integratedGpu);
+        this(isPlanCompatible(plan));
     }
 
     ShadowMapReuseController(boolean packCompatible) {
-        this(packCompatible, false);
-    }
-
-    ShadowMapReuseController(boolean packCompatible, boolean integratedGpu) {
         this.packCompatible = packCompatible;
-        this.integratedGpu = integratedGpu;
     }
 
     /**
@@ -510,14 +499,6 @@ final class ShadowMapReuseController {
     }
 
     /** Parses and clamps an update interval to {@code [1, }{@link #MAX_UPDATE_INTERVAL}{@code ]}. */
-    private int effectiveUpdateInterval() {
-        String raw = System.getProperty(UPDATE_INTERVAL_PROPERTY);
-        if (raw == null || raw.trim().isEmpty()) {
-            return integratedGpu ? IGPU_DEFAULT_UPDATE_INTERVAL : DEFAULT_UPDATE_INTERVAL;
-        }
-        return parseInterval(raw);
-    }
-
     static int parseInterval(String raw) {
         if (raw == null) {
             return DEFAULT_UPDATE_INTERVAL;
@@ -548,7 +529,7 @@ final class ShadowMapReuseController {
                       long resizeGeneration,
                       PackTerrainDriver terrainDriver) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                0L, false, isCacheEnabled(), effectiveUpdateInterval(), isRebuildBudgetEnabled());
+                0L, false, isCacheEnabled(), updateInterval(), isRebuildBudgetEnabled());
     }
 
     /**
@@ -567,7 +548,7 @@ final class ShadowMapReuseController {
                            long resizeGeneration,
                            PackTerrainDriver terrainDriver) {
         return peekWouldReuse(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                isCacheEnabled(), effectiveUpdateInterval());
+                isCacheEnabled(), updateInterval());
     }
 
     /** Package-private overload allowing deterministic unit testing of {@link #peekWouldReuse}. */
@@ -618,7 +599,7 @@ final class ShadowMapReuseController {
                       long casterFingerprint,
                       boolean terrainSnapshotAvailable) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                casterFingerprint, terrainSnapshotAvailable, isCacheEnabled(), effectiveUpdateInterval(),
+                casterFingerprint, terrainSnapshotAvailable, isCacheEnabled(), updateInterval(),
                 isRebuildBudgetEnabled());
     }
 

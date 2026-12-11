@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.profiling;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -53,8 +53,35 @@ public final class Tracy {
         }
     }
 
+    /** Color used when a call site does not pick one. */
+    private static final int DEFAULT_COLOR = COLOR_WORKER;
+
+    /**
+     * The disabled sink: every recording entry point lands here and terminates.
+     * Reattaching a native backend replaces this seat, not the facade above it.
+     */
+    private static final class DisabledBackend {
+        private DisabledBackend() {}
+
+        private static void begin(String name, int color) {}
+
+        private static void begin(ZoneId zone) {}
+
+        private static void end() {}
+
+        private static void text(String text) {}
+
+        private static void value(long value) {}
+
+        private static void frame() {}
+
+        private static long plot(String name) { return 0L; }
+
+        private static void plotValue(long plot, long value) {}
+    }
+
     public static ZoneId zoneId(String name) {
-        return zoneId(name, COLOR_WORKER);
+        return zoneId(name, DEFAULT_COLOR);
     }
 
     public static ZoneId zoneId(String name, int color) {
@@ -62,24 +89,40 @@ public final class Tracy {
     }
 
     public static void beginZone(String name) {
-        beginZone(name, COLOR_WORKER);
+        beginZone(name, DEFAULT_COLOR);
     }
 
-    public static void beginZone(String name, int color) {}
+    public static void beginZone(String name, int color) {
+        DisabledBackend.begin(name, color);
+    }
 
-    public static void beginZone(ZoneId zone) {}
+    public static void beginZone(ZoneId zone) {
+        DisabledBackend.begin(zone);
+    }
 
-    public static void endZone() {}
+    public static void endZone() {
+        DisabledBackend.end();
+    }
 
-    public static void zoneText(String text) {}
+    public static void zoneText(String text) {
+        DisabledBackend.text(text);
+    }
 
-    public static void zoneValue(long value) {}
+    public static void zoneValue(long value) {
+        DisabledBackend.value(value);
+    }
 
-    public static void frameMark() {}
+    public static void frameMark() {
+        DisabledBackend.frame();
+    }
 
     /** No native plot exists while the profiler backend is disabled. */
-    public static long plotHandle(String name) { return 0L; }
+    public static long plotHandle(String name) {
+        return DisabledBackend.plot(name);
+    }
 
     /** Accepts upstream instrumentation while native profiling is disabled. */
-    public static void plotInt(long plot, long value) {}
+    public static void plotInt(long plot, long value) {
+        DisabledBackend.plotValue(plot, value);
+    }
 }

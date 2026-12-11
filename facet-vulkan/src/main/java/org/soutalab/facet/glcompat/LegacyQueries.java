@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -71,13 +71,18 @@ final class LegacyQueries {
             case GL11.GL_FOG_DENSITY, GL11.GL_FOG_START, GL11.GL_FOG_END, GL14.GL_POINT_SIZE_MIN, GL14.GL_POINT_SIZE_MAX,
                  GL14.GL_POINT_FADE_THRESHOLD_SIZE, GL11.GL_CURRENT_INDEX, GL14.GL_CURRENT_FOG_COORDINATE -> FLOAT;
             case GL11.GL_ALPHA_TEST_REF -> FLOATN;
-            case GL14.GL_POINT_DISTANCE_ATTENUATION -> FLOAT | 2 << COUNT_SHIFT;
-            case GL11.GL_CURRENT_TEXTURE_COORDS -> FLOAT | 3 << COUNT_SHIFT;
-            case GL11.GL_MODELVIEW_MATRIX, GL11.GL_PROJECTION_MATRIX, GL11.GL_TEXTURE_MATRIX -> FLOATN | 15 << COUNT_SHIFT;
-            case GL11.GL_CURRENT_NORMAL -> FLOATN | 2 << COUNT_SHIFT;
-            case GL11.GL_CURRENT_COLOR, GL14.GL_CURRENT_SECONDARY_COLOR, GL11.GL_FOG_COLOR, GL11.GL_LIGHT_MODEL_AMBIENT -> FLOATN | 3 << COUNT_SHIFT;
+            case GL14.GL_POINT_DISTANCE_ATTENUATION -> vec(FLOAT, 3);
+            case GL11.GL_CURRENT_TEXTURE_COORDS -> vec(FLOAT, 4);
+            case GL11.GL_MODELVIEW_MATRIX, GL11.GL_PROJECTION_MATRIX, GL11.GL_TEXTURE_MATRIX -> vec(FLOATN, 16);
+            case GL11.GL_CURRENT_NORMAL -> vec(FLOATN, 3);
+            case GL11.GL_CURRENT_COLOR, GL14.GL_CURRENT_SECONDARY_COLOR, GL11.GL_FOG_COLOR, GL11.GL_LIGHT_MODEL_AMBIENT -> vec(FLOATN, 4);
             default -> 0;
         };
+    }
+
+    /** Descriptor for a vector pname of the given canonical type and element count. */
+    private static int vec(int type, int count) {
+        return type | (count - 1) << COUNT_SHIFT;
     }
 
     private static int type(int desc) {
@@ -113,10 +118,15 @@ final class LegacyQueries {
         return new IllegalStateException("Legacy pname 0x" + Integer.toHexString(pname) + " has a descriptor but no tracked state to answer it");
     }
 
+    /** First element of a vector pname's tracked answer, through the scratch buffer. */
+    private static float firstVectorElement(GLContextState glCtx, int pname) {
+        return fillScratch(glCtx, pname).get(0);
+    }
+
     static int getInteger(GLContextState glCtx, int pname, int desc) {
         final int type = type(desc);
         if (count(desc) > 1) {
-            return toInt(type, fillScratch(glCtx, pname).get(0));
+            return toInt(type, firstVectorElement(glCtx, pname));
         }
         return switch (type) {
             case BOOL -> GLSMQueries.glGetBoolean(pname) ? GL11.GL_TRUE : GL11.GL_FALSE;
@@ -128,7 +138,7 @@ final class LegacyQueries {
 
     static float getFloat(GLContextState glCtx, int pname, int desc) {
         if (count(desc) > 1) {
-            return fillScratch(glCtx, pname).get(0);
+            return firstVectorElement(glCtx, pname);
         }
         return switch (type(desc)) {
             case BOOL -> GLSMQueries.glGetBoolean(pname) ? 1.0f : 0.0f;
@@ -139,7 +149,7 @@ final class LegacyQueries {
 
     static boolean getBoolean(GLContextState glCtx, int pname, int desc) {
         if (count(desc) > 1) {
-            return fillScratch(glCtx, pname).get(0) != 0.0f;
+            return firstVectorElement(glCtx, pname) != 0.0f;
         }
         return switch (type(desc)) {
             case INT -> GLSMQueries.glGetInteger(pname) != 0;
@@ -153,11 +163,7 @@ final class LegacyQueries {
         final int desc = desc(pname);
         if (desc == 0) return false;
         final int pos = params.position();
-        final int type = type(desc);
-        final FloatBuffer scratch = fillScratch(glCtx, pname);
-        for (int i = 0, count = count(desc); i < count; i++) {
-            params.put(pos + i, toInt(type, scratch.get(i)));
-        }
+        writeInts(fillScratch(glCtx, pname), type(desc), count(desc), params, pos);
         return true;
     }
 
@@ -169,11 +175,7 @@ final class LegacyQueries {
     static boolean getIntegerv(GLContextState glCtx, int pname, int[] params) {
         final int desc = desc(pname);
         if (desc == 0) return false;
-        final int type = type(desc);
-        final FloatBuffer scratch = fillScratch(glCtx, pname);
-        for (int i = 0, count = Math.min(count(desc), params.length); i < count; i++) {
-            params[i] = toInt(type, scratch.get(i));
-        }
+        writeInts(fillScratch(glCtx, pname), type(desc), Math.min(count(desc), params.length), params);
         return true;
     }
 
@@ -182,10 +184,25 @@ final class LegacyQueries {
         final int desc = desc(pname);
         if (desc == 0) return false;
         final int pos = params.position();
-        final FloatBuffer scratch = fillScratch(glCtx, pname);
-        for (int i = 0, count = count(desc); i < count; i++) {
+        writeBooleans(fillScratch(glCtx, pname), count(desc), params, pos);
+        return true;
+    }
+
+    private static void writeInts(FloatBuffer scratch, int type, int count, IntBuffer params, int pos) {
+        for (int i = 0; i < count; i++) {
+            params.put(pos + i, toInt(type, scratch.get(i)));
+        }
+    }
+
+    private static void writeInts(FloatBuffer scratch, int type, int count, int[] params) {
+        for (int i = 0; i < count; i++) {
+            params[i] = toInt(type, scratch.get(i));
+        }
+    }
+
+    private static void writeBooleans(FloatBuffer scratch, int count, ByteBuffer params, int pos) {
+        for (int i = 0; i < count; i++) {
             params.put(pos + i, (byte) (scratch.get(i) != 0.0f ? GL11.GL_TRUE : GL11.GL_FALSE));
         }
-        return true;
     }
 }

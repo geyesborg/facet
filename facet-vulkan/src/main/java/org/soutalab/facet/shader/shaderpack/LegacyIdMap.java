@@ -1,6 +1,5 @@
 package org.soutalab.facet.shader.shaderpack;
 
-import com.google.common.collect.ImmutableList;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import org.soutalab.facet.shader.shaderpack.materialmap.BlockEntry;
 import org.soutalab.facet.shader.shaderpack.materialmap.NamespacedId;
@@ -9,90 +8,107 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.function.Function;
 
+/**
+ * Default contents of the numeric block-id map, used when a shader pack
+ * ships no {@code block.properties} of its own.
+ *
+ * <p>Each entry binds one legacy numeric id (the pre-flattening ids that
+ * old packs hard-code in their shaders) to the modern block names that
+ * should report that id. The table is deliberately small: only the ids
+ * packs actually test for, not a full registry dump. Colour and wood
+ * families are expanded from their prefix tables instead of being
+ * spelled out sixteen and six times.
+ */
 public class LegacyIdMap {
-	private static final ImmutableList<String> COLORS =
-			ImmutableList.of("white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
-					"light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black");
+    /** Dye colours in metadata order; index is the legacy meta value. */
+    private static final String[] COLORS = {
+            "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
+            "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"
+    };
 
-	private static final ImmutableList<String> WOOD_TYPES =
-			ImmutableList.of("oak", "birch", "jungle", "spruce", "acacia", "dark_oak");
+    /** Wood types in the order the leaves family is registered. */
+    private static final String[] WOOD_TYPES = {
+            "oak", "birch", "jungle", "spruce", "acacia", "dark_oak"
+    };
 
-	public static void addLegacyValues(Int2ObjectMap<List<BlockEntry>> blockIdMap) {
-		add(blockIdMap, 1, block("stone"), block("granite"), block("diorite"), block("andesite"));
-		add(blockIdMap, 2, block("grass_block"));
-		add(blockIdMap, 4, block("cobblestone"));
+    public static void addLegacyValues(Int2ObjectMap<List<BlockEntry>> blockIdMap) {
+        put(blockIdMap, 1, "stone", "granite", "diorite", "andesite");
+        put(blockIdMap, 2, "grass_block");
+        put(blockIdMap, 4, "cobblestone");
 
-		add(blockIdMap, 50, block("torch"));
-		add(blockIdMap, 89, block("glowstone"));
+        put(blockIdMap, 50, "torch");
+        put(blockIdMap, 89, "glowstone");
 
-		// TODO: what about inactive redstone lamps?
-		add(blockIdMap, 124, block("redstone_lamp"));
+        // Only the lit lamp is bound; the unlit variant has no entry.
+        put(blockIdMap, 124, "redstone_lamp");
 
-		add(blockIdMap, 12, block("sand"));
-		add(blockIdMap, 24, block("sandstone"));
+        put(blockIdMap, 12, "sand");
+        put(blockIdMap, 24, "sandstone");
 
-		add(blockIdMap, 41, block("gold_block"));
-		add(blockIdMap, 42, block("iron_block"));
-		add(blockIdMap, 57, block("diamond_block"));
-		// Apparently this is what SEUS v11 expects? Maybe old shadersmod was buggy.
-		add(blockIdMap, -123, block("emerald_block"));
+        put(blockIdMap, 41, "gold_block");
+        put(blockIdMap, 42, "iron_block");
+        put(blockIdMap, 57, "diamond_block");
+        // A negative id is intentional: some packs test emerald against
+        // -123, a quirk inherited from the old shadersmod numbering.
+        put(blockIdMap, -123, "emerald_block");
 
-		addMany(blockIdMap, 35, COLORS, color -> block(color + "_wool"));
+        putExpanded(blockIdMap, 35, COLORS, "_wool");
 
-		// NB: Use the "still" IDs for water and lava, since some shader packs don't properly support the "flowing"
-		// versions: https://github.com/IrisShaders/Iris/issues/1462
-		add(blockIdMap, 9, block("water"));
-		add(blockIdMap, 11, block("lava"));
-		add(blockIdMap, 79, block("ice"));
+        // Fluids bind under their still ids (9/11), not the flowing ids
+        // (8/10): packs that only test the still id would otherwise miss
+        // flowing water and lava entirely.
+        put(blockIdMap, 9, "water");
+        put(blockIdMap, 11, "lava");
+        put(blockIdMap, 79, "ice");
 
-		addMany(blockIdMap, 18, WOOD_TYPES, woodType -> block(woodType + "_leaves"));
+        putExpanded(blockIdMap, 18, WOOD_TYPES, "_leaves");
 
-		addMany(blockIdMap, 95, COLORS, color -> block(color + "_stained_glass"));
-		addMany(blockIdMap, 160, COLORS, color -> block(color + "_stained_glass_pane"));
+        putExpanded(blockIdMap, 95, COLORS, "_stained_glass");
+        putExpanded(blockIdMap, 160, COLORS, "_stained_glass_pane");
 
-		// Short grass / bush
-		add(blockIdMap, 31, block("grass"), block("seagrass"), block("sweet_berry_bush"));
+        // Short plants share one id.
+        put(blockIdMap, 31, "grass", "seagrass", "sweet_berry_bush");
 
-		// Crops (59 = wheat), but we include carrots and potatoes too.
-		add(blockIdMap, 59, block("wheat"), block("carrots"), block("potatoes"));
+        // The wheat id also covers the other two field crops.
+        put(blockIdMap, 59, "wheat", "carrots", "potatoes");
 
-		// Small flowers
-		add(blockIdMap, 37, block("dandelion"), block("poppy"), block("blue_orchid"),
-				block("allium"), block("azure_bluet"), block("red_tulip"), block("pink_tulip"),
-				block("white_tulip"), block("orange_tulip"), block("oxeye_daisy"),
-				block("cornflower"), block("lily_of_the_valley"), block("wither_rose"));
+        // Small flowers.
+        put(blockIdMap, 37, "dandelion", "poppy", "blue_orchid", "allium",
+                "azure_bluet", "red_tulip", "pink_tulip", "white_tulip",
+                "orange_tulip", "oxeye_daisy", "cornflower",
+                "lily_of_the_valley", "wither_rose");
 
-		// Big tall grass / flowers
-		// Also include seagrass here
-		add(blockIdMap, 175, block("sunflower"), block("lilac"), block("tall_grass"),
-				block("large_fern"), block("rose_bush"), block("peony"), block("tall_seagrass"));
+        // Tall plants, seagrass included.
+        put(blockIdMap, 175, "sunflower", "lilac", "tall_grass", "large_fern",
+                "rose_bush", "peony", "tall_seagrass");
 
-		// Fire
-		add(blockIdMap, 51, block("fire"));
+        put(blockIdMap, 51, "fire");
+        put(blockIdMap, 111, "lily_pad");
 
-		// Lily pad
-		add(blockIdMap, 111, block("lily_pad"));
+        // Known gap: 76 (lit redstone torch) is not bound yet.
+    }
 
-		// TODO: 76 -> redstone_torch (on)
-	}
+    /** Binds one numeric id to an explicit list of modern block names. */
+    private static void put(Int2ObjectMap<List<BlockEntry>> blockIdMap, int id, String... names) {
+        BlockEntry[] entries = new BlockEntry[names.length];
+        for (int i = 0; i < names.length; i++) {
+            entries[i] = block(names[i]);
+        }
+        blockIdMap.put(id, Arrays.asList(entries));
+    }
 
-	private static BlockEntry block(String name) {
-		return new BlockEntry(new NamespacedId("minecraft", name), Collections.emptySet());
-	}
+    /** Binds one numeric id to a whole prefix family (colours, woods). */
+    private static void putExpanded(Int2ObjectMap<List<BlockEntry>> blockIdMap, int id,
+                                    String[] prefixes, String suffix) {
+        List<BlockEntry> entries = new ArrayList<>(prefixes.length);
+        for (String prefix : prefixes) {
+            entries.add(block(prefix + suffix));
+        }
+        blockIdMap.put(id, entries);
+    }
 
-	private static void addMany(Int2ObjectMap<List<BlockEntry>> blockIdMap, int id, List<String> prefixes, Function<String, BlockEntry> toId) {
-		List<BlockEntry> entries = new ArrayList<>();
-
-		for (String prefix : prefixes) {
-			entries.add(toId.apply(prefix));
-		}
-
-		blockIdMap.put(id, entries);
-	}
-
-	private static void add(Int2ObjectMap<List<BlockEntry>> blockIdMap, int id, BlockEntry... entries) {
-		blockIdMap.put(id, Arrays.asList(entries));
-	}
+    private static BlockEntry block(String name) {
+        return new BlockEntry(new NamespacedId("minecraft", name), Collections.emptySet());
+    }
 }

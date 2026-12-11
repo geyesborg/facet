@@ -34,7 +34,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@link Lane1FrontFaceContractTest}), which is what back-face culling relies on; the
  * general stream carries arbitrary model geometry and stays double-sided. The fix
  * therefore corrected the axis records to {@code true} and wired the consumer to the
- * record, leaving the built pipelines bit-identical.
+ * record, leaving the built pipelines bit-identical. Item 28 (leg727/leg743) later
+ * showed the general TRANSLUCENT record must cull as well: vanilla does not draw the
+ * single-sided liquid top surface from underwater, and the double-sided record
+ * rendered it at ~2.1x vanilla's blue.
  * <p>
  * The pins: (a) the mapping itself, evaluated over real records of every pass kind;
  * (b) the record values {@code buildPrograms} declares per family, so an accidental
@@ -97,15 +100,13 @@ class Lane1FaceCullContractTest {
     @Test
     void buildProgramsDeclaresThePinnedRecordValuePerFamily() throws IOException {
         String frontend = read(FRONTEND);
-        assertEquals(1, occurrences(frontend,
+        assertEquals(2, occurrences(frontend,
                         "alphaCutoff(kind), !translucent, true, plan);"),
-                "exactly one construction - the axis family's - declares faceCullEnabled=true:"
-                        + " the axis winding guarantee is what back-face culling relies on");
-        assertEquals(1, occurrences(frontend,
-                        "alphaCutoff(kind), !translucent, !translucent, plan);"),
-                "exactly one construction - the general family's - declares faceCullEnabled=!translucent:"
-                        + " SOLID and CUTOUT cull back faces (preventing cross-model grass/flower coplanar"
-                        + " Z-fighting), while TRANSLUCENT stays double-sided for underwater surface views");
+                "both constructions declare faceCullEnabled=true for every kind:"
+                        + " the axis winding guarantee is what back-face culling relies on, and the"
+                        + " general stream matches vanilla GL_CULL_FACE in every pass - TRANSLUCENT"
+                        + " included, so the single-sided liquid top surface is not drawn from"
+                        + " underwater (item 28, leg727/leg743)");
         int axis = frontend.indexOf("axisPrograms[kind] = new TerrainStageProgram");
         int general = frontend.indexOf("generalPrograms[kind] = new TerrainStageProgram");
         assertTrue(axis >= 0 && general > axis,
@@ -115,8 +116,8 @@ class Lane1FaceCullContractTest {
                 "the unconditional culling declaration belongs to the axis construction");
         assertTrue(frontend.substring(general,
                         frontend.indexOf(");", general) + 2)
-                        .contains("alphaCutoff(kind), !translucent, !translucent, plan);"),
-                "the !translucent culling declaration belongs to the general construction");
+                        .contains("alphaCutoff(kind), !translucent, true, plan);"),
+                "the unconditional culling declaration belongs to the general construction too");
     }
 
     @Test

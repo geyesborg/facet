@@ -5,7 +5,7 @@ package org.soutalab.facet.glcompat.gtnh.bytebuf;
 
 /*
  * Minimal subset carried into facet from GTNHLib (LGPL-3.0),
- * GTNewHorizons/GTNHLib, as vendored by Actinium-Dev/Actinium @ ce77eed9.
+ * GTNewHorizons/GTNHLib (LGPL-3.0).
  * Only the types the converted GLSM front references are carried; the library
  * as a whole is NOT imported. See THIRD_PARTY_NOTICES.md.
  */
@@ -30,8 +30,13 @@ public final class CheckIntrinsics {
         return Runtime.version().feature() >= 17 ? 17 : 8;
     }
 
+    /** Java 9+ delegates to {@link Objects} (its exception messages included). */
+    private static boolean objectsChecks() {
+        return Runtime.version().feature() >= 9;
+    }
+
     public static int checkIndex(int index, int length) {
-        if (Runtime.version().feature() >= 9) {
+        if (objectsChecks()) {
             return Objects.checkIndex(index, length);
         }
         if (index < 0 || length <= index) {
@@ -41,7 +46,7 @@ public final class CheckIntrinsics {
     }
 
     public static int checkFromToIndex(int fromIndex, int toIndex, int length) {
-        if (Runtime.version().feature() >= 9) {
+        if (objectsChecks()) {
             return Objects.checkFromToIndex(fromIndex, toIndex, length);
         }
         if (fromIndex < 0 || toIndex < fromIndex || length < toIndex) {
@@ -51,7 +56,7 @@ public final class CheckIntrinsics {
     }
 
     public static int checkFromIndexSize(int fromIndex, int size, int length) {
-        if (Runtime.version().feature() >= 9) {
+        if (objectsChecks()) {
             return Objects.checkFromIndexSize(fromIndex, size, length);
         }
         if ((length | fromIndex | size) < 0 || length - fromIndex < size) {

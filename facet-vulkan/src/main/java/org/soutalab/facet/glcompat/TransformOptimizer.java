@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -52,16 +52,20 @@ class TransformOptimizer {
     }
 
     void popTransform() {
-        if (!stack.isEmpty()) {
-            final Matrix4f popped = stack.pop();
-            accumulated.set(popped);
-            // After Pop, GL state is restored to the pushed value so lastEmitted should also reflect this
-            lastEmitted.set(accumulated);
-        } else {
+        final Matrix4f restored;
+        if (stack.isEmpty()) {
             GLStateManager.LOGGER.warn("[TransformOptimizer] list={} Pop with empty stack - resetting to identity", listId);
-            accumulated.identity();
-            lastEmitted.identity();
+            restored = new Matrix4f();
+        } else {
+            restored = stack.pop();
         }
+        accumulated.set(restored);
+        // After Pop, GL state is restored to the pushed value so lastEmitted should also reflect this
+        lastEmitted.set(accumulated);
+    }
+
+    private boolean differsFromEmitted(Matrix4f matrix) {
+        return !matrix.equals(lastEmitted);
     }
 
     boolean isIdentity() {
@@ -69,14 +73,14 @@ class TransformOptimizer {
     }
 
     boolean hasPendingTransform() {
-        return !accumulated.equals(lastEmitted);
+        return differsFromEmitted(accumulated);
     }
 
     /**
      * Updates lastEmitted to match accumulated after emission.
      */
     void emitPendingTransform(List<DisplayListCommand> output) {
-        if (!accumulated.equals(lastEmitted)) {
+        if (hasPendingTransform()) {
             emitTransformTo(output, accumulated);
         }
     }
@@ -87,23 +91,20 @@ class TransformOptimizer {
      * Updates lastEmitted to match target after emission.
      */
     void emitTransformTo(List<DisplayListCommand> output, Matrix4f target) {
-        if (target.equals(lastEmitted)) {
+        if (!differsFromEmitted(target)) {
             return;
         }
 
-        // delta = inverse(lastEmitted) * target
-        // But for simplicity, if lastEmitted is identity, just emit target
-        if (DisplayListManager.isIdentity(lastEmitted)) {
-            output.add(MultMatrixCmd.create(target));
-        } else {
-            final Matrix4f delta = new Matrix4f(lastEmitted).invert().mul(target);
-            output.add(MultMatrixCmd.create(delta));
-        }
+        // Emit the delta inverse(lastEmitted) * target; from identity that is target itself.
+        final Matrix4f emitted = DisplayListManager.isIdentity(lastEmitted)
+            ? target
+            : new Matrix4f(lastEmitted).invert().mul(target);
+        output.add(MultMatrixCmd.create(emitted));
         lastEmitted.set(target);
     }
 
     boolean needsTransformForDraw(Matrix4f drawTransform) {
-        return !drawTransform.equals(lastEmitted);
+        return differsFromEmitted(drawTransform);
     }
 
     /**

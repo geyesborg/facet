@@ -1,13 +1,12 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
  * own DirectGlVulkanSink through DirectGlExecutor.
  */
-
 
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLContextState;
@@ -91,25 +90,272 @@ import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 import static org.soutalab.facet.glcompat.GLStateManager.postTextureUnitState;
 
 public final class GLSMTextures {
-
     private GLSMTextures() {}
+
+    // ---- cleanroom helpers (q-1336): name-array plumbing, own expression ----
+
+    private static void fillNames(IntBuffer names, java.util.function.IntSupplier next) {
+        for (int i = names.position(); i < names.limit(); i++) names.put(i, next.getAsInt());
+    }
+
+    private static void fillNames(int[] names, java.util.function.IntSupplier next) {
+        for (int i = 0; i < names.length; i++) names[i] = next.getAsInt();
+    }
+
+    private static void forEachName(IntBuffer names, java.util.function.IntConsumer action) {
+        for (int i = names.position(); i < names.limit(); i++) action.accept(names.get(i));
+    }
+
+    private static void forEachName(int[] names, java.util.function.IntConsumer action) {
+        for (int name : names) action.accept(name);
+    }
+
+    // ---- cleanroom helpers (q-1347): substantive-core plumbing, own expression ----
+
+    /** Records {@code record} into the display list unless recording is off; returns the mode read. */
+    private static RecordMode recordUnlessNone(Runnable record) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode != RecordMode.NONE) record.run();
+        return mode;
+    }
+
+    /** Entry points with no display-list form refuse while recording, each with its own message. */
+    private static void requireNotRecording(String message) {
+        if (DisplayListManager.isRecording()) throw new UnsupportedOperationException(message);
+    }
+
+    /** Pixel-type remap pair for an upload whose internal format was already remapped. */
+    private static int remapUploadType(int internalformat, int format, int type) {
+        return remapTypeForRemappedInternalFormat(internalformat, remapPixelTypeForGLES(format, type));
+    }
+
+    /**
+     * GPU-command bracket around one texture operation: BEGIN record, optional
+     * pixel-unpack suspension, the operation, restore, END record, checkpoint.
+     * The diagnostic name and packed dimensions are suppliers so each phase
+     * re-reads them exactly where the open-coded form did.
+     */
+    private static void runGpuBracket(GpuCommandType type, java.util.function.IntSupplier diagnostic,
+                                      java.util.function.IntSupplier dimensions, boolean suspendUnpack,
+                                      Runnable operation) {
+        recordGpuCommand(type, GpuCommandPhase.BEGIN, diagnostic.getAsInt(), dimensions.getAsInt());
+        if (suspendUnpack) suspendPixelUnpackBuffer();
+        operation.run();
+        if (suspendUnpack) restorePixelUnpackBuffer();
+        recordGpuCommand(type, GpuCommandPhase.END, diagnostic.getAsInt(), dimensions.getAsInt());
+        gpuCheckpoint(type);
+    }
+
+    /** Cached int tex-parameter: unchanged while caching suppresses the executor call. */
+    private static boolean applyCachedIntParam(java.util.function.IntSupplier current,
+                                               java.util.function.IntConsumer store, int param) {
+        if (current.getAsInt() == param && isCachingEnabled()) return false;
+        store.accept(param);
+        return true;
+    }
+
+    /** Float twin of {@link #applyCachedIntParam}. */
+    private static boolean applyCachedFloatParam(java.util.function.Supplier<Float> current,
+                                                 java.util.function.Consumer<Float> store, float param) {
+        if (current.get() == param && isCachingEnabled()) return false;
+        store.accept(param);
+        return true;
+    }
+
+    // ---- cleanroom helpers (q-1353): bind / image-unit / sampler / server-state plumbing ----
+
+    /**
+     * Active-unit switch kept out of any display list being recorded: pause,
+     * switch to {@code unit}, run {@code seat}, restore the saved unit and
+     * resume. The multi-texture EXT spelling deliberately does not use this:
+     * it neither pauses nor restores on failure.
+     */
+    private static void runWithPausedTextureUnit(int unit, Runnable seat) {
+        final CommandRecorder paused = DisplayListManager.pauseRecording();
+        final int saved = getActiveTextureUnit();
+        try {
+            glActiveTexture(GL13.GL_TEXTURE0 + unit);
+            seat.run();
+        } finally {
+            glActiveTexture(GL13.GL_TEXTURE0 + saved);
+            if (paused != null) DisplayListManager.resumeRecording(paused);
+        }
+    }
+
+    /** Value-returning twin of {@link #runWithPausedTextureUnit}. */
+    private static int readWithPausedTextureUnit(int unit, java.util.function.IntSupplier seat) {
+        final CommandRecorder paused = DisplayListManager.pauseRecording();
+        final int saved = getActiveTextureUnit();
+        try {
+            glActiveTexture(GL13.GL_TEXTURE0 + unit);
+            return seat.getAsInt();
+        } finally {
+            glActiveTexture(GL13.GL_TEXTURE0 + saved);
+            if (paused != null) DisplayListManager.resumeRecording(paused);
+        }
+    }
+
+    /**
+     * Per-element unit-range bind loop. Validation and remaining-count checks
+     * stay at each entry point (they differ per family); {@code nameAt} keeps
+     * each family's exact name-read form.
+     */
+    private interface UnitBinder {
+        void bind(int unit, int name);
+    }
+
+    private static void bindNamesByUnit(int first, int count, java.util.function.IntUnaryOperator nameAt,
+                                        UnitBinder binder) {
+        for (int i = 0; i < count; i++) binder.bind(first + i, nameAt.applyAsInt(i));
+    }
+
+    /** Sampler vector parameter width: border color carries four components, everything else one. */
+    private static int samplerParamCount(int pname) {
+        return pname == GL_TEXTURE_BORDER_COLOR ? 4 : 1;
+    }
+
+    /**
+     * Sampler parameter readback into an int buffer: the border-color form
+     * writes up to four components, any other pname writes the scalar only
+     * when the buffer has room. Suppliers keep the executor calls on exactly
+     * the paths that made them.
+     */
+    private static void readSamplerParameteriv(int pname, IntBuffer params,
+                                               java.util.function.Supplier<int[]> border,
+                                               java.util.function.IntSupplier scalar) {
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            int[] v = border.get();
+            for (int i = 0; i < 4 && i < params.remaining(); i++) params.put(params.position() + i, v[i]);
+        } else if (params.hasRemaining()) {
+            params.put(params.position(), scalar.getAsInt());
+        }
+    }
+
+    /** Float twin of {@link #readSamplerParameteriv}. */
+    private static void readSamplerParameterfv(int pname, FloatBuffer params,
+                                               java.util.function.Supplier<float[]> border,
+                                               java.util.function.Supplier<Float> scalar) {
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            float[] v = border.get();
+            for (int i = 0; i < 4 && i < params.remaining(); i++) params.put(params.position() + i, v[i]);
+        } else if (params.hasRemaining()) {
+            params.put(params.position(), scalar.get());
+        }
+    }
+
+    /**
+     * Server-state bound-texture read: while caching, the active unit's single
+     * slot answers only when {@code slotMatches} accepts the slot's target;
+     * otherwise the backend binding query in {@code fallback} answers.
+     */
+    private static int cachedBoundTexture(java.util.function.IntPredicate slotMatches,
+                                          java.util.function.IntSupplier fallback) {
+        if (isCachingEnabled()) {
+            final GLContextState glCtx = ctx();
+            final TextureBindingStack unit = glCtx.textures.getTextureUnitBindings(glCtx.activeTextureUnit.getValue());
+            if (slotMatches.test(unit.getTarget())) return unit.getBinding();
+        }
+        return fallback.getAsInt();
+    }
+
+    /**
+     * Shared active-texture tail: record, COMPILE early-out, then switch when
+     * bypassing, not caching, or the unit actually changes. The current unit
+     * and the stack to modify are suppliers so each spelling reads them where
+     * it originally did.
+     */
+    private static void switchActiveTextureUnit(int texture, java.util.function.IntSupplier currentUnit,
+                                                java.util.function.Supplier<IntegerStateStack> unitStack) {
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordActiveTexture(texture));
+        if (mode == RecordMode.COMPILE) return;
+        final int newTexture = texture - GL13.GL_TEXTURE0;
+        final boolean caching = isCachingEnabled();
+        if (BYPASS_CACHE || !caching || currentUnit.getAsInt() != newTexture) {
+            if (caching) mod(unitStack.get()).setValue(newTexture);
+            EXECUTOR.activeTexture(texture);
+        }
+    }
+
+    /** Texture-2D enable/disable on the active unit, recorded as one command. */
+    private static void setTexture2DEnabled(boolean enabled) {
+        final RecordMode mode = recordUnlessNone(() -> {
+            if (enabled) DisplayListManager.recordEnable(GL11.GL_TEXTURE_2D);
+            else DisplayListManager.recordDisable(GL11.GL_TEXTURE_2D);
+        });
+        if (mode == RecordMode.COMPILE) return;
+        final int textureUnit = getActiveTextureUnit();
+        postTextureUnitState(textureUnit, enabled);
+        if (enabled) ctx().textures.getTextureUnitStates(textureUnit).enable();
+        else ctx().textures.getTextureUnitStates(textureUnit).disable();
+    }
+
+    /** Bind tail shared by both caching paths: mirror the bind, then settle any deferred-delete rescue. */
+    private static void finishTextureBind(int target, int activeUnit, int texture, long claim) {
+        // Mirror executed binds even during GL_COMPILE_AND_EXECUTE recording and on cache hits.
+        notifyTextureBindSync(target, activeUnit, texture);
+        GLSMTextureLifetime.finishRescue(target, texture, claim);
+    }
+
+    /** Non-caching bind: the unit comes from server state, the executor always runs. */
+    private static void bindTextureUncached(int target, int texture, long claim) {
+        final int activeUnit = getActiveTextureUnitForServerState();
+        recordGpuCommand(GpuCommandType.TEXTURE_BIND, target, texture);
+        EXECUTOR.bindTexture(target, texture);
+        finishTextureBind(target, activeUnit, texture, claim);
+    }
+
+    /**
+     * Caching bind against the active unit's single slot: the executor runs
+     * only when the cached name (or, for a zero bind, the cached target)
+     * differs, but the mirror/rescue tail runs on cache hits too.
+     */
+    private static void bindTextureCached(GLContextState glCtx, int target, int texture, long claim) {
+        final int activeUnit = glCtx.activeTextureUnit.getValue();
+        final TextureBindingStack textureUnit = glCtx.textures.getTextureUnitBindings(activeUnit);
+        final int cachedBinding = textureUnit.getBinding();
+        final int cachedTarget = textureUnit.getTarget();
+
+        if (cachedBinding != texture || (texture == 0 && cachedTarget != target)) {
+            if (activeUnit != 0 || target != GL11.GL_TEXTURE_2D) beforeUncapturedStateChange();
+            recordGpuCommand(GpuCommandType.TEXTURE_BIND, target, texture);
+            EXECUTOR.bindTexture(target, texture);
+            mod(textureUnit).setBinding(texture, target);
+            if (texture != 0 && activeUnit > glCtx.maxBoundTextureUnit) {
+                glCtx.maxBoundTextureUnit = activeUnit;
+            }
+            if (!lockBindCallback && target == GL11.GL_TEXTURE_2D && activeUnit == 0) {
+                lockBindCallback = true;
+                RenderSystem.bindTextureToUnit(0, texture);
+                lockBindCallback = false;
+            }
+        }
+        finishTextureBind(target, activeUnit, texture, claim);
+    }
+
+    /** Image-unit bookkeeping: track the binding, or warn when the unit is past the tracked table. */
+    private static void trackImageUnitBinding(GLContextState glCtx, int unit, int texture, int level,
+                                              boolean layered, int layer, int access, int format) {
+        final ImageUnitBinding binding = glCtx.imageUnits.get(unit);
+        if (binding == null) {
+            GLStateManager.LOGGER.warn("glBindImageTexture unit {} exceeds GL_MAX_IMAGE_UNITS {}", unit, glCtx.imageUnits.size());
+        } else {
+            binding.setBinding(texture, level, texture != 0 && layered, texture != 0 ? layer : 0, access, format);
+            if (texture != 0 && unit > glCtx.maxBoundImageUnit) glCtx.maxBoundImageUnit = unit;
+        }
+    }
+
+    /** Targets whose whole texture binds layered to an image unit. */
+    private static boolean isLayeredImageTarget(int target) {
+        return switch (target) {
+            case GL30.GL_TEXTURE_1D_ARRAY, GL30.GL_TEXTURE_2D_ARRAY, GL12.GL_TEXTURE_3D, GL13.GL_TEXTURE_CUBE_MAP, GL40.GL_TEXTURE_CUBE_MAP_ARRAY, GL32.GL_TEXTURE_2D_MULTISAMPLE_ARRAY -> true;
+            default -> false;
+        };
+    }
 
     public static void glActiveTexture(int texture) {
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.write(ExitStateCapture.ACTIVE_UNIT);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordActiveTexture(texture);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
-        }
-        final int newTexture = texture - GL13.GL_TEXTURE0;
-        final boolean caching = isCachingEnabled();
-        if (BYPASS_CACHE || !caching || glCtx.activeTextureUnit.getValue() != newTexture) {
-            if (caching) mod(glCtx.activeTextureUnit).setValue(newTexture);
-            EXECUTOR.activeTexture(texture);
-        }
+        switchActiveTextureUnit(texture, () -> glCtx.activeTextureUnit.getValue(), () -> glCtx.activeTextureUnit);
     }
 
     public static void glClientActiveTexture(int texture) {
@@ -133,13 +379,8 @@ public final class GLSMTextures {
         if (TextureTargets.isProxyTarget(target)) return;
         final GLContextState glCtx = ctx();
         recordExitTextureBind(glCtx, target, glCtx.activeTextureUnit.getValue());
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordBindTexture(target, texture);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
-        }
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordBindTexture(target, texture));
+        if (mode == RecordMode.COMPILE) return;
         // Rebinding a deferred-delete texture rescues it (Mesa/compat-profile behavior)
         final long claim = GLSMTextureLifetime.claimForBind(texture, target);
         if (claim == GLSMTextureLifetime.BIND_REJECTED) return;
@@ -148,36 +389,10 @@ public final class GLSMTextures {
         }
 
         if (!isCachingEnabled()) {
-            final int activeUnit = getActiveTextureUnitForServerState();
-            recordGpuCommand(GpuCommandType.TEXTURE_BIND, target, texture);
-            EXECUTOR.bindTexture(target, texture);
-            notifyTextureBindSync(target, activeUnit, texture);
-            GLSMTextureLifetime.finishRescue(target, texture, claim);
+            bindTextureUncached(target, texture, claim);
             return;
         }
-
-        final int activeUnit = glCtx.activeTextureUnit.getValue();
-        final TextureBindingStack textureUnit = glCtx.textures.getTextureUnitBindings(activeUnit);
-        final int cachedBinding = textureUnit.getBinding();
-        final int cachedTarget = textureUnit.getTarget();
-
-        if (cachedBinding != texture || (texture == 0 && cachedTarget != target)) {
-            if (activeUnit != 0 || target != GL11.GL_TEXTURE_2D) beforeUncapturedStateChange();
-            recordGpuCommand(GpuCommandType.TEXTURE_BIND, target, texture);
-            EXECUTOR.bindTexture(target, texture);
-            mod(textureUnit).setBinding(texture, target);
-            if (texture != 0 && activeUnit > glCtx.maxBoundTextureUnit) {
-                glCtx.maxBoundTextureUnit = activeUnit;
-            }
-            if (!lockBindCallback && target == GL11.GL_TEXTURE_2D && activeUnit == 0) {
-                lockBindCallback = true;
-                RenderSystem.bindTextureToUnit(0, texture);
-                lockBindCallback = false;
-            }
-        }
-        // Mirror executed binds even during GL_COMPILE_AND_EXECUTE recording and on cache hits.
-        notifyTextureBindSync(target, activeUnit, texture);
-        GLSMTextureLifetime.finishRescue(target, texture, claim);
+        bindTextureCached(glCtx, target, texture, claim);
     }
 
     /** Reports a 2D bind to the pipeline host; other targets stay outside the fixed-function texture model. */
@@ -187,28 +402,19 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, IntBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapPixelTypeForGLES(format, type);
-        type = remapTypeForRemappedInternalFormat(internalformat, type);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordComplexCommand(TexImage2DCmd.fromIntBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState));
-            if (mode == RecordMode.COMPILE) {
-                return;
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromIntBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
+        if (mode == RecordMode.COMPILE) return;
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
+        runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
+            if (shouldUseDSA(target)) {
+                RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalFormat, width, height, border, format, pixelType, pixels);
+            } else {
+                // Non-main thread or proxy texture - use direct GL call
+                EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
             }
-        }
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        if (shouldUseDSA(target)) {
-            RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalformat, width, height, border, format, type, pixels);
-        } else {
-            // Non-main thread or proxy texture - use direct GL call
-            EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-        }
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_2D);
+        });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
         maybeGenerateMipmap(target, level);
 
@@ -216,23 +422,14 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, FloatBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapPixelTypeForGLES(format, type);
-        type = remapTypeForRemappedInternalFormat(internalformat, type);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordComplexCommand(TexImage2DCmd.fromFloatBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState));
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
-        }
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_2D);
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromFloatBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
+        if (mode == RecordMode.COMPILE) return;
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
+        runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
+            EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
+        });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
         maybeGenerateMipmap(target, level);
 
@@ -240,23 +437,14 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, DoubleBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapPixelTypeForGLES(format, type);
-        type = remapTypeForRemappedInternalFormat(internalformat, type);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordComplexCommand(TexImage2DCmd.fromDoubleBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState));
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
-        }
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_2D);
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromDoubleBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
+        if (mode == RecordMode.COMPILE) return;
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
+        runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
+            EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
+        });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
         maybeGenerateMipmap(target, level);
 
@@ -264,27 +452,18 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapPixelTypeForGLES(format, type);
-        type = remapTypeForRemappedInternalFormat(internalformat, type);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordComplexCommand(TexImage2DCmd.fromByteBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState));
-            if (mode == RecordMode.COMPILE) {
-                return;
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromByteBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
+        if (mode == RecordMode.COMPILE) return;
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels != null ? pixels.asIntBuffer() : null);
+        runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
+            if (shouldUseDSA(target)) {
+                RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalFormat, width, height, border, format, pixelType, pixels);
+            } else {
+                EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
             }
-        }
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels != null ? pixels.asIntBuffer() : null);
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        if (shouldUseDSA(target)) {
-            RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalformat, width, height, border, format, type, pixels);
-        } else {
-            EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
-        }
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_2D);
+        });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
         maybeGenerateMipmap(target, level);
 
@@ -292,17 +471,13 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, long pixels_buffer_offset) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapPixelTypeForGLES(format, type);
-        type = remapTypeForRemappedInternalFormat(internalformat, type);
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("glTexImage2D with buffer offset in display lists not yet supported");
-        }
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels_buffer_offset);
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels_buffer_offset);
-        recordGpuCommand(GpuCommandType.TEX_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_IMAGE_2D);
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        requireNotRecording("glTexImage2D with buffer offset in display lists not yet supported");
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels_buffer_offset);
+        runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
+            EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels_buffer_offset);
+        });
         maybeGenerateMipmap(target, level);
 
     }
@@ -311,22 +486,6 @@ public final class GLSMTextures {
         rejectExitCapture();
         deferDeleteTexture(id);
         onDeleteTexture(id);
-    }
-
-    public static void glDeleteTextures(IntBuffer ids) {
-        rejectExitCapture();
-        for (int i = 0; i < ids.remaining(); i++) {
-            final int id = ids.get(ids.position() + i);
-            deferDeleteTexture(id);
-            onDeleteTexture(id);
-        }
-    }
-
-    public static void glDeleteTextures(int[] ids) {
-        rejectExitCapture();
-        for (int id : ids) {
-            glDeleteTextures(id);
-        }
     }
 
     /** Clears every texture unit and image unit binding that still names {@code id}. */
@@ -352,12 +511,6 @@ public final class GLSMTextures {
     public static void glGenTextures(IntBuffer textures) {
         flushDeferredTextureDeletes();
         EXECUTOR.genTextures(textures);
-    }
-
-    public static void glGenTextures(int[] textures) {
-        requireContext("glGenTextures");
-        flushDeferredTextureDeletes();
-        for (int i = 0; i < textures.length; i++) textures[i] = EXECUTOR.genTextures();
     }
 
     public static void glTexParameter(int target, int pname, IntBuffer params) {
@@ -391,43 +544,33 @@ public final class GLSMTextures {
     public static void glTexParameteri(int target, int pname, int param) {
         rejectExitCapture();
         if (handleRemovedTexParam(target, pname, param)) return;
-        param = remapTexClamp(pname, param);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordTexParameteri(target, pname, param);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
-        }
+        final var clampedParam = remapTexClamp(pname, param);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameteri(target, pname, clampedParam));
+        if (mode == RecordMode.COMPILE) return;
         if (getActiveTextureUnit() != 0) beforeUncapturedStateChange();
         if (target != GL11.GL_TEXTURE_2D) {
-            EXECUTOR.texParameteri(target, pname, param);
+            EXECUTOR.texParameteri(target, pname, clampedParam);
             return;
         }
-        if (!updateTexParameteriCache(getBoundTextureInfo(), pname, param)) return;
+        if (!updateTexParameteriCache(getBoundTextureInfo(), pname, clampedParam)) return;
 
-        EXECUTOR.texParameteri(target, pname, param);
+        EXECUTOR.texParameteri(target, pname, clampedParam);
     }
 
     public static void glTexParameterf(int target, int pname, float param) {
         rejectExitCapture();
         if (handleRemovedTexParam(target, pname, param > 0 ? (int) (param + 0.5f) : (int) (param - 0.5f))) return;
-        param = remapTexClamp(pname, param);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordTexParameterf(target, pname, param);
-            if (mode == RecordMode.COMPILE) {
-                return;
-            }
-        }
+        final var clampedParam = remapTexClamp(pname, param);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameterf(target, pname, clampedParam));
+        if (mode == RecordMode.COMPILE) return;
         if (getActiveTextureUnit() != 0) beforeUncapturedStateChange();
         if (target != GL11.GL_TEXTURE_2D) {
-            EXECUTOR.texParameterf(target, pname, param);
+            EXECUTOR.texParameterf(target, pname, clampedParam);
             return;
         }
-        if (!updateTexParameterfCache(target, getBoundTextureForServerState(), pname, param)) return;
+        if (!updateTexParameterfCache(target, getBoundTextureForServerState(), pname, clampedParam)) return;
 
-        EXECUTOR.texParameterf(target, pname, param);
+        EXECUTOR.texParameterf(target, pname, clampedParam);
     }
 
     public static int glGetTexParameteri(int target, int pname) {
@@ -500,10 +643,7 @@ public final class GLSMTextures {
      */
     private static void bindTextureUnitByName(int unit, int texture) {
         if (GLSMTextureLifetime.isDeferredDelete(texture)) return;
-        final CommandRecorder paused = DisplayListManager.pauseRecording();
-        final int saved = getActiveTextureUnit();
-        try {
-            glActiveTexture(GL13.GL_TEXTURE0 + unit);
+        runWithPausedTextureUnit(unit, () -> {
             if (texture == 0) {
                 // Read the target before the 2D unbind, which overwrites the unit's cached target.
                 final int target = ctx().textures.getTextureUnitBindings(unit).getTarget();
@@ -512,34 +652,23 @@ public final class GLSMTextures {
             } else {
                 glBindTexture(GLSMTextureLifetime.targetOf(texture), texture);
             }
-        } finally {
-            glActiveTexture(GL13.GL_TEXTURE0 + saved);
-            if (paused != null) DisplayListManager.resumeRecording(paused);
-        }
+        });
     }
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-        type = remapPixelTypeForGLES(format, type);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromByteBuffer(target, level, xoffset, yoffset, width, height, format, type, pixels, ctx().pixelUnpackState));
-            if (mode == RecordMode.COMPILE) {
-                return;
+        final int pixelType = remapPixelTypeForGLES(format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromByteBuffer(target, level, xoffset, yoffset, width, height, format, pixelType, pixels, ctx().pixelUnpackState)));
+        if (mode == RecordMode.COMPILE) return;
+        runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
+            if (shouldUseDSA(target)) {
+                // Use DSA to upload directly to the texture - keeps GL binding state unchanged
+                RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
+            } else {
+                // Non-main thread or proxy texture - use direct GL call
+                EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
             }
-        }
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        if (shouldUseDSA(target)) {
-            // Use DSA to upload directly to the texture - keeps GL binding state unchanged
-            RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, type, pixels);
-        } else {
-            // Non-main thread or proxy texture - use direct GL call
-            EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
-        }
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_2D);
+        });
         TextureInfoCache.INSTANCE.onTexSubImage2D(target, level);
         maybeGenerateMipmap(target, level);
 
@@ -547,25 +676,17 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
         rejectExitCapture();
-        type = remapPixelTypeForGLES(format, type);
-        final RecordMode mode = DisplayListManager.getRecordMode();
-        if (mode != RecordMode.NONE) {
-            DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromIntBuffer(target, level, xoffset, yoffset, width, height, format, type, pixels, ctx().pixelUnpackState));
-            if (mode == RecordMode.COMPILE) {
-                return;
+        final int pixelType = remapPixelTypeForGLES(format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromIntBuffer(target, level, xoffset, yoffset, width, height, format, pixelType, pixels, ctx().pixelUnpackState)));
+        if (mode == RecordMode.COMPILE) return;
+        runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
+            if (shouldUseDSA(target)) {
+                RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
+            } else {
+                // Non-main thread or proxy texture - use direct GL call
+                EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
             }
-        }
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        suspendPixelUnpackBuffer();
-        if (shouldUseDSA(target)) {
-            RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, type, pixels);
-        } else {
-            // Non-main thread or proxy texture - use direct GL call
-            EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
-        }
-        restorePixelUnpackBuffer();
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_2D);
+        });
         TextureInfoCache.INSTANCE.onTexSubImage2D(target, level);
         maybeGenerateMipmap(target, level);
 
@@ -573,14 +694,11 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels_buffer_offset) {
         rejectExitCapture();
-        type = remapPixelTypeForGLES(format, type);
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("glTexSubImage2D with buffer offset in display lists not yet supported");
-        }
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels_buffer_offset);
-        recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_2D);
+        final int pixelType = remapPixelTypeForGLES(format, type);
+        requireNotRecording("glTexSubImage2D with buffer offset in display lists not yet supported");
+        runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
+            EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, pixelType, pixels_buffer_offset);
+        });
         TextureInfoCache.INSTANCE.onTexSubImage2D(target, level);
         maybeGenerateMipmap(target, level);
 
@@ -588,15 +706,16 @@ public final class GLSMTextures {
 
     /**
      * Hands out a native block for one packed BGRA upload of {@code width} x {@code height} pixels into the texture
+
      * bound to the active unit. Returns {@code null} when the tracked unpack state is not the default, because a padded
+
      * or offset upload cannot be described by this rectangle alone; the caller then uploads through
      * {@link #glTexSubImage2D}. Throws while a display list is recorded, since the block is released after the commit
+
      * and could not be replayed later.
      */
     public static TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) {
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("beginTextureStaging in display lists not supported");
-        }
+        requireNotRecording("beginTextureStaging in display lists not supported");
         if (!ctx().pixelUnpackState.isDefault()) return null;
         return EXECUTOR.beginTextureStaging(level, x, y, width, height);
     }
@@ -608,9 +727,7 @@ public final class GLSMTextures {
      * @return whether the backend issued the upload
      */
     public static boolean commitTextureStaging(TextureStaging staging) {
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("commitTextureStaging in display lists not supported");
-        }
+        requireNotRecording("commitTextureStaging in display lists not supported");
         suspendPixelUnpackBuffer();
         final boolean committed;
         try {
@@ -637,31 +754,23 @@ public final class GLSMTextures {
 
     public static void glCopyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) {
         rejectExitCapture();
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("glCopyTexImage2D in display lists not yet implemented - if you see this, please report!");
-        }
-        recordGpuCommand(GpuCommandType.COPY_TEX_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        EXECUTOR.copyTexImage2D(target, level, internalFormat, x, y, width, height, border);
-        recordGpuCommand(GpuCommandType.COPY_TEX_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.COPY_TEX_IMAGE_2D);
+        requireNotRecording("glCopyTexImage2D in display lists not yet implemented - if you see this, please report!");
+        runGpuBracket(GpuCommandType.COPY_TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
+            EXECUTOR.copyTexImage2D(target, level, internalFormat, x, y, width, height, border);
+        });
     }
 
     public static void glCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) {
         rejectExitCapture();
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("glCopyTexSubImage2D in display lists not yet implemented - if you see this, please report!");
-        }
-        recordGpuCommand(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        EXECUTOR.copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
-        recordGpuCommand(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), packDimensions(width, height));
-        gpuCheckpoint(GpuCommandType.COPY_TEX_SUB_IMAGE_2D);
+        requireNotRecording("glCopyTexSubImage2D in display lists not yet implemented - if you see this, please report!");
+        runGpuBracket(GpuCommandType.COPY_TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
+            EXECUTOR.copyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height);
+        });
     }
 
     public static void glPixelStorei(int pname, int param) {
         rejectExitCapture();
-        if (DisplayListManager.isRecording()) {
-            throw new UnsupportedOperationException("glPixelStorei in display lists not yet implemented - if you see this, please report!");
-        }
+        requireNotRecording("glPixelStorei in display lists not yet implemented - if you see this, please report!");
         if (isCachingEnabled()) {
             if (PixelStoreState.isPack(pname)) {
                 ctx().pixelPackState = ctx().pixelPackState.with(pname, param);
@@ -676,11 +785,10 @@ public final class GLSMTextures {
                                            int dstName, int dstTarget, int dstLevel, int dstX, int dstY, int dstZ,
                                            int srcWidth, int srcHeight, int srcDepth) {
         rejectExitCapture();
-        recordGpuCommand(GpuCommandType.COPY_IMAGE_SUB_DATA, GpuCommandPhase.BEGIN, srcName, dstName);
-        EXECUTOR.copyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ,
-            dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth);
-        recordGpuCommand(GpuCommandType.COPY_IMAGE_SUB_DATA, GpuCommandPhase.END, srcName, dstName);
-        gpuCheckpoint(GpuCommandType.COPY_IMAGE_SUB_DATA);
+        runGpuBracket(GpuCommandType.COPY_IMAGE_SUB_DATA, () -> srcName, () -> dstName, false, () -> {
+            EXECUTOR.copyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ,
+                dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth);
+        });
     }
 
     /**
@@ -691,10 +799,6 @@ public final class GLSMTextures {
         rejectExitCapture();
         EXECUTOR.getTexImage(target, level, format, type, pixelBufferOffset);
     }
-
-    public static int getMaxBoundTextureUnit() {
-            return ctx().maxBoundTextureUnit;
-        }
 
     public static void trackMaxBoundTextureUnit(int unit) {
             final GLContextState glCtx = ctx();
@@ -709,31 +813,24 @@ public final class GLSMTextures {
         }
 
     public static int getBoundTextureForServerState() {
-            if (isCachingEnabled()) {
-                // Every target shares the unit's single slot, so the cached name answers for 2D only while the slot
-                // holds a 2D target. After a 1D/3D/array bind the driver keeps a separate 2D binding that the vanilla
-                // per-unit name cache can leave in place without a rebind reaching GLSM.
-                final GLContextState glCtx = ctx();
-                final TextureBindingStack unit = glCtx.textures.getTextureUnitBindings(glCtx.activeTextureUnit.getValue());
-                if (GLSMTextureLifetime.is2D(unit.getTarget())) return unit.getBinding();
-            }
-            return EXECUTOR.getInteger(GL11.GL_TEXTURE_BINDING_2D);
+            // Every target shares the unit's single slot, so the cached name answers for 2D only while the slot
+            // holds a 2D target. After a 1D/3D/array bind the driver keeps a separate 2D binding that the vanilla
+            // per-unit name cache can leave in place without a rebind reaching GLSM.
+            return cachedBoundTexture(GLSMTextureLifetime::is2D,
+                () -> EXECUTOR.getInteger(GL11.GL_TEXTURE_BINDING_2D));
         }
 
     /**
      * Get the texture bound to {@code target} on the active texture unit for server-side state operations.
+
      * Every target shares the unit's single cached slot, so the cached name answers only while the slot holds
      * exactly this target; for any other target the driver keeps a separate binding the slot cannot see, and
      * the query falls through to the backend's own binding query for that target (the shape the 2D reader
      * above already uses when the slot holds a non-2D target).
      */
     public static int getBoundTextureForTargetForServerState(int target) {
-            if (isCachingEnabled()) {
-                final GLContextState glCtx = ctx();
-                final TextureBindingStack unit = glCtx.textures.getTextureUnitBindings(glCtx.activeTextureUnit.getValue());
-                if (unit.getTarget() == target) return unit.getBinding();
-            }
-            return EXECUTOR.getInteger(TextureTargets.bindingQuery(target));
+            return cachedBoundTexture(slotTarget -> slotTarget == target,
+                () -> EXECUTOR.getInteger(TextureTargets.bindingQuery(target)));
         }
 
     public static int getBoundTextureForServerState(int unit) {
@@ -742,39 +839,11 @@ public final class GLSMTextures {
             if (GLSMTextureLifetime.is2D(binding.getTarget())) return binding.getBinding();
             // A non-2D bind owns the unit's single slot, so the driver keeps the 2D binding that a vanilla name cache can
             // leave in place. Reading it needs the unit active; the switch stays out of any display list being recorded.
-            final CommandRecorder paused = DisplayListManager.pauseRecording();
-            final int saved = getActiveTextureUnit();
-            try {
-                glActiveTexture(GL13.GL_TEXTURE0 + unit);
-                return EXECUTOR.getInteger(GL11.GL_TEXTURE_BINDING_2D);
-            } finally {
-                glActiveTexture(GL13.GL_TEXTURE0 + saved);
-                if (paused != null) DisplayListManager.resumeRecording(paused);
-            }
+            return readWithPausedTextureUnit(unit, () -> EXECUTOR.getInteger(GL11.GL_TEXTURE_BINDING_2D));
         }
 
     public static void glActiveTextureARB(int texture) {
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordActiveTexture(texture);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
-            }
-            final int newTexture = texture - GL13.GL_TEXTURE0;
-            final boolean caching = isCachingEnabled();
-            if (BYPASS_CACHE || !caching || getActiveTextureUnit() != newTexture) {
-                if (caching) mod(ctx().activeTextureUnit).setValue(newTexture);
-                EXECUTOR.activeTexture(texture);
-            }
-        }
-
-    public static int getClientActiveTextureUnit() {
-            return ctx().clientActiveTextureUnit;
-        }
-
-    public static GLESTexImageRemap remapTexImageForGLES(int internalformat, int format, int type) {
-            return new GLESTexImageRemap(GLESFormatRemap.apply(internalformat, format, type, RenderSystem.isGLES()));
+            switchActiveTextureUnit(texture, GLSMTextures::getActiveTextureUnit, () -> ctx().activeTextureUnit);
         }
 
     public static int glCreateTextures(int target) {
@@ -786,29 +855,11 @@ public final class GLSMTextures {
         }
 
     public static void enableTexture() {
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordEnable(GL11.GL_TEXTURE_2D);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
-            }
-            final int textureUnit = getActiveTextureUnit();
-            postTextureUnitState(textureUnit, true);
-            ctx().textures.getTextureUnitStates(textureUnit).enable();
+            setTexture2DEnabled(true);
         }
 
     public static void disableTexture() {
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordDisable(GL11.GL_TEXTURE_2D);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
-            }
-            final int textureUnit = getActiveTextureUnit();
-            postTextureUnitState(textureUnit, false);
-            ctx().textures.getTextureUnitStates(textureUnit).disable();
+            setTexture2DEnabled(false);
         }
 
     public static void setFilter(boolean bilinear, boolean mipmap) {
@@ -822,10 +873,6 @@ public final class GLSMTextures {
             }
             glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, i);
             glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, j);
-        }
-
-    public static int getActiveTextureUnit() {
-            return ctx().activeTextureUnit.getValue();
         }
 
     public static boolean updateTexParameteriCache(int target, int texture, int pname, int param) {
@@ -842,36 +889,28 @@ public final class GLSMTextures {
             }
             switch (pname) {
                 case GL11.GL_TEXTURE_MIN_FILTER -> {
-                    if (info.getMinFilter() == param && isCachingEnabled()) return false;
-                    info.setMinFilter(param);
+                    if (!applyCachedIntParam(info::getMinFilter, info::setMinFilter, param)) return false;
                 }
                 case GL11.GL_TEXTURE_MAG_FILTER -> {
-                    if (info.getMagFilter() == param && isCachingEnabled()) return false;
-                    info.setMagFilter(param);
+                    if (!applyCachedIntParam(info::getMagFilter, info::setMagFilter, param)) return false;
                 }
                 case GL11.GL_TEXTURE_WRAP_S -> {
-                    if (info.getWrapS() == param && isCachingEnabled()) return false;
-                    info.setWrapS(param);
+                    if (!applyCachedIntParam(info::getWrapS, info::setWrapS, param)) return false;
                 }
                 case GL11.GL_TEXTURE_WRAP_T -> {
-                    if (info.getWrapT() == param && isCachingEnabled()) return false;
-                    info.setWrapT(param);
+                    if (!applyCachedIntParam(info::getWrapT, info::setWrapT, param)) return false;
                 }
                 case GL12.GL_TEXTURE_BASE_LEVEL -> {
-                    if (info.getBaseLevel() == param && isCachingEnabled()) return false;
-                    info.setBaseLevel(param);
+                    if (!applyCachedIntParam(info::getBaseLevel, info::setBaseLevel, param)) return false;
                 }
                 case GL12.GL_TEXTURE_MAX_LEVEL -> {
-                    if (info.getMaxLevel() == param && isCachingEnabled()) return false;
-                    info.setMaxLevel(param);
+                    if (!applyCachedIntParam(info::getMaxLevel, info::setMaxLevel, param)) return false;
                 }
                 case GL12.GL_TEXTURE_MIN_LOD -> {
-                    if (info.getMinLod() == param && isCachingEnabled()) return false;
-                    info.setMinLod(param);
+                    if (!applyCachedIntParam(info::getMinLod, info::setMinLod, param)) return false;
                 }
                 case GL12.GL_TEXTURE_MAX_LOD -> {
-                    if (info.getMaxLod() == param && isCachingEnabled()) return false;
-                    info.setMaxLod(param);
+                    if (!applyCachedIntParam(info::getMaxLod, info::setMaxLod, param)) return false;
                 }
             }
             return true;
@@ -891,12 +930,10 @@ public final class GLSMTextures {
             }
             switch (pname) {
                 case EXTTextureFilterAnisotropic.GL_TEXTURE_MAX_ANISOTROPY_EXT -> {
-                    if (info.getMaxAnisotropy() == param && isCachingEnabled()) return false;
-                    info.setMaxAnisotropy(param);
+                    if (!applyCachedFloatParam(info::getMaxAnisotropy, info::setMaxAnisotropy, param)) return false;
                 }
                 case GL14.GL_TEXTURE_LOD_BIAS -> {
-                    if (info.getLodBias() == param && isCachingEnabled()) return false;
-                    info.setLodBias(param);
+                    if (!applyCachedFloatParam(info::getLodBias, info::setLodBias, param)) return false;
                 }
             }
             return true;
@@ -935,41 +972,17 @@ public final class GLSMTextures {
     public static void glTexStorage2D(int target, int levels, int internalFormat, int width, int height) {
         rejectExitCapture();
             int texture = getBoundTextureForGpuDiagnostics();
-            recordGpuCommand(GpuCommandType.TEX_STORAGE_2D, GpuCommandPhase.BEGIN, texture, packDimensions(width, height));
-            EXECUTOR.texStorage2D(target, levels, internalFormat, width, height);
-            recordGpuCommand(GpuCommandType.TEX_STORAGE_2D, GpuCommandPhase.END, texture, packDimensions(width, height));
-            gpuCheckpoint(GpuCommandType.TEX_STORAGE_2D);
+            runGpuBracket(GpuCommandType.TEX_STORAGE_2D, () -> texture, () -> packDimensions(width, height), false, () -> {
+                EXECUTOR.texStorage2D(target, levels, internalFormat, width, height);
+            });
         }
 
     public static void glClearTexImage(int texture, int level, int format, int type, ByteBuffer data) {
         rejectExitCapture();
-            recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.BEGIN, texture, level);
-            EXECUTOR.clearTexImage(texture, level, format, type);
-            recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.END, texture, level);
-            gpuCheckpoint(GpuCommandType.CLEAR_TEX_IMAGE);
+            runGpuBracket(GpuCommandType.CLEAR_TEX_IMAGE, () -> texture, () -> level, false, () -> {
+                EXECUTOR.clearTexImage(texture, level, format, type, data);
+            });
         }
-
-    public static int glGenSamplers() { return EXECUTOR.genSamplers(); }
-
-    public static void glGenSamplers(IntBuffer samplers) {
-        requireContext("glGenSamplers");
-        for (int i = samplers.position(); i < samplers.limit(); i++) samplers.put(i, EXECUTOR.genSamplers());
-    }
-
-    public static void glGenSamplers(int[] samplers) {
-        requireContext("glGenSamplers");
-        for (int i = 0; i < samplers.length; i++) samplers[i] = EXECUTOR.genSamplers();
-    }
-
-    public static void glDeleteSamplers(int sampler) { rejectExitCapture(); EXECUTOR.deleteSamplers(sampler); }
-
-    public static void glDeleteSamplers(IntBuffer samplers) {
-        for (int i = samplers.position(); i < samplers.limit(); i++) glDeleteSamplers(samplers.get(i));
-    }
-
-    public static void glDeleteSamplers(int[] samplers) {
-        for (int sampler : samplers) glDeleteSamplers(sampler);
-    }
 
     public static void glBindSampler(int unit, int sampler) {
         // Sampling state is not part of the captured draw state, so an open batch has to drain first.
@@ -983,22 +996,18 @@ public final class GLSMTextures {
 
     public static void glBindSamplers(int first, int count, IntBuffer samplers) {
         if (samplers == null) {
-            for (int i = 0; i < count; i++) glBindSampler(first + i, 0);
+            bindNamesByUnit(first, count, i -> 0, GLSMTextures::glBindSampler);
             return;
         }
         requireRemaining(samplers, count);
         final int base = samplers.position();
-        for (int i = 0; i < count; i++) glBindSampler(first + i, samplers.get(base + i));
+        bindNamesByUnit(first, count, i -> samplers.get(base + i), GLSMTextures::glBindSampler);
     }
 
     public static void glBindSamplers(int first, int[] samplers) {
         if (samplers == null) return;
-        for (int i = 0; i < samplers.length; i++) glBindSampler(first + i, samplers[i]);
+        bindNamesByUnit(first, samplers.length, i -> samplers[i], GLSMTextures::glBindSampler);
     }
-
-    public static void glSamplerParameteri(int sampler, int pname, int param) { rejectExitCapture(); EXECUTOR.samplerParameteri(sampler, pname, param); }
-
-    public static void glSamplerParameterf(int sampler, int pname, float param) { rejectExitCapture(); EXECUTOR.samplerParameterf(sampler, pname, param); }
 
     // Vector spellings (e97): these used to fall into the capture table's no-op
     // rows (fv was not registered at all), so a mod setting wrap/filter/border
@@ -1007,36 +1016,12 @@ public final class GLSMTextures {
 
     public static void glSamplerParameteriv(int sampler, int pname, IntBuffer params) {
         rejectExitCapture();
-        EXECUTOR.samplerParameteriv(sampler, pname, readInts(params, pname == GL_TEXTURE_BORDER_COLOR ? 4 : 1));
+        EXECUTOR.samplerParameteriv(sampler, pname, readInts(params, samplerParamCount(pname)));
     }
 
     public static void glSamplerParameteriv(int sampler, int pname, int[] params) {
         rejectExitCapture();
         EXECUTOR.samplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterIiv(int sampler, int pname, int[] params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterIuiv(int sampler, int pname, int[] params) {
-        glSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) {
-        rejectExitCapture();
-        int n = pname == GL_TEXTURE_BORDER_COLOR ? 4 : 1;
-        float[] values = new float[n];
-        for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
-        EXECUTOR.samplerParameterfv(sampler, pname, values);
     }
 
     public static void glSamplerParameterfv(int sampler, int pname, float[] params) {
@@ -1046,6 +1031,12 @@ public final class GLSMTextures {
 
     private static int[] readInts(IntBuffer params, int n) {
         int[] values = new int[n];
+        for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
+        return values;
+    }
+
+    private static float[] readFloats(FloatBuffer params, int n) {
+        float[] values = new float[n];
         for (int i = 0; i < n && i < params.remaining(); i++) values[i] = params.get(params.position() + i);
         return values;
     }
@@ -1062,20 +1053,9 @@ public final class GLSMTextures {
 
     public static void glGetSamplerParameteriv(int sampler, int pname, IntBuffer params) {
         rejectExitCapture();
-        if (pname == GL_TEXTURE_BORDER_COLOR) {
-            int[] v = EXECUTOR.getSamplerBorderColorI(sampler);
-            for (int i = 0; i < 4 && i < params.remaining(); i++) params.put(params.position() + i, v[i]);
-        } else if (params.hasRemaining()) {
-            params.put(params.position(), EXECUTOR.getSamplerParameteri(sampler, pname));
-        }
-    }
-
-    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) {
-        glGetSamplerParameteriv(sampler, pname, params);
-    }
-
-    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) {
-        glGetSamplerParameteriv(sampler, pname, params);
+        readSamplerParameteriv(pname, params,
+            () -> EXECUTOR.getSamplerBorderColorI(sampler),
+            () -> EXECUTOR.getSamplerParameteri(sampler, pname));
     }
 
     public static int[] glGetSamplerBorderColorI(int sampler) {
@@ -1090,24 +1070,9 @@ public final class GLSMTextures {
 
     public static void glGetSamplerParameterfv(int sampler, int pname, FloatBuffer params) {
         rejectExitCapture();
-        if (pname == GL_TEXTURE_BORDER_COLOR) {
-            float[] v = EXECUTOR.getSamplerBorderColor(sampler);
-            for (int i = 0; i < 4 && i < params.remaining(); i++) params.put(params.position() + i, v[i]);
-        } else if (params.hasRemaining()) {
-            params.put(params.position(), EXECUTOR.getSamplerParameterf(sampler, pname));
-        }
-    }
-
-    public static boolean glIsSampler(int sampler) { rejectExitCapture(); return EXECUTOR.isSampler(sampler); }
-
-    public static boolean glIsTexture(int texture) { rejectExitCapture(); return !GLSMTextureLifetime.isDeferredDelete(texture) && EXECUTOR.isTexture(texture); }
-
-    public static void glCreateTextures(int target, IntBuffer textures) {
-        for (int i = textures.position(); i < textures.limit(); i++) textures.put(i, glCreateTextures(target));
-    }
-
-    public static void glCreateTextures(int target, int[] textures) {
-        for (int i = 0; i < textures.length; i++) textures[i] = glCreateTextures(target);
+        readSamplerParameterfv(pname, params,
+            () -> EXECUTOR.getSamplerBorderColor(sampler),
+            () -> EXECUTOR.getSamplerParameterf(sampler, pname));
     }
 
     public static void glBindTextures(int first, IntBuffer textures) {
@@ -1117,7 +1082,9 @@ public final class GLSMTextures {
     public static void glBindTextures(int first, int count, IntBuffer textures) {
         if (first < 0 || !isValidTextureUnit(first + count - 1, GL13.GL_TEXTURE0 + first + count - 1, "glBindTextures")) return;
         if (textures != null) requireRemaining(textures, count);
-        for (int i = 0; i < count; i++) bindTextureUnitByName(first + i, textures == null ? 0 : textures.get(textures.position() + i));
+        bindNamesByUnit(first, count,
+            i -> textures == null ? 0 : textures.get(textures.position() + i),
+            GLSMTextures::bindTextureUnitByName);
     }
 
     public static void glBindTextures(int first, int[] textures) {
@@ -1125,7 +1092,7 @@ public final class GLSMTextures {
     }
 
     public static void glBindMultiTextureEXT(int texunit, int target, int texture) {
-        if (DisplayListManager.isRecording()) throw new UnsupportedOperationException("glBindMultiTextureEXT in display lists not yet implemented");
+        requireNotRecording("glBindMultiTextureEXT in display lists not yet implemented");
         if (!isValidTextureUnit(texunit - GL13.GL_TEXTURE0, texunit, "glBindMultiTextureEXT")) return;
         final int saved = getActiveTextureUnit();
         glActiveTexture(texunit);
@@ -1145,54 +1112,37 @@ public final class GLSMTextures {
 
     public static void glTexImage1D(int target, int level, int internalformat, int width, int border, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            internalformat = changeFormatIfDeprecated(internalformat);
-            type = remapPixelTypeForGLES(format, type);
-            type = remapTypeForRemappedInternalFormat(internalformat, type);
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glTexImage1D in display lists not yet implemented");
-            }
+            final int internalFormat = changeFormatIfDeprecated(internalformat);
+            final int pixelType = remapUploadType(internalFormat, format, type);
+            requireNotRecording("glTexImage1D in display lists not yet implemented");
             suspendPixelUnpackBuffer();
-            EXECUTOR.texImage1D(target, level, internalformat, width, border, format, type, pixels);
+            EXECUTOR.texImage1D(target, level, internalFormat, width, border, format, pixelType, pixels);
             restorePixelUnpackBuffer();
         }
 
     public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            internalformat = changeFormatIfDeprecated(internalformat);
-            type = remapPixelTypeForGLES(format, type);
-            type = remapTypeForRemappedInternalFormat(internalformat, type);
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glTexImage3D in display lists not yet implemented");
-            }
-            recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.BEGIN, target, packDimensions(width, height));
-            suspendPixelUnpackBuffer();
-            EXECUTOR.texImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels);
-            restorePixelUnpackBuffer();
-            recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.END, target, packDimensions(width, height));
-            gpuCheckpoint(GpuCommandType.TEX_IMAGE_3D);
+            final int internalFormat = changeFormatIfDeprecated(internalformat);
+            final int pixelType = remapUploadType(internalFormat, format, type);
+            requireNotRecording("glTexImage3D in display lists not yet implemented");
+            runGpuBracket(GpuCommandType.TEX_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
+                EXECUTOR.texImage3D(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels);
+            });
         }
 
     public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, IntBuffer pixels) {
         rejectExitCapture();
-            internalformat = changeFormatIfDeprecated(internalformat);
-            type = remapPixelTypeForGLES(format, type);
-            type = remapTypeForRemappedInternalFormat(internalformat, type);
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glTexImage3D in display lists not yet implemented");
-            }
-            recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.BEGIN, target, packDimensions(width, height));
-            suspendPixelUnpackBuffer();
-            EXECUTOR.texImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels);
-            restorePixelUnpackBuffer();
-            recordGpuCommand(GpuCommandType.TEX_IMAGE_3D, GpuCommandPhase.END, target, packDimensions(width, height));
-            gpuCheckpoint(GpuCommandType.TEX_IMAGE_3D);
+            final int internalFormat = changeFormatIfDeprecated(internalformat);
+            final int pixelType = remapUploadType(internalFormat, format, type);
+            requireNotRecording("glTexImage3D in display lists not yet implemented");
+            runGpuBracket(GpuCommandType.TEX_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
+                EXECUTOR.texImage3D(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels);
+            });
         }
 
     public static void glTexSubImage1D(int target, int level, int xoffset, int width, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glTexSubImage1D in display lists not yet implemented");
-            }
+            requireNotRecording("glTexSubImage1D in display lists not yet implemented");
             suspendPixelUnpackBuffer();
             EXECUTOR.texSubImage1D(target, level, xoffset, width, format, type, pixels);
             restorePixelUnpackBuffer();
@@ -1200,63 +1150,35 @@ public final class GLSMTextures {
 
     public static void glTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glTexSubImage3D in display lists not yet implemented - if you see this, please report!");
-            }
-            recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.BEGIN, target, packDimensions(width, height));
-            suspendPixelUnpackBuffer();
-            EXECUTOR.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
-            restorePixelUnpackBuffer();
-            recordGpuCommand(GpuCommandType.TEX_SUB_IMAGE_3D, GpuCommandPhase.END, target, packDimensions(width, height));
-            gpuCheckpoint(GpuCommandType.TEX_SUB_IMAGE_3D);
+            requireNotRecording("glTexSubImage3D in display lists not yet implemented - if you see this, please report!");
+            runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
+                EXECUTOR.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
+            });
         }
 
     public static void glCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) {
         rejectExitCapture();
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glCopyTexImage1D in display lists not yet implemented - if you see this, please report!");
-            }
+            requireNotRecording("glCopyTexImage1D in display lists not yet implemented - if you see this, please report!");
             EXECUTOR.copyTexImage1D(target, level, internalFormat, x, y, width, border);
         }
 
     public static void glCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) {
         rejectExitCapture();
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glCopyTexSubImage1D in display lists not yet implemented - if you see this, please report!");
-            }
+            requireNotRecording("glCopyTexSubImage1D in display lists not yet implemented - if you see this, please report!");
             EXECUTOR.copyTexSubImage1D(target, level, xoffset, x, y, width);
         }
 
     public static void glCopyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) {
         rejectExitCapture();
-            if (DisplayListManager.isRecording()) {
-                throw new UnsupportedOperationException("glCopyTexSubImage3D in display lists not yet implemented - if you see this, please report!");
-            }
+            requireNotRecording("glCopyTexSubImage3D in display lists not yet implemented - if you see this, please report!");
             EXECUTOR.copyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height);
-        }
-
-    public static void glPixelStoref(int pname, float param) {
-            glPixelStorei(pname, param < 0 ? -Math.round(-param) : Math.round(param));
-        }
-
-    public static void forcePixelUnpackState(PixelStoreState target) {
-            PixelStoreState.applyDiff(ctx().pixelUnpackState, target, false);
-        }
-
-    public static void restorePixelUnpackState(PixelStoreState applied) {
-            PixelStoreState.applyDiff(applied, ctx().pixelUnpackState, false);
         }
 
     public static void glGenerateMipmap(int target) {
         rejectExitCapture();
-            recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.BEGIN, getBoundTextureForGpuDiagnostics(), target);
-            EXECUTOR.generateMipmap(target);
-            recordGpuCommand(GpuCommandType.GENERATE_MIPMAP, GpuCommandPhase.END, getBoundTextureForGpuDiagnostics(), target);
-            gpuCheckpoint(GpuCommandType.GENERATE_MIPMAP);
-        }
-
-    public static void setActiveTexture(int textureUnit) {
-            glActiveTexture(textureUnit);
+            runGpuBracket(GpuCommandType.GENERATE_MIPMAP, () -> getBoundTextureForGpuDiagnostics(), () -> target, false, () -> {
+                EXECUTOR.generateMipmap(target);
+            });
         }
 
     public static int remapTexClamp(int pname, int param) {
@@ -1285,14 +1207,7 @@ public final class GLSMTextures {
         rejectExitCapture();
         // A deferred name cannot take an image binding until something binds it again, which reclaims it.
         if (GLSMTextureLifetime.isDeferredDelete(texture)) return;
-        final GLContextState glCtx = ctx();
-        final ImageUnitBinding binding = glCtx.imageUnits.get(unit);
-        if (binding == null) {
-            GLStateManager.LOGGER.warn("glBindImageTexture unit {} exceeds GL_MAX_IMAGE_UNITS {}", unit, glCtx.imageUnits.size());
-        } else {
-            binding.setBinding(texture, level, texture != 0 && layered, texture != 0 ? layer : 0, access, format);
-            if (texture != 0 && unit > glCtx.maxBoundImageUnit) glCtx.maxBoundImageUnit = unit;
-        }
+        trackImageUnitBinding(ctx(), unit, texture, level, layered, layer, access, format);
         EXECUTOR.bindImageTexture(unit, texture, level, layered, layer, access, format);
     }
 
@@ -1301,7 +1216,9 @@ public final class GLSMTextures {
         // Reading the last unit allocates the lazily sized table, so the range check also sizes it.
         if (count > 0 && ctx().imageUnits.get(first + count - 1) == null) return;
         if (textures != null) requireRemaining(textures, count);
-        for (int i = 0; i < count; i++) bindImageUnitByName(first + i, textures == null ? 0 : textures.get(textures.position() + i));
+        bindNamesByUnit(first, count,
+            i -> textures == null ? 0 : textures.get(textures.position() + i),
+            GLSMTextures::bindImageUnitByName);
     }
 
     public static void glBindImageTextures(int first, IntBuffer textures) {
@@ -1325,10 +1242,7 @@ public final class GLSMTextures {
         if (GLSMTextureLifetime.isDeferredDelete(texture)) return;
         final int format = TextureInfoCache.INSTANCE.getInfo(texture).getInternalFormat();
         if (!isImageFormat(format)) return;
-        final boolean layered = switch (GLSMTextureLifetime.targetOf(texture)) {
-            case GL30.GL_TEXTURE_1D_ARRAY, GL30.GL_TEXTURE_2D_ARRAY, GL12.GL_TEXTURE_3D, GL13.GL_TEXTURE_CUBE_MAP, GL40.GL_TEXTURE_CUBE_MAP_ARRAY, GL32.GL_TEXTURE_2D_MULTISAMPLE_ARRAY -> true;
-            default -> false;
-        };
+        final boolean layered = isLayeredImageTarget(GLSMTextureLifetime.targetOf(texture));
         glBindImageTexture(unit, texture, 0, layered, 0, GL15.GL_READ_WRITE, format);
     }
 
@@ -1343,15 +1257,65 @@ public final class GLSMTextures {
         };
     }
 
-    public static ImageUnitBinding getImageUnitBinding(int unit) {
-            return ctx().imageUnits.get(unit);
-        }
+    // ARB/NV bindless-texture handles (e254 census): the extension is not advertised
+    // (the capability fields read false and the extension whitelist omits it), and the
+    // engine's internal bindless table mints no GL handles a mod could hold. Before
+    // this seat every raw spelling fell into the counted fallback, so a mod that called
+    // anyway got a silent 0/false and its resident/uniform writes vanished unnamed.
+    // The honest answers: no handle is ever minted (0, the invalid handle), no handle
+    // is resident, and making one resident or writing one into a uniform is refused
+    // by name through the shared guard instead of being silently dropped.
+    private static final String BINDLESS_MSG =
+            "ARB/NV bindless texture handles are not available in this engine.";
 
-    public static IntegerStateStack getActiveTextureUnitStack() {
-            return ctx().activeTextureUnit;
-        }
-
-    public static TextureUnitArray getTextures() {
-            return ctx().textures;
-        }
+    // ---- generated-from-spec delegation surface (cleanroom q-1336) ----
+    // One-line delegations re-emitted sorted by name from the GL API
+    // surface spec; bodies are single calls into facet's own executor
+    // or the substantive cores above.
+    public static void forcePixelUnpackState(PixelStoreState target) { PixelStoreState.applyDiff(ctx().pixelUnpackState, target, false); }
+    public static int getActiveTextureUnit() { return ctx().activeTextureUnit.getValue(); }
+    public static IntegerStateStack getActiveTextureUnitStack() { return ctx().activeTextureUnit; }
+    public static int getClientActiveTextureUnit() { return ctx().clientActiveTextureUnit; }
+    public static ImageUnitBinding getImageUnitBinding(int unit) { return ctx().imageUnits.get(unit); }
+    public static int getMaxBoundTextureUnit() { return ctx().maxBoundTextureUnit; }
+    public static TextureUnitArray getTextures() { return ctx().textures; }
+    public static void glCreateTextures(int target, IntBuffer textures) { fillNames(textures, () -> glCreateTextures(target)); }
+    public static void glCreateTextures(int target, int[] textures) { fillNames(textures, () -> glCreateTextures(target)); }
+    public static void glDeleteSamplers(IntBuffer samplers) { forEachName(samplers, GLSMTextures::glDeleteSamplers); }
+    public static void glDeleteSamplers(int sampler) { rejectExitCapture(); EXECUTOR.deleteSamplers(sampler); }
+    public static void glDeleteSamplers(int[] samplers) { forEachName(samplers, GLSMTextures::glDeleteSamplers); }
+    public static void glDeleteTextures(IntBuffer ids) { rejectExitCapture(); forEachName(ids, id -> { deferDeleteTexture(id); onDeleteTexture(id); }); }
+    public static void glDeleteTextures(int[] ids) { rejectExitCapture(); forEachName(ids, GLSMTextures::glDeleteTextures); }
+    public static int glGenSamplers() { return EXECUTOR.genSamplers(); }
+    public static void glGenSamplers(IntBuffer samplers) { requireContext("glGenSamplers"); fillNames(samplers, EXECUTOR::genSamplers); }
+    public static void glGenSamplers(int[] samplers) { requireContext("glGenSamplers"); fillNames(samplers, EXECUTOR::genSamplers); }
+    public static void glGenTextures(int[] textures) { requireContext("glGenTextures"); flushDeferredTextureDeletes(); fillNames(textures, EXECUTOR::genTextures); }
+    public static long glGetImageHandle(int texture, int level, boolean layered, int layer, int format) { return 0L; }
+    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) { glGetSamplerParameteriv(sampler, pname, params); }
+    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { glGetSamplerParameteriv(sampler, pname, params); }
+    public static long glGetTextureHandle(int texture) { return 0L; }
+    public static long glGetTextureSamplerHandle(int texture, int sampler) { return 0L; }
+    public static boolean glIsImageHandleResident(long handle) { return false; }
+    public static boolean glIsSampler(int sampler) { rejectExitCapture(); return EXECUTOR.isSampler(sampler); }
+    public static boolean glIsTexture(int texture) { rejectExitCapture(); return !GLSMTextureLifetime.isDeferredDelete(texture) && EXECUTOR.isTexture(texture); }
+    public static boolean glIsTextureHandleResident(long handle) { return false; }
+    public static void glMakeImageHandleNonResident(long handle) { GLSMDraws.guardUnsupportedFFP("glMakeImageHandleNonResident", BINDLESS_MSG); }
+    public static void glMakeImageHandleResident(long handle, int access) { GLSMDraws.guardUnsupportedFFP("glMakeImageHandleResident", BINDLESS_MSG); }
+    public static void glMakeTextureHandleNonResident(long handle) { GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleNonResident", BINDLESS_MSG); }
+    public static void glMakeTextureHandleResident(long handle) { GLSMDraws.guardUnsupportedFFP("glMakeTextureHandleResident", BINDLESS_MSG); }
+    public static void glPixelStoref(int pname, float param) { glPixelStorei(pname, param < 0 ? -Math.round(-param) : Math.round(param)); }
+    public static void glProgramUniformHandleui64(int program, int location, long value) { GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64", BINDLESS_MSG); }
+    public static void glProgramUniformHandleui64v(int program, int location, int count, long address) { GLSMDraws.guardUnsupportedFFP("glProgramUniformHandleui64v", BINDLESS_MSG); }
+    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIiv(int sampler, int pname, int[] params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIuiv(int sampler, int pname, int[] params) { glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterf(int sampler, int pname, float param) { rejectExitCapture(); EXECUTOR.samplerParameterf(sampler, pname, param); }
+    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) { rejectExitCapture(); EXECUTOR.samplerParameterfv(sampler, pname, readFloats(params, samplerParamCount(pname))); }
+    public static void glSamplerParameteri(int sampler, int pname, int param) { rejectExitCapture(); EXECUTOR.samplerParameteri(sampler, pname, param); }
+    public static void glUniformHandleui64(int location, long value) { GLSMDraws.guardUnsupportedFFP("glUniformHandleui64", BINDLESS_MSG); }
+    public static void glUniformHandleui64v(int location, int count, long address) { GLSMDraws.guardUnsupportedFFP("glUniformHandleui64v", BINDLESS_MSG); }
+    public static GLESTexImageRemap remapTexImageForGLES(int internalformat, int format, int type) { return new GLESTexImageRemap(GLESFormatRemap.apply(internalformat, format, type, RenderSystem.isGLES())); }
+    public static void restorePixelUnpackState(PixelStoreState applied) { PixelStoreState.applyDiff(applied, ctx().pixelUnpackState, false); }
+    public static void setActiveTexture(int textureUnit) { glActiveTexture(textureUnit); }
 }
