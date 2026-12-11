@@ -2768,24 +2768,25 @@ public final class FacetTerrainDriver {
             } else {
                 awaitingLight.remove(k);
             }
+            final WorldSectionSnapshot capturedSnapshot = snapshot;
             final ForgeBlockFaceData capturedFaceData = faceData;
             CompletableFuture<MeshBuffers> future;
             org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
             try {
                 if (capturedRaw != null) {
-                    future = scheduler.build(snapshot, capturedFaceData, buildOptions(),
+                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
                             () -> {
                                 rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
-                                ForgeSectionScanner.unpackRaw(capturedRaw, snapshot, capturedFaceData);
+                                ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
                             });
                 } else {
-                    future = scheduler.build(snapshot, capturedFaceData, buildOptions());
+                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions());
                 }
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
             }
             future.whenComplete((buffers, error) -> {
-                scheduler.releaseSnapshot(snapshot);
+                scheduler.releaseSnapshot(capturedSnapshot);
                 if (capturedRaw != null) {
                     if (capturedRaw.heldSlices != null) {
                         sharedRawCache.releaseAll(capturedRaw);
