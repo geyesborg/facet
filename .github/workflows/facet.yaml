@@ -29,7 +29,7 @@ jobs:
     outputs:
       code: ${{ steps.detect.outputs.code }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Classify the diff (docs-only or not)
@@ -71,7 +71,7 @@ jobs:
   probe:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Six test modules under scripts/tests (and scripts/cpu-contract/menu-region-floor-check.py, which a
       # seventh loads) read committed frames with Pillow (`from PIL import Image`). The runner's system
       # Python has no Pillow, so those tests errored at import and the suite reported FAILED (errors=8)
@@ -105,7 +105,7 @@ jobs:
           python3 scripts/check_patch_groups.py
           python3 scripts/check_competitors.py
           bash -n scripts/gv-leg.sh
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
@@ -120,7 +120,7 @@ jobs:
       # a restored file before using it, so the cache can only ever serve the pinned bytes or be
       # bypassed for a fresh pinned download; a failed download still fails the step.
       - name: Cache the glyph check's LWJGL jars
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/facet-cpu-contract
           key: lwjgl-cpu-contract-${{ hashFiles('gradle.properties', 'scripts/cpu-contract/glyph_address_check.py') }}
@@ -183,16 +183,16 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: |
             8
             25
-      - uses: gradle/actions/setup-gradle@v4.4.4
+      - uses: gradle/actions/setup-gradle@v6.4.1
       # :facet-vulkan:compileTerrainShaders compiles the shaders into the packaged resources, and its compiler path
       # defaults to the workspace-relative, gitignored `.facet-work/gpu-tools/extracted/usr/bin/glslangValidator`
       # (`facet-vulkan/build.gradle:124-133`, wired into `processResources`). A checkout has neither that directory
@@ -274,7 +274,7 @@ jobs:
       # names the field that disagrees.
       - name: Verify artifact versions
         run: python3 scripts/verify_version_consistency.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: facet-forge-1122
           path: build-1122/build/libs/**/*.jar
@@ -283,7 +283,7 @@ jobs:
       # alongside facet-forge-1122 and replaces the profile-pinned harness.
       # if-no-files-found: error so a build-layout change cannot silently
       # drop it and resurrect the stale-pin failure.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: facet-validation-client-1122
           path: |
@@ -299,7 +299,7 @@ jobs:
       # exactly when the counts are needed. No retention-days, matching the jar artifact above.
       - name: Upload test result reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: facet-test-results-1122
           path: |
@@ -326,13 +326,13 @@ jobs:
     name: vulkan (windows-latest)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: |
             25
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.x'
       # The shader compiler is pinned to the same upstream release on both legs (Khronos glslang 16.6.0, the official
@@ -369,13 +369,13 @@ jobs:
     name: vulkan (macos-latest)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: |
             25
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.x'
       # The shader compiler is pinned to the same upstream release on both legs (Khronos glslang 16.6.0, the official
