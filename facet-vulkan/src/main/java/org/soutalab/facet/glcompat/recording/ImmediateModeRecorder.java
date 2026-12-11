@@ -23,6 +23,8 @@ import org.lwjgl.opengl.GL15;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntUnaryOperator;
+import java.util.function.Supplier;
 
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 import org.soutalab.facet.glcompat.GLSMBuffers;
@@ -98,7 +100,11 @@ public final class ImmediateModeRecorder {
      * Called by GLStateManager.glColor* when inside a glBegin/glEnd block.
      */
     public static void setColor(float r, float g, float b, float a) {
-        tessellator().setColorRGBA((int) (r * 255.0f), (int) (g * 255.0f), (int) (b * 255.0f), (int) (a * 255.0f));
+        tessellator().setColorRGBA(channel(r), channel(g), channel(b), channel(a));
+    }
+
+    private static int channel(float value) {
+        return (int) (value * 255.0f);
     }
 
     /**
@@ -108,9 +114,7 @@ public final class ImmediateModeRecorder {
      * @param primitiveType GL primitive type (GL_QUADS, GL_TRIANGLES, etc.)
      */
     public static void begin(int primitiveType) {
-        final DirectTessellator t = tessellator();
-        t.reset();
-        t.startDrawing(primitiveType);
+        startPrimitive(primitiveType, false);
     }
 
     /**
@@ -118,11 +122,17 @@ public final class ImmediateModeRecorder {
      * Used for live immediate mode emulation only (not display list recording).
      */
     public static void beginLive(int primitiveType) {
+        startPrimitive(primitiveType, true);
+    }
+
+    private static void startPrimitive(int primitiveType, boolean syncColor) {
         final DirectTessellator t = tessellator();
         t.reset();
         t.startDrawing(primitiveType);
-        final var c = GLStateManager.getColor();
-        t.setColorRGBA((int) (c.getRed() * 255.0f), (int) (c.getGreen() * 255.0f), (int) (c.getBlue() * 255.0f), (int) (c.getAlpha() * 255.0f));
+        if (syncColor) {
+            final var c = GLStateManager.getColor();
+            t.setColorRGBA(channel(c.getRed()), channel(c.getGreen()), channel(c.getBlue()), channel(c.getAlpha()));
+        }
     }
 
     /**
@@ -174,17 +184,10 @@ public final class ImmediateModeRecorder {
         if (!tessellator().isDrawing() || index < 0) {
             return false;
         }
-        final int readVBOCount = readbackAttribVBOs(index, 1);
-        try {
-            prepareReaders();
-            if (positionReaderIndex < 0) {
-                return false;
-            }
+        return withReaders(index, 1, false, false, () -> {
             readVertexFromBuffer(tessellator(), index);
             return true;
-        } finally {
-            freeReadbackBuffers(readVBOCount);
-        }
+        });
     }
 
     public static boolean hasGeometry() {
@@ -261,9 +264,7 @@ public final class ImmediateModeRecorder {
     }
 
     static {
-        for (int i = 0; i < NUM_ATTRIBS; i++) {
-            readers[i] = new AttribReader();
-        }
+        Arrays.setAll(readers, i -> new AttribReader());
     }
 
     /**
@@ -272,20 +273,11 @@ public final class ImmediateModeRecorder {
      */
     public static DirectTessellator processDrawArraysFromAttribs(int mode, int first, int count) {
         DLREC_PROCESS_CALLS.incrementAndGet();
-        final int readVBOCount = readbackAttribVBOs(first, count);
-
-        try {
-            prepareReaders();
-            if (positionReaderIndex < 0) {
-                DLREC_NULL_NO_POSITION.incrementAndGet();
-                return null;
-            }
+        return withReaders(first, count, null, true, () -> {
             final DirectTessellator result = readVerticesFromBuffer(mode, first, count);
             if (result == null) DLREC_NULL_EMPTY.incrementAndGet();
             return result;
-        } finally {
-            freeReadbackBuffers(readVBOCount);
-        }
+        });
     }
 
     /**
@@ -301,13 +293,7 @@ public final class ImmediateModeRecorder {
         }
         final int minVertex = (int) (minMax & 0xFFFFFFFFL);
         final int maxVertex = (int) (minMax >>> 32);
-        final int readVBOCount = readbackAttribVBOs(minVertex, maxVertex - minVertex + 1);
-        try {
-            prepareReaders();
-            if (positionReaderIndex < 0) {
-                DLREC_NULL_NO_POSITION.incrementAndGet();
-                return null;
-            }
+        return withReaders(minVertex, maxVertex - minVertex + 1, null, true, () -> {
             begin(mode);
             final DirectTessellator t = tessellator();
             final int indexSize = GLTypes.sizeBytes(indexType);
@@ -323,9 +309,7 @@ public final class ImmediateModeRecorder {
             final DirectTessellator result = end();
             if (result == null) DLREC_NULL_EMPTY.incrementAndGet();
             return result;
-        } finally {
-            freeReadbackBuffers(readVBOCount);
-        }
+        });
     }
 
     /**
@@ -335,15 +319,7 @@ public final class ImmediateModeRecorder {
         if (eboId == 0) return null;
         DLREC_PROCESS_CALLS.incrementAndGet();
 
-        final int readVBOCount = readbackAttribVBOs(-1, 0);
-
-        try {
-            prepareReaders();
-            if (positionReaderIndex < 0) {
-                DLREC_NULL_NO_POSITION.incrementAndGet();
-                return null;
-            }
-
+        return withReaders(-1, 0, null, true, () -> {
             final int prevEBO = GLStateManager.getBoundEBO();
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, eboId);
             final int eboSize = EXECUTOR.getBufferParameteri(GL15.GL_ELEMENT_ARRAY_BUFFER, GL15.GL_BUFFER_SIZE);
@@ -373,6 +349,24 @@ public final class ImmediateModeRecorder {
             } finally {
                 MemoryUtilities.memFree(eboData);
             }
+        });
+    }
+
+    /**
+     * Reads the vertex window back, prepares the attrib readers and runs {@code body};
+     * without a position reader it returns {@code noPosition} instead. Readback buffers
+     * are freed on every path, including a throwing body.
+     */
+    private static <T> T withReaders(int firstVertex, int vertexCount, T noPosition,
+            boolean countNoPosition, Supplier<T> body) {
+        final int readVBOCount = readbackAttribVBOs(firstVertex, vertexCount);
+        try {
+            prepareReaders();
+            if (positionReaderIndex < 0) {
+                if (countNoPosition) DLREC_NULL_NO_POSITION.incrementAndGet();
+                return noPosition;
+            }
+            return body.get();
         } finally {
             freeReadbackBuffers(readVBOCount);
         }
@@ -515,25 +509,19 @@ public final class ImmediateModeRecorder {
     }
 
     private static DirectTessellator readVerticesFromBuffer(int mode, int first, int count) {
-        begin(mode);
-        final DirectTessellator t = tessellator();
-
-        for (int i = first; i < first + count; i++) {
-            readVertexFromBuffer(t, i);
-        }
-
-        return end();
+        return readVertices(mode, count, i -> first + i);
     }
 
     private static DirectTessellator readVerticesFromBufferIndexed(int mode, ByteBuffer eboData, int indexType, int eboOffset, int indicesCount) {
+        return readVertices(mode, indicesCount, i -> readIndex(eboData, indexType, eboOffset, i));
+    }
+
+    private static DirectTessellator readVertices(int mode, int count, IntUnaryOperator vertexAt) {
         begin(mode);
         final DirectTessellator t = tessellator();
-
-        for (int i = 0; i < indicesCount; i++) {
-            final int index = readIndex(eboData, indexType, eboOffset, i);
-            readVertexFromBuffer(t, index);
+        for (int i = 0; i < count; i++) {
+            readVertexFromBuffer(t, vertexAt.applyAsInt(i));
         }
-
         return end();
     }
 
@@ -599,16 +587,19 @@ public final class ImmediateModeRecorder {
         }
     }
 
+    private static float component(AttribReader r, int base, int index) {
+        return r.attrib.readComponent(r.data, base, index);
+    }
+
+    private static float componentOr(AttribReader r, int base, int index, float fallback) {
+        return r.size > index ? component(r, base, index) : fallback;
+    }
+
     private static void emitAttrib(DirectTessellator t, AttribReader r, int base) {
         if (r.loc == LOC_NORMAL) {
-            t.setNormal(
-                r.attrib.readComponent(r.data, base, 0),
-                r.attrib.readComponent(r.data, base, 1),
-                r.attrib.readComponent(r.data, base, 2));
+            t.setNormal(component(r, base, 0), component(r, base, 1), component(r, base, 2));
         } else if (r.loc == LOC_UV0) {
-            t.setTextureUV(
-                r.attrib.readComponent(r.data, base, 0),
-                (r.size >= 2) ? r.attrib.readComponent(r.data, base, 1) : 0.0f);
+            t.setTextureUV(component(r, base, 0), componentOr(r, base, 1, 0.0f));
         } else if (r.loc == LOC_UV1) {
             if (r.attrib.type == GL11.GL_SHORT) {
                 final int s = r.data.getShort(base) & 0xFFFF;
@@ -620,11 +611,11 @@ public final class ImmediateModeRecorder {
                 t.setBrightness((u << 16) | (s & 0xFFFF));
             }
         } else if (r.loc == LOC_COLOR) {
-            final float cr = r.attrib.readComponent(r.data, base, 0);
-            final float cg = r.attrib.readComponent(r.data, base, 1);
-            final float cb = r.attrib.readComponent(r.data, base, 2);
-            final float ca = (r.size >= 4) ? r.attrib.readComponent(r.data, base, 3) : 1.0f;
-            t.setColorRGBA((int) (cr * 255.0f), (int) (cg * 255.0f), (int) (cb * 255.0f), (int) (ca * 255.0f));
+            t.setColorRGBA(
+                channel(component(r, base, 0)),
+                channel(component(r, base, 1)),
+                channel(component(r, base, 2)),
+                channel(componentOr(r, base, 3, 1.0f)));
         }
     }
 
