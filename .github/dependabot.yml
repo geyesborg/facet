@@ -1,0 +1,29 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: gradle
+    directories:
+      - /
+      - /facet-core
+      - /facet-vulkan
+      - /forge122
+      - /build-1122
+      - /plugins/facet-remapper
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    groups:
+      gradle:
+        patterns: ["*"]
+    ignore:
+      # LWJGL is pinned to the version Cleanroom ships; bump only with Cleanroom.
+      - dependency-name: "org.lwjgl:*"
+      # Pinned GTNH snapshot build.
+      - dependency-name: "org.taumc:glsl-transformation-lib"
