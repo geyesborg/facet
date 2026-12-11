@@ -162,23 +162,19 @@ public class GLStateManager {
         return true;
     }
     public static void resumeExitCapture(boolean suspended) { if (suspended) ctx().exitCapture.resume(); }
-    public static boolean isExitCaptureActive() { return ExitStateCapture.anyOpen() && ctx().exitCapture.active(); }
     public static void requireExitDrawState(boolean materialFromState) {
         if (ExitStateCapture.anyOpen()) ctx().exitCapture.requireDrawState(materialFromState);
     }
     public static void requireExitVertexDefaults(boolean normal, boolean texCoord, boolean color, boolean lightmap) {
         if (ExitStateCapture.anyOpen()) ctx().exitCapture.requireVertexDefaults(normal, texCoord, color, lightmap);
     }
-    public static boolean beginExitTextureFilter(boolean nearest) { return ExitStateCapture.anyOpen() && ctx().exitCapture.beginTextureFilter(nearest); }
     public static void finishExitTextureFilterSave() { ctx().exitCapture.finishTextureFilterSave(); }
-    public static boolean beginExitTextureFilterRestore() { return ExitStateCapture.anyOpen() && ctx().exitCapture.beginTextureFilterRestore(); }
     public static void finishExitTextureFilterRestore() { ctx().exitCapture.finishTextureFilterRestore(); }
     public static void failExitTextureFilter() { ctx().exitCapture.failTextureFilter(); }
     public static void requireExitTextureFilter(int texture, boolean nearest) {
         if (ExitStateCapture.anyOpen()) ctx().exitCapture.requireTextureFilter(texture, nearest);
     }
     public static int getExitPolygonOffsetWrites() { return ExitStateCapture.anyOpen() ? ctx().exitCapture.polygonOffsetWrites() : 0; }
-    public static boolean isExitLightingWritten() { return ExitStateCapture.anyOpen() && ctx().exitCapture.lightingWritten(); }
 
     public static void recordExitCapability(GLContextState context, int cap, int unit) {
         if (context != null) context.exitCapture.capability(cap, unit);
@@ -464,7 +460,6 @@ public class GLStateManager {
     // Deferred vertex attribute upload flags — set when state changes, flushed before draw
 
     /** Flush deferred vertex attribute uploads. Called before draw to ensure default attrib values are current. */
-            public static void flushDeferredVertexAttribs() { GLSMCurrentAttribs.flushDeferredVertexAttribs(); }
 
     public static Vec3fStack getNormalStack() {
         return ctx().normalStack;
@@ -545,39 +540,10 @@ public class GLStateManager {
         return splashComplete;
     }
 
-    /**
-     * Get the active texture unit for server-side state operations. If caching is enabled, returns cached value. If caching is disabled (SharedDrawable),
-     * queries actual GL state.
-     */
-            public static int getActiveTextureUnitForServerState() { return GLSMTextures.getActiveTextureUnitForServerState(); }
-
-    /**
-     * Get the 2D texture bound to the current texture unit for server-side state operations.
-     * If caching is enabled, returns the cached name while the unit's slot holds a 2D target, otherwise the 2D binding
-     * the driver keeps for that unit.
-     * If caching is disabled (SharedDrawable), queries actual GL state.
-     */
-            public static int getBoundTextureForServerState() { return GLSMTextures.getBoundTextureForServerState(); }
-
-    /**
-     * Get the 2D texture bound to a specific texture unit for server-side state operations.
-     * If caching is enabled, returns the cached name while that unit's slot holds a 2D target, otherwise the 2D
-     * binding the driver keeps for that unit; the unit is made active for the query and the previous unit is restored.
-     * If caching is disabled (SharedDrawable), returns -1 to force operations to proceed
-     */
-            public static int getBoundTextureForServerState(int unit) { return GLSMTextures.getBoundTextureForServerState(unit); }
-
-    /**
-     * Get the texture bound to {@code target} on the active texture unit for server-side state operations.
-     * The cached name answers while the unit's slot holds this target; otherwise the backend's binding
-     * query for the target answers.
-     */
-            public static int getBoundTextureForTargetForServerState(int target) { return GLSMTextures.getBoundTextureForTargetForServerState(target); }
 
     static final String TEXTURE = "texture";
     static final String TEXTURE_RENAMED = "gtexture";
 
-            public static void registerModifiedState(int id) { GLSMAttribStack.registerModifiedState(id); }
 
     static <T extends CowStateStack<?>> T mod(T stack) {
         stack.beforeModify();
@@ -634,10 +600,6 @@ public class GLStateManager {
         glCtx.vaos.reset(glCtx.boundVAO);
     }
 
-    /**
-     * Check if a display list exists (has been compiled and stored). Delegates to DisplayListManager.
-     */
-            public static boolean displayListExists(int list) { return GLSMDraws.displayListExists(list); }
 
     public static class GLFeatureSet extends IntOpenHashSet {
 
@@ -918,12 +880,6 @@ public class GLStateManager {
         return target != GL11.GL_PROXY_TEXTURE_1D && target != GL11.GL_PROXY_TEXTURE_2D && target != GL12.GL_PROXY_TEXTURE_3D;
     }
 
-    public static void glEnable(int cap) { GLSMEnable.glEnable(cap); }
-
-    public static void glDisable(int cap) { GLSMEnable.glDisable(cap); }
-
-    public static boolean glIsEnabled(int cap) { return GLSMEnable.glIsEnabled(cap); }
-    public static boolean glIsEnabledi(int cap, int index) { return GLSMEnable.glIsEnabledi(cap, index); }
 
     /**
      * Whether the pname is an enable capability tracked by {@link #glIsEnabled}. Compatibility
@@ -963,13 +919,6 @@ public class GLStateManager {
         };
     }
 
-    public static boolean glGetBoolean(int pname) { return GLSMQueries.glGetBoolean(pname); }
-
-    public static void glGetBoolean(int pname, ByteBuffer params) { GLSMQueries.glGetBoolean(pname, params); }
-
-             public static int getMatrixStackDepth(Matrix4fStack stack) { return GLSMMatrices.getMatrixStackDepth(stack); }
-
-    public static int glGetInteger(int pname) { return GLSMQueries.glGetInteger(pname); }
 
     /**
      * Answers the depth or stencil attachment size of the current draw framebuffer. Both legacy
@@ -991,9 +940,6 @@ public class GLStateManager {
         return EXECUTOR.getFramebufferAttachmentParameteri(GL30.GL_DRAW_FRAMEBUFFER, attachment, sizePname);
     }
 
-    public static void glGetInteger(int pname, IntBuffer params) { GLSMQueries.glGetInteger(pname, params); }
-
-    public static void glGetInteger(int pname, int[] params) { GLSMQueries.glGetInteger(pname, params); }
 
     /** Writes the {@code width} tracked elements of a vector pname, capped by the caller array length. */
     static void copyTrackedVector(int pname, int width, int[] params) {
@@ -1020,13 +966,6 @@ public class GLStateManager {
         scratch.get(0, params, 0, params.length);
     }
 
-    public static void glGetMaterial(int face, int pname, FloatBuffer params) { GLSMLighting.glGetMaterial(face, pname, params); }
-
-    public static void glGetMaterial(int face, int pname, IntBuffer params) { GLSMLighting.glGetMaterial(face, pname, params); }
-
-    public static void glGetLight(int light, int pname, FloatBuffer params) { GLSMLighting.glGetLight(light, pname, params); }
-
-    public static void glGetLight(int light, int pname, IntBuffer params) { GLSMLighting.glGetLight(light, pname, params); }
 
     /**
      * Converts a cached light or material vector to the integer flavour of {@code glGetLight}/{@code glGetMaterial}.
@@ -1060,15 +999,6 @@ public class GLStateManager {
         }
     }
 
-    public static void glGetFloat(int pname, FloatBuffer params) { GLSMQueries.glGetFloat(pname, params); }
-
-    public static void glGetFloat(int pname, float[] params) { GLSMQueries.glGetFloat(pname, params); }
-
-    public static double glGetDouble(int pname) { return GLSMQueries.glGetDouble(pname); }
-
-    public static void glGetDouble(int pname, DoubleBuffer params) { GLSMQueries.glGetDouble(pname, params); }
-
-    public static void glGetDouble(int pname, double[] params) { GLSMQueries.glGetDouble(pname, params); }
 
     static void widenFromFloat(int pname, DoubleBuffer params, int count) {
         final FloatBuffer scratch = ctx().queryScratch;
@@ -1080,9 +1010,6 @@ public class GLStateManager {
         }
     }
 
-            public static void glGetClipPlane(int plane, DoubleBuffer equation) { GLSMRasterizer.glGetClipPlane(plane, equation); }
-
-    public static float glGetFloat(int pname) { return GLSMQueries.glGetFloat(pname); }
 
     /**
      * Largest point size the driver accepts, used while the tracked {@code GL_POINT_SIZE_MAX} is still NaN.
@@ -1105,11 +1032,6 @@ public class GLStateManager {
         return maxPointSize;
     }
 
-    public static void glBlendColor(float red, float green, float blue, float alpha) { GLSMBlend.glBlendColor(red, green, blue, alpha); }
-
-            public static void enableBlend() { GLSMBlend.enableBlend(); }
-
-            public static void disableBlend() { GLSMBlend.disableBlend(); }
 
     static void postVanillaBlendChange() {
     }
@@ -1135,19 +1057,14 @@ public class GLStateManager {
     }
 
     /** Returns the blend enable value requested by vanilla for the current draw. */
-            public static boolean isEffectiveBlendEnabled() { return GLSMBlend.isEffectiveBlendEnabled(); }
 
     /** Copies the blend function requested by vanilla into {@code out}. */
-            public static BlendState getEffectiveBlendState(BlendState out) { return GLSMBlend.getEffectiveBlendState(out); }
 
     /** Returns the depth-write mask requested by vanilla for the current draw. */
-            public static boolean isEffectiveDepthMaskEnabled() { return GLSMDepthStencilAlpha.isEffectiveDepthMaskEnabled(); }
 
     /** Returns the alpha-test enable value requested by vanilla for the current draw. */
-            public static boolean isEffectiveAlphaTestEnabled() { return GLSMDepthStencilAlpha.isEffectiveAlphaTestEnabled(); }
 
     /** Copies the alpha-test function requested by vanilla into {@code out}. */
-            public static AlphaState getEffectiveAlphaState(AlphaState out) { return GLSMDepthStencilAlpha.getEffectiveAlphaState(out); }
 
     private static int foreignDrawDepth;
 
@@ -1173,28 +1090,6 @@ public class GLStateManager {
         return foreignDrawDepth > 0;
     }
 
-            public static void enableScissorTest() { GLSMRasterizer.enableScissorTest(); }
-
-            public static void disableScissorTest() { GLSMRasterizer.disableScissorTest(); }
-
-    public static void glBlendFunc(int srcFactor, int dstFactor) { GLSMBlend.glBlendFunc(srcFactor, dstFactor); }
-
-            public static void glBlendEquation(int mode) { GLSMBlend.glBlendEquation(mode); }
-
-    public static void glBlendEquationSeparate(int modeRGB, int modeAlpha) { GLSMBlend.glBlendEquationSeparate(modeRGB, modeAlpha); }
-
-            public static void tryBlendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) { GLSMBlend.tryBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha); }
-
-    public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) { GLSMBlend.glBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha); }
-
-    /**
-     * StellarCore and Gnetum render the HUD into a cached framebuffer and change the blend factors
-     * directly on the driver. GLSM answers their blend calls from its cache, so their interceptors
-     * never run and the cached blit would show the per-element alpha areas as fully transparent.
-     * While the override is active the cache keeps the factors the caller asked for and only the
-     * driver receives {@code (ONE, ONE_MINUS_SRC_ALPHA)} for the alpha factors.
-     */
-            public static void setHudCacheOverride(boolean enabled) { GLSMBlend.setHudCacheOverride(enabled); }
 
     static void issueBlendFunc(BlendStateStack blend) {
         issueBlendFunc(blend.getSrcRgb(), blend.getDstRgb(), blend.getSrcAlpha(), blend.getDstAlpha());
@@ -1233,49 +1128,6 @@ public class GLStateManager {
     // Records glBegin/glEnd/glVertex and compiles them to a VBO
     // Currently only used inside of display lists
 
-            public static void glNormal3b(byte nx, byte ny, byte nz) { GLSMCurrentAttribs.glNormal3b(nx, ny, nz); }
-
-            public static void glNormal3d(double nx, double ny, double nz) { GLSMCurrentAttribs.glNormal3d(nx, ny, nz); }
-
-    public static void glNormal3f(float nx, float ny, float nz) { GLSMCurrentAttribs.glNormal3f(nx, ny, nz); }
-
-            public static void glNormal3i(int nx, int ny, int nz) { GLSMCurrentAttribs.glNormal3i(nx, ny, nz); }
-
-    public static void glDepthFunc(int func) { GLSMDepthStencilAlpha.glDepthFunc(func); }
-
-    public static void glDepthMask(boolean mask) { GLSMDepthStencilAlpha.glDepthMask(mask); }
-
-    public static void glEdgeFlag(boolean flag) { GLSMCurrentAttribs.glEdgeFlag(flag); }
-
-    public static void glIndexd(double index) { GLSMCurrentAttribs.glIndexd(index); }
-
-    public static void glIndexf(float index) { GLSMCurrentAttribs.glIndexf(index); }
-
-    public static void glIndexi(int index) { GLSMCurrentAttribs.glIndexi(index); }
-
-    public static void glIndexs(short index) { GLSMCurrentAttribs.glIndexs(index); }
-
-    public static void glIndexub(byte index) { GLSMCurrentAttribs.glIndexub(index); }
-
-    public static void glFogCoordf(float coord) { GLSMCurrentAttribs.glFogCoordf(coord); }
-
-    public static void glFogCoordd(double coord) { GLSMCurrentAttribs.glFogCoordd(coord); }
-
-    public static void glColor4f(float red, float green, float blue, float alpha) { GLSMCurrentAttribs.glColor4f(red, green, blue, alpha); }
-
-            public static void glColor4d(double red, double green, double blue, double alpha) { GLSMCurrentAttribs.glColor4d(red, green, blue, alpha); }
-
-            public static void glColor4b(byte red, byte green, byte blue, byte alpha) { GLSMCurrentAttribs.glColor4b(red, green, blue, alpha); }
-
-    public static void glColor4ub(byte red, byte green, byte blue, byte alpha) { GLSMCurrentAttribs.glColor4ub(red, green, blue, alpha); }
-
-            public static void glColor3f(float red, float green, float blue) { GLSMCurrentAttribs.glColor3f(red, green, blue); }
-
-            public static void glColor3d(double red, double green, double blue) { GLSMCurrentAttribs.glColor3d(red, green, blue); }
-
-            public static void glColor3b(byte red, byte green, byte blue) { GLSMCurrentAttribs.glColor3b(red, green, blue); }
-
-            public static void glColor3ub(byte red, byte green, byte blue) { GLSMCurrentAttribs.glColor3ub(red, green, blue); }
 
     static float ub2f(byte b) {
         return (b & 0xFF) / 255.0F;
@@ -1285,7 +1137,6 @@ public class GLStateManager {
         return ((b - Byte.MIN_VALUE) & 0xFF) / 255.0F;
     }
 
-            public static float i2f(int i) { return GLSMLighting.i2f(i); }
 
     static boolean changeColor(float red, float green, float blue, float alpha) {
         ctx().exitCapture.write(ExitStateCapture.COLOR);
@@ -1328,21 +1179,6 @@ public class GLStateManager {
         return false;
     }
 
-    public static void glSecondaryColor3f(float red, float green, float blue) { GLSMCurrentAttribs.glSecondaryColor3f(red, green, blue); }
-
-            public static void glSecondaryColor3d(double red, double green, double blue) { GLSMCurrentAttribs.glSecondaryColor3d(red, green, blue); }
-
-            public static void glSecondaryColor3b(byte red, byte green, byte blue) { GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue); }
-
-            public static void glSecondaryColor3ub(byte red, byte green, byte blue) { GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue); }
-
-            public static void glSecondaryColor3s(short red, short green, short blue) { GLSMCurrentAttribs.glSecondaryColor3s(red, green, blue); }
-
-            public static void glSecondaryColor3us(short red, short green, short blue) { GLSMCurrentAttribs.glSecondaryColor3us(red, green, blue); }
-
-            public static void glSecondaryColor3i(int red, int green, int blue) { GLSMCurrentAttribs.glSecondaryColor3i(red, green, blue); }
-
-            public static void glSecondaryColor3ui(int red, int green, int blue) { GLSMCurrentAttribs.glSecondaryColor3ui(red, green, blue); }
 
     /** Helper for glSecondaryColor* - the color sum is emulated by the FFP shaders, nothing is sent to the driver. */
     static void changeSecondaryColor(float red, float green, float blue) {
@@ -1371,25 +1207,6 @@ public class GLStateManager {
         ctx().colorGeneration++;
     }
 
-    public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) { GLSMBlend.glColorMask(red, green, blue, alpha); }
-
-    public static void glClearColor(float red, float green, float blue, float alpha) { GLSMBlend.glClearColor(red, green, blue, alpha); }
-
-    public static void glClearDepth(double depth) { GLSMDepthStencilAlpha.glClearDepth(depth); }
-
-            public static void enableAlphaTest() { GLSMDepthStencilAlpha.enableAlphaTest(); }
-
-            public static void disableAlphaTest() { GLSMDepthStencilAlpha.disableAlphaTest(); }
-
-    public static void glAlphaFunc(int function, float reference) { GLSMDepthStencilAlpha.glAlphaFunc(function, reference); }
-
-    public static void glActiveTexture(int texture) { GLSMTextures.glActiveTexture(texture); }
-
-            public static void glActiveTextureARB(int texture) { GLSMTextures.glActiveTextureARB(texture); }
-
-    public static void glClientActiveTexture(int texture) { GLSMTextures.glClientActiveTexture(texture); }
-
-            public static int getClientActiveTextureUnit() { return GLSMTextures.getClientActiveTextureUnit(); }
 
     static int getBoundTexture() {
         return getBoundTexture(ctx().activeTextureUnit.getValue());
@@ -1399,7 +1216,6 @@ public class GLStateManager {
         return ctx().textures.getTextureUnitBindings(unit).getBinding();
     }
 
-    public static void glBindTexture(int target, int texture) { GLSMTextures.glBindTexture(target, texture); }
 
     static int changeFormatIfDeprecated(int internalformat) {
         internalformat = GLESFormatRemap.promoteAlphaFormat(internalformat);
@@ -1417,7 +1233,6 @@ public class GLStateManager {
         public int type() { return r.type(); }
     }
 
-            public static GLESTexImageRemap remapTexImageForGLES(int internalformat, int format, int type) { return GLSMTextures.remapTexImageForGLES(internalformat, format, type); }
 
     static {
         if (ByteOrder.nativeOrder() != ByteOrder.LITTLE_ENDIAN) {
@@ -1435,37 +1250,6 @@ public class GLStateManager {
         return GLESFormatRemap.typeForInternalFormatES32(internalformat, type);
     }
 
-    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, IntBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
-
-    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, FloatBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
-
-    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, DoubleBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
-
-    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
-
-    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, long pixels_buffer_offset) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels_buffer_offset); }
-
-            public static void glTexCoord1f(float s) { GLSMCurrentAttribs.glTexCoord1f(s); }
-
-            public static void glTexCoord1d(double s) { GLSMCurrentAttribs.glTexCoord1d(s); }
-
-    public static void glTexCoord2f(float s, float t) { GLSMCurrentAttribs.glTexCoord2f(s, t); }
-
-            public static void glTexCoord2d(double s, double t) { GLSMCurrentAttribs.glTexCoord2d(s, t); }
-
-            public static void glTexCoord3f(float s, float t, float r) { GLSMCurrentAttribs.glTexCoord3f(s, t, r); }
-
-            public static void glTexCoord3d(double s, double t, double r) { GLSMCurrentAttribs.glTexCoord3d(s, t, r); }
-
-    public static void glTexCoord4f(float s, float t, float r, float q) { GLSMCurrentAttribs.glTexCoord4f(s, t, r, q); }
-
-            public static void glTexCoord4d(double s, double t, double r, double q) { GLSMCurrentAttribs.glTexCoord4d(s, t, r, q); }
-
-    public static void glDeleteTextures(int id) { GLSMTextures.glDeleteTextures(id); }
-
-    public static void glDeleteTextures(IntBuffer ids) { GLSMTextures.glDeleteTextures(ids); }
-
-    public static void glDeleteTextures(int[] ids) { GLSMTextures.glDeleteTextures(ids); }
 
     /** Shrink texture to 1x1 to free GPU memory, unbind from all units, but keep the name valid. */
     static void deferDeleteTexture(int id) {
@@ -1477,15 +1261,6 @@ public class GLStateManager {
         GLSMTextureLifetime.flushDeferredTextureDeletes();
     }
 
-    public static int glGenTextures() { return GLSMTextures.glGenTextures(); }
-
-    public static void glGenTextures(IntBuffer textures) { GLSMTextures.glGenTextures(textures); }
-
-    public static void glGenTextures(int[] textures) { GLSMTextures.glGenTextures(textures); }
-
-            public static void enableTexture() { GLSMTextures.enableTexture(); }
-
-            public static void disableTexture() { GLSMTextures.disableTexture(); }
 
     /**
      * Force-syncs a texture unit's GL_TEXTURE_2D enable state and notifies TEXTURE_UNIT_STATE
@@ -1507,70 +1282,12 @@ public class GLStateManager {
 
     static final String PIXELTRANSFER_MSG = "glPixelTransfer is not available in GL 3.3 core profile.";
 
-            public static void glPixelTransferf(int pname, float param) { GLSMDraws.glPixelTransferf(pname, param); }
-
-            public static void glPixelTransferi(int pname, int param) { GLSMDraws.glPixelTransferi(pname, param); }
 
     private static final String RASTERPOS_MSG = "glRasterPos is not available in GL 3.3 core profile.";
 
-            public static void glRasterPos2f(float x, float y) { GLSMDraws.glRasterPos2f(x, y); }
-            public static void glRasterPos2d(double x, double y) { GLSMDraws.glRasterPos2d(x, y); }
-            public static void glRasterPos2i(int x, int y) { GLSMDraws.glRasterPos2i(x, y); }
-            public static void glRasterPos3f(float x, float y, float z) { GLSMDraws.glRasterPos3f(x, y, z); }
-            public static void glRasterPos3d(double x, double y, double z) { GLSMDraws.glRasterPos3d(x, y, z); }
-            public static void glRasterPos3i(int x, int y, int z) { GLSMDraws.glRasterPos3i(x, y, z); }
-            public static void glRasterPos4f(float x, float y, float z, float w) { GLSMDraws.glRasterPos4f(x, y, z, w); }
-            public static void glRasterPos4d(double x, double y, double z, double w) { GLSMDraws.glRasterPos4d(x, y, z, w); }
-            public static void glRasterPos4i(int x, int y, int z, int w) { GLSMDraws.glRasterPos4i(x, y, z, w); }
-
-            public static void setFilter(boolean bilinear, boolean mipmap) { GLSMTextures.setFilter(bilinear, mipmap); }
-
-    public static void glBegin(int mode) { GLSMDraws.glBegin(mode); }
-
-    public static void glEnd() { GLSMDraws.glEnd(); }
 
     // Vertex methods for display list recording and live immediate mode
-    public static void glVertex2f(float x, float y) { GLSMDraws.glVertex2f(x, y); }
 
-            public static void glVertex2i(int x, int y) { GLSMDraws.glVertex2i(x, y); }
-
-            public static void glVertex2d(double x, double y) { GLSMDraws.glVertex2d(x, y); }
-
-    public static void glVertex3f(float x, float y, float z) { GLSMDraws.glVertex3f(x, y, z); }
-
-            public static void glVertex3d(double x, double y, double z) { GLSMDraws.glVertex3d(x, y, z); }
-
-            public static void glVertex3i(int x, int y, int z) { GLSMDraws.glVertex3i(x, y, z); }
-
-    public static void glDrawElements(int mode, ByteBuffer indices) { GLSMDraws.glDrawElements(mode, indices); }
-
-    public static void glDrawElements(int mode, IntBuffer indices) { GLSMDraws.glDrawElements(mode, indices); }
-
-    public static void glDrawElements(int mode, ShortBuffer indices) { GLSMDraws.glDrawElements(mode, indices); }
-
-    public static void glDrawElements(int mode, int count, int type, ByteBuffer indices) { GLSMDraws.glDrawElements(mode, count, type, indices); }
-
-    public static void glDrawElements(int mode, int count, ByteBuffer indices) { GLSMDraws.glDrawElements(mode, count, indices); }
-
-    public static void glDrawElements(int mode, int indices_count, int type, long indices_buffer_offset) { GLSMDraws.glDrawElements(mode, indices_count, type, indices_buffer_offset); }
-
-    public static void glDrawBuffer(int mode) { GLSMFramebuffer.glDrawBuffer(mode); }
-
-            public static void glMultiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) { GLSMDraws.glMultiDrawElementsIndirect(mode, type, indirect, drawcount, stride); }
-
-            public static void glMultiDrawElementsBaseVertex(int mode, long pCount, int type, long pIndices, int drawcount, long pBaseVertex) { GLSMDraws.glMultiDrawElementsBaseVertex(mode, pCount, type, pIndices, drawcount, pBaseVertex); }
-
-            public static void glDrawElementsBaseVertex(int mode, int count, int type, long indices, int basevertex) { GLSMDraws.glDrawElementsBaseVertex(mode, count, type, indices, basevertex); }
-
-            public static void glDrawRangeElements(int mode, int start, int end, int count, int type, long indices) { GLSMDraws.glDrawRangeElements(mode, start, end, count, type, indices); }
-
-            public static void glDrawRangeElementsBaseVertex(int mode, int start, int end, int count, int type, long indices, int baseVertex) { GLSMDraws.glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, baseVertex); }
-
-            public static void glMultiDrawArrays(int mode, IntBuffer firsts, IntBuffer counts) { GLSMDraws.glMultiDrawArrays(mode, firsts, counts); }
-
-            public static void glMultiDrawArrays(int mode, int[] firsts, int[] counts) { GLSMDraws.glMultiDrawArrays(mode, firsts, counts); }
-
-            public static void glMultiDrawArraysIndirectCount(int mode, long indirect, long drawcount, int maxdrawcount, int stride) { GLSMDraws.glMultiDrawArraysIndirectCount(mode, indirect, drawcount, maxdrawcount, stride); }
 
     public static void glMultiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
         preDrawFFP();
@@ -1579,17 +1296,6 @@ public class GLStateManager {
         EXECUTOR.multiDrawArraysIndirect(mode, indirect, drawcount, stride);
     }
 
-            public static void glMultiDrawElementsIndirectCount(int mode, int type, long indirect, long drawcount, int maxdrawcount, int stride) { GLSMDraws.glMultiDrawElementsIndirectCount(mode, type, indirect, drawcount, maxdrawcount, stride); }
-
-            public static void glPrimitiveRestartIndex(int index) { GLSMDraws.glPrimitiveRestartIndex(index); }
-
-    public static void glPointParameterf(int pname, float param) { GLSMRasterizer.glPointParameterf(pname, param); }
-
-    public static void glPointParameteri(int pname, int param) { GLSMRasterizer.glPointParameteri(pname, param); }
-
-    public static void glPointParameter(int pname, FloatBuffer params) { GLSMRasterizer.glPointParameter(pname, params); }
-
-    public static void glPointParameter(int pname, IntBuffer params) { GLSMRasterizer.glPointParameter(pname, params); }
 
     /**
      * Applies one {@code glPointParameter} call. {@code GL_POINT_SIZE_MIN}/{@code GL_MAX} and
@@ -1636,39 +1342,20 @@ public class GLStateManager {
         EXECUTOR.pointParameteri(GL20.GL_POINT_SPRITE_COORD_ORIGIN, point.getSpriteCoordOrigin());
     }
 
-    public static boolean framebufferCompletenessIsMeaningful() { return GLSMFramebuffer.framebufferCompletenessIsMeaningful(); }
 
     public static String getRenderBackendName() {
         return EXECUTOR.getName();
     }
 
     /** Full pre-draw preparation for an indexed/unprepared draw of the given GL primitive mode. */
-            public static void preDraw(int drawMode) { GLSMDraws.preDraw(drawMode); }
 
     /** Full pre-draw preparation when the primitive mode is unknown or not line-based. */
-            public static void preDraw() { GLSMDraws.preDraw(); }
 
-            public static boolean consumeUnit23TexCoordSetDuringDraw() { return GLSMCurrentAttribs.consumeUnit23TexCoordSetDuringDraw(); }
-
-            public static void forceAttribDefaultsDirty() { GLSMCurrentAttribs.forceAttribDefaultsDirty(); }
-
-            public static void trackMaxBoundTextureUnit(int unit) { GLSMTextures.trackMaxBoundTextureUnit(unit); }
-
-            public static void setOverlayColor(float r, float g, float b, float a) { GLSMCurrentAttribs.setOverlayColor(r, g, b, a); }
-
-            public static void setShaderColor(float r, float g, float b, float a) { GLSMCurrentAttribs.setShaderColor(r, g, b, a); }
-
-            public static void forcePixelUnpackState(PixelStoreState target) { GLSMTextures.forcePixelUnpackState(target); }
-
-            public static void restorePixelUnpackState(PixelStoreState applied) { GLSMTextures.restorePixelUnpackState(applied); }
 
     public static void incrementFragmentGeneration() {
         ctx().fragmentGeneration++;
     }
 
-            public static void glDrawElementsInstanced(int mode, int count, int type, long indices, int primcount) { GLSMDraws.glDrawElementsInstanced(mode, count, type, indices, primcount); }
-
-            public static void glDrawArraysInstanced(int mode, int first, int count, int primcount) { GLSMDraws.glDrawArraysInstanced(mode, first, count, primcount); }
 
     static void preDrawFFP() {
         final VAOManager vaos = ctx().vaos;
@@ -1703,7 +1390,6 @@ public class GLStateManager {
         }
     }
 
-    public static void glDrawArrays(int mode, int first, int count) { GLSMDraws.glDrawArrays(mode, first, count); }
 
     /**
      * The conventional texcoord slot of the current client active texture unit. {@link #glClientActiveTexture}
@@ -1743,142 +1429,11 @@ public class GLStateManager {
         ctx().vaos.setConventional(conv, size, type, normalized, stride, pointer);
     }
 
-    public static void glVertexPointer(int size, int stride, IntBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
-
-    public static void glVertexPointer(int size, int stride, ShortBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
-
-    public static void glVertexPointer(int size, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
-
-    public static void glVertexPointer(int size, int stride, DoubleBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
-
-    public static void glVertexPointer(int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glVertexPointer(size, type, stride, pointer); }
-
-    public static void glVertexPointer(int size, int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glVertexPointer(size, type, stride, pointer_buffer_offset); }
-
-            public static void glColorPointer(int size, int stride, FloatBuffer pointer) { GLSMVertexInput.glColorPointer(size, stride, pointer); }
-
-            public static void glColorPointer(int size, int stride, DoubleBuffer pointer) { GLSMVertexInput.glColorPointer(size, stride, pointer); }
-
-            public static void glColorPointer(int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glColorPointer(size, type, stride, pointer); }
-
-            public static void glColorPointer(int size, boolean unsigned, int stride, ByteBuffer pointer) { GLSMVertexInput.glColorPointer(size, unsigned, stride, pointer); }
-
-            public static void glColorPointer(int size, int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glColorPointer(size, type, stride, pointer_buffer_offset); }
-
-            public static void glNormalPointer(int stride, FloatBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
-
-            public static void glNormalPointer(int stride, ByteBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
-
-            public static void glNormalPointer(int stride, IntBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
-
-            public static void glNormalPointer(int stride, DoubleBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
-
-            public static void glNormalPointer(int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
-
-            public static void glNormalPointer(int type, int stride, FloatBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
-
-            public static void glNormalPointer(int type, int stride, ShortBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
-
-            public static void glNormalPointer(int type, int stride, IntBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
-
-            public static void glNormalPointer(int type, int stride, DoubleBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
-
-            public static void glNormalPointer(int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glNormalPointer(type, stride, pointer_buffer_offset); }
-
-    public static void glTexCoordPointer(int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int stride, FloatBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int stride, IntBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int stride, ShortBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int stride, DoubleBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int type, int stride, FloatBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int type, int stride, ShortBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int type, int stride, IntBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int type, int stride, DoubleBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
-
-    public static void glTexCoordPointer(int size, int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer_buffer_offset); }
-
-    public static void glEdgeFlagPointer(int stride, ByteBuffer pointer) { GLSMVertexInput.glEdgeFlagPointer(stride, pointer); }
-
-    public static void glEdgeFlagPointer(int stride, long pointer_buffer_offset) { GLSMVertexInput.glEdgeFlagPointer(stride, pointer_buffer_offset); }
-
-    public static void glFogCoordPointer(int type, FloatBuffer data) { GLSMVertexInput.glFogCoordPointer(type, data); }
-
-    public static void glFogCoordPointer(int type, DoubleBuffer data) { GLSMVertexInput.glFogCoordPointer(type, data); }
-
-    public static void glFogCoordPointer(int type, int stride, long data_buffer_offset) { GLSMVertexInput.glFogCoordPointer(type, stride, data_buffer_offset); }
-
-    public static void glSecondaryColorPointer(int size, int stride, FloatBuffer data) { GLSMVertexInput.glSecondaryColorPointer(size, stride, data); }
-
-    public static void glSecondaryColorPointer(int size, int stride, DoubleBuffer data) { GLSMVertexInput.glSecondaryColorPointer(size, stride, data); }
-
-    public static void glSecondaryColorPointer(int size, boolean unsigned, int stride, ByteBuffer data) { GLSMVertexInput.glSecondaryColorPointer(size, unsigned, stride, data); }
-
-    public static void glSecondaryColorPointer(int size, int type, int stride, long data_buffer_offset) { GLSMVertexInput.glSecondaryColorPointer(size, type, stride, data_buffer_offset); }
-
-    /**
-     * Answers the pointer of a conventional client array. Client-side pointers report the address of the
-     * memory GLSM captured for them, buffer-backed arrays report their offset, and an array that was never
-     * specified reports {@code null}.
-     */
-    public static ByteBuffer glGetPointer(int pname, long result_size) { return GLSMVertexInput.glGetPointer(pname, result_size); }
-
-    public static void glEnableClientState(int cap) { GLSMVertexInput.glEnableClientState(cap); }
-
-    public static void glDisableClientState(int cap) { GLSMVertexInput.glDisableClientState(cap); }
-
-    public static void glVertexAttrib2f(int index, float v0, float v1) { GLSMCurrentAttribs.glVertexAttrib2f(index, v0, v1); }
-
-    public static void glVertexAttrib2s(int index, short v0, short v1) { GLSMCurrentAttribs.glVertexAttrib2s(index, v0, v1); }
-
-            public static void glVertexAttrib3f(int index, float v0, float v1, float v2) { GLSMCurrentAttribs.glVertexAttrib3f(index, v0, v1, v2); }
-
-    public static void glVertexAttrib4f(int index, float v0, float v1, float v2, float v3) { GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3); }
-
-    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long offset) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, offset); }
-
-    public static void glVertexAttribPointer(int index, int size, boolean normalized, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, normalized, stride, pointer); }
-
-    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
-
-    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, DoubleBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
-
-    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, IntBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
-
-    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, ShortBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
-
-    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, ByteBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
-
-            public static void glVertexAttribIPointer(int index, int size, int type, int stride, long offset) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, offset); }
-
-            public static void glVertexAttribIPointer(int index, int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, pointer); }
-
-            public static void glVertexAttribIPointer(int index, int size, int type, int stride, IntBuffer pointer) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, pointer); }
-
-            public static void glVertexAttribIPointer(int index, int size, int type, int stride, ShortBuffer pointer) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, pointer); }
-
-            public static void glVertexAttribDivisor(int index, int divisor) { GLSMVertexInput.glVertexAttribDivisor(index, divisor); }
 
     public static void glVertexAttribDivisorARB(int index, int divisor) {
         glVertexAttribDivisor(index, divisor);
     }
 
-    public static void glGetVertexAttrib(int index, int pname, IntBuffer params) { EXECUTOR.getVertexAttribi(index, pname, params); }
-    public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) { EXECUTOR.bindVertexBuffer(bindingindex, buffer, offset, stride); }
-    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
-    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
-    public static void glVertexAttribBinding(int attribindex, int bindingindex) { EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
-
-    public static void glEnableVertexAttribArray(int index) { GLSMVertexInput.glEnableVertexAttribArray(index); }
-
-    public static void glDisableVertexAttribArray(int index) { GLSMVertexInput.glDisableVertexAttribArray(index); }
 
     static int clientStateToVertexFlag(int cap) {
         return switch (cap) {
@@ -1900,9 +1455,6 @@ public class GLStateManager {
 
     static final int CLIENT_ATTRIB_STACK_DEPTH = 16;
 
-    public static void glPushClientAttrib(int mask) { GLSMAttribStack.glPushClientAttrib(mask); }
-
-    public static void glPopClientAttrib() { GLSMAttribStack.glPopClientAttrib(); }
 
     /** Drives the driver back to the pixel store state a matching {@code glPushClientAttrib} recorded. */
     static void restorePixelStore(PixelStoreState unpack, PixelStoreState pack) {
@@ -1912,67 +1464,11 @@ public class GLStateManager {
         ctx().pixelPackState = pack;
     }
 
-            public static void glInterleavedArrays(int format, int stride, long pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
-
-            public static void glInterleavedArrays(int format, int stride, ByteBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
-
-            public static void glInterleavedArrays(int format, int stride, FloatBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
-
-            public static void glInterleavedArrays(int format, int stride, DoubleBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
-
-            public static void glInterleavedArrays(int format, int stride, IntBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
-
-            public static void glInterleavedArrays(int format, int stride, ShortBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
-
-    public static void glLogicOp(int opcode) { GLSMBlend.glLogicOp(opcode); }
-
-            public static void defaultBlendFunc() { GLSMBlend.defaultBlendFunc(); }
-
-            public static void enableCull() { GLSMRasterizer.enableCull(); }
-
-            public static void disableCull() { GLSMRasterizer.disableCull(); }
-
-            public static void enableDepthTest() { GLSMDepthStencilAlpha.enableDepthTest(); }
-
-            public static void disableDepthTest() { GLSMDepthStencilAlpha.disableDepthTest(); }
-
-            public static void enableLighting() { GLSMLighting.enableLighting(); }
-
-            public static void enableLight(int light) { GLSMLighting.enableLight(light); }
-
-            public static void enableColorMaterial() { GLSMLighting.enableColorMaterial(); }
-
-            public static void disableColorMaterial() { GLSMLighting.disableColorMaterial(); }
-
-            public static void disableLighting() { GLSMLighting.disableLighting(); }
-
-            public static void disableLight(int light) { GLSMLighting.disableLight(light); }
-
-            public static void enableRescaleNormal() { GLSMLighting.enableRescaleNormal(); }
-
-            public static void disableRescaleNormal() { GLSMLighting.disableRescaleNormal(); }
-
-            public static void enableFog() { GLSMFog.enableFog(); }
-
-            public static void disableFog() { GLSMFog.disableFog(); }
-
-    public static void glFog(int pname, FloatBuffer param) { GLSMFog.glFog(pname, param); }
-
-    public static void glFog(int pname, IntBuffer param) { GLSMFog.glFog(pname, param); }
-
-            public static Vector3d getFogColor() { return GLSMFog.getFogColor(); }
-
-            public static void fogColor(float red, float green, float blue, float alpha) { GLSMFog.fogColor(red, green, blue, alpha); }
-
-    public static void glFogf(int pname, float param) { GLSMFog.glFogf(pname, param); }
-
-    public static void glFogi(int pname, int param) { GLSMFog.glFogi(pname, param); }
 
     public static void setFogBlack() {
         glFogf(GL11.GL_FOG_COLOR, 0.0F);
     }
 
-    public static void glShadeModel(int mode) { GLSMRasterizer.glShadeModel(mode); }
 
     static void onDeleteTexture(int id) {
         TextureInfoCache.INSTANCE.onDeleteTexture(id);
@@ -2182,9 +1678,6 @@ public class GLStateManager {
         EXECUTOR.handleSwapBuffers();
     }
 
-    public static void glNewList(int list, int mode) { GLSMDraws.glNewList(list, mode); }
-
-    public static void glEndList() { GLSMDraws.glEndList(); }
 
     /**
      * Check if we're currently recording a display list.
@@ -2208,23 +1701,6 @@ public class GLStateManager {
 
     static final DisplayListIDAllocator displayListIdAllocator = new DisplayListIDAllocator();
 
-    public static int glGenLists(int range) { return GLSMDraws.glGenLists(range); }
-
-            public static boolean glIsList(int list) { return GLSMDraws.glIsList(list); }
-
-    /**
-     * Delete display lists and free their VBO resources.
-     */
-    public static void glDeleteLists(int list, int range) { GLSMDraws.glDeleteLists(list, range); }
-
-    /**
-     * Get a compiled display list from the cache. Used for executing nested display lists.
-     *
-     * @return The CompiledDisplayList, or null if not found
-     */
-            public static CompiledDisplayList getDisplayList(int list) { return GLSMDraws.getDisplayList(list); }
-
-    public static void glCallList(int list) { GLSMDraws.glCallList(list); }
 
     public static void pushState(int mask) {
         pushStateLive(StateSet.forMask(mask));
@@ -2394,9 +1870,6 @@ public class GLStateManager {
         DisplayListManager.liveStatePopped(poppedDepth);
     }
 
-            public static void retainModifiedState(int depth, RetainedState out) { GLSMAttribStack.retainModifiedState(depth, out); }
-
-            public static void applyRetainedState(RetainedState in) { GLSMAttribStack.applyRetainedState(in); }
 
     static void applyRetainedChanges(GLContextState glCtx, RetainedState in, int first) {
         // Replaying a retained snapshot changes state the batch did not record per draw.
@@ -2610,21 +2083,6 @@ public class GLStateManager {
         }
     }
 
-    public static void glClear(int mask) { GLSMFramebuffer.glClear(mask); }
-
-    public static void glPushAttrib(int mask) { GLSMAttribStack.glPushAttrib(mask); }
-
-    public static void glPopAttrib() { GLSMAttribStack.glPopAttrib(); }
-
-    public static void glMatrixMode(int mode) { GLSMMatrices.glMatrixMode(mode); }
-
-    public static void glLoadMatrix(FloatBuffer m) { GLSMMatrices.glLoadMatrix(m); }
-
-    public static void glLoadMatrix(DoubleBuffer m) { GLSMMatrices.glLoadMatrix(m); }
-
-            public static void setModelViewMatrix(Matrix4fc m) { GLSMMatrices.setModelViewMatrix(m); }
-
-            public static void setProjectionMatrix(Matrix4fc m) { GLSMMatrices.setProjectionMatrix(m); }
 
     public static Matrix4fStack getMatrixStack() {
         return getMatrixStack(ctx());
@@ -2664,65 +2122,22 @@ public class GLStateManager {
         }
     }
 
-    public static void glLoadIdentity() { GLSMMatrices.glLoadIdentity(); }
-
-    public static void glTranslatef(float x, float y, float z) { GLSMMatrices.glTranslatef(x, y, z); }
-
-    public static void glTranslated(double x, double y, double z) { GLSMMatrices.glTranslated(x, y, z); }
-
-    public static void glScalef(float x, float y, float z) { GLSMMatrices.glScalef(x, y, z); }
-
-    public static void glScaled(double x, double y, double z) { GLSMMatrices.glScaled(x, y, z); }
 
     static final Matrix4f multMatrix = new Matrix4f();
 
-    public static void glMultMatrix(FloatBuffer floatBuffer) { GLSMMatrices.glMultMatrix(floatBuffer); }
 
     public static final Matrix4d conversionMatrix4d = new Matrix4d();
     public static final Matrix4f conversionMatrix4f = new Matrix4f();
 
-    public static void glMultMatrix(DoubleBuffer matrix) { GLSMMatrices.glMultMatrix(matrix); }
-
-            public static void applyMultMatrix(Matrix4f multMatrix) { GLSMMatrices.applyMultMatrix(multMatrix); }
 
     static final Vector3f rotation = new Vector3f();
 
-    public static void glRotatef(float angle, float x, float y, float z) { GLSMMatrices.glRotatef(angle, x, y, z); }
-
-    public static void glRotated(double angle, double x, double y, double z) { GLSMMatrices.glRotated(angle, x, y, z); }
-
-    public static void glOrtho(double left, double right, double bottom, double top, double zNear, double zFar) { GLSMMatrices.glOrtho(left, right, bottom, top, zNear, zFar); }
-
-    public static void glFrustum(double left, double right, double bottom, double top, double zNear, double zFar) { GLSMMatrices.glFrustum(left, right, bottom, top, zNear, zFar); }
-
-    public static void glPushMatrix() { GLSMMatrices.glPushMatrix(); }
-
-    public static void glPopMatrix() { GLSMMatrices.glPopMatrix(); }
 
     static final Matrix4f gluMatrix = new Matrix4f();
     static final Matrix4f gluMatrix2 = new Matrix4f();
     static final Vector4f gluVec4 = new Vector4f();
     static final FloatBuffer gluBuffer = BufferUtils.createFloatBuffer(16);
 
-            public static void gluPerspective(float fovy, float aspect, float zNear, float zFar) { GLSMMatrices.gluPerspective(fovy, aspect, zNear, zFar); }
-
-            public static void gluLookAt(float eyex, float eyey, float eyez, float centerx, float centery, float centerz, float upx, float upy, float upz) { GLSMMatrices.gluLookAt(eyex, eyey, eyez, centerx, centery, centerz, upx, upy, upz); }
-
-            public static void gluOrtho2D(float left, float right, float bottom, float top) { GLSMMatrices.gluOrtho2D(left, right, bottom, top); }
-
-            public static void gluPickMatrix(float x, float y, float deltaX, float deltaY, IntBuffer viewport) { GLSMMatrices.gluPickMatrix(x, y, deltaX, deltaY, viewport); }
-
-            public static int gluBuild2DMipmaps(int target, int components, int width, int height, int format, int type, ByteBuffer data) { return GLSMMatrices.gluBuild2DMipmaps(target, components, width, height, format, type, data); }
-
-            public static String gluErrorString(int errorCode) { return GLSMMatrices.gluErrorString(errorCode); }
-
-            public static boolean gluUnProject(float winx, float winy, float winz, FloatBuffer modelMatrix, FloatBuffer projMatrix, IntBuffer viewport, FloatBuffer obj_pos) { return GLSMMatrices.gluUnProject(winx, winy, winz, modelMatrix, projMatrix, viewport, obj_pos); }
-
-    public static void glViewport(int x, int y, int width, int height) { GLSMRasterizer.glViewport(x, y, width, height); }
-
-            public static int getActiveTextureUnit() { return GLSMTextures.getActiveTextureUnit(); }
-
-            public static int getListMode() { return GLSMDraws.getListMode(); }
 
     /**
      * Resolves the TextureInfo of the currently bound 2D texture, preferring the per-context
@@ -2762,13 +2177,6 @@ public class GLStateManager {
         return false;
     }
 
-            public static boolean updateTexParameteriCache(int target, int texture, int pname, int param) { return GLSMTextures.updateTexParameteriCache(target, texture, pname, param); }
-
-            static boolean updateTexParameteriCache(TextureInfo info, int pname, int param) { return GLSMTextures.updateTexParameteriCache(info, pname, param); }
-
-    public static void glTexParameter(int target, int pname, IntBuffer params) { GLSMTextures.glTexParameter(target, pname, params); }
-
-    public static void glTexParameter(int target, int pname, FloatBuffer params) { GLSMTextures.glTexParameter(target, pname, params); }
 
     /** LWJGL3 array-signature variants used by kirino's texture accessors. */
     public static void glTexParameteriv(int target, int pname, int[] params) {
@@ -2787,13 +2195,6 @@ public class GLStateManager {
         EXECUTOR.texParameterIuiv(target, pname, IntBuffer.wrap(params));
     }
 
-    public static void glTexParameteri(int target, int pname, int param) { GLSMTextures.glTexParameteri(target, pname, param); }
-
-            public static boolean updateTexParameterfCache(int target, int texture, int pname, float param) { return GLSMTextures.updateTexParameterfCache(target, texture, pname, param); }
-
-            static boolean updateTexParameterfCache(TextureInfo info, int pname, float param) { return GLSMTextures.updateTexParameterfCache(info, pname, param); }
-
-    public static void glTexParameterf(int target, int pname, float param) { GLSMTextures.glTexParameterf(target, pname, param); }
 
     public static int getTexParameterOrDefault(int texture, int pname, IntSupplier defaultSupplier) {
         final TextureInfo info = TextureInfoCache.INSTANCE.getInfo(texture);
@@ -2824,18 +2225,11 @@ public class GLStateManager {
         };
     }
 
-    public static int glGetTexParameteri(int target, int pname) { return GLSMTextures.glGetTexParameteri(target, pname); }
-
-            public static float glGetTexParameterf(int target, int pname) { return GLSMTextures.glGetTexParameterf(target, pname); }
-
-    public static int glGetTexLevelParameteri(int target, int level, int pname) { return GLSMTextures.glGetTexLevelParameteri(target, level, pname); }
 
     public static float glGetTexLevelParameterf(int target, int level, int pname) {
         return glGetTexLevelParameteri(target, level, pname);
     }
 
-    public static void glGetTexImage(int target, int level, int format, int type, ByteBuffer pixels) { GLSMTextures.glGetTexImage(target, level, format, type, pixels); }
-    public static void glGetTexImage(int target, int level, int format, int type, IntBuffer pixels) { GLSMTextures.glGetTexImage(target, level, format, type, pixels); }
 
     static void getTexImageViaFboReadPixels(int target, int level, int format, int type, Buffer pixels) {
         if (target != GL11.GL_TEXTURE_2D) {
@@ -2897,18 +2291,6 @@ public class GLStateManager {
         }
     }
 
-            public static void glReadPixels(int x, int y, int width, int height, int format, int type, ByteBuffer pixels) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixels); }
-            public static void glReadPixels(int x, int y, int width, int height, int format, int type, FloatBuffer pixels) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixels); }
-            public static void glReadPixels(int x, int y, int width, int height, int format, int type, IntBuffer pixels) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixels); }
-
-    /**
-     * Reads pixels into the currently bound pixel-pack buffer at a byte offset. This overload
-     * preserves that binding for PBO-backed capture paths that pass a raw OpenGL buffer offset.
-     */
-            public static void glReadPixels(int x, int y, int width, int height, int format, int type, long pixelBufferOffset) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixelBufferOffset); }
-            public static void glTexStorage2D(int target, int levels, int internalFormat, int width, int height) { GLSMTextures.glTexStorage2D(target, levels, internalFormat, width, height); }
-
-            public static void glClearTexImage(int texture, int level, int format, int type, ByteBuffer data) { GLSMTextures.glClearTexImage(texture, level, format, type, data); }
 
     public static void glClearTexSubImage(int texture, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer data) {
         recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.BEGIN, texture, level);
@@ -2917,21 +2299,6 @@ public class GLStateManager {
         gpuCheckpoint(GpuCommandType.CLEAR_TEX_IMAGE);
     }
 
-            public static int glCreateTextures(int target) { return GLSMTextures.glCreateTextures(target); }
-
-    public static void glCreateTextures(int target, IntBuffer textures) { GLSMTextures.glCreateTextures(target, textures); }
-
-    public static void glCreateTextures(int target, int[] textures) { GLSMTextures.glCreateTextures(target, textures); }
-
-    public static void glBindTextures(int first, int count, IntBuffer textures) { GLSMTextures.glBindTextures(first, count, textures); }
-
-    public static void glBindTextures(int first, IntBuffer textures) { GLSMTextures.glBindTextures(first, textures); }
-
-    public static void glBindTextures(int first, int[] textures) { GLSMTextures.glBindTextures(first, textures); }
-
-    public static void glBindTextureUnit(int unit, int texture) { GLSMTextures.glBindTextureUnit(unit, texture); }
-
-    public static void glBindMultiTextureEXT(int texunit, int target, int texture) { GLSMTextures.glBindMultiTextureEXT(texunit, target, texture); }
 
     /** DSA texture parameter paths recover the target from the GLSM-side cache (set at glCreateTextures). */
     private static int dsaTargetOf(int texture) {
@@ -3098,24 +2465,6 @@ public class GLStateManager {
         restorePixelPackBuffer();
     }
 
-            public static int glGenSamplers() { return GLSMTextures.glGenSamplers(); }
-            public static void glDeleteSamplers(int sampler) { GLSMTextures.glDeleteSamplers(sampler); }
-            public static void glBindSampler(int unit, int sampler) { GLSMTextures.glBindSampler(unit, sampler); }
-            public static void glBindSamplers(int first, int count, IntBuffer samplers) { GLSMTextures.glBindSamplers(first, count, samplers); }
-            public static void glBindSamplers(int first, IntBuffer samplers) { GLSMTextures.glBindSamplers(first, samplers); }
-            public static void glBindSamplers(int first, int[] samplers) { GLSMTextures.glBindSamplers(first, samplers); }
-    public static void glSamplerParameteri(int sampler, int pname, int param) { GLSMTextures.glSamplerParameteri(sampler, pname, param); }
-    public static void glSamplerParameterf(int sampler, int pname, float param) { GLSMTextures.glSamplerParameterf(sampler, pname, param); }
-    public static void glSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
-    public static void glSamplerParameteriv(int sampler, int pname, int[] params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
-    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIiv(sampler, pname, params); }
-    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIuiv(sampler, pname, params); }
-    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
-    public static void glSamplerParameterfv(int sampler, int pname, float[] params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
-    public static void glGetSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameteriv(sampler, pname, params); }
-    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIiv(sampler, pname, params); }
-    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIuiv(sampler, pname, params); }
-    public static void glGetSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glGetSamplerParameterfv(sampler, pname, params); }
 
     static void glMaterialFront(int pname, FloatBuffer params) {
         switch (pname) {
@@ -3185,46 +2534,9 @@ public class GLStateManager {
         }
     }
 
-    public static void glMaterial(int face, int pname, FloatBuffer params) { GLSMLighting.glMaterial(face, pname, params); }
-
-    public static void glMaterial(int face, int pname, IntBuffer params) { GLSMLighting.glMaterial(face, pname, params); }
-
-    public static void glMaterialf(int face, int pname, float val) { GLSMLighting.glMaterialf(face, pname, val); }
-
-            public static void glMateriali(int face, int pname, int val) { GLSMLighting.glMateriali(face, pname, val); }
-
-    public static void glLight(int light, int pname, FloatBuffer params) { GLSMLighting.glLight(light, pname, params); }
-
-    public static void glLight(int light, int pname, IntBuffer params) { GLSMLighting.glLight(light, pname, params); }
-
-    public static void glLightf(int light, int pname, float param) { GLSMLighting.glLightf(light, pname, param); }
-
-    public static void glLighti(int light, int pname, int param) { GLSMLighting.glLighti(light, pname, param); }
-
-    public static void glLightModel(int pname, FloatBuffer params) { GLSMLighting.glLightModel(pname, params); }
-
-    public static void glLightModel(int pname, IntBuffer params) { GLSMLighting.glLightModel(pname, params); }
-
-    public static void glLightModelf(int pname, float param) { GLSMLighting.glLightModelf(pname, param); }
-
-    public static void glLightModeli(int pname, int param) { GLSMLighting.glLightModeli(pname, param); }
-
-    public static void glColorMaterial(int face, int mode) { GLSMLighting.glColorMaterial(face, mode); }
-
-            public static void glDepthRange(double near, double far) { GLSMDepthStencilAlpha.glDepthRange(near, far); }
-
-    public static void glUseProgram(int program) { GLSMPrograms.glUseProgram(program); }
 
     // Missing GL commands from Mesa cross-check
-            public static void glTexImage1D(int target, int level, int internalformat, int width, int border, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexImage1D(target, level, internalformat, width, border, format, type, pixels); }
 
-            public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels); }
-
-            public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, IntBuffer pixels) { GLSMTextures.glTexImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels); }
-
-            public static void glTexSubImage1D(int target, int level, int xoffset, int width, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexSubImage1D(target, level, xoffset, width, format, type, pixels); }
-
-    public static void glLineWidth(float width) { GLSMRasterizer.glLineWidth(width); }
 
     public static void prepareWideLineEmulation(int drawMode) {
         final GLContextState glCtx = ctx();
@@ -3246,14 +2558,8 @@ public class GLStateManager {
         }
     }
 
-            public static void glFlush() { GLSMDraws.glFlush(); }
-
-            public static void glFinish() { GLSMDraws.glFinish(); }
-
-    public static int glGetError() { return GLSMQueries.glGetError(); }
 
     /** LWJGL2 {@code Util.checkGLError} semantics: throw on any pending GL error. */
-            public static void checkGLError() { GLSMQueries.checkGLError(); }
 
     /**
      * Redirect target for {@code GLContext.getCapabilities()} call sites: the ASM redirector
@@ -3264,13 +2570,6 @@ public class GLStateManager {
         return capabilities;
     }
 
-    public static String glGetString(int pname) { return GLSMQueries.glGetString(pname); }
-
-    public static String glGetStringi(int name, int index) { return GLSMQueries.glGetStringi(name, index); }
-
-    public static void glShaderSource(int shader, CharSequence source) { GLSMPrograms.glShaderSource(shader, source); }
-
-    public static void glShaderSource(int shader, ByteBuffer source) { GLSMPrograms.glShaderSource(shader, source); }
 
     static String decodeShaderSourceString(long strings, long lengths, int i) {
         final long strAddr = MemoryUtilities.memGetAddress(strings + (long) i * Pointer.POINTER_SIZE);
@@ -3278,46 +2577,12 @@ public class GLStateManager {
         return len < 0 ? MemoryUtilities.memUTF8(strAddr) : MemoryUtilities.memUTF8(strAddr, len);
     }
 
-            public static void nglShaderSource(int shader, int count, long strings, long lengths) { GLSMPrograms.nglShaderSource(shader, count, strings, lengths); }
-
-    public static void glShaderSource(int shader, CharSequence[] sources) { GLSMPrograms.glShaderSource(shader, sources); }
 
     /** Check shader type to determine if fragment output transformation is needed. */
     static boolean isFragmentShader(int shader) {
         return EXECUTOR.getShaderi(shader, GL20.GL_SHADER_TYPE) == GL20.GL_FRAGMENT_SHADER;
     }
 
-    public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
-
-    public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) { GLSMTextures.glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
-
-    public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels_buffer_offset) { GLSMTextures.glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels_buffer_offset); }
-
-    public static TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) { return GLSMTextures.beginTextureStaging(level, x, y, width, height); }
-
-    public static boolean commitTextureStaging(TextureStaging staging) { return GLSMTextures.commitTextureStaging(staging); }
-
-    public static void abandonTextureStaging(TextureStaging staging) { GLSMTextures.abandonTextureStaging(staging); }
-
-    public static void trimTextureStaging() { GLSMTextures.trimTextureStaging(); }
-
-            public static void glTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels); }
-
-            public static void glCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) { GLSMTextures.glCopyTexImage1D(target, level, internalFormat, x, y, width, border); }
-
-    public static void glCopyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) { GLSMTextures.glCopyTexImage2D(target, level, internalFormat, x, y, width, height, border); }
-
-            public static void glCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) { GLSMTextures.glCopyTexSubImage1D(target, level, xoffset, x, y, width); }
-
-    public static void glCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) { GLSMTextures.glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
-
-            public static void glCopyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) { GLSMTextures.glCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height); }
-
-    public static void glCullFace(int mode) { GLSMRasterizer.glCullFace(mode); }
-
-    public static void glFrontFace(int mode) { GLSMRasterizer.glFrontFace(mode); }
-
-    public static void glHint(int target, int hint) { GLSMRasterizer.glHint(target, hint); }
 
     /** Whether {@code glHint} accepts the target on the core profile. */
     static boolean isDriverHint(int target) {
@@ -3370,39 +2635,6 @@ public class GLStateManager {
         }
     }
 
-    public static void glLineStipple(int factor, short pattern) { GLSMRasterizer.glLineStipple(factor, pattern); }
-
-    public static void glPointSize(float size) { GLSMRasterizer.glPointSize(size); }
-
-    public static void glPolygonMode(int face, int polygonMode) { GLSMRasterizer.glPolygonMode(face, polygonMode); }
-
-    public static void glPolygonOffset(float factor, float units) { GLSMRasterizer.glPolygonOffset(factor, units); }
-
-            public static void glPolygonOffsetClamp(float factor, float units, float clamp) { GLSMRasterizer.glPolygonOffsetClamp(factor, units, clamp); }
-
-    public static void glReadBuffer(int mode) { GLSMFramebuffer.glReadBuffer(mode); }
-
-    public static void glScissor(int x, int y, int width, int height) { GLSMRasterizer.glScissor(x, y, width, height); }
-
-    public static void glStencilFunc(int func, int ref, int mask) { GLSMDepthStencilAlpha.glStencilFunc(func, ref, mask); }
-
-    public static void glStencilMask(int mask) { GLSMDepthStencilAlpha.glStencilMask(mask); }
-
-    public static void glStencilOp(int fail, int zfail, int zpass) { GLSMDepthStencilAlpha.glStencilOp(fail, zfail, zpass); }
-
-    public static void glPixelStorei(int pname, int param) { GLSMTextures.glPixelStorei(pname, param); }
-
-            public static void glPixelStoref(int pname, float param) { GLSMTextures.glPixelStoref(pname, param); }
-
-            public static void glCallLists(IntBuffer lists) { GLSMDraws.glCallLists(lists); }
-
-            public static void glCallLists(ShortBuffer lists) { GLSMDraws.glCallLists(lists); }
-
-            public static void glCallLists(ByteBuffer lists) { GLSMDraws.glCallLists(lists); }
-
-            public static void glListBase(int base) { GLSMDraws.glListBase(base); }
-
-    public static void glClipPlane(int plane, DoubleBuffer equation) { GLSMRasterizer.glClipPlane(plane, equation); }
 
     /**
      * {@code glClipControl} (GL 4.5): writes the clip control ledger, the household state both
@@ -3415,31 +2647,13 @@ public class GLStateManager {
     }
 
     /** Returns true if any GL_CLIP_PLANE0..7 is currently enabled. */
-            public static boolean anyClipPlaneEnabled() { return GLSMRasterizer.anyClipPlaneEnabled(); }
 
-    public static void glClearStencil(int s) { GLSMDepthStencilAlpha.glClearStencil(s); }
 
     // Draw Buffer Commands (GL 2.0+)
-    public static void glDrawBuffers(int buffer) { GLSMFramebuffer.glDrawBuffers(buffer); }
 
-    public static void glDrawBuffers(IntBuffer bufs) { GLSMFramebuffer.glDrawBuffers(bufs); }
-
-    public static void glDrawBuffers(int[] bufs) { GLSMFramebuffer.glDrawBuffers(bufs); }
-
-            public static void glSampleCoverage(float value, boolean invert) { GLSMRasterizer.glSampleCoverage(value, invert); }
 
     // Stencil Separate Functions (GL 2.0+)
-    public static void glStencilFuncSeparate(int face, int func, int ref, int mask) { GLSMDepthStencilAlpha.glStencilFuncSeparate(face, func, ref, mask); }
 
-    public static void glStencilMaskSeparate(int face, int mask) { GLSMDepthStencilAlpha.glStencilMaskSeparate(face, mask); }
-
-    public static void glStencilOpSeparate(int face, int sfail, int dpfail, int dppass) { GLSMDepthStencilAlpha.glStencilOpSeparate(face, sfail, dpfail, dppass); }
-
-    public static void glDeleteBuffers(int buffer) { GLSMBuffers.glDeleteBuffers(buffer); }
-
-    public static void glDeleteBuffers(IntBuffer buffers) { GLSMBuffers.glDeleteBuffers(buffers); }
-
-    public static void glDeleteBuffers(int[] buffers) { GLSMBuffers.glDeleteBuffers(buffers); }
 
     static void invalidateDeletedBuffer(int buffer) {
         if (buffer == 0) return;
@@ -3458,7 +2672,6 @@ public class GLStateManager {
         glCtx.vaos.onDeleteBuffer(buffer);
     }
 
-    public static void glBindBuffer(int target, int buffer) { GLSMBuffers.glBindBuffer(target, buffer); }
 
     static void suspendPixelUnpackBuffer() {
         if (ctx().boundPixelUnpackBuffer != 0) {
@@ -3484,106 +2697,10 @@ public class GLStateManager {
         }
     }
 
-    public static int glGenBuffers() { return GLSMBuffers.glGenBuffers(); }
 
-    public static void glGenBuffers(IntBuffer buffers) { GLSMBuffers.glGenBuffers(buffers); }
-
-    public static void glGenBuffers(int[] buffers) { GLSMBuffers.glGenBuffers(buffers); }
-
-            public static int glCreateBuffers() { return GLSMBuffers.glCreateBuffers(); }
-
-            public static void glCreateBuffers(IntBuffer buffers) { GLSMBuffers.glCreateBuffers(buffers); }
-
-            public static void glCreateBuffers(int[] buffers) { GLSMBuffers.glCreateBuffers(buffers); }
-
-    public static void glBufferData(int target, long size, int usage) { GLSMBuffers.glBufferData(target, size, usage); }
-    public static void glBufferData(int target, int[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, float[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, java.nio.ByteBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, java.nio.ShortBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, java.nio.IntBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, java.nio.FloatBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, java.nio.DoubleBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, LongBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, short[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, long[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-    public static void glBufferData(int target, double[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
-            public static void nglBufferData(int target, long size, long data, int usage) { GLSMBuffers.nglBufferData(target, size, data, usage); }
-    public static void glBufferSubData(int target, long offset, java.nio.ByteBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, java.nio.ShortBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, java.nio.IntBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, java.nio.FloatBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, LongBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, short[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, int[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, long[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, float[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
-    public static void glBufferSubData(int target, long offset, double[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
     public static void nglBufferSubData(int target, long offset, long size, long data) { glBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data, checkedSize(size))); }
-            public static ByteBuffer glMapBuffer(int target, int access) { return GLSMBuffers.glMapBuffer(target, access); }
-            public static ByteBuffer glMapBuffer(int target, int access, ByteBuffer old_buffer) { return GLSMBuffers.glMapBuffer(target, access, old_buffer); }
-            public static ByteBuffer glMapBuffer(int target, int access, long length, ByteBuffer old_buffer) { return GLSMBuffers.glMapBuffer(target, access, length, old_buffer); }
-            public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access) { return GLSMBuffers.glMapBufferRange(target, offset, length, access); }
-            public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access, ByteBuffer old_buffer) { return GLSMBuffers.glMapBufferRange(target, offset, length, access, old_buffer); }
-            public static long nglMapBuffer(int target, int access) { return GLSMBuffers.nglMapBuffer(target, access); }
-            public static boolean glUnmapBuffer(int target) { return GLSMBuffers.glUnmapBuffer(target); }
-    public static void glGetBufferSubData(int target, long offset, java.nio.ByteBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, java.nio.ShortBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, java.nio.IntBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, java.nio.FloatBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, LongBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, short[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, int[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, long[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, float[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
-    public static void glGetBufferSubData(int target, long offset, double[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
     public static void nglGetBufferSubData(int target, long offset, long size, long data) { glGetBufferSubData(target, offset, MemoryUtilities.memByteBuffer(data, checkedSize(size))); }
-    public static int glGetBufferParameteri(int target, int pname) { return GLSMBuffers.glGetBufferParameteri(target, pname); }
-    public static int glGetBufferParameter(int target, int pname) { return GLSMBuffers.glGetBufferParameter(target, pname); }
-    public static void glGetBufferParameter(int target, int pname, IntBuffer params) { GLSMBuffers.glGetBufferParameter(target, pname, params); }
-            public static void glGetBufferParameteriv(int target, int pname, IntBuffer params) { GLSMBuffers.glGetBufferParameteriv(target, pname, params); }
-            public static void glGetBufferParameteriv(int target, int pname, int[] params) { GLSMBuffers.glGetBufferParameteriv(target, pname, params); }
-            public static void glBufferStorage(int target, java.nio.ByteBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, long size, int flags) { GLSMBuffers.glBufferStorage(target, size, flags); }
-            public static void glBufferStorage(int target, ShortBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, IntBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, FloatBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, DoubleBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, short[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, int[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, float[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
-            public static void glBufferStorage(int target, double[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
 
-            public static void glNamedBufferData(int buffer, long size, int usage) { GLSMBuffers.glNamedBufferData(buffer, size, usage); }
-            public static void glNamedBufferData(int buffer, ByteBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, FloatBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, ShortBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, IntBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, LongBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, DoubleBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, short[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, int[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, long[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, float[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-            public static void glNamedBufferData(int buffer, double[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
-
-            public static void glNamedBufferSubData(int buffer, long offset, ByteBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, ShortBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, IntBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, LongBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, FloatBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, DoubleBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, short[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, int[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, long[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, float[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-            public static void glNamedBufferSubData(int buffer, long offset, double[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
-
-            public static void nglMultiDrawElementsBaseVertex(int mode, long count, int type, long indices, int primcount, long basevertex) { GLSMDraws.nglMultiDrawElementsBaseVertex(mode, count, type, indices, primcount, basevertex); }
-
-            static int checkedSize(long size) { return GLSMBuffers.checkedSize(size); }
 
     static ByteBuffer copyOf(short[] data) {
         final ByteBuffer bb = MemoryUtilities.memAlloc(data.length << 1);
@@ -3614,27 +2731,7 @@ public class GLStateManager {
         bb.asDoubleBuffer().put(data);
         return bb;
     }
-    public static void glClearBufferSubData(int target, int internalFormat, long offset, long size, int format, int type, java.nio.ByteBuffer data) { GLSMBuffers.glClearBufferSubData(target, internalFormat, offset, size, format, type, data); }
-    public static boolean glIsBuffer(int buffer) { return EXECUTOR.isBuffer(buffer); }
-    public static void glCopyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) { GLSMBuffers.glCopyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size); }
 
-    public static void glBindVertexArray(int array) { GLSMVertexInput.glBindVertexArray(array); }
-
-    public static void glDeleteVertexArrays(int array) { GLSMVertexInput.glDeleteVertexArrays(array); }
-
-    public static void glDeleteVertexArrays(IntBuffer arrays) { GLSMVertexInput.glDeleteVertexArrays(arrays); }
-
-    public static void glDeleteVertexArrays(int[] arrays) { GLSMVertexInput.glDeleteVertexArrays(arrays); }
-
-    public static int glGenVertexArrays() { return GLSMVertexInput.glGenVertexArrays(); }
-
-    public static void glGenVertexArrays(IntBuffer arrays) { GLSMVertexInput.glGenVertexArrays(arrays); }
-
-    public static void glGenVertexArrays(int[] arrays) { GLSMVertexInput.glGenVertexArrays(arrays); }
-
-            public static boolean glIsVertexArray(int array) { return GLSMVertexInput.glIsVertexArray(array); }
-
-            public static void glBindVertexArrayAPPLE(int array) { GLSMVertexInput.glBindVertexArrayAPPLE(array); }
 
     public static boolean isVBOBound() {
         return ctx().boundVBO != 0;
@@ -3657,66 +2754,6 @@ public class GLStateManager {
     }
 
 
-    public static void glBindFramebuffer(int target, int framebuffer) { GLSMFramebuffer.glBindFramebuffer(target, framebuffer); }
-
-    public static void glDeleteFramebuffers(int framebuffer) { GLSMFramebuffer.glDeleteFramebuffers(framebuffer); }
-
-    public static void glDeleteFramebuffers(IntBuffer framebuffers) { GLSMFramebuffer.glDeleteFramebuffers(framebuffers); }
-
-    public static void glDeleteFramebuffers(int[] framebuffers) { GLSMFramebuffer.glDeleteFramebuffers(framebuffers); }
-
-    public static int glGenFramebuffers() { return GLSMFramebuffer.glGenFramebuffers(); }
-
-    public static void glGenFramebuffers(IntBuffer framebuffers) { GLSMFramebuffer.glGenFramebuffers(framebuffers); }
-
-    public static void glGenFramebuffers(int[] framebuffers) { GLSMFramebuffer.glGenFramebuffers(framebuffers); }
-
-    public static int glCheckFramebufferStatus(int target) { return GLSMFramebuffer.glCheckFramebufferStatus(target); }
-
-    public static int glGetFramebufferAttachmentParameteri(int target, int attachment, int pname) { return GLSMFramebuffer.glGetFramebufferAttachmentParameteri(target, attachment, pname); }
-
-    public static int glGetRenderbufferParameteri(int target, int pname) { return GLSMFramebuffer.glGetRenderbufferParameteri(target, pname); }
-
-    public static void glGetRenderbufferParameteriv(int target, int pname, IntBuffer params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
-
-    public static void glGetRenderbufferParameteriv(int target, int pname, int[] params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
-
-    public static void glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glFramebufferTexture2D(target, attachment, textarget, texture, level); }
-
-    public static void glFramebufferTextureFace(int target, int attachment, int texture, int level, int face) { GLSMFramebuffer.glFramebufferTextureFace(target, attachment, texture, level, face); }
-
-    public static void glFramebufferTexture1D(int target, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glFramebufferTexture1D(target, attachment, textarget, texture, level); }
-
-    public static void glFramebufferTexture3D(int target, int attachment, int textarget, int texture, int level, int zoffset) { GLSMFramebuffer.glFramebufferTexture3D(target, attachment, textarget, texture, level, zoffset); }
-
-    public static void glFramebufferTextureLayer(int target, int attachment, int texture, int level, int layer) { GLSMFramebuffer.glFramebufferTextureLayer(target, attachment, texture, level, layer); }
-
-    public static void glNamedFramebufferTexture(int framebuffer, int attachment, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture(framebuffer, attachment, texture, level); }
-
-    public static void glNamedFramebufferTextureLayer(int framebuffer, int attachment, int texture, int level, int layer) { GLSMFramebuffer.glNamedFramebufferTextureLayer(framebuffer, attachment, texture, level, layer); }
-
-    public static void glNamedFramebufferTextureEXT(int framebuffer, int attachment, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTextureEXT(framebuffer, attachment, texture, level); }
-
-    public static void glNamedFramebufferTexture1DEXT(int framebuffer, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture1DEXT(framebuffer, attachment, textarget, texture, level); }
-
-    public static void glNamedFramebufferTexture2DEXT(int framebuffer, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture2DEXT(framebuffer, attachment, textarget, texture, level); }
-
-    public static void glNamedFramebufferTexture3DEXT(int framebuffer, int attachment, int textarget, int texture, int level, int zoffset) { GLSMFramebuffer.glNamedFramebufferTexture3DEXT(framebuffer, attachment, textarget, texture, level, zoffset); }
-
-    public static void glNamedFramebufferTextureFaceEXT(int framebuffer, int attachment, int texture, int level, int face) { GLSMFramebuffer.glNamedFramebufferTextureFaceEXT(framebuffer, attachment, texture, level, face); }
-
-    public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) { GLSMFramebuffer.glNamedFramebufferRenderbuffer(framebuffer, attachment, renderbuffertarget, renderbuffer); }
-
-            public static void glFramebufferTexture(int target, int attachment, int texture, int level) { GLSMFramebuffer.glFramebufferTexture(target, attachment, texture, level); }
-
-    public static int glGenRenderbuffers() { return GLSMFramebuffer.glGenRenderbuffers(); }
-
-    public static void glGenRenderbuffers(IntBuffer renderbuffers) { GLSMFramebuffer.glGenRenderbuffers(renderbuffers); }
-
-    public static void glGenRenderbuffers(int[] renderbuffers) { GLSMFramebuffer.glGenRenderbuffers(renderbuffers); }
-
-    public static void glDeleteRenderbuffers(int renderbuffer) { EXECUTOR.deleteRenderbuffers(renderbuffer); }
-
     public static void glDeleteRenderbuffers(IntBuffer renderbuffers) {
         for (int i = renderbuffers.position(); i < renderbuffers.limit(); i++) glDeleteRenderbuffers(renderbuffers.get(i));
     }
@@ -3725,45 +2762,6 @@ public class GLStateManager {
         for (int renderbuffer : renderbuffers) glDeleteRenderbuffers(renderbuffer);
     }
 
-    public static void glBindRenderbuffer(int target, int renderbuffer) { EXECUTOR.bindRenderbuffer(target, renderbuffer); }
-
-    public static void glRenderbufferStorage(int target, int internalformat, int width, int height) { EXECUTOR.renderbufferStorage(target, internalformat, width, height); }
-
-    public static void glRenderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) { EXECUTOR.renderbufferStorageMultisample(target, samples, internalformat, width, height); }
-
-    public static void glFramebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) { GLSMFramebuffer.glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer); }
-
-    public static boolean glIsTexture(int texture) { return GLSMTextures.glIsTexture(texture); }
-
-    public static boolean glIsFramebuffer(int framebuffer) { return EXECUTOR.isFramebuffer(framebuffer); }
-
-    public static boolean glIsRenderbuffer(int renderbuffer) { return EXECUTOR.isRenderbuffer(renderbuffer); }
-
-    public static boolean glIsSampler(int sampler) { return GLSMTextures.glIsSampler(sampler); }
-
-    public static boolean glIsQuery(int query) { return EXECUTOR.isQuery(query); }
-
-            public static boolean glIsProgram(int obj) { return GLSMPrograms.glIsProgram(obj); }
-
-            public static boolean glIsShader(int obj) { return GLSMPrograms.glIsShader(obj); }
-
-    public static long glFenceSync(int condition, int flags) { return EXECUTOR.fenceSync(condition, flags); }
-
-    public static int glClientWaitSync(long sync, int flags, long timeout) { return EXECUTOR.clientWaitSync(sync, flags, timeout); }
-
-            public static void glDeleteSync(long sync) { GLSMBuffers.glDeleteSync(sync); }
-
-    public static void glWaitSync(long sync, int flags, long timeout) { GLSMBuffers.glWaitSync(sync, flags, timeout); }
-
-    public static int glGetSynci(long sync, int pname, IntBuffer length) { return GLSMBuffers.glGetSynci(sync, pname, length); }
-
-            public static void glGenQueries(IntBuffer ids) { GLSMQueries.glGenQueries(ids); }
-
-            public static void glGenQueries(int[] ids) { GLSMQueries.glGenQueries(ids); }
-
-            public static int glGenQueries() { return GLSMQueries.glGenQueries(); }
-
-    public static void glDeleteQueries(int id) { EXECUTOR.deleteQueries(id); }
 
     public static void glDeleteQueries(IntBuffer ids) {
         for (int i = ids.position(); i < ids.limit(); i++) glDeleteQueries(ids.get(i));
@@ -3773,75 +2771,11 @@ public class GLStateManager {
         for (int id : ids) glDeleteQueries(id);
     }
 
-    public static void glBeginQuery(int target, int id) { EXECUTOR.beginQuery(target, id); }
-
-    public static void glEndQuery(int target) { EXECUTOR.endQuery(target); }
-
-    public static void glGetQueryObjectui(int id, int pname, IntBuffer params) { EXECUTOR.getQueryObjectui(id, pname, params); }
-
-    public static void glGetQueryObject(int id, int pname, IntBuffer params) { EXECUTOR.getQueryObjecti(id, pname, params); }
-
-    public static int glGetQueryObjectui(int id, int pname) { return EXECUTOR.getQueryObjectui(id, pname); }
-
-    public static int glGetQueryObjecti(int id, int pname) { return EXECUTOR.getQueryObjecti(id, pname); }
-
-    public static void glQueryCounter(int id, int target) { EXECUTOR.queryCounter(id, target); }
-
-    public static long glGetQueryObjectui64(int id, int pname) { return EXECUTOR.getQueryObjectui64(id, pname); }
 
     public static void glGetQueryObjectui64(int id, int pname, LongBuffer params) {
         params.put(params.position(), EXECUTOR.getQueryObjectui64(id, pname));
     }
 
-            public static void glBindBufferBase(int target, int index, int buffer) { GLSMBuffers.glBindBufferBase(target, index, buffer); }
-
-    public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) { GLSMBuffers.glBindBufferRange(target, index, buffer, offset, size); }
-
-    public static int getIndexedBufferBinding(int target, int index) { return GLSMBuffers.getIndexedBufferBinding(target, index); }
-
-    public static int glGetUniformBlockIndex(int program, CharSequence name) { return EXECUTOR.getUniformBlockIndex(program, name); }
-
-    public static int glGetUniformBlockIndex(int program, ByteBuffer name) { return EXECUTOR.getUniformBlockIndex(program, name); }
-
-    public static void glUniformBlockBinding(int program, int blockIndex, int binding) { EXECUTOR.uniformBlockBinding(program, blockIndex, binding); }
-
-    public static void glFlushMappedBufferRange(int target, long offset, long length) { GLSMBuffers.glFlushMappedBufferRange(target, offset, length); }
-
-    public static void glFlushMappedNamedBufferRange(int buffer, long offset, long length) { GLSMBuffers.glFlushMappedNamedBufferRange(buffer, offset, length); }
-
-    public static void glClearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) { GLSMBuffers.glClearBufferData(target, internalformat, format, type, data); }
-
-            public static void glSpecializeShader(int shader, CharSequence entryPoint, IntBuffer constantIndex, IntBuffer constantValue) { GLSMPrograms.glSpecializeShader(shader, entryPoint, constantIndex, constantValue); }
-
-    public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) { EXECUTOR.bindFragDataLocation(program, colorNumber, name); }
-
-            public static void glGetActiveAttrib(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) { GLSMPrograms.glGetActiveAttrib(program, index, length, size, type, name); }
-
-            public static void glGetActiveAttrib(int program, int index, int[] length, int[] size, int[] type, ByteBuffer name) { GLSMPrograms.glGetActiveAttrib(program, index, length, size, type, name); }
-
-            public static String glGetActiveAttrib(int program, int index, int maxLength, IntBuffer sizeType) { return GLSMPrograms.glGetActiveAttrib(program, index, maxLength, sizeType); }
-
-            public static String glGetActiveAttrib(int program, int index, int maxLength, IntBuffer size, IntBuffer type) { return GLSMPrograms.glGetActiveAttrib(program, index, maxLength, size, type); }
-
-            public static String glGetActiveAttrib(int program, int index, IntBuffer size, IntBuffer type) { return GLSMPrograms.glGetActiveAttrib(program, index, size, type); }
-
-            public static void glObjectLabel(int identifier, int name, CharSequence label) { GLSMDraws.glObjectLabel(identifier, name, label); }
-
-    public static String glGetObjectLabel(int identifier, int name, int bufSize) { return EXECUTOR.getObjectLabel(identifier, name); }
-
-            public static void glPushDebugGroup(int source, int id, CharSequence message) { GLSMDraws.glPushDebugGroup(source, id, message); }
-
-            public static void glPopDebugGroup() { GLSMDraws.glPopDebugGroup(); }
-
-            public static void glDebugMessageInsert(int source, int type, int id, int severity, CharSequence buf) { GLSMDraws.glDebugMessageInsert(source, type, id, severity, buf); }
-
-            public static void glDebugMessageControl(int source, int type, int severity, IntBuffer ids, boolean enabled) { GLSMDraws.glDebugMessageControl(source, type, severity, ids, enabled); }
-
-            public static int glGetDebugMessageLog(int count, IntBuffer sources, IntBuffer types, IntBuffer ids, IntBuffer severities, IntBuffer lengths, ByteBuffer messageLog) { return GLSMDraws.glGetDebugMessageLog(count, sources, types, ids, severities, lengths, messageLog); }
-
-            public static void registerDebugMessageListener(GLDebugMessageListener listener, long userParam) { GLSMDraws.registerDebugMessageListener(listener, userParam); }
-
-    public static void glDebugMessageCallback(Object callback) { GLSMDraws.glDebugMessageCallback(callback); }
 
     /**
      * Redirect target for {@code org.lwjgl.opengl.GLUtil.setupDebugMessageCallback(PrintStream)}.
@@ -3852,19 +2786,6 @@ public class GLStateManager {
         return GLUtil.setupDebugMessageCallback(stream);
     }
 
-            public static void glGenerateMipmap(int target) { GLSMTextures.glGenerateMipmap(target); }
-
-            public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) { GLSMFramebuffer.glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter); }
-
-            public static void setActiveTexture(int textureUnit) { GLSMTextures.setActiveTexture(textureUnit); }
-
-    public static void glMultiTexCoord2f(int target, float s, float t) { GLSMCurrentAttribs.glMultiTexCoord2f(target, s, t); }
-
-            public static void glMultiTexCoord2d(int target, double s, double t) { GLSMCurrentAttribs.glMultiTexCoord2d(target, s, t); }
-
-            public static void glMultiTexCoord2s(int target, short s, short t) { GLSMCurrentAttribs.glMultiTexCoord2s(target, s, t); }
-
-            public static void setLightmapTextureCoords(int unit, float x, float y) { GLSMCurrentAttribs.setLightmapTextureCoords(unit, x, y); }
 
     private static void checkMismatch(int cap) {
         final int cached = GLSMQueries.glGetInteger(cap);
@@ -3874,29 +2795,11 @@ public class GLStateManager {
         }
     }
 
-            public static boolean isFramebufferEnabled() { return GLSMFramebuffer.isFramebufferEnabled(); }
 
     static final boolean FFP_WARN_ON_UNSUPPORTED = Boolean.parseBoolean(System.getProperty("angelica.ffp.warnOnUnsupported", "false"));
 
     static final Set<String> warnedFFPFunctions = new HashSet<>();
 
-    /**
-     * Guards against FFP features not supported in core profile.
-     * Default: throws UnsupportedOperationException.
-     * With {@code -Dangelica.ffp.warnOnUnsupported=true}: warns once per function (diagnostic mode).
-     * @return true (always — caller should skip the GL call)
-     */
-            static boolean guardUnsupportedFFP(String function, String explanation) { return GLSMDraws.guardUnsupportedFFP(function, explanation); }
-
-    /**
-     * In core profile, GL_CLAMP (0x2900) is removed. Remap to GL_CLAMP_TO_EDGE for wrap modes. Semantically equivalent when texture border is not used (border
-     * textures are also removed in core).
-     */
-            public static int remapTexClamp(int pname, int param) { return GLSMTextures.remapTexClamp(pname, param); }
-
-            public static float remapTexClamp(int pname, float param) { return GLSMTextures.remapTexClamp(pname, param); }
-
-            public static void remapTexClampBuffer(int pname, IntBuffer params) { GLSMTextures.remapTexClampBuffer(pname, params); }
 
     /**
      * Entity glow outline. Mirrors vanilla GlStateManager.enableOutlineMode: switches the active texture unit's texenv to
@@ -3930,13 +2833,6 @@ public class GLStateManager {
         glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_OPERAND0_ALPHA, GL11.GL_SRC_ALPHA);
     }
 
-    public static void glTexEnvi(int target, int pname, int param) { GLSMTexEnvGen.glTexEnvi(target, pname, param); }
-
-            public static void glTexEnvf(int target, int pname, float param) { GLSMTexEnvGen.glTexEnvf(target, pname, param); }
-
-            public static void glTexEnv(int target, int pname, FloatBuffer params) { GLSMTexEnvGen.glTexEnv(target, pname, params); }
-
-            public static void glTexEnv(int target, int pname, IntBuffer params) { GLSMTexEnvGen.glTexEnv(target, pname, params); }
 
     /**
      * Scalar glTexEnvi/glTexEnvf dispatch. glTexEnv is removed in core profile. GL_TEXTURE_FILTER_CONTROL (LOD bias) is remapped to glTexParameterf. All
@@ -4028,63 +2924,12 @@ public class GLStateManager {
         }
     }
 
-            public static float glGetTexEnvf(int target, int pname) { return GLSMTexEnvGen.glGetTexEnvf(target, pname); }
-
-            public static int glGetTexEnvi(int target, int pname) { return GLSMTexEnvGen.glGetTexEnvi(target, pname); }
-
-            public static void glGetTexEnv(int target, int pname, IntBuffer params) { GLSMTexEnvGen.glGetTexEnv(target, pname, params); }
-
-            public static void glGetTexEnv(int target, int pname, FloatBuffer params) { GLSMTexEnvGen.glGetTexEnv(target, pname, params); }
 
     static final float[] texGenTempPlane = new float[4];
 
-            public static void glTexGeni(int coord, int pname, int param) { GLSMTexEnvGen.glTexGeni(coord, pname, param); }
-
-            public static void glTexGenf(int coord, int pname, float param) { GLSMTexEnvGen.glTexGenf(coord, pname, param); }
-
-            public static void glTexGend(int coord, int pname, double param) { GLSMTexEnvGen.glTexGend(coord, pname, param); }
-
-            public static void glTexGen(int coord, int pname, FloatBuffer params) { GLSMTexEnvGen.glTexGen(coord, pname, params); }
-
-            public static void glTexGen(int coord, int pname, DoubleBuffer params) { GLSMTexEnvGen.glTexGen(coord, pname, params); }
-
-            public static void glTexGen(int coord, int pname, IntBuffer params) { GLSMTexEnvGen.glTexGen(coord, pname, params); }
-
-            public static int glGetTexGeni(int coord, int pname) { return GLSMTexEnvGen.glGetTexGeni(coord, pname); }
-
-            public static float glGetTexGenf(int coord, int pname) { return GLSMTexEnvGen.glGetTexGenf(coord, pname); }
-
-            public static double glGetTexGend(int coord, int pname) { return GLSMTexEnvGen.glGetTexGend(coord, pname); }
-
-            public static void glGetTexGen(int coord, int pname, IntBuffer params) { GLSMTexEnvGen.glGetTexGen(coord, pname, params); }
-
-            public static void glGetTexGen(int coord, int pname, FloatBuffer params) { GLSMTexEnvGen.glGetTexGen(coord, pname, params); }
-
-            public static void glGetTexGen(int coord, int pname, DoubleBuffer params) { GLSMTexEnvGen.glGetTexGen(coord, pname, params); }
-
-            public static void glPolygonStipple(ByteBuffer pattern) { GLSMRasterizer.glPolygonStipple(pattern); }
-
-            public static void glAccum(int op, float value) { GLSMDraws.glAccum(op, value); }
-
-            public static void glFeedbackBuffer(int type, FloatBuffer buffer) { GLSMDraws.glFeedbackBuffer(type, buffer); }
-
-    public static int glRenderMode(int mode) { return GLSMDraws.glRenderMode(mode); }
-
-            public static void glPassThrough(float token) { GLSMDraws.glPassThrough(token); }
 
     static boolean selectWarned = false;
 
-            public static void glSelectBuffer(IntBuffer buffer) { GLSMDraws.glSelectBuffer(buffer); }
-
-            public static void glInitNames() { GLSMDraws.glInitNames(); }
-
-            public static void glPushName(int name) { GLSMDraws.glPushName(name); }
-
-            public static void glPopName() { GLSMDraws.glPopName(); }
-
-            public static void glLoadName(int name) { GLSMDraws.glLoadName(name); }
-
-    public static void glLinkProgram(int program) { GLSMPrograms.glLinkProgram(program); }
 
     private static final IntBuffer SHADER_BUF = BufferUtils.createIntBuffer(8);
 
@@ -4135,63 +2980,12 @@ public class GLStateManager {
 
     static long programLifetimeGeneration;
 
-    public static void glDeleteProgram(int program) { GLSMPrograms.glDeleteProgram(program); }
-
-    public static int glCreateShader(int type) { return GLSMPrograms.glCreateShader(type); }
-
-    public static void glCompileShader(int shader) { GLSMPrograms.glCompileShader(shader); }
-
-    public static int glCreateProgram() { return GLSMPrograms.glCreateProgram(); }
-
-    public static void glAttachShader(int program, int shader) { GLSMPrograms.glAttachShader(program, shader); }
-
-            public static void glDetachShader(int program, int shader) { GLSMPrograms.glDetachShader(program, shader); }
-
-    public static void glDeleteShader(int shader) { GLSMPrograms.glDeleteShader(shader); }
-
-    public static void glBindAttribLocation(int program, int index, CharSequence name) { GLSMPrograms.glBindAttribLocation(program, index, name); }
-
-            public static void glValidateProgram(int program) { GLSMPrograms.glValidateProgram(program); }
-
-    public static int glGetShaderi(int shader, int pname) { return GLSMPrograms.glGetShaderi(shader, pname); }
-
-    public static String glGetShaderInfoLog(int shader, int maxLength) { return GLSMPrograms.glGetShaderInfoLog(shader, maxLength); }
-
-    public static String glGetShaderInfoLog(int shader) { return GLSMPrograms.glGetShaderInfoLog(shader); }
-
-    public static void glGetShaderInfoLog(int shader, IntBuffer length, ByteBuffer infoLog) { GLSMPrograms.glGetShaderInfoLog(shader, length, infoLog); }
-
-    public static void glGetShaderInfoLog(int shader, int[] length, ByteBuffer infoLog) { GLSMPrograms.glGetShaderInfoLog(shader, length, infoLog); }
-
-    public static int glGetProgrami(int program, int pname) { return GLSMPrograms.glGetProgrami(program, pname); }
-
-    public static String glGetProgramInfoLog(int program, int maxLength) { return GLSMPrograms.glGetProgramInfoLog(program, maxLength); }
-
-    public static String glGetProgramInfoLog(int program) { return GLSMPrograms.glGetProgramInfoLog(program); }
-
-    public static void glGetProgramInfoLog(int program, IntBuffer length, ByteBuffer infoLog) { GLSMPrograms.glGetProgramInfoLog(program, length, infoLog); }
-
-    public static void glGetProgramInfoLog(int program, int[] length, ByteBuffer infoLog) { GLSMPrograms.glGetProgramInfoLog(program, length, infoLog); }
-
-            public static void glBindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) { GLSMTextures.glBindImageTexture(unit, texture, level, layered, layer, access, format); }
-            public static void glBindImageTextures(int first, int count, IntBuffer textures) { GLSMTextures.glBindImageTextures(first, count, textures); }
-            public static void glBindImageTextures(int first, IntBuffer textures) { GLSMTextures.glBindImageTextures(first, textures); }
-            public static void glBindImageTextures(int first, int[] textures) { GLSMTextures.glBindImageTextures(first, textures); }
-    public static void glMemoryBarrier(int barriers) { GLSMBuffers.glMemoryBarrier(barriers); }
-    public static void glCopyImageSubData(int srcName, int srcTarget, int srcLevel, int srcX, int srcY, int srcZ, int dstName, int dstTarget, int dstLevel, int dstX, int dstY, int dstZ, int srcWidth, int srcHeight, int srcDepth) { GLSMTextures.glCopyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
 
     public static void glDispatchCompute(int x, int y, int z) {
         recordGpuCommand(GpuCommandType.DISPATCH_COMPUTE, x, y << 16 | z & 0xFFFF);
         EXECUTOR.dispatchCompute(x, y, z);
     }
 
-    public static int glGetUniformLocation(int program, CharSequence name) { return GLSMPrograms.glGetUniformLocation(program, name); }
-
-    public static int glGetUniformLocation(int program, ByteBuffer name) { return GLSMPrograms.glGetUniformLocation(program, name); }
-
-    public static int glGetAttribLocation(int program, CharSequence name) { return GLSMPrograms.glGetAttribLocation(program, name); }
-
-    public static int glGetAttribLocation(int program, ByteBuffer name) { return GLSMPrograms.glGetAttribLocation(program, name); }
 
     private static final ByteBuffer TEXTURE_BYTES = ByteBuffer.wrap(TEXTURE.getBytes(StandardCharsets.US_ASCII));
 
@@ -4203,29 +2997,6 @@ public class GLStateManager {
         return buf.slice(buf.position(), 7).equals(TEXTURE_BYTES);
     }
 
-            public static void glDeleteObjectARB(int obj) { GLSMPrograms.glDeleteObjectARB(obj); }
-
-            public static int glGetHandleARB(int pname) { return GLSMPrograms.glGetHandleARB(pname); }
-
-            public static void glGetObjectParameterARB(int obj, int pname, IntBuffer params) { GLSMPrograms.glGetObjectParameterARB(obj, pname, params); }
-
-            public static void glGetObjectParameterARB(int obj, int pname, FloatBuffer params) { GLSMPrograms.glGetObjectParameterARB(obj, pname, params); }
-
-            public static int glGetObjectParameteriARB(int obj, int pname) { return GLSMPrograms.glGetObjectParameteriARB(obj, pname); }
-
-            public static String glGetInfoLogARB(int obj, int maxLength) { return GLSMPrograms.glGetInfoLogARB(obj, maxLength); }
-
-            public static void glGetInfoLogARB(int obj, IntBuffer length, ByteBuffer infoLog) { GLSMPrograms.glGetInfoLogARB(obj, length, infoLog); }
-
-    public static void glUniform1f(int location, float v0) { GLSMPrograms.glUniform1f(location, v0); }
-
-    public static void glUniform2f(int location, float v0, float v1) { GLSMPrograms.glUniform2f(location, v0, v1); }
-
-    public static void glUniform3f(int location, float v0, float v1, float v2) { GLSMPrograms.glUniform3f(location, v0, v1, v2); }
-
-    public static void glUniform4f(int location, float v0, float v1, float v2, float v3) { GLSMPrograms.glUniform4f(location, v0, v1, v2, v3); }
-
-    public static void glUniform1i(int location, int v0) { GLSMPrograms.glUniform1i(location, v0); }
 
     public static void glUniform1ui(int location, int v0) {
         EXECUTOR.uniform1ui(location, v0);
@@ -4247,33 +3018,6 @@ public class GLStateManager {
         EXECUTOR.uniform1d(location, v0);
     }
 
-    public static void glUniform2i(int location, int v0, int v1) { GLSMPrograms.glUniform2i(location, v0, v1); }
-
-    public static void glUniform3i(int location, int v0, int v1, int v2) { GLSMPrograms.glUniform3i(location, v0, v1, v2); }
-
-            public static void glUniform4i(int location, int v0, int v1, int v2, int v3) { GLSMPrograms.glUniform4i(location, v0, v1, v2, v3); }
-
-            public static void glUniform1(int location, FloatBuffer values) { GLSMPrograms.glUniform1(location, values); }
-
-            public static void glUniform1(int location, IntBuffer values) { GLSMPrograms.glUniform1(location, values); }
-
-            public static void glUniform2(int location, FloatBuffer values) { GLSMPrograms.glUniform2(location, values); }
-
-            public static void glUniform2(int location, IntBuffer values) { GLSMPrograms.glUniform2(location, values); }
-
-            public static void glUniform3(int location, FloatBuffer values) { GLSMPrograms.glUniform3(location, values); }
-
-            public static void glUniform3(int location, IntBuffer values) { GLSMPrograms.glUniform3(location, values); }
-
-            public static void glUniform4(int location, FloatBuffer values) { GLSMPrograms.glUniform4(location, values); }
-
-            public static void glUniform4(int location, IntBuffer values) { GLSMPrograms.glUniform4(location, values); }
-
-            public static void glUniform1(int location, float[] values) { GLSMPrograms.glUniform1(location, values); }
-
-            public static void glUniform3(int location, float[] values) { GLSMPrograms.glUniform3(location, values); }
-
-            public static void glUniform4(int location, float[] values) { GLSMPrograms.glUniform4(location, values); }
 
     // ARB_shader_objects buffer forms: the GL redirector rewrites ARBShaderObjects
     // glUniform{1..4}ARB calls to these same-named methods while preserving the caller's
@@ -4311,37 +3055,6 @@ public class GLStateManager {
         glUniform4(location, values);
     }
 
-            public static void glUniformMatrix2(int location, boolean transpose, FloatBuffer matrices) { GLSMPrograms.glUniformMatrix2(location, transpose, matrices); }
-
-    public static void glUniformMatrix3(int location, boolean transpose, FloatBuffer matrices) { GLSMPrograms.glUniformMatrix3(location, transpose, matrices); }
-
-    public static void glUniformMatrix4(int location, boolean transpose, FloatBuffer matrices) { GLSMPrograms.glUniformMatrix4(location, transpose, matrices); }
-
-    public static void glUniformMatrix3(int location, boolean transpose, float[] matrices) { GLSMPrograms.glUniformMatrix3(location, transpose, matrices); }
-
-    public static void glUniformMatrix4(int location, boolean transpose, float[] matrices) { GLSMPrograms.glUniformMatrix4(location, transpose, matrices); }
-
-    public static void glGetActiveUniform(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) { GLSMPrograms.glGetActiveUniform(program, index, length, size, type, name); }
-
-    public static void glGetActiveUniform(int program, int index, int[] length, int[] size, int[] type, ByteBuffer name) { GLSMPrograms.glGetActiveUniform(program, index, length, size, type, name); }
-
-    public static String glGetActiveUniform(int program, int index, int maxLength) { return GLSMPrograms.glGetActiveUniform(program, index, maxLength); }
-
-            public static void glGetAttachedShaders(int program, IntBuffer count, IntBuffer shaders) { GLSMPrograms.glGetAttachedShaders(program, count, shaders); }
-
-            public static void glGetAttachedShaders(int program, int[] count, int[] shaders) { GLSMPrograms.glGetAttachedShaders(program, count, shaders); }
-
-            public static String glGetShaderSource(int shader, int maxLength) { return GLSMPrograms.glGetShaderSource(shader, maxLength); }
-
-            public static String glGetShaderSource(int shader) { return GLSMPrograms.glGetShaderSource(shader); }
-
-            public static void glGetShaderSource(int shader, IntBuffer length, ByteBuffer source) { GLSMPrograms.glGetShaderSource(shader, length, source); }
-
-            public static void glGetShaderSource(int shader, int[] length, ByteBuffer source) { GLSMPrograms.glGetShaderSource(shader, length, source); }
-
-            public static void glGetUniform(int program, int location, FloatBuffer params) { GLSMPrograms.glGetUniform(program, location, params); }
-
-            public static void glGetUniform(int program, int location, IntBuffer params) { GLSMPrograms.glGetUniform(program, location, params); }
 
     public static float glGetUniformf(int program, int location) {
         final FloatBuffer buf = BufferUtils.createFloatBuffer(1);
@@ -4355,7 +3068,6 @@ public class GLStateManager {
         return buf.get(0);
     }
 
-    public static void glPushAttrib() { GLSMAttribStack.glPushAttrib(); }
 
     public static void setFog(int mode) {
         glFogi(GL11.GL_FOG_MODE, mode);
@@ -4427,30 +3139,6 @@ public class GLStateManager {
         glDisable(GL11.GL_NORMALIZE);
     }
 
-    public static void glScalef(double x, double y, double z) { GLSMMatrices.glScalef(x, y, z); }
-
-    public static void glTranslatef(double x, double y, double z) { GLSMMatrices.glTranslatef(x, y, z); }
-
-    public static void glRotatef(double angle, float x, float y, float z) { GLSMMatrices.glRotatef(angle, x, y, z); }
-
-    public static void glRotatef(org.joml.Quaternionf quaternion) { GLSMMatrices.glRotatef(quaternion); }
-
-    public static void glColor4f(float red, float green, float blue) { GLSMCurrentAttribs.glColor4f(red, green, blue); }
-
-    public static void glTexCoordPointer(int size, int type, int stride, int pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
-
-    public static void glVertexPointer(int size, int type, int stride, int pointer) { GLSMVertexInput.glVertexPointer(size, type, stride, pointer); }
-
-            public static void glColorPointer(int size, int type, int stride, int pointer) { GLSMVertexInput.glColorPointer(size, type, stride, pointer); }
-
-    public static void glGetTexImage(int target, int level, int format, int type, long pixelBufferOffset) { GLSMTextures.glGetTexImage(target, level, format, type, pixelBufferOffset); }
-
-    /**
-     * Re-apply every cached GL state value to the driver. Used after a display-context
-     * migration (the new context starts with driver defaults) and available to
-     * {@link DirectGlExecutor#onFrameBegin()} for consuming the splash state seed.
-     */
-            public static void replayStateToBackend() { GLSMAttribStack.replayStateToBackend(); }
 
     static void applyPolygonOffset(GLContextState glCtx) {
         final float clamp = glCtx.polygonState.getOffsetClamp();
@@ -4461,19 +3149,11 @@ public class GLStateManager {
         }
     }
 
-            public static boolean isPoppingAttributes() { return GLSMAttribStack.isPoppingAttributes(); }
-
-            public static int getMvGeneration() { return GLSMMatrices.getMvGeneration(); }
-
-            public static int getProjGeneration() { return GLSMMatrices.getProjGeneration(); }
-
-            public static int getTexMatrixGeneration() { return GLSMMatrices.getTexMatrixGeneration(); }
 
     public static int getColorMatrixGeneration() {
         return ctx().colorMatrixGeneration;
     }
 
-            public static int getLightingGeneration() { return GLSMLighting.getLightingGeneration(); }
 
     public static int getFragmentGeneration() {
         return ctx().fragmentGeneration;
@@ -4483,25 +3163,6 @@ public class GLStateManager {
         return ctx().colorGeneration;
     }
 
-            public static int getProgramGeneration() { return GLSMPrograms.getProgramGeneration(); }
-
-            public static int getDrawFramebufferGeneration() { return GLSMFramebuffer.getDrawFramebufferGeneration(); }
-
-            public static float getOverlayR() { return GLSMCurrentAttribs.getOverlayR(); }
-
-            public static float getOverlayG() { return GLSMCurrentAttribs.getOverlayG(); }
-
-            public static float getOverlayB() { return GLSMCurrentAttribs.getOverlayB(); }
-
-            public static float getOverlayA() { return GLSMCurrentAttribs.getOverlayA(); }
-
-            public static float getShaderColorR() { return GLSMCurrentAttribs.getShaderColorR(); }
-
-            public static float getShaderColorG() { return GLSMCurrentAttribs.getShaderColorG(); }
-
-            public static float getShaderColorB() { return GLSMCurrentAttribs.getShaderColorB(); }
-
-            public static float getShaderColorA() { return GLSMCurrentAttribs.getShaderColorA(); }
 
     public static int getClipPlaneGeneration() {
         return ctx().clipPlaneGeneration;
@@ -4511,23 +3172,11 @@ public class GLStateManager {
         return ctx().texGenGeneration;
     }
 
-            public static int getAttribDepth() { return GLSMAttribStack.getAttribDepth(); }
-
-            public static int getMaxBoundTextureUnit() { return GLSMTextures.getMaxBoundTextureUnit(); }
-
-            public static IntegerStateStack getActiveTextureUnitStack() { return GLSMTextures.getActiveTextureUnitStack(); }
-
-            public static IntegerStateStack getProgramStack() { return GLSMPrograms.getProgramStack(); }
-
-            public static IntegerStateStack getShadeModelState() { return GLSMRasterizer.getShadeModelState(); }
-
-            public static TextureUnitArray getTextures() { return GLSMTextures.getTextures(); }
 
     public static ImageUnitArray getImageUnits() {
         return ctx().imageUnits;
     }
 
-            public static ImageUnitBinding getImageUnitBinding(int unit) { return GLSMTextures.getImageUnitBinding(unit); }
 
     static int indexedIntegerOrBackend(int pname, int index) {
         if (pname == GL31.GL_UNIFORM_BUFFER_BINDING) return getIndexedBufferBinding(GL31.GL_UNIFORM_BUFFER, index);
@@ -4547,203 +3196,981 @@ public class GLStateManager {
         };
     }
 
-    public static int glGetInteger(int pname, int index) { return GLSMQueries.glGetInteger(pname, index); }
-
-            public static int glGetIntegeri(int pname, int index) { return GLSMQueries.glGetIntegeri(pname, index); }
-
-            public static void glGetIntegeri(int pname, int index, IntBuffer params) { GLSMQueries.glGetIntegeri(pname, index, params); }
-
-            public static void glGetIntegeri_v(int pname, int index, IntBuffer params) { GLSMQueries.glGetIntegeri_v(pname, index, params); }
-
-            public static void glGetIntegeri_v(int pname, int index, int[] params) { GLSMQueries.glGetIntegeri_v(pname, index, params); }
-
-            public static boolean glGetBooleani(int pname, int index) { return GLSMQueries.glGetBooleani(pname, index); }
-
-            public static void glGetBooleani_v(int pname, int index, ByteBuffer params) { GLSMQueries.glGetBooleani_v(pname, index, params); }
-
-            public static void glGetBooleani(int pname, int index, ByteBuffer params) { GLSMQueries.glGetBooleani(pname, index, params); }
-
-    public static void glGetBoolean(int pname, int index, ByteBuffer params) { GLSMQueries.glGetBoolean(pname, index, params); }
-
-            public static BlendStateStack getBlendState() { return GLSMBlend.getBlendState(); }
-
-            public static BooleanStateStack getBlendMode() { return GLSMBlend.getBlendMode(); }
-
-            public static BooleanStateStack getScissorTest() { return GLSMRasterizer.getScissorTest(); }
-
-            public static ScissorStateStack getScissorState() { return GLSMRasterizer.getScissorState(); }
-
-            public static DepthStateStack getDepthState() { return GLSMDepthStencilAlpha.getDepthState(); }
-
-            public static BooleanStateStack getDepthTest() { return GLSMDepthStencilAlpha.getDepthTest(); }
-
-            public static FogStateStack getFogState() { return GLSMFog.getFogState(); }
-
-            public static BooleanStateStack getFogMode() { return GLSMFog.getFogMode(); }
-
-            public static Color4Stack getColor() { return GLSMCurrentAttribs.getColor(); }
-
-            public static Color4Stack getSecondaryColor() { return GLSMCurrentAttribs.getSecondaryColor(); }
-
-            public static BooleanStateStack getColorSumState() { return GLSMCurrentAttribs.getColorSumState(); }
-
-            public static Color4Stack getClearColor() { return GLSMBlend.getClearColor(); }
-
-            public static ColorMaskStack getColorMask() { return GLSMBlend.getColorMask(); }
-
-            public static IntegerStateStack getDrawBuffer() { return GLSMFramebuffer.getDrawBuffer(); }
-
-            public static IntegerStateStack getLogicOpMode() { return GLSMBlend.getLogicOpMode(); }
-
-            public static BooleanStateStack getCullState() { return GLSMRasterizer.getCullState(); }
-
-            public static AlphaStateStack getAlphaState() { return GLSMDepthStencilAlpha.getAlphaState(); }
-
-            public static BooleanStateStack getAlphaTest() { return GLSMDepthStencilAlpha.getAlphaTest(); }
-
-            public static BooleanStateStack getLightingState() { return GLSMLighting.getLightingState(); }
-
-            public static BooleanStateStack getRescaleNormalState() { return GLSMLighting.getRescaleNormalState(); }
-
-            public static BooleanStateStack getNormalizeState() { return GLSMLighting.getNormalizeState(); }
-
-            public static BooleanStateStack getDitherState() { return GLSMRasterizer.getDitherState(); }
-
-            public static BooleanStateStack getStencilTest() { return GLSMDepthStencilAlpha.getStencilTest(); }
-
-            public static BooleanStateStack getLineSmoothState() { return GLSMRasterizer.getLineSmoothState(); }
-
-            public static BooleanStateStack getLineStippleState() { return GLSMRasterizer.getLineStippleState(); }
-
-            public static BooleanStateStack getPointSmoothState() { return GLSMRasterizer.getPointSmoothState(); }
-
-            public static BooleanStateStack getPolygonSmoothState() { return GLSMRasterizer.getPolygonSmoothState(); }
-
-            public static BooleanStateStack getPolygonStippleState() { return GLSMRasterizer.getPolygonStippleState(); }
-
-            public static BooleanStateStack getMultisampleState() { return GLSMRasterizer.getMultisampleState(); }
-
-            public static BooleanStateStack getSampleAlphaToCoverageState() { return GLSMRasterizer.getSampleAlphaToCoverageState(); }
-
-            public static BooleanStateStack getSampleAlphaToOneState() { return GLSMRasterizer.getSampleAlphaToOneState(); }
-
-            public static BooleanStateStack getSampleCoverageState() { return GLSMRasterizer.getSampleCoverageState(); }
-
-            public static BooleanStateStack getColorLogicOpState() { return GLSMBlend.getColorLogicOpState(); }
-
-            public static BooleanStateStack getIndexLogicOpState() { return GLSMBlend.getIndexLogicOpState(); }
-
-            public static BooleanStateStack getPolygonOffsetPointState() { return GLSMRasterizer.getPolygonOffsetPointState(); }
-
-            public static BooleanStateStack getPolygonOffsetLineState() { return GLSMRasterizer.getPolygonOffsetLineState(); }
-
-            public static BooleanStateStack getPolygonOffsetFillState() { return GLSMRasterizer.getPolygonOffsetFillState(); }
-
-            public static LineStateStack getLineState() { return GLSMRasterizer.getLineState(); }
-
-            public static PointStateStack getPointState() { return GLSMRasterizer.getPointState(); }
-
-            public static IntegerStateStack getHintState() { return GLSMRasterizer.getHintState(); }
-
-            public static BooleanStateStack getPointSpriteState() { return GLSMRasterizer.getPointSpriteState(); }
-
-            public static BooleanStateStack getVertexProgramTwoSideState() { return GLSMPrograms.getVertexProgramTwoSideState(); }
-
-            public static BooleanStateStack getEdgeFlagState() { return GLSMRasterizer.getEdgeFlagState(); }
-
-            public static PolygonStateStack getPolygonState() { return GLSMRasterizer.getPolygonState(); }
-
-            public static StencilStateStack getStencilState() { return GLSMDepthStencilAlpha.getStencilState(); }
-
-            public static BooleanStateStack getAutoNormalState() { return GLSMRasterizer.getAutoNormalState(); }
-
-            public static BooleanStateStack getMap1Color4State() { return GLSMRasterizer.getMap1Color4State(); }
-
-            public static BooleanStateStack getMap1IndexState() { return GLSMRasterizer.getMap1IndexState(); }
-
-            public static BooleanStateStack getMap1NormalState() { return GLSMRasterizer.getMap1NormalState(); }
-
-            public static BooleanStateStack getMap1TextureCoord1State() { return GLSMRasterizer.getMap1TextureCoord1State(); }
-
-            public static BooleanStateStack getMap1TextureCoord2State() { return GLSMRasterizer.getMap1TextureCoord2State(); }
-
-            public static BooleanStateStack getMap1TextureCoord3State() { return GLSMRasterizer.getMap1TextureCoord3State(); }
-
-            public static BooleanStateStack getMap1TextureCoord4State() { return GLSMRasterizer.getMap1TextureCoord4State(); }
-
-            public static BooleanStateStack getMap1Vertex3State() { return GLSMRasterizer.getMap1Vertex3State(); }
-
-            public static BooleanStateStack getMap1Vertex4State() { return GLSMRasterizer.getMap1Vertex4State(); }
-
-            public static BooleanStateStack getMap2Color4State() { return GLSMRasterizer.getMap2Color4State(); }
-
-            public static BooleanStateStack getMap2IndexState() { return GLSMRasterizer.getMap2IndexState(); }
-
-            public static BooleanStateStack getMap2NormalState() { return GLSMRasterizer.getMap2NormalState(); }
-
-            public static BooleanStateStack getMap2TextureCoord1State() { return GLSMRasterizer.getMap2TextureCoord1State(); }
-
-            public static BooleanStateStack getMap2TextureCoord2State() { return GLSMRasterizer.getMap2TextureCoord2State(); }
-
-            public static BooleanStateStack getMap2TextureCoord3State() { return GLSMRasterizer.getMap2TextureCoord3State(); }
-
-            public static BooleanStateStack getMap2TextureCoord4State() { return GLSMRasterizer.getMap2TextureCoord4State(); }
-
-            public static BooleanStateStack getMap2Vertex3State() { return GLSMRasterizer.getMap2Vertex3State(); }
-
-            public static BooleanStateStack getMap2Vertex4State() { return GLSMRasterizer.getMap2Vertex4State(); }
-
-            public static BooleanStateStack[] getClipPlaneStates() { return GLSMRasterizer.getClipPlaneStates(); }
-
-            public static ClipPlaneState getClipPlaneState() { return GLSMRasterizer.getClipPlaneState(); }
-
-            public static MatrixModeStack getMatrixMode() { return GLSMMatrices.getMatrixMode(); }
-
-            public static Matrix4fStack getModelViewMatrix() { return GLSMMatrices.getModelViewMatrix(); }
-
-            public static Matrix4fStack getProjectionMatrix() { return GLSMMatrices.getProjectionMatrix(); }
 
     public static Matrix4fStack getColorMatrix() {
         return ctx().colorMatrix;
     }
 
-            public static BooleanStateStack[] getLightStates() { return GLSMLighting.getLightStates(); }
-
-            public static LightStateStack[] getLightDataStates() { return GLSMLighting.getLightDataStates(); }
-
-            public static BooleanStateStack getColorMaterial() { return GLSMLighting.getColorMaterial(); }
-
-            public static IntegerStateStack getColorMaterialFace() { return GLSMLighting.getColorMaterialFace(); }
-
-            public static IntegerStateStack getColorMaterialParameter() { return GLSMLighting.getColorMaterialParameter(); }
-
-            public static LightModelStateStack getLightModel() { return GLSMLighting.getLightModel(); }
-
-            public static MaterialStateStack getFrontMaterial() { return GLSMLighting.getFrontMaterial(); }
-
-            public static MaterialStateStack getBackMaterial() { return GLSMLighting.getBackMaterial(); }
-
-            public static ViewPortStateStack getViewportState() { return GLSMRasterizer.getViewportState(); }
-
-            public static int getActiveProgram() { return GLSMPrograms.getActiveProgram(); }
 
     public static int getListBase() {
         return ctx().listBase;
     }
 
-            public static int getBoundVBO() { return GLSMBuffers.getBoundVBO(); }
-
-            public static int getBoundEBO() { return GLSMVertexInput.getBoundEBO(); }
-
-            public static int getBoundVAO() { return GLSMVertexInput.getBoundVAO(); }
-
-            public static int getDrawFramebuffer() { return GLSMFramebuffer.getDrawFramebuffer(); }
-
-            public static int getReadFramebuffer() { return GLSMFramebuffer.getReadFramebuffer(); }
 
     public static PixelStoreState getPixelUnpackState() {
         return ctx().pixelUnpackState;
     }
+
+
+    // =====================================================================
+    // Generated delegation facade (actinium-cleanroom-1211, q-facet-v040-1320).
+    // Every method below is a one-line delegation re-emitted from the
+    // GLStateManager interface spec, grouped by delegate target. GL entry
+    // point names/signatures are API contract; the expression here is
+    // generated, not converted text. Regenerate with the lane script
+    // (night-queue/actinium-cleanroom-1211/regen-facade.py) rather than
+    // hand-editing placement. Substantive core methods above remain under
+    // cleanroom rewrite in follow-up queue units.
+    // =====================================================================
+
+    // ---- delegations to EXECUTOR ----
+    public static void glBeginQuery(int target, int id) { EXECUTOR.beginQuery(target, id); }
+    public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) { EXECUTOR.bindFragDataLocation(program, colorNumber, name); }
+    public static void glBindRenderbuffer(int target, int renderbuffer) { EXECUTOR.bindRenderbuffer(target, renderbuffer); }
+    public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) { EXECUTOR.bindVertexBuffer(bindingindex, buffer, offset, stride); }
+    public static int glClientWaitSync(long sync, int flags, long timeout) { return EXECUTOR.clientWaitSync(sync, flags, timeout); }
+    public static void glDeleteQueries(int id) { EXECUTOR.deleteQueries(id); }
+    public static void glDeleteRenderbuffers(int renderbuffer) { EXECUTOR.deleteRenderbuffers(renderbuffer); }
+    public static void glEndQuery(int target) { EXECUTOR.endQuery(target); }
+    public static long glFenceSync(int condition, int flags) { return EXECUTOR.fenceSync(condition, flags); }
+    public static String glGetObjectLabel(int identifier, int name, int bufSize) { return EXECUTOR.getObjectLabel(identifier, name); }
+    public static void glGetQueryObject(int id, int pname, IntBuffer params) { EXECUTOR.getQueryObjecti(id, pname, params); }
+    public static int glGetQueryObjecti(int id, int pname) { return EXECUTOR.getQueryObjecti(id, pname); }
+    public static void glGetQueryObjectui(int id, int pname, IntBuffer params) { EXECUTOR.getQueryObjectui(id, pname, params); }
+    public static int glGetQueryObjectui(int id, int pname) { return EXECUTOR.getQueryObjectui(id, pname); }
+    public static long glGetQueryObjectui64(int id, int pname) { return EXECUTOR.getQueryObjectui64(id, pname); }
+    public static int glGetUniformBlockIndex(int program, CharSequence name) { return EXECUTOR.getUniformBlockIndex(program, name); }
+    public static int glGetUniformBlockIndex(int program, ByteBuffer name) { return EXECUTOR.getUniformBlockIndex(program, name); }
+    public static void glGetVertexAttrib(int index, int pname, IntBuffer params) { EXECUTOR.getVertexAttribi(index, pname, params); }
+    public static boolean glIsBuffer(int buffer) { return EXECUTOR.isBuffer(buffer); }
+    public static boolean glIsFramebuffer(int framebuffer) { return EXECUTOR.isFramebuffer(framebuffer); }
+    public static boolean glIsQuery(int query) { return EXECUTOR.isQuery(query); }
+    public static boolean glIsRenderbuffer(int renderbuffer) { return EXECUTOR.isRenderbuffer(renderbuffer); }
+    public static void glQueryCounter(int id, int target) { EXECUTOR.queryCounter(id, target); }
+    public static void glRenderbufferStorage(int target, int internalformat, int width, int height) { EXECUTOR.renderbufferStorage(target, internalformat, width, height); }
+    public static void glRenderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) { EXECUTOR.renderbufferStorageMultisample(target, samples, internalformat, width, height); }
+    public static void glUniformBlockBinding(int program, int blockIndex, int binding) { EXECUTOR.uniformBlockBinding(program, blockIndex, binding); }
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) { EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
+
+    // ---- delegations to ExitStateCapture ----
+    public static boolean beginExitTextureFilter(boolean nearest) { return ExitStateCapture.anyOpen() && ctx().exitCapture.beginTextureFilter(nearest); }
+    public static boolean beginExitTextureFilterRestore() { return ExitStateCapture.anyOpen() && ctx().exitCapture.beginTextureFilterRestore(); }
+    public static boolean isExitCaptureActive() { return ExitStateCapture.anyOpen() && ctx().exitCapture.active(); }
+    public static boolean isExitLightingWritten() { return ExitStateCapture.anyOpen() && ctx().exitCapture.lightingWritten(); }
+
+    // ---- delegations to GLSMAttribStack ----
+    public static void applyRetainedState(RetainedState in) { GLSMAttribStack.applyRetainedState(in); }
+    public static int getAttribDepth() { return GLSMAttribStack.getAttribDepth(); }
+    public static void glPopAttrib() { GLSMAttribStack.glPopAttrib(); }
+    public static void glPopClientAttrib() { GLSMAttribStack.glPopClientAttrib(); }
+    public static void glPushAttrib(int mask) { GLSMAttribStack.glPushAttrib(mask); }
+    public static void glPushAttrib() { GLSMAttribStack.glPushAttrib(); }
+    public static void glPushClientAttrib(int mask) { GLSMAttribStack.glPushClientAttrib(mask); }
+    public static boolean isPoppingAttributes() { return GLSMAttribStack.isPoppingAttributes(); }
+    public static void registerModifiedState(int id) { GLSMAttribStack.registerModifiedState(id); }
+    /**
+    * Re-apply every cached GL state value to the driver. Used after a display-context
+    * migration (the new context starts with driver defaults) and available to
+    * {@link DirectGlExecutor#onFrameBegin()} for consuming the splash state seed.
+    */
+    public static void replayStateToBackend() { GLSMAttribStack.replayStateToBackend(); }
+    public static void retainModifiedState(int depth, RetainedState out) { GLSMAttribStack.retainModifiedState(depth, out); }
+
+    // ---- delegations to GLSMBlend ----
+    public static void defaultBlendFunc() { GLSMBlend.defaultBlendFunc(); }
+    public static void disableBlend() { GLSMBlend.disableBlend(); }
+    public static void enableBlend() { GLSMBlend.enableBlend(); }
+    public static BooleanStateStack getBlendMode() { return GLSMBlend.getBlendMode(); }
+    public static BlendStateStack getBlendState() { return GLSMBlend.getBlendState(); }
+    public static Color4Stack getClearColor() { return GLSMBlend.getClearColor(); }
+    public static BooleanStateStack getColorLogicOpState() { return GLSMBlend.getColorLogicOpState(); }
+    public static ColorMaskStack getColorMask() { return GLSMBlend.getColorMask(); }
+    public static BlendState getEffectiveBlendState(BlendState out) { return GLSMBlend.getEffectiveBlendState(out); }
+    public static BooleanStateStack getIndexLogicOpState() { return GLSMBlend.getIndexLogicOpState(); }
+    public static IntegerStateStack getLogicOpMode() { return GLSMBlend.getLogicOpMode(); }
+    public static void glBlendColor(float red, float green, float blue, float alpha) { GLSMBlend.glBlendColor(red, green, blue, alpha); }
+    public static void glBlendEquation(int mode) { GLSMBlend.glBlendEquation(mode); }
+    public static void glBlendEquationSeparate(int modeRGB, int modeAlpha) { GLSMBlend.glBlendEquationSeparate(modeRGB, modeAlpha); }
+    public static void glBlendFunc(int srcFactor, int dstFactor) { GLSMBlend.glBlendFunc(srcFactor, dstFactor); }
+    public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) { GLSMBlend.glBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha); }
+    public static void glClearColor(float red, float green, float blue, float alpha) { GLSMBlend.glClearColor(red, green, blue, alpha); }
+    public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) { GLSMBlend.glColorMask(red, green, blue, alpha); }
+    public static void glLogicOp(int opcode) { GLSMBlend.glLogicOp(opcode); }
+    public static boolean isEffectiveBlendEnabled() { return GLSMBlend.isEffectiveBlendEnabled(); }
+    /**
+    * StellarCore and Gnetum render the HUD into a cached framebuffer and change the blend factors
+    * directly on the driver. GLSM answers their blend calls from its cache, so their interceptors
+    * never run and the cached blit would show the per-element alpha areas as fully transparent.
+    * While the override is active the cache keeps the factors the caller asked for and only the
+    * driver receives {@code (ONE, ONE_MINUS_SRC_ALPHA)} for the alpha factors.
+    */
+    public static void setHudCacheOverride(boolean enabled) { GLSMBlend.setHudCacheOverride(enabled); }
+    public static void tryBlendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) { GLSMBlend.tryBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha); }
+
+    // ---- delegations to GLSMBuffers ----
+    static int checkedSize(long size) { return GLSMBuffers.checkedSize(size); }
+    public static int getBoundVBO() { return GLSMBuffers.getBoundVBO(); }
+    public static int getIndexedBufferBinding(int target, int index) { return GLSMBuffers.getIndexedBufferBinding(target, index); }
+    public static void glBindBuffer(int target, int buffer) { GLSMBuffers.glBindBuffer(target, buffer); }
+    public static void glBindBufferBase(int target, int index, int buffer) { GLSMBuffers.glBindBufferBase(target, index, buffer); }
+    public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) { GLSMBuffers.glBindBufferRange(target, index, buffer, offset, size); }
+    public static void glBufferData(int target, long size, int usage) { GLSMBuffers.glBufferData(target, size, usage); }
+    public static void glBufferData(int target, int[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, float[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.ByteBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.ShortBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.IntBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.FloatBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, java.nio.DoubleBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, LongBuffer data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, short[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, long[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferData(int target, double[] data, int usage) { GLSMBuffers.glBufferData(target, data, usage); }
+    public static void glBufferStorage(int target, java.nio.ByteBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, long size, int flags) { GLSMBuffers.glBufferStorage(target, size, flags); }
+    public static void glBufferStorage(int target, ShortBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, IntBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, FloatBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, DoubleBuffer data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, short[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, int[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, float[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferStorage(int target, double[] data, int flags) { GLSMBuffers.glBufferStorage(target, data, flags); }
+    public static void glBufferSubData(int target, long offset, java.nio.ByteBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.ShortBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.IntBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.FloatBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, LongBuffer data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, short[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, int[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, long[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, float[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glBufferSubData(int target, long offset, double[] data) { GLSMBuffers.glBufferSubData(target, offset, data); }
+    public static void glClearBufferData(int target, int internalformat, int format, int type, ByteBuffer data) { GLSMBuffers.glClearBufferData(target, internalformat, format, type, data); }
+    public static void glClearBufferSubData(int target, int internalFormat, long offset, long size, int format, int type, java.nio.ByteBuffer data) { GLSMBuffers.glClearBufferSubData(target, internalFormat, offset, size, format, type, data); }
+    public static void glCopyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset, long size) { GLSMBuffers.glCopyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size); }
+    public static int glCreateBuffers() { return GLSMBuffers.glCreateBuffers(); }
+    public static void glCreateBuffers(IntBuffer buffers) { GLSMBuffers.glCreateBuffers(buffers); }
+    public static void glCreateBuffers(int[] buffers) { GLSMBuffers.glCreateBuffers(buffers); }
+    public static void glDeleteBuffers(int buffer) { GLSMBuffers.glDeleteBuffers(buffer); }
+    public static void glDeleteBuffers(IntBuffer buffers) { GLSMBuffers.glDeleteBuffers(buffers); }
+    public static void glDeleteBuffers(int[] buffers) { GLSMBuffers.glDeleteBuffers(buffers); }
+    public static void glDeleteSync(long sync) { GLSMBuffers.glDeleteSync(sync); }
+    public static void glFlushMappedBufferRange(int target, long offset, long length) { GLSMBuffers.glFlushMappedBufferRange(target, offset, length); }
+    public static void glFlushMappedNamedBufferRange(int buffer, long offset, long length) { GLSMBuffers.glFlushMappedNamedBufferRange(buffer, offset, length); }
+    public static int glGenBuffers() { return GLSMBuffers.glGenBuffers(); }
+    public static void glGenBuffers(IntBuffer buffers) { GLSMBuffers.glGenBuffers(buffers); }
+    public static void glGenBuffers(int[] buffers) { GLSMBuffers.glGenBuffers(buffers); }
+    public static int glGetBufferParameter(int target, int pname) { return GLSMBuffers.glGetBufferParameter(target, pname); }
+    public static void glGetBufferParameter(int target, int pname, IntBuffer params) { GLSMBuffers.glGetBufferParameter(target, pname, params); }
+    public static int glGetBufferParameteri(int target, int pname) { return GLSMBuffers.glGetBufferParameteri(target, pname); }
+    public static void glGetBufferParameteriv(int target, int pname, IntBuffer params) { GLSMBuffers.glGetBufferParameteriv(target, pname, params); }
+    public static void glGetBufferParameteriv(int target, int pname, int[] params) { GLSMBuffers.glGetBufferParameteriv(target, pname, params); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.ByteBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.ShortBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.IntBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.FloatBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, java.nio.DoubleBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, LongBuffer data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, short[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, int[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, long[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, float[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static void glGetBufferSubData(int target, long offset, double[] data) { GLSMBuffers.glGetBufferSubData(target, offset, data); }
+    public static int glGetSynci(long sync, int pname, IntBuffer length) { return GLSMBuffers.glGetSynci(sync, pname, length); }
+    public static ByteBuffer glMapBuffer(int target, int access) { return GLSMBuffers.glMapBuffer(target, access); }
+    public static ByteBuffer glMapBuffer(int target, int access, ByteBuffer old_buffer) { return GLSMBuffers.glMapBuffer(target, access, old_buffer); }
+    public static ByteBuffer glMapBuffer(int target, int access, long length, ByteBuffer old_buffer) { return GLSMBuffers.glMapBuffer(target, access, length, old_buffer); }
+    public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access) { return GLSMBuffers.glMapBufferRange(target, offset, length, access); }
+    public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access, ByteBuffer old_buffer) { return GLSMBuffers.glMapBufferRange(target, offset, length, access, old_buffer); }
+    public static void glMemoryBarrier(int barriers) { GLSMBuffers.glMemoryBarrier(barriers); }
+    public static void glNamedBufferData(int buffer, long size, int usage) { GLSMBuffers.glNamedBufferData(buffer, size, usage); }
+    public static void glNamedBufferData(int buffer, ByteBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, FloatBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, ShortBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, IntBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, LongBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, DoubleBuffer data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, short[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, int[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, long[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, float[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferData(int buffer, double[] data, int usage) { GLSMBuffers.glNamedBufferData(buffer, data, usage); }
+    public static void glNamedBufferSubData(int buffer, long offset, ByteBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, ShortBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, IntBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, LongBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, FloatBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, DoubleBuffer data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, short[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, int[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, long[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, float[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static void glNamedBufferSubData(int buffer, long offset, double[] data) { GLSMBuffers.glNamedBufferSubData(buffer, offset, data); }
+    public static boolean glUnmapBuffer(int target) { return GLSMBuffers.glUnmapBuffer(target); }
+    public static void glWaitSync(long sync, int flags, long timeout) { GLSMBuffers.glWaitSync(sync, flags, timeout); }
+    public static void nglBufferData(int target, long size, long data, int usage) { GLSMBuffers.nglBufferData(target, size, data, usage); }
+    public static long nglMapBuffer(int target, int access) { return GLSMBuffers.nglMapBuffer(target, access); }
+
+    // ---- delegations to GLSMCurrentAttribs ----
+    public static boolean consumeUnit23TexCoordSetDuringDraw() { return GLSMCurrentAttribs.consumeUnit23TexCoordSetDuringDraw(); }
+    public static void flushDeferredVertexAttribs() { GLSMCurrentAttribs.flushDeferredVertexAttribs(); }
+    public static void forceAttribDefaultsDirty() { GLSMCurrentAttribs.forceAttribDefaultsDirty(); }
+    public static Color4Stack getColor() { return GLSMCurrentAttribs.getColor(); }
+    public static BooleanStateStack getColorSumState() { return GLSMCurrentAttribs.getColorSumState(); }
+    public static float getOverlayA() { return GLSMCurrentAttribs.getOverlayA(); }
+    public static float getOverlayB() { return GLSMCurrentAttribs.getOverlayB(); }
+    public static float getOverlayG() { return GLSMCurrentAttribs.getOverlayG(); }
+    public static float getOverlayR() { return GLSMCurrentAttribs.getOverlayR(); }
+    public static Color4Stack getSecondaryColor() { return GLSMCurrentAttribs.getSecondaryColor(); }
+    public static float getShaderColorA() { return GLSMCurrentAttribs.getShaderColorA(); }
+    public static float getShaderColorB() { return GLSMCurrentAttribs.getShaderColorB(); }
+    public static float getShaderColorG() { return GLSMCurrentAttribs.getShaderColorG(); }
+    public static float getShaderColorR() { return GLSMCurrentAttribs.getShaderColorR(); }
+    public static void glColor3b(byte red, byte green, byte blue) { GLSMCurrentAttribs.glColor3b(red, green, blue); }
+    public static void glColor3d(double red, double green, double blue) { GLSMCurrentAttribs.glColor3d(red, green, blue); }
+    public static void glColor3f(float red, float green, float blue) { GLSMCurrentAttribs.glColor3f(red, green, blue); }
+    public static void glColor3ub(byte red, byte green, byte blue) { GLSMCurrentAttribs.glColor3ub(red, green, blue); }
+    public static void glColor4b(byte red, byte green, byte blue, byte alpha) { GLSMCurrentAttribs.glColor4b(red, green, blue, alpha); }
+    public static void glColor4d(double red, double green, double blue, double alpha) { GLSMCurrentAttribs.glColor4d(red, green, blue, alpha); }
+    public static void glColor4f(float red, float green, float blue, float alpha) { GLSMCurrentAttribs.glColor4f(red, green, blue, alpha); }
+    public static void glColor4f(float red, float green, float blue) { GLSMCurrentAttribs.glColor4f(red, green, blue); }
+    public static void glColor4ub(byte red, byte green, byte blue, byte alpha) { GLSMCurrentAttribs.glColor4ub(red, green, blue, alpha); }
+    public static void glEdgeFlag(boolean flag) { GLSMCurrentAttribs.glEdgeFlag(flag); }
+    public static void glFogCoordd(double coord) { GLSMCurrentAttribs.glFogCoordd(coord); }
+    public static void glFogCoordf(float coord) { GLSMCurrentAttribs.glFogCoordf(coord); }
+    public static void glIndexd(double index) { GLSMCurrentAttribs.glIndexd(index); }
+    public static void glIndexf(float index) { GLSMCurrentAttribs.glIndexf(index); }
+    public static void glIndexi(int index) { GLSMCurrentAttribs.glIndexi(index); }
+    public static void glIndexs(short index) { GLSMCurrentAttribs.glIndexs(index); }
+    public static void glIndexub(byte index) { GLSMCurrentAttribs.glIndexub(index); }
+    public static void glMultiTexCoord2d(int target, double s, double t) { GLSMCurrentAttribs.glMultiTexCoord2d(target, s, t); }
+    public static void glMultiTexCoord2f(int target, float s, float t) { GLSMCurrentAttribs.glMultiTexCoord2f(target, s, t); }
+    public static void glMultiTexCoord2s(int target, short s, short t) { GLSMCurrentAttribs.glMultiTexCoord2s(target, s, t); }
+    public static void glNormal3b(byte nx, byte ny, byte nz) { GLSMCurrentAttribs.glNormal3b(nx, ny, nz); }
+    public static void glNormal3d(double nx, double ny, double nz) { GLSMCurrentAttribs.glNormal3d(nx, ny, nz); }
+    public static void glNormal3f(float nx, float ny, float nz) { GLSMCurrentAttribs.glNormal3f(nx, ny, nz); }
+    public static void glNormal3i(int nx, int ny, int nz) { GLSMCurrentAttribs.glNormal3i(nx, ny, nz); }
+    public static void glSecondaryColor3b(byte red, byte green, byte blue) { GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue); }
+    public static void glSecondaryColor3d(double red, double green, double blue) { GLSMCurrentAttribs.glSecondaryColor3d(red, green, blue); }
+    public static void glSecondaryColor3f(float red, float green, float blue) { GLSMCurrentAttribs.glSecondaryColor3f(red, green, blue); }
+    public static void glSecondaryColor3i(int red, int green, int blue) { GLSMCurrentAttribs.glSecondaryColor3i(red, green, blue); }
+    public static void glSecondaryColor3s(short red, short green, short blue) { GLSMCurrentAttribs.glSecondaryColor3s(red, green, blue); }
+    public static void glSecondaryColor3ub(byte red, byte green, byte blue) { GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue); }
+    public static void glSecondaryColor3ui(int red, int green, int blue) { GLSMCurrentAttribs.glSecondaryColor3ui(red, green, blue); }
+    public static void glSecondaryColor3us(short red, short green, short blue) { GLSMCurrentAttribs.glSecondaryColor3us(red, green, blue); }
+    public static void glTexCoord1d(double s) { GLSMCurrentAttribs.glTexCoord1d(s); }
+    public static void glTexCoord1f(float s) { GLSMCurrentAttribs.glTexCoord1f(s); }
+    public static void glTexCoord2d(double s, double t) { GLSMCurrentAttribs.glTexCoord2d(s, t); }
+    public static void glTexCoord2f(float s, float t) { GLSMCurrentAttribs.glTexCoord2f(s, t); }
+    public static void glTexCoord3d(double s, double t, double r) { GLSMCurrentAttribs.glTexCoord3d(s, t, r); }
+    public static void glTexCoord3f(float s, float t, float r) { GLSMCurrentAttribs.glTexCoord3f(s, t, r); }
+    public static void glTexCoord4d(double s, double t, double r, double q) { GLSMCurrentAttribs.glTexCoord4d(s, t, r, q); }
+    public static void glTexCoord4f(float s, float t, float r, float q) { GLSMCurrentAttribs.glTexCoord4f(s, t, r, q); }
+    public static void glVertexAttrib2f(int index, float v0, float v1) { GLSMCurrentAttribs.glVertexAttrib2f(index, v0, v1); }
+    public static void glVertexAttrib2s(int index, short v0, short v1) { GLSMCurrentAttribs.glVertexAttrib2s(index, v0, v1); }
+    public static void glVertexAttrib3f(int index, float v0, float v1, float v2) { GLSMCurrentAttribs.glVertexAttrib3f(index, v0, v1, v2); }
+    public static void glVertexAttrib4f(int index, float v0, float v1, float v2, float v3) { GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3); }
+    public static void setLightmapTextureCoords(int unit, float x, float y) { GLSMCurrentAttribs.setLightmapTextureCoords(unit, x, y); }
+    public static void setOverlayColor(float r, float g, float b, float a) { GLSMCurrentAttribs.setOverlayColor(r, g, b, a); }
+    public static void setShaderColor(float r, float g, float b, float a) { GLSMCurrentAttribs.setShaderColor(r, g, b, a); }
+
+    // ---- delegations to GLSMDepthStencilAlpha ----
+    public static void disableAlphaTest() { GLSMDepthStencilAlpha.disableAlphaTest(); }
+    public static void disableDepthTest() { GLSMDepthStencilAlpha.disableDepthTest(); }
+    public static void enableAlphaTest() { GLSMDepthStencilAlpha.enableAlphaTest(); }
+    public static void enableDepthTest() { GLSMDepthStencilAlpha.enableDepthTest(); }
+    public static AlphaStateStack getAlphaState() { return GLSMDepthStencilAlpha.getAlphaState(); }
+    public static BooleanStateStack getAlphaTest() { return GLSMDepthStencilAlpha.getAlphaTest(); }
+    public static DepthStateStack getDepthState() { return GLSMDepthStencilAlpha.getDepthState(); }
+    public static BooleanStateStack getDepthTest() { return GLSMDepthStencilAlpha.getDepthTest(); }
+    public static AlphaState getEffectiveAlphaState(AlphaState out) { return GLSMDepthStencilAlpha.getEffectiveAlphaState(out); }
+    public static StencilStateStack getStencilState() { return GLSMDepthStencilAlpha.getStencilState(); }
+    public static BooleanStateStack getStencilTest() { return GLSMDepthStencilAlpha.getStencilTest(); }
+    public static void glAlphaFunc(int function, float reference) { GLSMDepthStencilAlpha.glAlphaFunc(function, reference); }
+    public static void glClearDepth(double depth) { GLSMDepthStencilAlpha.glClearDepth(depth); }
+    public static void glClearStencil(int s) { GLSMDepthStencilAlpha.glClearStencil(s); }
+    public static void glDepthFunc(int func) { GLSMDepthStencilAlpha.glDepthFunc(func); }
+    public static void glDepthMask(boolean mask) { GLSMDepthStencilAlpha.glDepthMask(mask); }
+    public static void glDepthRange(double near, double far) { GLSMDepthStencilAlpha.glDepthRange(near, far); }
+    public static void glStencilFunc(int func, int ref, int mask) { GLSMDepthStencilAlpha.glStencilFunc(func, ref, mask); }
+    public static void glStencilFuncSeparate(int face, int func, int ref, int mask) { GLSMDepthStencilAlpha.glStencilFuncSeparate(face, func, ref, mask); }
+    public static void glStencilMask(int mask) { GLSMDepthStencilAlpha.glStencilMask(mask); }
+    public static void glStencilMaskSeparate(int face, int mask) { GLSMDepthStencilAlpha.glStencilMaskSeparate(face, mask); }
+    public static void glStencilOp(int fail, int zfail, int zpass) { GLSMDepthStencilAlpha.glStencilOp(fail, zfail, zpass); }
+    public static void glStencilOpSeparate(int face, int sfail, int dpfail, int dppass) { GLSMDepthStencilAlpha.glStencilOpSeparate(face, sfail, dpfail, dppass); }
+    public static boolean isEffectiveAlphaTestEnabled() { return GLSMDepthStencilAlpha.isEffectiveAlphaTestEnabled(); }
+    public static boolean isEffectiveDepthMaskEnabled() { return GLSMDepthStencilAlpha.isEffectiveDepthMaskEnabled(); }
+
+    // ---- delegations to GLSMDraws ----
+    /**
+    * Check if a display list exists (has been compiled and stored). Delegates to DisplayListManager.
+    */
+    public static boolean displayListExists(int list) { return GLSMDraws.displayListExists(list); }
+    /**
+    * Get a compiled display list from the cache. Used for executing nested display lists.
+    *
+    * @return The CompiledDisplayList, or null if not found
+    */
+    public static CompiledDisplayList getDisplayList(int list) { return GLSMDraws.getDisplayList(list); }
+    public static int getListMode() { return GLSMDraws.getListMode(); }
+    public static void glAccum(int op, float value) { GLSMDraws.glAccum(op, value); }
+    public static void glBegin(int mode) { GLSMDraws.glBegin(mode); }
+    public static void glCallList(int list) { GLSMDraws.glCallList(list); }
+    public static void glCallLists(IntBuffer lists) { GLSMDraws.glCallLists(lists); }
+    public static void glCallLists(ShortBuffer lists) { GLSMDraws.glCallLists(lists); }
+    public static void glCallLists(ByteBuffer lists) { GLSMDraws.glCallLists(lists); }
+    public static void glDebugMessageCallback(Object callback) { GLSMDraws.glDebugMessageCallback(callback); }
+    public static void glDebugMessageControl(int source, int type, int severity, IntBuffer ids, boolean enabled) { GLSMDraws.glDebugMessageControl(source, type, severity, ids, enabled); }
+    public static void glDebugMessageInsert(int source, int type, int id, int severity, CharSequence buf) { GLSMDraws.glDebugMessageInsert(source, type, id, severity, buf); }
+    /**
+    * Delete display lists and free their VBO resources.
+    */
+    public static void glDeleteLists(int list, int range) { GLSMDraws.glDeleteLists(list, range); }
+    public static void glDrawArrays(int mode, int first, int count) { GLSMDraws.glDrawArrays(mode, first, count); }
+    public static void glDrawArraysInstanced(int mode, int first, int count, int primcount) { GLSMDraws.glDrawArraysInstanced(mode, first, count, primcount); }
+    public static void glDrawElements(int mode, ByteBuffer indices) { GLSMDraws.glDrawElements(mode, indices); }
+    public static void glDrawElements(int mode, IntBuffer indices) { GLSMDraws.glDrawElements(mode, indices); }
+    public static void glDrawElements(int mode, ShortBuffer indices) { GLSMDraws.glDrawElements(mode, indices); }
+    public static void glDrawElements(int mode, int count, int type, ByteBuffer indices) { GLSMDraws.glDrawElements(mode, count, type, indices); }
+    public static void glDrawElements(int mode, int count, ByteBuffer indices) { GLSMDraws.glDrawElements(mode, count, indices); }
+    public static void glDrawElements(int mode, int indices_count, int type, long indices_buffer_offset) { GLSMDraws.glDrawElements(mode, indices_count, type, indices_buffer_offset); }
+    public static void glDrawElementsBaseVertex(int mode, int count, int type, long indices, int basevertex) { GLSMDraws.glDrawElementsBaseVertex(mode, count, type, indices, basevertex); }
+    public static void glDrawElementsInstanced(int mode, int count, int type, long indices, int primcount) { GLSMDraws.glDrawElementsInstanced(mode, count, type, indices, primcount); }
+    public static void glDrawRangeElements(int mode, int start, int end, int count, int type, long indices) { GLSMDraws.glDrawRangeElements(mode, start, end, count, type, indices); }
+    public static void glDrawRangeElementsBaseVertex(int mode, int start, int end, int count, int type, long indices, int baseVertex) { GLSMDraws.glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, baseVertex); }
+    public static void glEnd() { GLSMDraws.glEnd(); }
+    public static void glEndList() { GLSMDraws.glEndList(); }
+    public static void glFeedbackBuffer(int type, FloatBuffer buffer) { GLSMDraws.glFeedbackBuffer(type, buffer); }
+    public static void glFinish() { GLSMDraws.glFinish(); }
+    public static void glFlush() { GLSMDraws.glFlush(); }
+    public static int glGenLists(int range) { return GLSMDraws.glGenLists(range); }
+    public static int glGetDebugMessageLog(int count, IntBuffer sources, IntBuffer types, IntBuffer ids, IntBuffer severities, IntBuffer lengths, ByteBuffer messageLog) { return GLSMDraws.glGetDebugMessageLog(count, sources, types, ids, severities, lengths, messageLog); }
+    public static void glInitNames() { GLSMDraws.glInitNames(); }
+    public static boolean glIsList(int list) { return GLSMDraws.glIsList(list); }
+    public static void glListBase(int base) { GLSMDraws.glListBase(base); }
+    public static void glLoadName(int name) { GLSMDraws.glLoadName(name); }
+    public static void glMultiDrawArrays(int mode, IntBuffer firsts, IntBuffer counts) { GLSMDraws.glMultiDrawArrays(mode, firsts, counts); }
+    public static void glMultiDrawArrays(int mode, int[] firsts, int[] counts) { GLSMDraws.glMultiDrawArrays(mode, firsts, counts); }
+    public static void glMultiDrawArraysIndirectCount(int mode, long indirect, long drawcount, int maxdrawcount, int stride) { GLSMDraws.glMultiDrawArraysIndirectCount(mode, indirect, drawcount, maxdrawcount, stride); }
+    public static void glMultiDrawElementsBaseVertex(int mode, long pCount, int type, long pIndices, int drawcount, long pBaseVertex) { GLSMDraws.glMultiDrawElementsBaseVertex(mode, pCount, type, pIndices, drawcount, pBaseVertex); }
+    public static void glMultiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) { GLSMDraws.glMultiDrawElementsIndirect(mode, type, indirect, drawcount, stride); }
+    public static void glMultiDrawElementsIndirectCount(int mode, int type, long indirect, long drawcount, int maxdrawcount, int stride) { GLSMDraws.glMultiDrawElementsIndirectCount(mode, type, indirect, drawcount, maxdrawcount, stride); }
+    public static void glNewList(int list, int mode) { GLSMDraws.glNewList(list, mode); }
+    public static void glObjectLabel(int identifier, int name, CharSequence label) { GLSMDraws.glObjectLabel(identifier, name, label); }
+    public static void glPassThrough(float token) { GLSMDraws.glPassThrough(token); }
+    public static void glPixelTransferf(int pname, float param) { GLSMDraws.glPixelTransferf(pname, param); }
+    public static void glPixelTransferi(int pname, int param) { GLSMDraws.glPixelTransferi(pname, param); }
+    public static void glPopDebugGroup() { GLSMDraws.glPopDebugGroup(); }
+    public static void glPopName() { GLSMDraws.glPopName(); }
+    public static void glPrimitiveRestartIndex(int index) { GLSMDraws.glPrimitiveRestartIndex(index); }
+    public static void glPushDebugGroup(int source, int id, CharSequence message) { GLSMDraws.glPushDebugGroup(source, id, message); }
+    public static void glPushName(int name) { GLSMDraws.glPushName(name); }
+    public static void glRasterPos2d(double x, double y) { GLSMDraws.glRasterPos2d(x, y); }
+    public static void glRasterPos2f(float x, float y) { GLSMDraws.glRasterPos2f(x, y); }
+    public static void glRasterPos2i(int x, int y) { GLSMDraws.glRasterPos2i(x, y); }
+    public static void glRasterPos3d(double x, double y, double z) { GLSMDraws.glRasterPos3d(x, y, z); }
+    public static void glRasterPos3f(float x, float y, float z) { GLSMDraws.glRasterPos3f(x, y, z); }
+    public static void glRasterPos3i(int x, int y, int z) { GLSMDraws.glRasterPos3i(x, y, z); }
+    public static void glRasterPos4d(double x, double y, double z, double w) { GLSMDraws.glRasterPos4d(x, y, z, w); }
+    public static void glRasterPos4f(float x, float y, float z, float w) { GLSMDraws.glRasterPos4f(x, y, z, w); }
+    public static void glRasterPos4i(int x, int y, int z, int w) { GLSMDraws.glRasterPos4i(x, y, z, w); }
+    public static int glRenderMode(int mode) { return GLSMDraws.glRenderMode(mode); }
+    public static void glSelectBuffer(IntBuffer buffer) { GLSMDraws.glSelectBuffer(buffer); }
+    public static void glVertex2d(double x, double y) { GLSMDraws.glVertex2d(x, y); }
+    public static void glVertex2f(float x, float y) { GLSMDraws.glVertex2f(x, y); }
+    public static void glVertex2i(int x, int y) { GLSMDraws.glVertex2i(x, y); }
+    public static void glVertex3d(double x, double y, double z) { GLSMDraws.glVertex3d(x, y, z); }
+    public static void glVertex3f(float x, float y, float z) { GLSMDraws.glVertex3f(x, y, z); }
+    public static void glVertex3i(int x, int y, int z) { GLSMDraws.glVertex3i(x, y, z); }
+    /**
+    * Guards against FFP features not supported in core profile.
+    * Default: throws UnsupportedOperationException.
+    * With {@code -Dangelica.ffp.warnOnUnsupported=true}: warns once per function (diagnostic mode).
+    * @return true (always — caller should skip the GL call)
+    */
+    static boolean guardUnsupportedFFP(String function, String explanation) { return GLSMDraws.guardUnsupportedFFP(function, explanation); }
+    public static void nglMultiDrawElementsBaseVertex(int mode, long count, int type, long indices, int primcount, long basevertex) { GLSMDraws.nglMultiDrawElementsBaseVertex(mode, count, type, indices, primcount, basevertex); }
+    public static void preDraw(int drawMode) { GLSMDraws.preDraw(drawMode); }
+    public static void preDraw() { GLSMDraws.preDraw(); }
+    public static void registerDebugMessageListener(GLDebugMessageListener listener, long userParam) { GLSMDraws.registerDebugMessageListener(listener, userParam); }
+
+    // ---- delegations to GLSMEnable ----
+    public static void glDisable(int cap) { GLSMEnable.glDisable(cap); }
+    public static void glEnable(int cap) { GLSMEnable.glEnable(cap); }
+    public static boolean glIsEnabled(int cap) { return GLSMEnable.glIsEnabled(cap); }
+    public static boolean glIsEnabledi(int cap, int index) { return GLSMEnable.glIsEnabledi(cap, index); }
+
+    // ---- delegations to GLSMFog ----
+    public static void disableFog() { GLSMFog.disableFog(); }
+    public static void enableFog() { GLSMFog.enableFog(); }
+    public static void fogColor(float red, float green, float blue, float alpha) { GLSMFog.fogColor(red, green, blue, alpha); }
+    public static Vector3d getFogColor() { return GLSMFog.getFogColor(); }
+    public static BooleanStateStack getFogMode() { return GLSMFog.getFogMode(); }
+    public static FogStateStack getFogState() { return GLSMFog.getFogState(); }
+    public static void glFog(int pname, FloatBuffer param) { GLSMFog.glFog(pname, param); }
+    public static void glFog(int pname, IntBuffer param) { GLSMFog.glFog(pname, param); }
+    public static void glFogf(int pname, float param) { GLSMFog.glFogf(pname, param); }
+    public static void glFogi(int pname, int param) { GLSMFog.glFogi(pname, param); }
+
+    // ---- delegations to GLSMFramebuffer ----
+    public static boolean framebufferCompletenessIsMeaningful() { return GLSMFramebuffer.framebufferCompletenessIsMeaningful(); }
+    public static IntegerStateStack getDrawBuffer() { return GLSMFramebuffer.getDrawBuffer(); }
+    public static int getDrawFramebuffer() { return GLSMFramebuffer.getDrawFramebuffer(); }
+    public static int getDrawFramebufferGeneration() { return GLSMFramebuffer.getDrawFramebufferGeneration(); }
+    public static int getReadFramebuffer() { return GLSMFramebuffer.getReadFramebuffer(); }
+    public static void glBindFramebuffer(int target, int framebuffer) { GLSMFramebuffer.glBindFramebuffer(target, framebuffer); }
+    public static void glBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) { GLSMFramebuffer.glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter); }
+    public static int glCheckFramebufferStatus(int target) { return GLSMFramebuffer.glCheckFramebufferStatus(target); }
+    public static void glClear(int mask) { GLSMFramebuffer.glClear(mask); }
+    public static void glDeleteFramebuffers(int framebuffer) { GLSMFramebuffer.glDeleteFramebuffers(framebuffer); }
+    public static void glDeleteFramebuffers(IntBuffer framebuffers) { GLSMFramebuffer.glDeleteFramebuffers(framebuffers); }
+    public static void glDeleteFramebuffers(int[] framebuffers) { GLSMFramebuffer.glDeleteFramebuffers(framebuffers); }
+    public static void glDrawBuffer(int mode) { GLSMFramebuffer.glDrawBuffer(mode); }
+    public static void glDrawBuffers(int buffer) { GLSMFramebuffer.glDrawBuffers(buffer); }
+    public static void glDrawBuffers(IntBuffer bufs) { GLSMFramebuffer.glDrawBuffers(bufs); }
+    public static void glDrawBuffers(int[] bufs) { GLSMFramebuffer.glDrawBuffers(bufs); }
+    public static void glFramebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) { GLSMFramebuffer.glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer); }
+    public static void glFramebufferTexture(int target, int attachment, int texture, int level) { GLSMFramebuffer.glFramebufferTexture(target, attachment, texture, level); }
+    public static void glFramebufferTexture1D(int target, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glFramebufferTexture1D(target, attachment, textarget, texture, level); }
+    public static void glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glFramebufferTexture2D(target, attachment, textarget, texture, level); }
+    public static void glFramebufferTexture3D(int target, int attachment, int textarget, int texture, int level, int zoffset) { GLSMFramebuffer.glFramebufferTexture3D(target, attachment, textarget, texture, level, zoffset); }
+    public static void glFramebufferTextureFace(int target, int attachment, int texture, int level, int face) { GLSMFramebuffer.glFramebufferTextureFace(target, attachment, texture, level, face); }
+    public static void glFramebufferTextureLayer(int target, int attachment, int texture, int level, int layer) { GLSMFramebuffer.glFramebufferTextureLayer(target, attachment, texture, level, layer); }
+    public static int glGenFramebuffers() { return GLSMFramebuffer.glGenFramebuffers(); }
+    public static void glGenFramebuffers(IntBuffer framebuffers) { GLSMFramebuffer.glGenFramebuffers(framebuffers); }
+    public static void glGenFramebuffers(int[] framebuffers) { GLSMFramebuffer.glGenFramebuffers(framebuffers); }
+    public static int glGenRenderbuffers() { return GLSMFramebuffer.glGenRenderbuffers(); }
+    public static void glGenRenderbuffers(IntBuffer renderbuffers) { GLSMFramebuffer.glGenRenderbuffers(renderbuffers); }
+    public static void glGenRenderbuffers(int[] renderbuffers) { GLSMFramebuffer.glGenRenderbuffers(renderbuffers); }
+    public static int glGetFramebufferAttachmentParameteri(int target, int attachment, int pname) { return GLSMFramebuffer.glGetFramebufferAttachmentParameteri(target, attachment, pname); }
+    public static int glGetRenderbufferParameteri(int target, int pname) { return GLSMFramebuffer.glGetRenderbufferParameteri(target, pname); }
+    public static void glGetRenderbufferParameteriv(int target, int pname, IntBuffer params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
+    public static void glGetRenderbufferParameteriv(int target, int pname, int[] params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
+    public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) { GLSMFramebuffer.glNamedFramebufferRenderbuffer(framebuffer, attachment, renderbuffertarget, renderbuffer); }
+    public static void glNamedFramebufferTexture(int framebuffer, int attachment, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture(framebuffer, attachment, texture, level); }
+    public static void glNamedFramebufferTexture1DEXT(int framebuffer, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture1DEXT(framebuffer, attachment, textarget, texture, level); }
+    public static void glNamedFramebufferTexture2DEXT(int framebuffer, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture2DEXT(framebuffer, attachment, textarget, texture, level); }
+    public static void glNamedFramebufferTexture3DEXT(int framebuffer, int attachment, int textarget, int texture, int level, int zoffset) { GLSMFramebuffer.glNamedFramebufferTexture3DEXT(framebuffer, attachment, textarget, texture, level, zoffset); }
+    public static void glNamedFramebufferTextureEXT(int framebuffer, int attachment, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTextureEXT(framebuffer, attachment, texture, level); }
+    public static void glNamedFramebufferTextureFaceEXT(int framebuffer, int attachment, int texture, int level, int face) { GLSMFramebuffer.glNamedFramebufferTextureFaceEXT(framebuffer, attachment, texture, level, face); }
+    public static void glNamedFramebufferTextureLayer(int framebuffer, int attachment, int texture, int level, int layer) { GLSMFramebuffer.glNamedFramebufferTextureLayer(framebuffer, attachment, texture, level, layer); }
+    public static void glReadBuffer(int mode) { GLSMFramebuffer.glReadBuffer(mode); }
+    public static void glReadPixels(int x, int y, int width, int height, int format, int type, ByteBuffer pixels) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixels); }
+    public static void glReadPixels(int x, int y, int width, int height, int format, int type, FloatBuffer pixels) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixels); }
+    public static void glReadPixels(int x, int y, int width, int height, int format, int type, IntBuffer pixels) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixels); }
+    /**
+    * Reads pixels into the currently bound pixel-pack buffer at a byte offset. This overload
+    * preserves that binding for PBO-backed capture paths that pass a raw OpenGL buffer offset.
+    */
+    public static void glReadPixels(int x, int y, int width, int height, int format, int type, long pixelBufferOffset) { GLSMFramebuffer.glReadPixels(x, y, width, height, format, type, pixelBufferOffset); }
+    public static boolean isFramebufferEnabled() { return GLSMFramebuffer.isFramebufferEnabled(); }
+
+    // ---- delegations to GLSMLighting ----
+    public static void disableColorMaterial() { GLSMLighting.disableColorMaterial(); }
+    public static void disableLight(int light) { GLSMLighting.disableLight(light); }
+    public static void disableLighting() { GLSMLighting.disableLighting(); }
+    public static void disableRescaleNormal() { GLSMLighting.disableRescaleNormal(); }
+    public static void enableColorMaterial() { GLSMLighting.enableColorMaterial(); }
+    public static void enableLight(int light) { GLSMLighting.enableLight(light); }
+    public static void enableLighting() { GLSMLighting.enableLighting(); }
+    public static void enableRescaleNormal() { GLSMLighting.enableRescaleNormal(); }
+    public static MaterialStateStack getBackMaterial() { return GLSMLighting.getBackMaterial(); }
+    public static BooleanStateStack getColorMaterial() { return GLSMLighting.getColorMaterial(); }
+    public static IntegerStateStack getColorMaterialFace() { return GLSMLighting.getColorMaterialFace(); }
+    public static IntegerStateStack getColorMaterialParameter() { return GLSMLighting.getColorMaterialParameter(); }
+    public static MaterialStateStack getFrontMaterial() { return GLSMLighting.getFrontMaterial(); }
+    public static LightStateStack[] getLightDataStates() { return GLSMLighting.getLightDataStates(); }
+    public static LightModelStateStack getLightModel() { return GLSMLighting.getLightModel(); }
+    public static BooleanStateStack[] getLightStates() { return GLSMLighting.getLightStates(); }
+    public static int getLightingGeneration() { return GLSMLighting.getLightingGeneration(); }
+    public static BooleanStateStack getLightingState() { return GLSMLighting.getLightingState(); }
+    public static BooleanStateStack getNormalizeState() { return GLSMLighting.getNormalizeState(); }
+    public static BooleanStateStack getRescaleNormalState() { return GLSMLighting.getRescaleNormalState(); }
+    public static void glColorMaterial(int face, int mode) { GLSMLighting.glColorMaterial(face, mode); }
+    public static void glGetLight(int light, int pname, FloatBuffer params) { GLSMLighting.glGetLight(light, pname, params); }
+    public static void glGetLight(int light, int pname, IntBuffer params) { GLSMLighting.glGetLight(light, pname, params); }
+    public static void glGetMaterial(int face, int pname, FloatBuffer params) { GLSMLighting.glGetMaterial(face, pname, params); }
+    public static void glGetMaterial(int face, int pname, IntBuffer params) { GLSMLighting.glGetMaterial(face, pname, params); }
+    public static void glLight(int light, int pname, FloatBuffer params) { GLSMLighting.glLight(light, pname, params); }
+    public static void glLight(int light, int pname, IntBuffer params) { GLSMLighting.glLight(light, pname, params); }
+    public static void glLightModel(int pname, FloatBuffer params) { GLSMLighting.glLightModel(pname, params); }
+    public static void glLightModel(int pname, IntBuffer params) { GLSMLighting.glLightModel(pname, params); }
+    public static void glLightModelf(int pname, float param) { GLSMLighting.glLightModelf(pname, param); }
+    public static void glLightModeli(int pname, int param) { GLSMLighting.glLightModeli(pname, param); }
+    public static void glLightf(int light, int pname, float param) { GLSMLighting.glLightf(light, pname, param); }
+    public static void glLighti(int light, int pname, int param) { GLSMLighting.glLighti(light, pname, param); }
+    public static void glMaterial(int face, int pname, FloatBuffer params) { GLSMLighting.glMaterial(face, pname, params); }
+    public static void glMaterial(int face, int pname, IntBuffer params) { GLSMLighting.glMaterial(face, pname, params); }
+    public static void glMaterialf(int face, int pname, float val) { GLSMLighting.glMaterialf(face, pname, val); }
+    public static void glMateriali(int face, int pname, int val) { GLSMLighting.glMateriali(face, pname, val); }
+    public static float i2f(int i) { return GLSMLighting.i2f(i); }
+
+    // ---- delegations to GLSMMatrices ----
+    public static void applyMultMatrix(Matrix4f multMatrix) { GLSMMatrices.applyMultMatrix(multMatrix); }
+    public static MatrixModeStack getMatrixMode() { return GLSMMatrices.getMatrixMode(); }
+    public static int getMatrixStackDepth(Matrix4fStack stack) { return GLSMMatrices.getMatrixStackDepth(stack); }
+    public static Matrix4fStack getModelViewMatrix() { return GLSMMatrices.getModelViewMatrix(); }
+    public static int getMvGeneration() { return GLSMMatrices.getMvGeneration(); }
+    public static int getProjGeneration() { return GLSMMatrices.getProjGeneration(); }
+    public static Matrix4fStack getProjectionMatrix() { return GLSMMatrices.getProjectionMatrix(); }
+    public static int getTexMatrixGeneration() { return GLSMMatrices.getTexMatrixGeneration(); }
+    public static void glFrustum(double left, double right, double bottom, double top, double zNear, double zFar) { GLSMMatrices.glFrustum(left, right, bottom, top, zNear, zFar); }
+    public static void glLoadIdentity() { GLSMMatrices.glLoadIdentity(); }
+    public static void glLoadMatrix(FloatBuffer m) { GLSMMatrices.glLoadMatrix(m); }
+    public static void glLoadMatrix(DoubleBuffer m) { GLSMMatrices.glLoadMatrix(m); }
+    public static void glMatrixMode(int mode) { GLSMMatrices.glMatrixMode(mode); }
+    public static void glMultMatrix(FloatBuffer floatBuffer) { GLSMMatrices.glMultMatrix(floatBuffer); }
+    public static void glMultMatrix(DoubleBuffer matrix) { GLSMMatrices.glMultMatrix(matrix); }
+    public static void glOrtho(double left, double right, double bottom, double top, double zNear, double zFar) { GLSMMatrices.glOrtho(left, right, bottom, top, zNear, zFar); }
+    public static void glPopMatrix() { GLSMMatrices.glPopMatrix(); }
+    public static void glPushMatrix() { GLSMMatrices.glPushMatrix(); }
+    public static void glRotated(double angle, double x, double y, double z) { GLSMMatrices.glRotated(angle, x, y, z); }
+    public static void glRotatef(float angle, float x, float y, float z) { GLSMMatrices.glRotatef(angle, x, y, z); }
+    public static void glRotatef(double angle, float x, float y, float z) { GLSMMatrices.glRotatef(angle, x, y, z); }
+    public static void glRotatef(org.joml.Quaternionf quaternion) { GLSMMatrices.glRotatef(quaternion); }
+    public static void glScaled(double x, double y, double z) { GLSMMatrices.glScaled(x, y, z); }
+    public static void glScalef(float x, float y, float z) { GLSMMatrices.glScalef(x, y, z); }
+    public static void glScalef(double x, double y, double z) { GLSMMatrices.glScalef(x, y, z); }
+    public static void glTranslated(double x, double y, double z) { GLSMMatrices.glTranslated(x, y, z); }
+    public static void glTranslatef(float x, float y, float z) { GLSMMatrices.glTranslatef(x, y, z); }
+    public static void glTranslatef(double x, double y, double z) { GLSMMatrices.glTranslatef(x, y, z); }
+    public static int gluBuild2DMipmaps(int target, int components, int width, int height, int format, int type, ByteBuffer data) { return GLSMMatrices.gluBuild2DMipmaps(target, components, width, height, format, type, data); }
+    public static String gluErrorString(int errorCode) { return GLSMMatrices.gluErrorString(errorCode); }
+    public static void gluLookAt(float eyex, float eyey, float eyez, float centerx, float centery, float centerz, float upx, float upy, float upz) { GLSMMatrices.gluLookAt(eyex, eyey, eyez, centerx, centery, centerz, upx, upy, upz); }
+    public static void gluOrtho2D(float left, float right, float bottom, float top) { GLSMMatrices.gluOrtho2D(left, right, bottom, top); }
+    public static void gluPerspective(float fovy, float aspect, float zNear, float zFar) { GLSMMatrices.gluPerspective(fovy, aspect, zNear, zFar); }
+    public static void gluPickMatrix(float x, float y, float deltaX, float deltaY, IntBuffer viewport) { GLSMMatrices.gluPickMatrix(x, y, deltaX, deltaY, viewport); }
+    public static boolean gluUnProject(float winx, float winy, float winz, FloatBuffer modelMatrix, FloatBuffer projMatrix, IntBuffer viewport, FloatBuffer obj_pos) { return GLSMMatrices.gluUnProject(winx, winy, winz, modelMatrix, projMatrix, viewport, obj_pos); }
+    public static void setModelViewMatrix(Matrix4fc m) { GLSMMatrices.setModelViewMatrix(m); }
+    public static void setProjectionMatrix(Matrix4fc m) { GLSMMatrices.setProjectionMatrix(m); }
+
+    // ---- delegations to GLSMPrograms ----
+    public static int getActiveProgram() { return GLSMPrograms.getActiveProgram(); }
+    public static int getProgramGeneration() { return GLSMPrograms.getProgramGeneration(); }
+    public static IntegerStateStack getProgramStack() { return GLSMPrograms.getProgramStack(); }
+    public static BooleanStateStack getVertexProgramTwoSideState() { return GLSMPrograms.getVertexProgramTwoSideState(); }
+    public static void glAttachShader(int program, int shader) { GLSMPrograms.glAttachShader(program, shader); }
+    public static void glBindAttribLocation(int program, int index, CharSequence name) { GLSMPrograms.glBindAttribLocation(program, index, name); }
+    public static void glCompileShader(int shader) { GLSMPrograms.glCompileShader(shader); }
+    public static int glCreateProgram() { return GLSMPrograms.glCreateProgram(); }
+    public static int glCreateShader(int type) { return GLSMPrograms.glCreateShader(type); }
+    public static void glDeleteObjectARB(int obj) { GLSMPrograms.glDeleteObjectARB(obj); }
+    public static void glDeleteProgram(int program) { GLSMPrograms.glDeleteProgram(program); }
+    public static void glDeleteShader(int shader) { GLSMPrograms.glDeleteShader(shader); }
+    public static void glDetachShader(int program, int shader) { GLSMPrograms.glDetachShader(program, shader); }
+    public static void glGetActiveAttrib(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) { GLSMPrograms.glGetActiveAttrib(program, index, length, size, type, name); }
+    public static void glGetActiveAttrib(int program, int index, int[] length, int[] size, int[] type, ByteBuffer name) { GLSMPrograms.glGetActiveAttrib(program, index, length, size, type, name); }
+    public static String glGetActiveAttrib(int program, int index, int maxLength, IntBuffer sizeType) { return GLSMPrograms.glGetActiveAttrib(program, index, maxLength, sizeType); }
+    public static String glGetActiveAttrib(int program, int index, int maxLength, IntBuffer size, IntBuffer type) { return GLSMPrograms.glGetActiveAttrib(program, index, maxLength, size, type); }
+    public static String glGetActiveAttrib(int program, int index, IntBuffer size, IntBuffer type) { return GLSMPrograms.glGetActiveAttrib(program, index, size, type); }
+    public static void glGetActiveUniform(int program, int index, IntBuffer length, IntBuffer size, IntBuffer type, ByteBuffer name) { GLSMPrograms.glGetActiveUniform(program, index, length, size, type, name); }
+    public static void glGetActiveUniform(int program, int index, int[] length, int[] size, int[] type, ByteBuffer name) { GLSMPrograms.glGetActiveUniform(program, index, length, size, type, name); }
+    public static String glGetActiveUniform(int program, int index, int maxLength) { return GLSMPrograms.glGetActiveUniform(program, index, maxLength); }
+    public static void glGetAttachedShaders(int program, IntBuffer count, IntBuffer shaders) { GLSMPrograms.glGetAttachedShaders(program, count, shaders); }
+    public static void glGetAttachedShaders(int program, int[] count, int[] shaders) { GLSMPrograms.glGetAttachedShaders(program, count, shaders); }
+    public static int glGetAttribLocation(int program, CharSequence name) { return GLSMPrograms.glGetAttribLocation(program, name); }
+    public static int glGetAttribLocation(int program, ByteBuffer name) { return GLSMPrograms.glGetAttribLocation(program, name); }
+    public static int glGetHandleARB(int pname) { return GLSMPrograms.glGetHandleARB(pname); }
+    public static String glGetInfoLogARB(int obj, int maxLength) { return GLSMPrograms.glGetInfoLogARB(obj, maxLength); }
+    public static void glGetInfoLogARB(int obj, IntBuffer length, ByteBuffer infoLog) { GLSMPrograms.glGetInfoLogARB(obj, length, infoLog); }
+    public static void glGetObjectParameterARB(int obj, int pname, IntBuffer params) { GLSMPrograms.glGetObjectParameterARB(obj, pname, params); }
+    public static void glGetObjectParameterARB(int obj, int pname, FloatBuffer params) { GLSMPrograms.glGetObjectParameterARB(obj, pname, params); }
+    public static int glGetObjectParameteriARB(int obj, int pname) { return GLSMPrograms.glGetObjectParameteriARB(obj, pname); }
+    public static String glGetProgramInfoLog(int program, int maxLength) { return GLSMPrograms.glGetProgramInfoLog(program, maxLength); }
+    public static String glGetProgramInfoLog(int program) { return GLSMPrograms.glGetProgramInfoLog(program); }
+    public static void glGetProgramInfoLog(int program, IntBuffer length, ByteBuffer infoLog) { GLSMPrograms.glGetProgramInfoLog(program, length, infoLog); }
+    public static void glGetProgramInfoLog(int program, int[] length, ByteBuffer infoLog) { GLSMPrograms.glGetProgramInfoLog(program, length, infoLog); }
+    public static int glGetProgrami(int program, int pname) { return GLSMPrograms.glGetProgrami(program, pname); }
+    public static String glGetShaderInfoLog(int shader, int maxLength) { return GLSMPrograms.glGetShaderInfoLog(shader, maxLength); }
+    public static String glGetShaderInfoLog(int shader) { return GLSMPrograms.glGetShaderInfoLog(shader); }
+    public static void glGetShaderInfoLog(int shader, IntBuffer length, ByteBuffer infoLog) { GLSMPrograms.glGetShaderInfoLog(shader, length, infoLog); }
+    public static void glGetShaderInfoLog(int shader, int[] length, ByteBuffer infoLog) { GLSMPrograms.glGetShaderInfoLog(shader, length, infoLog); }
+    public static String glGetShaderSource(int shader, int maxLength) { return GLSMPrograms.glGetShaderSource(shader, maxLength); }
+    public static String glGetShaderSource(int shader) { return GLSMPrograms.glGetShaderSource(shader); }
+    public static void glGetShaderSource(int shader, IntBuffer length, ByteBuffer source) { GLSMPrograms.glGetShaderSource(shader, length, source); }
+    public static void glGetShaderSource(int shader, int[] length, ByteBuffer source) { GLSMPrograms.glGetShaderSource(shader, length, source); }
+    public static int glGetShaderi(int shader, int pname) { return GLSMPrograms.glGetShaderi(shader, pname); }
+    public static void glGetUniform(int program, int location, FloatBuffer params) { GLSMPrograms.glGetUniform(program, location, params); }
+    public static void glGetUniform(int program, int location, IntBuffer params) { GLSMPrograms.glGetUniform(program, location, params); }
+    public static int glGetUniformLocation(int program, CharSequence name) { return GLSMPrograms.glGetUniformLocation(program, name); }
+    public static int glGetUniformLocation(int program, ByteBuffer name) { return GLSMPrograms.glGetUniformLocation(program, name); }
+    public static boolean glIsProgram(int obj) { return GLSMPrograms.glIsProgram(obj); }
+    public static boolean glIsShader(int obj) { return GLSMPrograms.glIsShader(obj); }
+    public static void glLinkProgram(int program) { GLSMPrograms.glLinkProgram(program); }
+    public static void glShaderSource(int shader, CharSequence source) { GLSMPrograms.glShaderSource(shader, source); }
+    public static void glShaderSource(int shader, ByteBuffer source) { GLSMPrograms.glShaderSource(shader, source); }
+    public static void glShaderSource(int shader, CharSequence[] sources) { GLSMPrograms.glShaderSource(shader, sources); }
+    public static void glSpecializeShader(int shader, CharSequence entryPoint, IntBuffer constantIndex, IntBuffer constantValue) { GLSMPrograms.glSpecializeShader(shader, entryPoint, constantIndex, constantValue); }
+    public static void glUniform1(int location, FloatBuffer values) { GLSMPrograms.glUniform1(location, values); }
+    public static void glUniform1(int location, IntBuffer values) { GLSMPrograms.glUniform1(location, values); }
+    public static void glUniform1(int location, float[] values) { GLSMPrograms.glUniform1(location, values); }
+    public static void glUniform1f(int location, float v0) { GLSMPrograms.glUniform1f(location, v0); }
+    public static void glUniform1i(int location, int v0) { GLSMPrograms.glUniform1i(location, v0); }
+    public static void glUniform2(int location, FloatBuffer values) { GLSMPrograms.glUniform2(location, values); }
+    public static void glUniform2(int location, IntBuffer values) { GLSMPrograms.glUniform2(location, values); }
+    public static void glUniform2f(int location, float v0, float v1) { GLSMPrograms.glUniform2f(location, v0, v1); }
+    public static void glUniform2i(int location, int v0, int v1) { GLSMPrograms.glUniform2i(location, v0, v1); }
+    public static void glUniform3(int location, FloatBuffer values) { GLSMPrograms.glUniform3(location, values); }
+    public static void glUniform3(int location, IntBuffer values) { GLSMPrograms.glUniform3(location, values); }
+    public static void glUniform3(int location, float[] values) { GLSMPrograms.glUniform3(location, values); }
+    public static void glUniform3f(int location, float v0, float v1, float v2) { GLSMPrograms.glUniform3f(location, v0, v1, v2); }
+    public static void glUniform3i(int location, int v0, int v1, int v2) { GLSMPrograms.glUniform3i(location, v0, v1, v2); }
+    public static void glUniform4(int location, FloatBuffer values) { GLSMPrograms.glUniform4(location, values); }
+    public static void glUniform4(int location, IntBuffer values) { GLSMPrograms.glUniform4(location, values); }
+    public static void glUniform4(int location, float[] values) { GLSMPrograms.glUniform4(location, values); }
+    public static void glUniform4f(int location, float v0, float v1, float v2, float v3) { GLSMPrograms.glUniform4f(location, v0, v1, v2, v3); }
+    public static void glUniform4i(int location, int v0, int v1, int v2, int v3) { GLSMPrograms.glUniform4i(location, v0, v1, v2, v3); }
+    public static void glUniformMatrix2(int location, boolean transpose, FloatBuffer matrices) { GLSMPrograms.glUniformMatrix2(location, transpose, matrices); }
+    public static void glUniformMatrix3(int location, boolean transpose, FloatBuffer matrices) { GLSMPrograms.glUniformMatrix3(location, transpose, matrices); }
+    public static void glUniformMatrix3(int location, boolean transpose, float[] matrices) { GLSMPrograms.glUniformMatrix3(location, transpose, matrices); }
+    public static void glUniformMatrix4(int location, boolean transpose, FloatBuffer matrices) { GLSMPrograms.glUniformMatrix4(location, transpose, matrices); }
+    public static void glUniformMatrix4(int location, boolean transpose, float[] matrices) { GLSMPrograms.glUniformMatrix4(location, transpose, matrices); }
+    public static void glUseProgram(int program) { GLSMPrograms.glUseProgram(program); }
+    public static void glValidateProgram(int program) { GLSMPrograms.glValidateProgram(program); }
+    public static void nglShaderSource(int shader, int count, long strings, long lengths) { GLSMPrograms.nglShaderSource(shader, count, strings, lengths); }
+
+    // ---- delegations to GLSMQueries ----
+    public static void checkGLError() { GLSMQueries.checkGLError(); }
+    public static void glGenQueries(IntBuffer ids) { GLSMQueries.glGenQueries(ids); }
+    public static void glGenQueries(int[] ids) { GLSMQueries.glGenQueries(ids); }
+    public static int glGenQueries() { return GLSMQueries.glGenQueries(); }
+    public static boolean glGetBoolean(int pname) { return GLSMQueries.glGetBoolean(pname); }
+    public static void glGetBoolean(int pname, ByteBuffer params) { GLSMQueries.glGetBoolean(pname, params); }
+    public static void glGetBoolean(int pname, int index, ByteBuffer params) { GLSMQueries.glGetBoolean(pname, index, params); }
+    public static boolean glGetBooleani(int pname, int index) { return GLSMQueries.glGetBooleani(pname, index); }
+    public static void glGetBooleani(int pname, int index, ByteBuffer params) { GLSMQueries.glGetBooleani(pname, index, params); }
+    public static void glGetBooleani_v(int pname, int index, ByteBuffer params) { GLSMQueries.glGetBooleani_v(pname, index, params); }
+    public static double glGetDouble(int pname) { return GLSMQueries.glGetDouble(pname); }
+    public static void glGetDouble(int pname, DoubleBuffer params) { GLSMQueries.glGetDouble(pname, params); }
+    public static void glGetDouble(int pname, double[] params) { GLSMQueries.glGetDouble(pname, params); }
+    public static int glGetError() { return GLSMQueries.glGetError(); }
+    public static void glGetFloat(int pname, FloatBuffer params) { GLSMQueries.glGetFloat(pname, params); }
+    public static void glGetFloat(int pname, float[] params) { GLSMQueries.glGetFloat(pname, params); }
+    public static float glGetFloat(int pname) { return GLSMQueries.glGetFloat(pname); }
+    public static int glGetInteger(int pname) { return GLSMQueries.glGetInteger(pname); }
+    public static void glGetInteger(int pname, IntBuffer params) { GLSMQueries.glGetInteger(pname, params); }
+    public static void glGetInteger(int pname, int[] params) { GLSMQueries.glGetInteger(pname, params); }
+    public static int glGetInteger(int pname, int index) { return GLSMQueries.glGetInteger(pname, index); }
+    public static int glGetIntegeri(int pname, int index) { return GLSMQueries.glGetIntegeri(pname, index); }
+    public static void glGetIntegeri(int pname, int index, IntBuffer params) { GLSMQueries.glGetIntegeri(pname, index, params); }
+    public static void glGetIntegeri_v(int pname, int index, IntBuffer params) { GLSMQueries.glGetIntegeri_v(pname, index, params); }
+    public static void glGetIntegeri_v(int pname, int index, int[] params) { GLSMQueries.glGetIntegeri_v(pname, index, params); }
+    public static String glGetString(int pname) { return GLSMQueries.glGetString(pname); }
+    public static String glGetStringi(int name, int index) { return GLSMQueries.glGetStringi(name, index); }
+
+    // ---- delegations to GLSMRasterizer ----
+    public static boolean anyClipPlaneEnabled() { return GLSMRasterizer.anyClipPlaneEnabled(); }
+    public static void disableCull() { GLSMRasterizer.disableCull(); }
+    public static void disableScissorTest() { GLSMRasterizer.disableScissorTest(); }
+    public static void enableCull() { GLSMRasterizer.enableCull(); }
+    public static void enableScissorTest() { GLSMRasterizer.enableScissorTest(); }
+    public static BooleanStateStack getAutoNormalState() { return GLSMRasterizer.getAutoNormalState(); }
+    public static ClipPlaneState getClipPlaneState() { return GLSMRasterizer.getClipPlaneState(); }
+    public static BooleanStateStack[] getClipPlaneStates() { return GLSMRasterizer.getClipPlaneStates(); }
+    public static BooleanStateStack getCullState() { return GLSMRasterizer.getCullState(); }
+    public static BooleanStateStack getDitherState() { return GLSMRasterizer.getDitherState(); }
+    public static BooleanStateStack getEdgeFlagState() { return GLSMRasterizer.getEdgeFlagState(); }
+    public static IntegerStateStack getHintState() { return GLSMRasterizer.getHintState(); }
+    public static BooleanStateStack getLineSmoothState() { return GLSMRasterizer.getLineSmoothState(); }
+    public static LineStateStack getLineState() { return GLSMRasterizer.getLineState(); }
+    public static BooleanStateStack getLineStippleState() { return GLSMRasterizer.getLineStippleState(); }
+    public static BooleanStateStack getMap1Color4State() { return GLSMRasterizer.getMap1Color4State(); }
+    public static BooleanStateStack getMap1IndexState() { return GLSMRasterizer.getMap1IndexState(); }
+    public static BooleanStateStack getMap1NormalState() { return GLSMRasterizer.getMap1NormalState(); }
+    public static BooleanStateStack getMap1TextureCoord1State() { return GLSMRasterizer.getMap1TextureCoord1State(); }
+    public static BooleanStateStack getMap1TextureCoord2State() { return GLSMRasterizer.getMap1TextureCoord2State(); }
+    public static BooleanStateStack getMap1TextureCoord3State() { return GLSMRasterizer.getMap1TextureCoord3State(); }
+    public static BooleanStateStack getMap1TextureCoord4State() { return GLSMRasterizer.getMap1TextureCoord4State(); }
+    public static BooleanStateStack getMap1Vertex3State() { return GLSMRasterizer.getMap1Vertex3State(); }
+    public static BooleanStateStack getMap1Vertex4State() { return GLSMRasterizer.getMap1Vertex4State(); }
+    public static BooleanStateStack getMap2Color4State() { return GLSMRasterizer.getMap2Color4State(); }
+    public static BooleanStateStack getMap2IndexState() { return GLSMRasterizer.getMap2IndexState(); }
+    public static BooleanStateStack getMap2NormalState() { return GLSMRasterizer.getMap2NormalState(); }
+    public static BooleanStateStack getMap2TextureCoord1State() { return GLSMRasterizer.getMap2TextureCoord1State(); }
+    public static BooleanStateStack getMap2TextureCoord2State() { return GLSMRasterizer.getMap2TextureCoord2State(); }
+    public static BooleanStateStack getMap2TextureCoord3State() { return GLSMRasterizer.getMap2TextureCoord3State(); }
+    public static BooleanStateStack getMap2TextureCoord4State() { return GLSMRasterizer.getMap2TextureCoord4State(); }
+    public static BooleanStateStack getMap2Vertex3State() { return GLSMRasterizer.getMap2Vertex3State(); }
+    public static BooleanStateStack getMap2Vertex4State() { return GLSMRasterizer.getMap2Vertex4State(); }
+    public static BooleanStateStack getMultisampleState() { return GLSMRasterizer.getMultisampleState(); }
+    public static BooleanStateStack getPointSmoothState() { return GLSMRasterizer.getPointSmoothState(); }
+    public static BooleanStateStack getPointSpriteState() { return GLSMRasterizer.getPointSpriteState(); }
+    public static PointStateStack getPointState() { return GLSMRasterizer.getPointState(); }
+    public static BooleanStateStack getPolygonOffsetFillState() { return GLSMRasterizer.getPolygonOffsetFillState(); }
+    public static BooleanStateStack getPolygonOffsetLineState() { return GLSMRasterizer.getPolygonOffsetLineState(); }
+    public static BooleanStateStack getPolygonOffsetPointState() { return GLSMRasterizer.getPolygonOffsetPointState(); }
+    public static BooleanStateStack getPolygonSmoothState() { return GLSMRasterizer.getPolygonSmoothState(); }
+    public static PolygonStateStack getPolygonState() { return GLSMRasterizer.getPolygonState(); }
+    public static BooleanStateStack getPolygonStippleState() { return GLSMRasterizer.getPolygonStippleState(); }
+    public static BooleanStateStack getSampleAlphaToCoverageState() { return GLSMRasterizer.getSampleAlphaToCoverageState(); }
+    public static BooleanStateStack getSampleAlphaToOneState() { return GLSMRasterizer.getSampleAlphaToOneState(); }
+    public static BooleanStateStack getSampleCoverageState() { return GLSMRasterizer.getSampleCoverageState(); }
+    public static ScissorStateStack getScissorState() { return GLSMRasterizer.getScissorState(); }
+    public static BooleanStateStack getScissorTest() { return GLSMRasterizer.getScissorTest(); }
+    public static IntegerStateStack getShadeModelState() { return GLSMRasterizer.getShadeModelState(); }
+    public static ViewPortStateStack getViewportState() { return GLSMRasterizer.getViewportState(); }
+    public static void glClipPlane(int plane, DoubleBuffer equation) { GLSMRasterizer.glClipPlane(plane, equation); }
+    public static void glCullFace(int mode) { GLSMRasterizer.glCullFace(mode); }
+    public static void glFrontFace(int mode) { GLSMRasterizer.glFrontFace(mode); }
+    public static void glGetClipPlane(int plane, DoubleBuffer equation) { GLSMRasterizer.glGetClipPlane(plane, equation); }
+    public static void glHint(int target, int hint) { GLSMRasterizer.glHint(target, hint); }
+    public static void glLineStipple(int factor, short pattern) { GLSMRasterizer.glLineStipple(factor, pattern); }
+    public static void glLineWidth(float width) { GLSMRasterizer.glLineWidth(width); }
+    public static void glPointParameter(int pname, FloatBuffer params) { GLSMRasterizer.glPointParameter(pname, params); }
+    public static void glPointParameter(int pname, IntBuffer params) { GLSMRasterizer.glPointParameter(pname, params); }
+    public static void glPointParameterf(int pname, float param) { GLSMRasterizer.glPointParameterf(pname, param); }
+    public static void glPointParameteri(int pname, int param) { GLSMRasterizer.glPointParameteri(pname, param); }
+    public static void glPointSize(float size) { GLSMRasterizer.glPointSize(size); }
+    public static void glPolygonMode(int face, int polygonMode) { GLSMRasterizer.glPolygonMode(face, polygonMode); }
+    public static void glPolygonOffset(float factor, float units) { GLSMRasterizer.glPolygonOffset(factor, units); }
+    public static void glPolygonOffsetClamp(float factor, float units, float clamp) { GLSMRasterizer.glPolygonOffsetClamp(factor, units, clamp); }
+    public static void glPolygonStipple(ByteBuffer pattern) { GLSMRasterizer.glPolygonStipple(pattern); }
+    public static void glSampleCoverage(float value, boolean invert) { GLSMRasterizer.glSampleCoverage(value, invert); }
+    public static void glScissor(int x, int y, int width, int height) { GLSMRasterizer.glScissor(x, y, width, height); }
+    public static void glShadeModel(int mode) { GLSMRasterizer.glShadeModel(mode); }
+    public static void glViewport(int x, int y, int width, int height) { GLSMRasterizer.glViewport(x, y, width, height); }
+
+    // ---- delegations to GLSMTexEnvGen ----
+    public static void glGetTexEnv(int target, int pname, IntBuffer params) { GLSMTexEnvGen.glGetTexEnv(target, pname, params); }
+    public static void glGetTexEnv(int target, int pname, FloatBuffer params) { GLSMTexEnvGen.glGetTexEnv(target, pname, params); }
+    public static float glGetTexEnvf(int target, int pname) { return GLSMTexEnvGen.glGetTexEnvf(target, pname); }
+    public static int glGetTexEnvi(int target, int pname) { return GLSMTexEnvGen.glGetTexEnvi(target, pname); }
+    public static void glGetTexGen(int coord, int pname, IntBuffer params) { GLSMTexEnvGen.glGetTexGen(coord, pname, params); }
+    public static void glGetTexGen(int coord, int pname, FloatBuffer params) { GLSMTexEnvGen.glGetTexGen(coord, pname, params); }
+    public static void glGetTexGen(int coord, int pname, DoubleBuffer params) { GLSMTexEnvGen.glGetTexGen(coord, pname, params); }
+    public static double glGetTexGend(int coord, int pname) { return GLSMTexEnvGen.glGetTexGend(coord, pname); }
+    public static float glGetTexGenf(int coord, int pname) { return GLSMTexEnvGen.glGetTexGenf(coord, pname); }
+    public static int glGetTexGeni(int coord, int pname) { return GLSMTexEnvGen.glGetTexGeni(coord, pname); }
+    public static void glTexEnv(int target, int pname, FloatBuffer params) { GLSMTexEnvGen.glTexEnv(target, pname, params); }
+    public static void glTexEnv(int target, int pname, IntBuffer params) { GLSMTexEnvGen.glTexEnv(target, pname, params); }
+    public static void glTexEnvf(int target, int pname, float param) { GLSMTexEnvGen.glTexEnvf(target, pname, param); }
+    public static void glTexEnvi(int target, int pname, int param) { GLSMTexEnvGen.glTexEnvi(target, pname, param); }
+    public static void glTexGen(int coord, int pname, FloatBuffer params) { GLSMTexEnvGen.glTexGen(coord, pname, params); }
+    public static void glTexGen(int coord, int pname, DoubleBuffer params) { GLSMTexEnvGen.glTexGen(coord, pname, params); }
+    public static void glTexGen(int coord, int pname, IntBuffer params) { GLSMTexEnvGen.glTexGen(coord, pname, params); }
+    public static void glTexGend(int coord, int pname, double param) { GLSMTexEnvGen.glTexGend(coord, pname, param); }
+    public static void glTexGenf(int coord, int pname, float param) { GLSMTexEnvGen.glTexGenf(coord, pname, param); }
+    public static void glTexGeni(int coord, int pname, int param) { GLSMTexEnvGen.glTexGeni(coord, pname, param); }
+
+    // ---- delegations to GLSMTextures ----
+    public static void abandonTextureStaging(TextureStaging staging) { GLSMTextures.abandonTextureStaging(staging); }
+    public static TextureStaging beginTextureStaging(int level, int x, int y, int width, int height) { return GLSMTextures.beginTextureStaging(level, x, y, width, height); }
+    public static boolean commitTextureStaging(TextureStaging staging) { return GLSMTextures.commitTextureStaging(staging); }
+    public static void disableTexture() { GLSMTextures.disableTexture(); }
+    public static void enableTexture() { GLSMTextures.enableTexture(); }
+    public static void forcePixelUnpackState(PixelStoreState target) { GLSMTextures.forcePixelUnpackState(target); }
+    public static int getActiveTextureUnit() { return GLSMTextures.getActiveTextureUnit(); }
+    /**
+    * Get the active texture unit for server-side state operations. If caching is enabled, returns cached value. If caching is disabled (SharedDrawable),
+    * queries actual GL state.
+    */
+    public static int getActiveTextureUnitForServerState() { return GLSMTextures.getActiveTextureUnitForServerState(); }
+    public static IntegerStateStack getActiveTextureUnitStack() { return GLSMTextures.getActiveTextureUnitStack(); }
+    /**
+    * Get the 2D texture bound to the current texture unit for server-side state operations.
+    * If caching is enabled, returns the cached name while the unit's slot holds a 2D target, otherwise the 2D binding
+    * the driver keeps for that unit.
+    * If caching is disabled (SharedDrawable), queries actual GL state.
+    */
+    public static int getBoundTextureForServerState() { return GLSMTextures.getBoundTextureForServerState(); }
+    /**
+    * Get the 2D texture bound to a specific texture unit for server-side state operations.
+    * If caching is enabled, returns the cached name while that unit's slot holds a 2D target, otherwise the 2D
+    * binding the driver keeps for that unit; the unit is made active for the query and the previous unit is restored.
+    * If caching is disabled (SharedDrawable), returns -1 to force operations to proceed
+    */
+    public static int getBoundTextureForServerState(int unit) { return GLSMTextures.getBoundTextureForServerState(unit); }
+    /**
+    * Get the texture bound to {@code target} on the active texture unit for server-side state operations.
+    * The cached name answers while the unit's slot holds this target; otherwise the backend's binding
+    * query for the target answers.
+    */
+    public static int getBoundTextureForTargetForServerState(int target) { return GLSMTextures.getBoundTextureForTargetForServerState(target); }
+    public static int getClientActiveTextureUnit() { return GLSMTextures.getClientActiveTextureUnit(); }
+    public static ImageUnitBinding getImageUnitBinding(int unit) { return GLSMTextures.getImageUnitBinding(unit); }
+    public static int getMaxBoundTextureUnit() { return GLSMTextures.getMaxBoundTextureUnit(); }
+    public static TextureUnitArray getTextures() { return GLSMTextures.getTextures(); }
+    public static void glActiveTexture(int texture) { GLSMTextures.glActiveTexture(texture); }
+    public static void glActiveTextureARB(int texture) { GLSMTextures.glActiveTextureARB(texture); }
+    public static void glBindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) { GLSMTextures.glBindImageTexture(unit, texture, level, layered, layer, access, format); }
+    public static void glBindImageTextures(int first, int count, IntBuffer textures) { GLSMTextures.glBindImageTextures(first, count, textures); }
+    public static void glBindImageTextures(int first, IntBuffer textures) { GLSMTextures.glBindImageTextures(first, textures); }
+    public static void glBindImageTextures(int first, int[] textures) { GLSMTextures.glBindImageTextures(first, textures); }
+    public static void glBindMultiTextureEXT(int texunit, int target, int texture) { GLSMTextures.glBindMultiTextureEXT(texunit, target, texture); }
+    public static void glBindSampler(int unit, int sampler) { GLSMTextures.glBindSampler(unit, sampler); }
+    public static void glBindSamplers(int first, int count, IntBuffer samplers) { GLSMTextures.glBindSamplers(first, count, samplers); }
+    public static void glBindSamplers(int first, IntBuffer samplers) { GLSMTextures.glBindSamplers(first, samplers); }
+    public static void glBindSamplers(int first, int[] samplers) { GLSMTextures.glBindSamplers(first, samplers); }
+    public static void glBindTexture(int target, int texture) { GLSMTextures.glBindTexture(target, texture); }
+    public static void glBindTextureUnit(int unit, int texture) { GLSMTextures.glBindTextureUnit(unit, texture); }
+    public static void glBindTextures(int first, int count, IntBuffer textures) { GLSMTextures.glBindTextures(first, count, textures); }
+    public static void glBindTextures(int first, IntBuffer textures) { GLSMTextures.glBindTextures(first, textures); }
+    public static void glBindTextures(int first, int[] textures) { GLSMTextures.glBindTextures(first, textures); }
+    public static void glClearTexImage(int texture, int level, int format, int type, ByteBuffer data) { GLSMTextures.glClearTexImage(texture, level, format, type, data); }
+    public static void glClientActiveTexture(int texture) { GLSMTextures.glClientActiveTexture(texture); }
+    public static void glCopyImageSubData(int srcName, int srcTarget, int srcLevel, int srcX, int srcY, int srcZ, int dstName, int dstTarget, int dstLevel, int dstX, int dstY, int dstZ, int srcWidth, int srcHeight, int srcDepth) { GLSMTextures.glCopyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
+    public static void glCopyTexImage1D(int target, int level, int internalFormat, int x, int y, int width, int border) { GLSMTextures.glCopyTexImage1D(target, level, internalFormat, x, y, width, border); }
+    public static void glCopyTexImage2D(int target, int level, int internalFormat, int x, int y, int width, int height, int border) { GLSMTextures.glCopyTexImage2D(target, level, internalFormat, x, y, width, height, border); }
+    public static void glCopyTexSubImage1D(int target, int level, int xoffset, int x, int y, int width) { GLSMTextures.glCopyTexSubImage1D(target, level, xoffset, x, y, width); }
+    public static void glCopyTexSubImage2D(int target, int level, int xoffset, int yoffset, int x, int y, int width, int height) { GLSMTextures.glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
+    public static void glCopyTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int x, int y, int width, int height) { GLSMTextures.glCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height); }
+    public static int glCreateTextures(int target) { return GLSMTextures.glCreateTextures(target); }
+    public static void glCreateTextures(int target, IntBuffer textures) { GLSMTextures.glCreateTextures(target, textures); }
+    public static void glCreateTextures(int target, int[] textures) { GLSMTextures.glCreateTextures(target, textures); }
+    public static void glDeleteSamplers(int sampler) { GLSMTextures.glDeleteSamplers(sampler); }
+    public static void glDeleteTextures(int id) { GLSMTextures.glDeleteTextures(id); }
+    public static void glDeleteTextures(IntBuffer ids) { GLSMTextures.glDeleteTextures(ids); }
+    public static void glDeleteTextures(int[] ids) { GLSMTextures.glDeleteTextures(ids); }
+    public static int glGenSamplers() { return GLSMTextures.glGenSamplers(); }
+    public static int glGenTextures() { return GLSMTextures.glGenTextures(); }
+    public static void glGenTextures(IntBuffer textures) { GLSMTextures.glGenTextures(textures); }
+    public static void glGenTextures(int[] textures) { GLSMTextures.glGenTextures(textures); }
+    public static void glGenerateMipmap(int target) { GLSMTextures.glGenerateMipmap(target); }
+    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIiv(sampler, pname, params); }
+    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIuiv(sampler, pname, params); }
+    public static void glGetSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glGetSamplerParameterfv(sampler, pname, params); }
+    public static void glGetSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameteriv(sampler, pname, params); }
+    public static void glGetTexImage(int target, int level, int format, int type, ByteBuffer pixels) { GLSMTextures.glGetTexImage(target, level, format, type, pixels); }
+    public static void glGetTexImage(int target, int level, int format, int type, IntBuffer pixels) { GLSMTextures.glGetTexImage(target, level, format, type, pixels); }
+    public static void glGetTexImage(int target, int level, int format, int type, long pixelBufferOffset) { GLSMTextures.glGetTexImage(target, level, format, type, pixelBufferOffset); }
+    public static int glGetTexLevelParameteri(int target, int level, int pname) { return GLSMTextures.glGetTexLevelParameteri(target, level, pname); }
+    public static float glGetTexParameterf(int target, int pname) { return GLSMTextures.glGetTexParameterf(target, pname); }
+    public static int glGetTexParameteri(int target, int pname) { return GLSMTextures.glGetTexParameteri(target, pname); }
+    public static boolean glIsSampler(int sampler) { return GLSMTextures.glIsSampler(sampler); }
+    public static boolean glIsTexture(int texture) { return GLSMTextures.glIsTexture(texture); }
+    public static void glPixelStoref(int pname, float param) { GLSMTextures.glPixelStoref(pname, param); }
+    public static void glPixelStorei(int pname, int param) { GLSMTextures.glPixelStorei(pname, param); }
+    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIiv(sampler, pname, params); }
+    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIuiv(sampler, pname, params); }
+    public static void glSamplerParameterf(int sampler, int pname, float param) { GLSMTextures.glSamplerParameterf(sampler, pname, param); }
+    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
+    public static void glSamplerParameterfv(int sampler, int pname, float[] params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
+    public static void glSamplerParameteri(int sampler, int pname, int param) { GLSMTextures.glSamplerParameteri(sampler, pname, param); }
+    public static void glSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameteriv(int sampler, int pname, int[] params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
+    public static void glTexImage1D(int target, int level, int internalformat, int width, int border, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexImage1D(target, level, internalformat, width, border, format, type, pixels); }
+    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, IntBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
+    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, FloatBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
+    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, DoubleBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
+    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
+    public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, long pixels_buffer_offset) { GLSMTextures.glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels_buffer_offset); }
+    public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels); }
+    public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, IntBuffer pixels) { GLSMTextures.glTexImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels); }
+    public static void glTexParameter(int target, int pname, IntBuffer params) { GLSMTextures.glTexParameter(target, pname, params); }
+    public static void glTexParameter(int target, int pname, FloatBuffer params) { GLSMTextures.glTexParameter(target, pname, params); }
+    public static void glTexParameterf(int target, int pname, float param) { GLSMTextures.glTexParameterf(target, pname, param); }
+    public static void glTexParameteri(int target, int pname, int param) { GLSMTextures.glTexParameteri(target, pname, param); }
+    public static void glTexStorage2D(int target, int levels, int internalFormat, int width, int height) { GLSMTextures.glTexStorage2D(target, levels, internalFormat, width, height); }
+    public static void glTexSubImage1D(int target, int level, int xoffset, int width, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexSubImage1D(target, level, xoffset, width, format, type, pixels); }
+    public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
+    public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) { GLSMTextures.glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
+    public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels_buffer_offset) { GLSMTextures.glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels_buffer_offset); }
+    public static void glTexSubImage3D(int target, int level, int xoffset, int yoffset, int zoffset, int width, int height, int depth, int format, int type, ByteBuffer pixels) { GLSMTextures.glTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels); }
+    /**
+    * In core profile, GL_CLAMP (0x2900) is removed. Remap to GL_CLAMP_TO_EDGE for wrap modes. Semantically equivalent when texture border is not used (border
+    * textures are also removed in core).
+    */
+    public static int remapTexClamp(int pname, int param) { return GLSMTextures.remapTexClamp(pname, param); }
+    public static float remapTexClamp(int pname, float param) { return GLSMTextures.remapTexClamp(pname, param); }
+    public static void remapTexClampBuffer(int pname, IntBuffer params) { GLSMTextures.remapTexClampBuffer(pname, params); }
+    public static GLESTexImageRemap remapTexImageForGLES(int internalformat, int format, int type) { return GLSMTextures.remapTexImageForGLES(internalformat, format, type); }
+    public static void restorePixelUnpackState(PixelStoreState applied) { GLSMTextures.restorePixelUnpackState(applied); }
+    public static void setActiveTexture(int textureUnit) { GLSMTextures.setActiveTexture(textureUnit); }
+    public static void setFilter(boolean bilinear, boolean mipmap) { GLSMTextures.setFilter(bilinear, mipmap); }
+    public static void trackMaxBoundTextureUnit(int unit) { GLSMTextures.trackMaxBoundTextureUnit(unit); }
+    public static void trimTextureStaging() { GLSMTextures.trimTextureStaging(); }
+    public static boolean updateTexParameterfCache(int target, int texture, int pname, float param) { return GLSMTextures.updateTexParameterfCache(target, texture, pname, param); }
+    static boolean updateTexParameterfCache(TextureInfo info, int pname, float param) { return GLSMTextures.updateTexParameterfCache(info, pname, param); }
+    public static boolean updateTexParameteriCache(int target, int texture, int pname, int param) { return GLSMTextures.updateTexParameteriCache(target, texture, pname, param); }
+    static boolean updateTexParameteriCache(TextureInfo info, int pname, int param) { return GLSMTextures.updateTexParameteriCache(info, pname, param); }
+
+    // ---- delegations to GLSMVertexInput ----
+    public static int getBoundEBO() { return GLSMVertexInput.getBoundEBO(); }
+    public static int getBoundVAO() { return GLSMVertexInput.getBoundVAO(); }
+    public static void glBindVertexArray(int array) { GLSMVertexInput.glBindVertexArray(array); }
+    public static void glBindVertexArrayAPPLE(int array) { GLSMVertexInput.glBindVertexArrayAPPLE(array); }
+    public static void glColorPointer(int size, int stride, FloatBuffer pointer) { GLSMVertexInput.glColorPointer(size, stride, pointer); }
+    public static void glColorPointer(int size, int stride, DoubleBuffer pointer) { GLSMVertexInput.glColorPointer(size, stride, pointer); }
+    public static void glColorPointer(int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glColorPointer(size, type, stride, pointer); }
+    public static void glColorPointer(int size, boolean unsigned, int stride, ByteBuffer pointer) { GLSMVertexInput.glColorPointer(size, unsigned, stride, pointer); }
+    public static void glColorPointer(int size, int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glColorPointer(size, type, stride, pointer_buffer_offset); }
+    public static void glColorPointer(int size, int type, int stride, int pointer) { GLSMVertexInput.glColorPointer(size, type, stride, pointer); }
+    public static void glDeleteVertexArrays(int array) { GLSMVertexInput.glDeleteVertexArrays(array); }
+    public static void glDeleteVertexArrays(IntBuffer arrays) { GLSMVertexInput.glDeleteVertexArrays(arrays); }
+    public static void glDeleteVertexArrays(int[] arrays) { GLSMVertexInput.glDeleteVertexArrays(arrays); }
+    public static void glDisableClientState(int cap) { GLSMVertexInput.glDisableClientState(cap); }
+    public static void glDisableVertexAttribArray(int index) { GLSMVertexInput.glDisableVertexAttribArray(index); }
+    public static void glEdgeFlagPointer(int stride, ByteBuffer pointer) { GLSMVertexInput.glEdgeFlagPointer(stride, pointer); }
+    public static void glEdgeFlagPointer(int stride, long pointer_buffer_offset) { GLSMVertexInput.glEdgeFlagPointer(stride, pointer_buffer_offset); }
+    public static void glEnableClientState(int cap) { GLSMVertexInput.glEnableClientState(cap); }
+    public static void glEnableVertexAttribArray(int index) { GLSMVertexInput.glEnableVertexAttribArray(index); }
+    public static void glFogCoordPointer(int type, FloatBuffer data) { GLSMVertexInput.glFogCoordPointer(type, data); }
+    public static void glFogCoordPointer(int type, DoubleBuffer data) { GLSMVertexInput.glFogCoordPointer(type, data); }
+    public static void glFogCoordPointer(int type, int stride, long data_buffer_offset) { GLSMVertexInput.glFogCoordPointer(type, stride, data_buffer_offset); }
+    public static int glGenVertexArrays() { return GLSMVertexInput.glGenVertexArrays(); }
+    public static void glGenVertexArrays(IntBuffer arrays) { GLSMVertexInput.glGenVertexArrays(arrays); }
+    public static void glGenVertexArrays(int[] arrays) { GLSMVertexInput.glGenVertexArrays(arrays); }
+    /**
+    * Answers the pointer of a conventional client array. Client-side pointers report the address of the
+    * memory GLSM captured for them, buffer-backed arrays report their offset, and an array that was never
+    * specified reports {@code null}.
+    */
+    public static ByteBuffer glGetPointer(int pname, long result_size) { return GLSMVertexInput.glGetPointer(pname, result_size); }
+    public static void glInterleavedArrays(int format, int stride, long pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
+    public static void glInterleavedArrays(int format, int stride, ByteBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
+    public static void glInterleavedArrays(int format, int stride, FloatBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
+    public static void glInterleavedArrays(int format, int stride, DoubleBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
+    public static void glInterleavedArrays(int format, int stride, IntBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
+    public static void glInterleavedArrays(int format, int stride, ShortBuffer pointer) { GLSMVertexInput.glInterleavedArrays(format, stride, pointer); }
+    public static boolean glIsVertexArray(int array) { return GLSMVertexInput.glIsVertexArray(array); }
+    public static void glNormalPointer(int stride, FloatBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
+    public static void glNormalPointer(int stride, ByteBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
+    public static void glNormalPointer(int stride, IntBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
+    public static void glNormalPointer(int stride, DoubleBuffer pointer) { GLSMVertexInput.glNormalPointer(stride, pointer); }
+    public static void glNormalPointer(int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
+    public static void glNormalPointer(int type, int stride, FloatBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
+    public static void glNormalPointer(int type, int stride, ShortBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
+    public static void glNormalPointer(int type, int stride, IntBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
+    public static void glNormalPointer(int type, int stride, DoubleBuffer pointer) { GLSMVertexInput.glNormalPointer(type, stride, pointer); }
+    public static void glNormalPointer(int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glNormalPointer(type, stride, pointer_buffer_offset); }
+    public static void glSecondaryColorPointer(int size, int stride, FloatBuffer data) { GLSMVertexInput.glSecondaryColorPointer(size, stride, data); }
+    public static void glSecondaryColorPointer(int size, int stride, DoubleBuffer data) { GLSMVertexInput.glSecondaryColorPointer(size, stride, data); }
+    public static void glSecondaryColorPointer(int size, boolean unsigned, int stride, ByteBuffer data) { GLSMVertexInput.glSecondaryColorPointer(size, unsigned, stride, data); }
+    public static void glSecondaryColorPointer(int size, int type, int stride, long data_buffer_offset) { GLSMVertexInput.glSecondaryColorPointer(size, type, stride, data_buffer_offset); }
+    public static void glTexCoordPointer(int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
+    public static void glTexCoordPointer(int size, int stride, FloatBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
+    public static void glTexCoordPointer(int size, int stride, IntBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
+    public static void glTexCoordPointer(int size, int stride, ShortBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
+    public static void glTexCoordPointer(int size, int stride, DoubleBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, stride, pointer); }
+    public static void glTexCoordPointer(int size, int type, int stride, FloatBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
+    public static void glTexCoordPointer(int size, int type, int stride, ShortBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
+    public static void glTexCoordPointer(int size, int type, int stride, IntBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
+    public static void glTexCoordPointer(int size, int type, int stride, DoubleBuffer pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
+    public static void glTexCoordPointer(int size, int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer_buffer_offset); }
+    public static void glTexCoordPointer(int size, int type, int stride, int pointer) { GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer); }
+    public static void glVertexAttribDivisor(int index, int divisor) { GLSMVertexInput.glVertexAttribDivisor(index, divisor); }
+    public static void glVertexAttribIPointer(int index, int size, int type, int stride, long offset) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, offset); }
+    public static void glVertexAttribIPointer(int index, int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, pointer); }
+    public static void glVertexAttribIPointer(int index, int size, int type, int stride, IntBuffer pointer) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, pointer); }
+    public static void glVertexAttribIPointer(int index, int size, int type, int stride, ShortBuffer pointer) { GLSMVertexInput.glVertexAttribIPointer(index, size, type, stride, pointer); }
+    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long offset) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, offset); }
+    public static void glVertexAttribPointer(int index, int size, boolean normalized, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, normalized, stride, pointer); }
+    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
+    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, DoubleBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
+    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, IntBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
+    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, ShortBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
+    public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, ByteBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
+    public static void glVertexPointer(int size, int stride, IntBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
+    public static void glVertexPointer(int size, int stride, ShortBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
+    public static void glVertexPointer(int size, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
+    public static void glVertexPointer(int size, int stride, DoubleBuffer pointer) { GLSMVertexInput.glVertexPointer(size, stride, pointer); }
+    public static void glVertexPointer(int size, int type, int stride, ByteBuffer pointer) { GLSMVertexInput.glVertexPointer(size, type, stride, pointer); }
+    public static void glVertexPointer(int size, int type, int stride, long pointer_buffer_offset) { GLSMVertexInput.glVertexPointer(size, type, stride, pointer_buffer_offset); }
+    public static void glVertexPointer(int size, int type, int stride, int pointer) { GLSMVertexInput.glVertexPointer(size, type, stride, pointer); }
 
     // -- explicit accessors (delomboked during the S4 native conversion) --
     public static Thread getMainThread() { return MainThread; }
