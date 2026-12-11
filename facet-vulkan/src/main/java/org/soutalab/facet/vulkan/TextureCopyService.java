@@ -552,7 +552,7 @@ public final class TextureCopyService {
                 // against 122.1 for a panorama-only frame) and the blur chain magnified it across the background.
                 boolean pendingBeforeCopy = this.host.hasPendingImmediateWork();
                 this.host.flushPendingBeforeGlDraw();
-                if (COPY_ORDER_PROBE && this.copyOrderLogs < 20) {
+                if (COPY_ORDER_PROBE && this.copyOrderLogs < 40 && this.host.presentSerial() >= 50) {
                     this.copyOrderLogs++;
                     // What the corner holds *after* the flush: the copy's own source, measured before the copy takes it.
                     // A landscape here means the draws land where they should and the blit reads elsewhere; the overlay's
@@ -566,24 +566,53 @@ public final class TextureCopyService {
                         int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, width, height,
                                 this.host.frameTarget().colorImageLayout());
                         if (probe != null && probe.length > 0) {
-                            long sum = 0L;
+                            long sumR = 0L;
+                            long sumG = 0L;
+                            long sumB = 0L;
                             int bright = 0;
                             for (int pixel : probe) {
                                 int r = (pixel >> 16) & 0xFF;
                                 int g = (pixel >> 8) & 0xFF;
                                 int b = pixel & 0xFF;
-                                sum += r + g + b;
+                                sumR += r;
+                                sumG += g;
+                                sumB += b;
                                 if (r + g + b > 690) {
                                     bright++;
                                 }
                             }
-                            corner = String.format(java.util.Locale.ROOT, "mean=%.1f bright=%.4f",
-                                    Float.valueOf((float) ((double) sum / (double) (probe.length * 3))),
+                            corner = String.format(java.util.Locale.ROOT,
+                                    "mean=%.1f rgb=%.1f,%.1f,%.1f bright=%.4f",
+                                    Float.valueOf((float) ((double) (sumR + sumG + sumB)
+                                            / (double) (probe.length * 3))),
+                                    Float.valueOf((float) ((double) sumR / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumG / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumB / (double) probe.length)),
                                     Float.valueOf((float) bright / (float) probe.length));
+                            if (VulkanGlTexture.mirrorDumpConfigured()) {
+                                java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil
+                                        .memAlloc(width * height * 4);
+                                try {
+                                    for (int index = 0; index < probe.length; index++) {
+                                        int value = probe[index];
+                                        rgba.put(index * 4, (byte) ((value >> 16) & 0xFF));
+                                        rgba.put(index * 4 + 1, (byte) ((value >> 8) & 0xFF));
+                                        rgba.put(index * 4 + 2, (byte) (value & 0xFF));
+                                        rgba.put(index * 4 + 3, (byte) ((value >>> 24) & 0xFF));
+                                    }
+                                    VulkanGlTexture.dumpStageImage(
+                                            "corner-p" + this.host.presentSerial() + "-c"
+                                                    + (this.textureCopiesServedThisPresent + 1),
+                                            rgba, width, height);
+                                } finally {
+                                    org.lwjgl.system.MemoryUtil.memFree(rgba);
+                                }
+                            }
                         }
                     }
                     System.out.println("[Facet] FACET_COPY_ORDER present=" + this.host.presentSerial()
-                            + " call=" + (this.copiesThisPresent + 1) + " pending=" + pendingBeforeCopy
+                            + " call=" + (this.textureCopiesServedThisPresent + 1)
+                            + " pending=" + pendingBeforeCopy
                             + " src=" + x + "," + y + " " + width + "x" + height + " corner=" + corner);
                 }
                 if (!this.host.submitCopySource()) {
