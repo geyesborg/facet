@@ -1414,18 +1414,18 @@ public final class VulkanContext {
     }
 
     /**
-     * Supplies the exact frame key for the budget window (layer 2): the terrain backend's
-     * {@code frameId}, the same key {@code TerrainFrameBudget.beginFrame} runs on, so the terrain
-     * budget and the upload budget share one definition of a frame. Called at the frame's definition
-     * points - the deferred-upload drain at the head of {@code setupTerrain} (which runs inside the
-     * frame, before {@code frameId} advances) and the frame's own flush points in
-     * {@code FrameCoordinator}. A flush outside any frame (the settle paths) takes the last supplied
-     * key: it belongs to no frame by definition, and attributing it to the most recent one is the
-     * same lateness layer 1 had, never worse.
+     * Supplies the exact frame key for the budget window (layer 2): the coordinator's
+     * {@code uploadBudgetWindowSerial}, advanced once per frame at the swap-point boundary flush.
+     * It is deliberately not the terrain backend's {@code frameId} (issue #955): that counter
+     * advances only at the world snapshot boundary, so keying the window by it left the key at 0
+     * through loading and the start screen, the window never rolled, and deferrable texture
+     * uploads past the first window's budget starved permanently. Called at the frame's own flush
+     * points in {@code FrameCoordinator}. A flush outside any frame (the settle paths) takes the
+     * last supplied key: it belongs to no frame by definition, and attributing it to the most
+     * recent one is the same lateness layer 1 had, never worse.
      * <p>
-     * The key restarts with the backend's {@code frameId} when a world is released and a new backend
-     * is created; the ledger reads a changed key as a fresh window, which is the correct attribution
-     * for a new world's frames.
+     * The serial is monotonic for the coordinator's lifetime; the ledger reads a changed key as
+     * a fresh window, which is the correct attribution for each presented frame.
      */
     void facet$supplyUploadBudgetFrameKey(long frameKey) {
         this.uploadBudgetFrameKey = frameKey;

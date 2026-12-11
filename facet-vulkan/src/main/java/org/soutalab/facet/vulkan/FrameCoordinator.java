@@ -1344,7 +1344,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // The frame's own flush attributes to the frame's own budget window (upload budget layer 2):
         // supply the exact frame key before flushing.
         markStage(Stage.UPLOAD);
-        this.context.facet$supplyUploadBudgetFrameKey(this.frameId);
+        this.context.facet$supplyUploadBudgetFrameKey(this.uploadBudgetWindowSerial);
         if (this.frameBufferOpen) {
             // Final-form Step 1 (PR-3 promoted): the unified buffer stays open until
             // facet$finishFrameBuffer, whose own flush submits the pending copies ahead of
@@ -1462,7 +1462,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             gllessTarget.dischargeDeferredRelease(this.commandBuffer);
         }
         markStage(Stage.UPLOAD);
-        this.context.facet$supplyUploadBudgetFrameKey(this.frameId);
+        this.context.facet$supplyUploadBudgetFrameKey(this.uploadBudgetWindowSerial);
         // Final-form Step 3 / H6: the boundary standalone flush is gone. Copies still pending
         // here were filed after the frame's last in-frame flush point; folding them into this
         // buffer would record them after the draws that read them, and a standalone submit
@@ -2139,6 +2139,20 @@ public void setLastFrameReachedQueue(boolean reached) {
     long frameId;
 
     /**
+     * The upload budget's window serial (issue #955): advanced once per frame at the swap-point
+     * boundary flush, which fires in the menu and on the loading screen as well as in a world.
+     * The budget window used to be keyed by {@link #frameId}, but that counter advances only at
+     * the world snapshot boundary ({@link #advanceFrameIdAtSnapshot()}), so before a world loads
+     * the key sat at 0 forever, the window never rolled, and every deferrable texture upload
+     * past the first window's budget starved permanently - the start screen's logo and widgets
+     * mirrors stayed uninitialised (alpha 0) and the alpha test discarded the whole GUI while
+     * the panorama, uploaded through other paths, presented normally. Keying the window by this
+     * serial keeps the one-window-per-frame shape in a world (the phase shifts from the camera
+     * boundary to the swap point) and rolls it every presented frame outside one.
+     */
+    long uploadBudgetWindowSerial;
+
+    /**
      * How often every mirror is marked stale, in frames. Zero means never.
      * <p>
      * Now zero. The periodic invalidation existed because some textures - the light map above all - were updated through
@@ -2224,6 +2238,11 @@ public void setLastFrameReachedQueue(boolean reached) {
     }
 
     void facet$flushPendingAtFrameBoundaryBody(long flushStartedNanos) {
+        // The upload budget window rolls here, once per presented frame in every path (menu,
+        // loading, world): see uploadBudgetWindowSerial. Incrementing at the boundary head
+        // attributes this boundary's own flushes to the new window, so the window spans
+        // boundary to boundary.
+        this.uploadBudgetWindowSerial++;
         this.funnel.fog.tracePeriodically(this.frameId);
         try {
             // The present-point drain for targets other than the bound one (white loading screen,
