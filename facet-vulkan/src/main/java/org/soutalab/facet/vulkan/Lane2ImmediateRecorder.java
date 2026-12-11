@@ -16275,6 +16275,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     + " lastUiPass=none groups=" + this.immediateGroups.size());
         }
         if (countGroupsForTarget(this.targetRegistry.currentIdentity()) == 0) return; // others remain owned in the queue
+        // Issue #955 GUI discrimination: a window drains only the bound target's groups, so
+        // groups queued for another target keep their place while later arrivals for this
+        // target draw first. In the menu the panorama work queues under the default target
+        // before the GUI queues under main; if the default-target groups drain after the
+        // GUI window, their fullscreen quad paints over the logo/buttons. One bounded line
+        // per menu-phase window names the drain identity and the queue in arrival order
+        // (target:texture), which is the fact that separates that overwrite from a group
+        // that never drew.
+        if (!this.worldPassActive && this.menuWindowCensus < 64) {
+            this.menuWindowCensus++;
+            StringBuilder queue = new StringBuilder();
+            int shown = 0;
+            for (ImmediateGroup queued : this.immediateGroups) {
+                if (shown++ >= 48) {
+                    queue.append(" +").append(this.immediateGroups.size() - 48).append("more");
+                    break;
+                }
+                if (shown > 1) queue.append(',');
+                queue.append(queued.target == 0L ? "0"
+                                : queued.target == this.targetRegistry.mainIdentity() ? "main"
+                                : "0x" + Long.toHexString(queued.target))
+                        .append(':').append(queued.texture);
+            }
+            System.out.println("[Facet] FACET_MENU_WINDOW n=" + this.menuWindowCensus
+                    + " identity=" + (this.targetRegistry.currentIdentity() == 0L ? "0"
+                            : this.targetRegistry.currentIsMain() ? "main"
+                            : "0x" + Long.toHexString(this.targetRegistry.currentIdentity()))
+                    + " cause=" + this.pendingGlDrawCause
+                    + " queued=" + this.immediateGroups.size() + " [" + queue + "]");
+        }
         boolean offTarget = !this.targetRegistry.currentIsMain();
         long identity = this.targetRegistry.currentIdentity();
         // BH-26: the owner state a recording consumes lives on the GL-less frame target, while this field is the
@@ -21403,6 +21433,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
+    /** Bounded count for {@code FACET_MENU_WINDOW}, the menu-phase window drain-order census. */
+    int menuWindowCensus;
     /** (texture, format) pairs already named by {@code FACET_MENU_GROUP}; see {@link #MENU_GROUP_CENSUS_LIMIT}. */
     final it.unimi.dsi.fastutil.longs.LongOpenHashSet menuGroupCensusSeen =
             new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
