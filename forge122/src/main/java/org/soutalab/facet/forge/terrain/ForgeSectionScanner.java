@@ -345,7 +345,12 @@ public final class ForgeSectionScanner {
      * The cold-fill warm split (item 21, q-facet-v040-1321): populates the lazy
      * face-table rows of the states in this section's 3x3x3 neighbourhood
      * palettes, stopping at {@code deadlineNanos} once at least one row has
-     * been populated, and answers whether every palette row is warm. A false
+     * been populated <em>this frame</em>, and answers whether every palette
+     * row is warm. The one-row progress guarantee is frame-scoped, not
+     * pick-scoped (q-facet-v040-1357): {@code frameWarmed} is the caller's
+     * per-frame counter shared across picks, so after the deadline at most
+     * one further row populates in the whole frame instead of one per pick
+     * (up to twelve picks each paying a cold row past the budget). A false
      * answer means the caller defers the section to a later frame instead of
      * letting {@link #captureRaw} (or the synchronous {@link #fill} fallback)
      * pay every cold row of the neighbourhood inside one frame's stAsync span -
@@ -359,15 +364,19 @@ public final class ForgeSectionScanner {
      * internals cannot be read either, so this answers true and the old
      * unbounded fill behaviour stands.
      */
+    /** True when warming must defer: the deadline passed and this frame already populated a row. */
+    static boolean warmShouldDefer(int warmedThisFrame, long nowNanos, long deadlineNanos) {
+        return warmedThisFrame > 0 && nowNanos >= deadlineNanos;
+    }
+
     static boolean warmNeighbourhoodStates(RawSectionCache cache, IBlockAccess world,
             ForgeBlockFaceData table, int sectionX, int sectionY, int sectionZ,
-            long deadlineNanos) {
+            long deadlineNanos, int[] frameWarmed) {
         if (!RAW_CAPTURE_AVAILABLE || !(world instanceof net.minecraft.world.World realWorld)) {
             return true;
         }
         table.refreshColumnTintCacheable();
         long epoch = table.columnTintCacheEpoch();
-        int warmed = 0;
         for (int ci = 0; ci < 9; ci++) {
             int cx = CAPTURE_COLUMN_ORDER_CX[ci];
             int cz = CAPTURE_COLUMN_ORDER_CZ[ci];
@@ -417,11 +426,11 @@ public final class ForgeSectionScanner {
                     if (id < 0 || table.isRowPopulated(id)) {
                         continue;
                     }
-                    if (warmed > 0 && System.nanoTime() >= deadlineNanos) {
+                    if (warmShouldDefer(frameWarmed[0], System.nanoTime(), deadlineNanos)) {
                         return false;
                     }
                     table.populateRow(id);
-                    warmed++;
+                    frameWarmed[0]++;
                 }
             }
         }

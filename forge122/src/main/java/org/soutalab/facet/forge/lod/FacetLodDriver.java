@@ -33,6 +33,15 @@ public final class FacetLodDriver implements AutoCloseable {
     // tiles are therefore re-scheduled on an interval until complete or evicted.
     private static final long INCOMPLETE_RETRY_MS = 500L;
     private static final int INCOMPLETE_MAX_ATTEMPTS = 60;
+    // Frame-thread disk-probe discipline (q-facet-v040-1357): a non-resident ring
+    // tile used to re-probe the .flod headers (file open + header read) and the
+    // .mca location tables (stat syscalls per chunk) on every frame, so the
+    // whole unscheduled ring paid synchronous I/O inside setupTerrain each
+    // frame. Negative disk results are now cached per tile for a TTL and the
+    // number of disk probes per frame is budgeted; the RAM-cache check stays
+    // unbudgeted, so a live chunk load is still discovered on the next scan.
+    static final long DISK_PROBE_NEGATIVE_TTL_MS = 1_000L;
+    static final int DISK_PROBES_PER_FRAME = 16;
 
     private static volatile FacetLodDriver activeInstance;
     private static volatile boolean configuredEnabled = false; // Default OFF per §6
@@ -58,6 +67,9 @@ public final class FacetLodDriver implements AutoCloseable {
     // Tiles last assembled with missing chunks: tileKey -> {nextRetryMillis, attempts}.
     // Written on mesh worker threads (from assembleTileGrid), consumed on the frame thread.
     private final ConcurrentHashMap<Long, long[]> incompleteTiles = new ConcurrentHashMap<>();
+    // tileKey -> millis until which a negative disk probe stays cached (frame thread only)
+    private final Long2LongOpenHashMap diskProbeNegativeUntil = new Long2LongOpenHashMap();
+    private int diskProbesThisFrame;
 
     // Hysteresis-quantized ring centers (in tile coordinates) per level 1..MAX_LOD_LEVEL
     private final int[] ringCenterX = new int[MAX_LOD_LEVEL + 1];
@@ -81,6 +93,7 @@ public final class FacetLodDriver implements AutoCloseable {
         this.diskStore = cacheDir != null ? new LodDiskStore(cacheDir) : null;
         this.dirtyL1Debounce.defaultReturnValue(-1L);
         this.dirtyHigherDebounce.defaultReturnValue(-1L);
+        this.diskProbeNegativeUntil.defaultReturnValue(-1L);
         activeInstance = this;
     }
 
@@ -129,8 +142,7 @@ public final class FacetLodDriver implements AutoCloseable {
         }
         int dim = world.provider.getDimension();
         ColumnarSpan.ColumnGrid grid = ingester.ingestChunkL1(world, chunk, palette);
-        long cKey = chunkKey(chunk.x, chunk.z);
-        putChunkCache(cKey, grid);
+        cacheChunk(chunk.x, chunk.z, grid);
 
         if (diskStore != null) {
             final int cx = chunk.x;
@@ -283,6 +295,7 @@ public final class FacetLodDriver implements AutoCloseable {
         }
 
         // Update hysteresis clipmap rings for active LOD levels
+        beginFrameDiskProbeBudget();
         int maxActiveLevel = configuredDistanceChunks <= 32 ? 1
                 : (configuredDistanceChunks <= 64 ? 2 : MAX_LOD_LEVEL);
         for (int level = 1; level <= maxActiveLevel; level++) {
@@ -322,34 +335,43 @@ public final class FacetLodDriver implements AutoCloseable {
         int cx = ringCenterX[level];
         int cz = ringCenterZ[level];
 
-        for (int dz = -radiusTiles; dz <= radiusTiles; dz++) {
-            for (int dx = -radiusTiles; dx <= radiusTiles; dx++) {
-                // Inner-hole exclusion (seat #3a): tiles fully covered by the inner level's
-                // ring are not generated or drawn again at this coarser level.
-                if (level >= 2 && isCoveredByInnerRing(level, dx, dz)) {
-                    continue;
-                }
-                int tx = cx + dx;
-                int tz = cz + dz;
-                long key = LodTileGeometryRaw.tileKey(level, tx, tz);
-                if (level == 1 && residentOrQueuedTiles.contains(key)) {
-                    // Refresh nearOverlapMask16 for resident L1 tiles
-                    int mask = computeNearOverlapMask16(dim, tx, tz, backend);
-                    backend.facet$lane4UpdateNearOverlapMask(1, tx, tz, mask);
-                    continue;
-                }
-                if (level >= 2 && residentOrQueuedTiles.contains(key)) {
-                    // Refresh the inner-coverage mask for resident coarse tiles: the
-                    // inner ring's center drifts independently (per-level hysteresis),
-                    // so the exact overlap boundary moves without any tile rebuild.
-                    int mask = computeInnerCoverageMask16(level, tx, tz);
-                    backend.facet$lane4UpdateNearOverlapMask(level, tx, tz, mask);
-                    continue;
-                }
-                if (!residentOrQueuedTiles.contains(key)) {
-                    if (hasAnyCachedChunkForTile(dim, level, tx, tz)) {
-                        residentOrQueuedTiles.add(key);
-                        scheduleTileBuild(dim, level, tx, tz, camX, camZ, backend);
+        // Center-out (Chebyshev ring) scan order: the per-frame disk-probe
+        // budget is spent on the tiles nearest the camera first, so a budgeted
+        // sweep still schedules the visible core before the ring corners
+        // (q-facet-v040-1357). The visited set is unchanged.
+        for (int ring = 0; ring <= radiusTiles; ring++) {
+            for (int dz = -ring; dz <= ring; dz++) {
+                for (int dx = -ring; dx <= ring; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) {
+                        continue;
+                    }
+                    // Inner-hole exclusion (seat #3a): tiles fully covered by the inner level's
+                    // ring are not generated or drawn again at this coarser level.
+                    if (level >= 2 && isCoveredByInnerRing(level, dx, dz)) {
+                        continue;
+                    }
+                    int tx = cx + dx;
+                    int tz = cz + dz;
+                    long key = LodTileGeometryRaw.tileKey(level, tx, tz);
+                    if (level == 1 && residentOrQueuedTiles.contains(key)) {
+                        // Refresh nearOverlapMask16 for resident L1 tiles
+                        int mask = computeNearOverlapMask16(dim, tx, tz, backend);
+                        backend.facet$lane4UpdateNearOverlapMask(1, tx, tz, mask);
+                        continue;
+                    }
+                    if (level >= 2 && residentOrQueuedTiles.contains(key)) {
+                        // Refresh the inner-coverage mask for resident coarse tiles: the
+                        // inner ring's center drifts independently (per-level hysteresis),
+                        // so the exact overlap boundary moves without any tile rebuild.
+                        int mask = computeInnerCoverageMask16(level, tx, tz);
+                        backend.facet$lane4UpdateNearOverlapMask(level, tx, tz, mask);
+                        continue;
+                    }
+                    if (!residentOrQueuedTiles.contains(key)) {
+                        if (hasAnyCachedChunkForTile(dim, level, tx, tz)) {
+                            residentOrQueuedTiles.add(key);
+                            scheduleTileBuild(dim, level, tx, tz, camX, camZ, backend);
+                        }
                     }
                 }
             }
@@ -559,7 +581,9 @@ public final class FacetLodDriver implements AutoCloseable {
     }
 
     private boolean chunkSurfaceCoveredByNear(int dim, int cx, int cz, FacetBackend backend) {
-        ColumnarSpan.ColumnGrid grid = getOrLoadChunk(dim, cx, cz);
+        // Frame thread: peek only, never load (see peekCachedChunk). The dim
+        // parameter is retained for the mask API's symmetry with tile builds.
+        ColumnarSpan.ColumnGrid grid = peekCachedChunk(cx, cz);
         if (grid == null) {
             // Coverage unprovable without the columnar grid; never claim it from
             // residency alone (see computeNearOverlapMask16 javadoc).
@@ -700,7 +724,16 @@ public final class FacetLodDriver implements AutoCloseable {
         return residentOrQueuedTiles.contains(LodTileGeometryRaw.tileKey(level, tx, tz));
     }
 
+    /** Resets the per-frame disk-probe budget; called once per frame before the ring scans. */
+    void beginFrameDiskProbeBudget() {
+        diskProbesThisFrame = 0;
+    }
+
     boolean hasAnyCachedChunkForTile(int dim, int level, int tx, int tz) {
+        return hasAnyCachedChunkForTile(dim, level, tx, tz, System.currentTimeMillis());
+    }
+
+    boolean hasAnyCachedChunkForTile(int dim, int level, int tx, int tz, long nowMillis) {
         int chunksPerTile = 4 << (level - 1);
         int baseCx = tx * chunksPerTile;
         int baseCz = tz * chunksPerTile;
@@ -713,6 +746,21 @@ public final class FacetLodDriver implements AutoCloseable {
                 }
             }
         }
+        // Disk probes are budgeted per frame and negative results are cached
+        // per tile for a TTL (q-facet-v040-1357): without this, every
+        // unscheduled ring tile re-opened .flod headers and re-stat'ed .mca
+        // files on every frame inside setupTerrain. A budget refusal records
+        // nothing, so the tile is retried on a later frame; a TTL hit means
+        // the disk was already asked recently and answered no. The RAM check
+        // above is exempt, so live chunk loads are discovered immediately.
+        long tileKey = LodTileGeometryRaw.tileKey(level, tx, tz);
+        if (nowMillis < diskProbeNegativeUntil.get(tileKey)) {
+            return false;
+        }
+        if (diskProbesThisFrame >= DISK_PROBES_PER_FRAME) {
+            return false;
+        }
+        diskProbesThisFrame++;
         // RAM miss: fall back to the .flod headers so tiles persisted by an earlier run
         // schedule immediately instead of waiting for a live chunk load (seat #3b).
         if (diskStore != null && diskStore.hasAnyChunkInRegionRange(dim,
@@ -734,6 +782,7 @@ public final class FacetLodDriver implements AutoCloseable {
                 }
             }
         }
+        diskProbeNegativeUntil.put(tileKey, nowMillis + DISK_PROBE_NEGATIVE_TTL_MS);
         return false;
     }
 
@@ -809,6 +858,28 @@ public final class FacetLodDriver implements AutoCloseable {
         return null;
     }
 
+    /** Installs a chunk grid in the RAM LRU cache (live ingest and test seeding). */
+    void cacheChunk(int cx, int cz, ColumnarSpan.ColumnGrid grid) {
+        putChunkCache(chunkKey(cx, cz), grid);
+    }
+
+    /**
+     * Cache-only peek for frame-thread callers (q-facet-v040-1357): returns the
+     * grid when the RAM LRU holds it, null on a miss, and never touches disk.
+     * {@link #getOrLoadChunk} synchronously reads .flod / decodes .mca on a
+     * miss, which is only safe on mesh worker threads; the near-overlap mask
+     * refresh runs on the render thread for every resident L1 tile every
+     * frame, and with the cache capped well below the ring's chunk count the
+     * evict/re-decode thrash dominated setupTerrain. A peek miss keeps the
+     * existing semantics: coverage is unprovable, the mask bit stays clear,
+     * and the LOD surface draws separated by the near-fade.
+     */
+    private ColumnarSpan.ColumnGrid peekCachedChunk(int cx, int cz) {
+        synchronized (chunkCache) {
+            return chunkCache.getAndMoveToLast(chunkKey(cx, cz));
+        }
+    }
+
     private void putChunkCache(long key, ColumnarSpan.ColumnGrid grid) {
         long maxBytes = Math.min(budget.cpuColumnarCacheBytes(), (long) configuredCacheLimitMiB * 1024L * 1024L);
         synchronized (chunkCache) {
@@ -844,6 +915,8 @@ public final class FacetLodDriver implements AutoCloseable {
         dirtyL1Debounce.clear();
         dirtyHigherDebounce.clear();
         incompleteTiles.clear();
+        diskProbeNegativeUntil.clear();
+        diskProbesThisFrame = 0;
         residentOrQueuedTiles.clear();
         for (int i = 0; i < ringInitialized.length; i++) {
             ringInitialized[i] = false;
