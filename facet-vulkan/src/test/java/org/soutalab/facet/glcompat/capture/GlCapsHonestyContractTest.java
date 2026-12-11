@@ -59,9 +59,13 @@ class GlCapsHonestyContractTest {
     }
 
     @Test
-    void noExtensionIsAdvertised() {
-        assertEquals(0, DirectGlCaptureEntry.getInteger(0x821D),
-                "GL_NUM_EXTENSIONS is 0: the extension string names nothing");
+    void numExtensionsIsTheWhitelistCount() {
+        assertEquals(DirectGlCaptureEntry.advertisedExtensions().size(),
+                DirectGlCaptureEntry.getInteger(0x821D),
+                "GL_NUM_EXTENSIONS counts the whitelist the capability flags claim");
+        assertTrue(DirectGlCaptureEntry.advertisedExtensionsString()
+                        .contains("GL_EXT_framebuffer_object"),
+                "the extension string names the framebuffer-object whitelist entry VoxelMap gates on");
     }
 
     @Test

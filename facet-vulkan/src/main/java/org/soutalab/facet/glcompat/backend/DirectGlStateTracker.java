@@ -1197,13 +1197,19 @@ final class DirectGlStateTracker {
             case GL_VERSION -> org.soutalab.facet.glcompat.capture.GlContextTerms.versionString();
             case GL_SHADING_LANGUAGE_VERSION ->
                     org.soutalab.facet.glcompat.capture.GlContextTerms.current().glslVersionString();
-            case GL_EXTENSIONS -> "";
+            case GL_EXTENSIONS ->
+                    org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensionsString();
             default -> "";
         };
     }
 
     public String getStringi(int name, int index) {
-        return "";
+        if (name != GL_EXTENSIONS) {
+            return "";
+        }
+        java.util.List<String> extensions =
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensions();
+        return index >= 0 && index < extensions.size() ? extensions.get(index) : "";
     }
 
     private int errorFlag = GL_NO_ERROR;

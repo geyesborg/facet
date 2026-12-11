@@ -411,6 +411,28 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /**
+     * {@return the whitelisted extension names in a stable order, for the
+     * {@code GL_EXTENSIONS} string, {@code GL_NUM_EXTENSIONS} and
+     * {@code glGetStringi} answers on every surface}. Those answers used to name
+     * nothing, so a capabilities object rebuilt from them (the game's own
+     * {@code GL.createCapabilities} after display creation) lost every whitelisted
+     * flag the first install had set - measured 2026-12-11: VoxelMap read
+     * {@code GL_EXT_framebuffer_object=false} on both surfaces and never created
+     * its minimap framebuffer, although the whitelist and the first install both
+     * claimed it. The string answers and the capability flags are one story now.
+     */
+    public static java.util.List<String> advertisedExtensions() {
+        java.util.List<String> names = new java.util.ArrayList<>(SUPPORTED_EXTENSIONS);
+        java.util.Collections.sort(names);
+        return names;
+    }
+
+    /** {@return {@link #advertisedExtensions()} as the space-separated GL_EXTENSIONS string}. */
+    public static String advertisedExtensionsString() {
+        return String.join(" ", advertisedExtensions());
+    }
+
+    /**
      * Builds LWJGL3's {@code GLCapabilities} from this entry and installs it; must be called
      * <b>before</b> anything else creates one. The extension set is the
      * {@link #advertisedExtensionNames()} whitelist - before the whitelist disposition this
@@ -4405,10 +4427,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return org.soutalab.facet.vulkan.ClipControlState.current().origin();
             case 0x935D: // GL_CLIP_DEPTH_MODE
                 return org.soutalab.facet.vulkan.ClipControlState.current().depthMode();
-            case 0x821D: // GL_NUM_EXTENSIONS - the extension string is empty: the one extension
-                // it used to name (GL_ARB_shader_image_load_store) is refused by the Lane 3
-                // compiler, so no extension is advertised (issue #437)
-                return 0;
+            case 0x821D: // GL_NUM_EXTENSIONS - the whitelist the capabilities flags claim;
+                // naming nothing here rebuilt those flags false (item 19, 2026-12-11)
+                return advertisedExtensions().size();
             case 0x8F38: // GL_MAX_IMAGE_UNITS - the served count, not the binding ledger size
                 return IMAGE_UNITS_SERVED;
             case 0x84FF: // GL_MAX_TEXTURE_MAX_ANISOTROPY - the published device cap

@@ -236,11 +236,13 @@ public final class FacetGllessHint {
             case 0x1F02: // GL_VERSION - must stay parseable: Cleanroom's Kirino patch reads it
                 value = org.soutalab.facet.glcompat.capture.GlContextTerms.versionString();
                 break;
-            case 0x1F03: // GL_EXTENSIONS - no extension is advertised (issue #437): the storage-image
-                // extension this seat used to name is refused by the Lane 3 compiler
-                value = "";
+            case 0x1F03: // GL_EXTENSIONS - the capture entry's whitelist, the same names the
+                // capability flags claim; naming nothing rebuilt those flags false when the
+                // game recreated its capabilities from this string (item 19, 2026-12-11)
+                value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensionsString();
                 noteHintOnce("FACET_EXT_ANSWER.lwjgl3", "[Facet] FACET_EXT_ANSWER surface=lwjgl3 extensions="
-                        + value + " count=0");
+                        + value + " count="
+                        + org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensions().size());
                 break;
             case 0x8B8C: // GL_SHADING_LANGUAGE_VERSION
                 // From the one terms, like the version string above: this seat used to answer a
@@ -1412,10 +1414,8 @@ public final class FacetGllessHint {
             case 0x0D3B: // GL_MAX_CLIENT_ATTRIB_STACK_DEPTH - single value, matching the bounded stack
                 value = 16;
                 break;
-            case 0x821D: // GL_NUM_EXTENSIONS - the extension string is empty (issue #437)
-                value = 0;
-                noteHintOnce("FACET_EXT_ANSWER.lwjgl3", "[Facet] FACET_EXT_ANSWER surface=lwjgl3 extensions="
-                        + " count=0");
+            case 0x821D: // GL_NUM_EXTENSIONS - the whitelist count, matching the string answer
+                value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.advertisedExtensions().size();
                 break;
             case 0x8F38: // GL_MAX_IMAGE_UNITS - the served count, from the capture entry's one
                 // constant (issue #437): the Lane 3 compiler refuses storage images, so no
