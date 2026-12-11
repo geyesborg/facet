@@ -84,6 +84,11 @@ public final class FacetDebugFlags {
             // Active test / script / verification-traps switches
             "facet.debug.bindlessSlotDump",
             "facet.debug.drawDiagnostics",
+            "facet.glDebug",
+            "facet.glsm.verboseDrawLogs",
+            "facet.glsmFullClientArrayUpload",
+            "facet.glsmHooksAlwaysActive",
+            "facet.glsmPerfDebug",
             "facet.debug.faceTableWatch",
             "facet.debug.flickerArm",
             "facet.debug.flickerDump",
