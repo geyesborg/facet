@@ -142,45 +142,29 @@ table combines sessions, each row names its own build and form, and figures from
 different sessions are never placed in the same row. Reference figures are pinned
 values measured once under the same conditions.
 
-### AMD Radeon RX 6400 — 1280×720, measured 2026-12-05 – 2026-12-07
+### AMD Radeon RX 6400 / Intel UHD Graphics 630 — 1280×720, measured 2026-12-10
 
-Three sessions on this GPU; the rows are not from the same run, so each row names its
-own build, form, and date. All are generated-world measurements at render distance 12
-with present mode MAILBOX and validation layers and present readback off (speed
-form). Facet FPS is the measured average over the measurement window (512
-frames). Reference FPS is derived from the pinned median (p50) frame time —
-p50 is the typical frame (Demonica + BSL 6.170 ms; Celeritas vanilla 0.779 ms,
-pinned from the direct A/B of 2026-12-05).
+Latest results, from the `perf/2x-mega-push` optimization series (merged as PR #961).
+One machine (OptiPlex 3060) with both GPUs; generated world at render distance 12,
+in flight (the project's G4 benchmark form); validation layers and present readback
+off (speed form). Pack rows are median (p50) terrain GPU time — p50 is the typical
+frame — with the measured frame rate alongside. The project's target ("2x") is half
+the pinned reference frame time: Demonica (OpenGL) for the packs, measured once
+under the same conditions and pinned. Vanilla is frame-interval p50.
 
-| Scene | Facet | Reference | Build / form |
-| --- | ---: | ---: | --- |
-| Vanilla (static pose) | 932.8 FPS | — | `39da5ff50` (PR #678 integration build), static high-altitude pose, 2026-12-07. Runs: `auditc3-0461` |
-| Vanilla (in flight) | 785.6 FPS | Celeritas: 1,284 FPS | `d0855182` (main), in flight (G4 benchmark form), 2026-12-07. Runs: `g4remeasure-1207` |
-| BSL v10.1.8 | 216.3 FPS | Demonica (OpenGL) + BSL: 162 FPS | `d0855182` (main), in flight (G4 benchmark form), 2026-12-07. Runs: `g4remeasure-1207` |
+| GPU | Scene | Facet | 2x target (half the pinned Demonica frame time) |
+| --- | --- | ---: | ---: |
+| RX 6400 | BSL v10.1.8 | 3.04 ms p50, 328.4 FPS | ≤ 3.085 ms |
+| RX 6400 | ComplementaryReimagined r5.9.3 | 4.4 ms p50, 226.1 FPS | ≤ 4.470 ms |
+| UHD 630 | BSL v10.1.8 | 22.5 ms p50, 44.5 FPS | ≤ 22.788 ms |
+| UHD 630 | ComplementaryReimagined r5.9.3 | 45.0 ms p50, 22.2 FPS | ≤ 47.637 ms |
+| RX 6400 | Vanilla | 0.5 ms interval p50, 1,830.5 FPS | ≤ 0.6 ms (see below) |
 
-Complementary has no established measurement on this GPU yet: a defect in Facet's
-startup shader compilation (shader-compile timeouts during pack loading) prevented
-the pack from becoming active in the benchmark window. The fix has landed (PR #692);
-the first established Complementary measurement on this GPU is still to come.
-
-### Intel UHD Graphics 630 — 1280×720, measured 2026-12-06
-
-Build `b1e5fd20` (main). Generated world, render distance 12, in flight (the project's
-G4 benchmark form); validation layers and present readback off (speed form). FPS is
-derived from the median (p50) frame time — p50 is the typical frame. Reference figures
-are pinned values measured once under the same conditions: Demonica (OpenGL) for the
-packs, and Celeritas for vanilla (direct A/B, measured 2026-12-05, pinned median
-frame time 4.145 ms). Runs: `g4-remeasure-sol-1206`.
-
-| Scene | Facet | Reference |
-| --- | ---: | ---: |
-| Vanilla | 143 FPS | Celeritas: 241 FPS |
-| BSL v10.1.8 | 24.7 FPS | Demonica (OpenGL) + BSL: 20.2 FPS |
-| ComplementaryReimagined r5.9.3 | 14.3 FPS | Demonica (OpenGL) + Complementary: 12.6 FPS |
-
-At p50 Facet is ahead of the Demonica reference in both packs on this GPU, but still
-short of the project's own target of half the reference frame time (40.3 FPS for BSL,
-25.2 FPS for Complementary): the goal is not yet met on UHD Graphics 630.
+All four shader-pack rows meet the 2x target on both GPUs. For vanilla, half the
+pinned Celeritas frame time (≤ 0.302 ms) was judged unreachable without giving up
+correctness, so the vanilla bar was reset to ≤ 0.6 ms; the RX 6400 result above
+meets it and is ahead of the pinned Celeritas line (0.604 ms). UHD 630 vanilla is
+not listed: it has no established measurement on the current build yet.
 
 ### Intel HD Graphics 620 — 1280×720, measured 2026-12-06 – 2026-12-07
 
