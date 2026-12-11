@@ -558,13 +558,16 @@ public final class TextureCopyService {
                     // A landscape here means the draws land where they should and the blit reads elsewhere; the overlay's
                     // text means the panorama is not drawn yet at this point in the frame.
                     String corner = "unread";
-                    if (this.host.frameTarget() != null && x == 0 && y == 0 && width <= 256 && height <= 256) {
+                    if (x == 0 && y == 0 && width <= 256 && height <= 256) {
                         // Wait first: without it the read can see the image as it stood before this frame's draws were
                         // executed, which is how "the corner holds text" was measured on schedules that had simply not
-                        // run yet.
+                        // run yet. Read the copy's own source image, not the frame target: on the borrowed-window
+                        // route they are different images, and the frame target's corner is the previous present's
+                        // composite (measured 2026-12-11: corner RGB matched the final frame's top-left, logo
+                        // fragment included, identical across all seven blur copies).
                         this.host.waitForIdle();
-                        int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, width, height,
-                                this.host.frameTarget().colorImageLayout());
+                        int[] probe = readImageRectangle(image, x, y, width, height,
+                                facet$readRestingLayout(image));
                         if (probe != null && probe.length > 0) {
                             long sumR = 0L;
                             long sumG = 0L;
@@ -602,7 +605,7 @@ public final class TextureCopyService {
                                     }
                                     VulkanGlTexture.dumpStageImage(
                                             "corner-p" + this.host.presentSerial() + "-c"
-                                                    + (this.textureCopiesServedThisPresent + 1),
+                                                    + (this.copiesThisPresent + 1),
                                             rgba, width, height);
                                 } finally {
                                     org.lwjgl.system.MemoryUtil.memFree(rgba);
@@ -611,7 +614,7 @@ public final class TextureCopyService {
                         }
                     }
                     System.out.println("[Facet] FACET_COPY_ORDER present=" + this.host.presentSerial()
-                            + " call=" + (this.textureCopiesServedThisPresent + 1)
+                            + " call=" + (this.copiesThisPresent + 1)
                             + " pending=" + pendingBeforeCopy
                             + " src=" + x + "," + y + " " + width + "x" + height + " corner=" + corner);
                 }
@@ -650,7 +653,10 @@ public final class TextureCopyService {
                         this.textureCopyBlits++;
                         putCopyCache(copyCacheIndex, destName, level, xoffset, yoffset, x, y, width, height, image,
                                 copyMarker);
+                        this.copiesThisPresent++;
+                        this.copyCallsThisPresent++;
                         this.textureCopiesServed++;
+                        this.textureCopiesServedThisPresent++;
                         this.textureCopiesServedLastPresent++;
                         return "served";
                     }
