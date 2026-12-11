@@ -51,37 +51,48 @@ public class VertexBuffer implements IVertexBuffer {
 
     @Override
     public void bind() {
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, this.id);
+        bindArrayBuffer(this.id);
     }
 
     @Override
     public void unbind() {
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+        bindArrayBuffer(0);
     }
 
     // Same as the methods above, but these are safer to use internally (no override indirection)
     protected final void bindVBO() {
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, this.id);
+        bindArrayBuffer(this.id);
     }
 
     protected final void unbindVBO() {
-        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0);
+        bindArrayBuffer(0);
+    }
+
+    private static void bindArrayBuffer(int id) {
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, id);
+    }
+
+    /**
+     * Replaces the buffer contents: records the vertex count, binds, stores, unbinds.
+     * No try/finally (kept as-is): a GL failure leaves the buffer bound.
+     */
+    private void replaceContents(ByteBuffer buffer, int vertexCount, Runnable store) {
+        this.vertexCount = vertexCount;
+        this.bindVBO();
+        store.run();
+        this.unbindVBO();
     }
 
     public void upload(ByteBuffer buffer, int vertexCount, int type) {
-        this.vertexCount = vertexCount;
-        this.bindVBO();
-        GL15.glBufferData(GL15.GL_ARRAY_BUFFER, buffer, type);
-        this.unbindVBO();
+        replaceContents(buffer, vertexCount,
+                () -> GL15.glBufferData(GL15.GL_ARRAY_BUFFER, buffer, type));
     }
 
     @Override
     public void allocate(ByteBuffer buffer, int vertexCount) {
         if (storageFlags >= 0) {
-            this.vertexCount = vertexCount;
-            this.bindVBO();
-            GL44.glBufferStorage(GL15.GL_ARRAY_BUFFER, buffer, this.storageFlags);
-            this.unbindVBO();
+            replaceContents(buffer, vertexCount,
+                    () -> GL44.glBufferStorage(GL15.GL_ARRAY_BUFFER, buffer, this.storageFlags));
         } else {
             upload(buffer, vertexCount, GL15.GL_STATIC_DRAW);
         }
@@ -98,12 +109,17 @@ public class VertexBuffer implements IVertexBuffer {
     }
 
     public VertexBuffer upload(ByteBuffer buffer) {
-        upload(buffer, format.getVertexCount(buffer), GL15.GL_STATIC_DRAW);
+        uploadDerivedCount(buffer, GL15.GL_STATIC_DRAW);
         return this;
     }
 
     public void upload(ByteBuffer buffer, int vertexCount) {
         upload(buffer, vertexCount, GL15.GL_STATIC_DRAW);
+    }
+
+    /** Uploads with the vertex count derived from the buffer size and this format. */
+    private void uploadDerivedCount(ByteBuffer buffer, int type) {
+        upload(buffer, format.getVertexCount(buffer), type);
     }
 
     /**
@@ -114,7 +130,7 @@ public class VertexBuffer implements IVertexBuffer {
     }
 
     public void uploadDynamic(ByteBuffer buffer) {
-        upload(buffer, format.getVertexCount(buffer), GL15.GL_DYNAMIC_DRAW);
+        uploadDerivedCount(buffer, GL15.GL_DYNAMIC_DRAW);
     }
 
     /**
@@ -126,7 +142,7 @@ public class VertexBuffer implements IVertexBuffer {
     }
 
     public void uploadStream(ByteBuffer buffer) {
-        upload(buffer, format.getVertexCount(buffer), GL15.GL_STREAM_DRAW);
+        uploadDerivedCount(buffer, GL15.GL_STREAM_DRAW);
     }
 
     @Override
@@ -151,12 +167,12 @@ public class VertexBuffer implements IVertexBuffer {
 
     @Override
     public final void draw() {
-        GL11.glDrawArrays(this.drawMode, 0, this.vertexCount);
+        draw(this.drawMode, 0, this.vertexCount);
     }
 
     @Override
     public final void draw(int first, int count) {
-        GL11.glDrawArrays(this.drawMode, first, count);
+        draw(this.drawMode, first, count);
     }
 
     @Override

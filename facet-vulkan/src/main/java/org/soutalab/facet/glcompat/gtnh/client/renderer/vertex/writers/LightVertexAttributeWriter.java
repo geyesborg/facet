@@ -14,21 +14,27 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.DirectTessellator;
 
 public final class LightVertexAttributeWriter implements IVertexAttributeWriter {
 
+    /** One packed 4-byte word, stored verbatim. */
+    private static final int BYTE_SIZE = 4;
+
+    private static int writePacked(long pointer, int packed) {
+        memPutInt(pointer, packed);
+        return BYTE_SIZE;
+    }
+
     @Override
     public int writeAttribute(long pointer, int[] data, int index) {
-        memPutInt(pointer, data[index | LIGHT_INDEX]);
-        return 4;
+        return writePacked(pointer, data[index | LIGHT_INDEX]);
     }
 
     @Override
     public int writeAttribute(long pointer, DirectTessellator tessellator) {
-        memPutInt(pointer, tessellator.getPackedBrightness());
-        return 4;
+        return writePacked(pointer, tessellator.getPackedBrightness());
     }
 
     @Override
     public int readAttribute(long pointer, DirectTessellator tessellator) {
         tessellator.setPackedBrightnessRaw(memGetInt(pointer));
-        return 4;
+        return BYTE_SIZE;
     }
 }
