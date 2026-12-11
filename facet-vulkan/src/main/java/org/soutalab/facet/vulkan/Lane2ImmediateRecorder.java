@@ -21461,6 +21461,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /** {@return the per-texture binding truth for that name at draw time: the descriptor set the window
+     * captured, the key it was captured under, and the texture's current key - a keyEq=false is the
+     * stale-binding aliasing itself, and a noBinding says the slot rides the array or colour path. */
+    private String facet$bindingTruthFor(int glTextureId) {
+        try {
+            org.soutalab.facet.vulkan.VulkanGlTexture texture = this.textureRegistry == null ? null
+                    : this.textureRegistry.get(glTextureId);
+            if (texture == null) {
+                return "noTexture";
+            }
+            long currentKey = texture.key();
+            String handles = " view=0x" + java.lang.Long.toHexString(texture.view())
+                    + " img=0x" + java.lang.Long.toHexString(texture.image())
+                    + " curKey=0x" + java.lang.Long.toHexString(currentKey);
+            BatchTextureBinding binding = this.batchTextureBindings.get(glTextureId);
+            if (binding == null) {
+                return "noBinding" + handles;
+            }
+            return "set=0x" + java.lang.Long.toHexString(binding.descriptor)
+                    + " bindKey=0x" + java.lang.Long.toHexString(binding.textureKey)
+                    + " keyEq=" + (binding.textureKey == currentKey) + handles;
+        } catch (RuntimeException | LinkageError error) {
+            return "err";
+        }
+    }
+
     /** {@return the external-resolution fact for that name: "-" for a mirror, the extent when published}. */
     private String facet$externalFor(int glTextureId) {
         try {
@@ -24698,6 +24724,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " gen=" + facet$consumedGenerationFor(group.texture)
                             + "/" + facet$announcedGenerationFor(group.texture)
                             + " mirrorWH=" + facet$mirrorExtentFor(group.texture)
+                            + " bind=" + facet$bindingTruthFor(group.texture)
                             + " alphaFunc=" + (group.state == null || group.state.length <= 14 ? -1 : group.state[14])
                             + " alphaRef=" + (group.state == null || group.state.length <= 6 ? -1.0f
                                     : Float.intBitsToFloat(group.state[6]))
