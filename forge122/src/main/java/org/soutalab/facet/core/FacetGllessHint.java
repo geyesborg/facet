@@ -6849,4 +6849,49 @@ public final class FacetGllessHint {
                     .recordExtent(target, 0, internalFormat, width, 1);
         }
     }
+
+    /**
+     * The compressed payload as the seat's ByteBuffer: a client pointer, or an offset into
+     * the bound pixel-unpack buffer - the same resolution the capture entry's uploadPixels
+     * performs for its own surface. (Restored: definition dropped in train6 union, call
+     * sites in glCompressedTexSubImage2D/3DPtr remained - train10-cleanup-1211.)
+     */
+    private static java.nio.ByteBuffer compressedPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = org.soutalab.facet.vulkan.PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            java.nio.ByteBuffer storage =
+                    org.soutalab.facet.vulkan.PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            java.nio.ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
+    }
+
+    /** The upload payload as the seat's ByteBuffer; null when the span cannot be resolved. */
+    private static java.nio.ByteBuffer texUploadPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = org.soutalab.facet.vulkan.PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            java.nio.ByteBuffer storage =
+                    org.soutalab.facet.vulkan.PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            java.nio.ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
+    }
 }
