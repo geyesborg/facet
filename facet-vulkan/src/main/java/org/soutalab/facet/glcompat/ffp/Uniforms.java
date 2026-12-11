@@ -176,6 +176,37 @@ public class Uniforms {
         }
     }
 
+    // Buffered vec uploads through the shared scratch buffers; -1 locations are no-ops.
+    private void send4(int loc, float x, float y, float z, float w) {
+        if (loc == -1) return;
+        vec4Buf.clear();
+        vec4Buf.put(x).put(y).put(z).put(w);
+        vec4Buf.flip();
+        EXECUTOR.uniform4(loc, vec4Buf);
+    }
+
+    private void send3(int loc, float x, float y, float z) {
+        if (loc == -1) return;
+        vec3Buf.clear();
+        vec3Buf.put(x).put(y).put(z);
+        vec3Buf.flip();
+        EXECUTOR.uniform3(loc, vec3Buf);
+    }
+
+    private static void u1f(int loc, float value) {
+        if (loc != -1) EXECUTOR.uniform1f(loc, value);
+    }
+
+    private void mat4(int loc, Matrix4f matrix) {
+        if (loc == -1) return;
+        matrix.get(mat4Buf);
+        EXECUTOR.uniformMatrix4(loc, false, mat4Buf);
+    }
+
+    private void texMat(int loc, int unit) {
+        mat4(loc, GLStateManager.getTextures().getTextureUnitMatrix(unit));
+    }
+
     private void uploadWeatherParams(Program program) {
         EXECUTOR.uniform4f(program.locWeatherParams0, WeatherParams.translateX, WeatherParams.translateY,
             WeatherParams.translateZ, WeatherParams.invRadius);
@@ -230,33 +261,12 @@ public class Uniforms {
             FfpMatrixDump.noteUploadedMvp(program.getProgramId(), mvpMatrix);
         }
 
-        // Texture matrices
+        // Texture matrices: unit 0, lightmap unit 1, then units 2 and 3
         if (texMatChanged) {
-            // Texture matrix unit 0
-            if (program.locTextureMatrix0 != -1) {
-                final Matrix4f texMat = GLStateManager.getTextures().getTextureUnitMatrix(0);
-                texMat.get(mat4Buf);
-                EXECUTOR.uniformMatrix4(program.locTextureMatrix0, false, mat4Buf);
-            }
-
-            // Texture matrix unit 1 (lightmap)
-            if (program.locLightmapTextureMatrix != -1) {
-                final Matrix4f lmTexMat = GLStateManager.getTextures().getTextureUnitMatrix(1);
-                lmTexMat.get(mat4Buf);
-                EXECUTOR.uniformMatrix4(program.locLightmapTextureMatrix, false, mat4Buf);
-            }
-
-            // Texture matrix units 2/3
-            if (program.locTextureMatrix2 != -1) {
-                final Matrix4f texMat = GLStateManager.getTextures().getTextureUnitMatrix(2);
-                texMat.get(mat4Buf);
-                EXECUTOR.uniformMatrix4(program.locTextureMatrix2, false, mat4Buf);
-            }
-            if (program.locTextureMatrix3 != -1) {
-                final Matrix4f texMat = GLStateManager.getTextures().getTextureUnitMatrix(3);
-                texMat.get(mat4Buf);
-                EXECUTOR.uniformMatrix4(program.locTextureMatrix3, false, mat4Buf);
-            }
+            texMat(program.locTextureMatrix0, 0);
+            texMat(program.locLightmapTextureMatrix, 1);
+            texMat(program.locTextureMatrix2, 2);
+            texMat(program.locTextureMatrix3, 3);
         }
     }
 
@@ -291,24 +301,12 @@ public class Uniforms {
         uploadVec4(program.locMaterialAmbient, mat.ambient);
         uploadVec4(program.locMaterialDiffuse, mat.diffuse);
         uploadVec4(program.locMaterialSpecular, mat.specular);
-        if (program.locMaterialShininess != -1) {
-            EXECUTOR.uniform1f(program.locMaterialShininess, mat.shininess);
-        }
+        u1f(program.locMaterialShininess, mat.shininess);
 
-        if (vk.lightEnabled(0)) {
-            final LightState light0 = GLStateManager.getLightDataStates()[0];
-            uploadVec4(program.locLight0Ambient, light0.ambient);
-            uploadVec4(program.locLight0Diffuse, light0.diffuse);
-            uploadVec4(program.locLight0Specular, light0.specular);
-            uploadVec4(program.locLight0Position, light0.position);
-        }
-        if (vk.lightEnabled(1)) {
-            final LightState light1 = GLStateManager.getLightDataStates()[1];
-            uploadVec4(program.locLight1Ambient, light1.ambient);
-            uploadVec4(program.locLight1Diffuse, light1.diffuse);
-            uploadVec4(program.locLight1Specular, light1.specular);
-            uploadVec4(program.locLight1Position, light1.position);
-        }
+        uploadLightRaw(program, vk, 0, program.locLight0Ambient, program.locLight0Diffuse,
+            program.locLight0Specular, program.locLight0Position);
+        uploadLightRaw(program, vk, 1, program.locLight1Ambient, program.locLight1Diffuse,
+            program.locLight1Specular, program.locLight1Position);
     }
 
     /**
@@ -330,51 +328,47 @@ public class Uniforms {
             uploadVec4(program.locSceneColor, tempVec4);
         }
 
-        if (program.locMaterialShininess != -1) {
-            EXECUTOR.uniform1f(program.locMaterialShininess, mat.shininess);
-        }
+        u1f(program.locMaterialShininess, mat.shininess);
 
-        // Per-light products
-        if (vk.lightEnabled(0)) {
-            final LightState light0 = GLStateManager.getLightDataStates()[0];
-            uploadVec4(program.locLight0Position, light0.position);
-            uploadLightProduct(program.locLightProd0Ambient, light0.ambient, mat.ambient);
-            uploadLightProduct(program.locLightProd0Diffuse, light0.diffuse, mat.diffuse);
-            uploadLightProduct(program.locLightProd0Specular, light0.specular, mat.specular);
-        }
-        if (vk.lightEnabled(1)) {
-            final LightState light1 = GLStateManager.getLightDataStates()[1];
-            uploadVec4(program.locLight1Position, light1.position);
-            uploadLightProduct(program.locLightProd1Ambient, light1.ambient, mat.ambient);
-            uploadLightProduct(program.locLightProd1Diffuse, light1.diffuse, mat.diffuse);
-            uploadLightProduct(program.locLightProd1Specular, light1.specular, mat.specular);
-        }
+        // Per-light products: position first, then the ambient/diffuse/specular products
+        uploadLightProducts(program, vk, mat, 0, program.locLight0Position,
+            program.locLightProd0Ambient, program.locLightProd0Diffuse, program.locLightProd0Specular);
+        uploadLightProducts(program, vk, mat, 1, program.locLight1Position,
+            program.locLightProd1Ambient, program.locLightProd1Diffuse, program.locLightProd1Specular);
+    }
+
+    private void uploadLightRaw(Program program, VertexKey vk, int li,
+                                int locAmbient, int locDiffuse, int locSpecular, int locPosition) {
+        if (!vk.lightEnabled(li)) return;
+        final LightState light = GLStateManager.getLightDataStates()[li];
+        uploadVec4(locAmbient, light.ambient);
+        uploadVec4(locDiffuse, light.diffuse);
+        uploadVec4(locSpecular, light.specular);
+        uploadVec4(locPosition, light.position);
+    }
+
+    private void uploadLightProducts(Program program, VertexKey vk, MaterialState mat, int li,
+                                     int locPosition, int locAmbient, int locDiffuse, int locSpecular) {
+        if (!vk.lightEnabled(li)) return;
+        final LightState light = GLStateManager.getLightDataStates()[li];
+        uploadVec4(locPosition, light.position);
+        uploadLightProduct(locAmbient, light.ambient, mat.ambient);
+        uploadLightProduct(locDiffuse, light.diffuse, mat.diffuse);
+        uploadLightProduct(locSpecular, light.specular, mat.specular);
     }
 
     /**
      * Upload pre-multiplied light product: light.X * material.X (RGB only).
      */
     private void uploadLightProduct(int loc, Vector4f lightVal, Vector4f materialVal) {
-        if (loc == -1) return;
-        vec3Buf.clear();
-        vec3Buf.put(lightVal.x * materialVal.x);
-        vec3Buf.put(lightVal.y * materialVal.y);
-        vec3Buf.put(lightVal.z * materialVal.z);
-        vec3Buf.flip();
-        EXECUTOR.uniform3(loc, vec3Buf);
+        send3(loc, lightVal.x * materialVal.x, lightVal.y * materialVal.y, lightVal.z * materialVal.z);
     }
 
     private void uploadCurrentColor(Program program) {
         if (program.locCurrentColor == -1) return;
         // Upload the current color from GLSM
         final Color4 color = sanitizeUniformColor(GLStateManager.getColor());
-        vec4Buf.clear();
-        vec4Buf.put(color.getRed());
-        vec4Buf.put(color.getGreen());
-        vec4Buf.put(color.getBlue());
-        vec4Buf.put(color.getAlpha());
-        vec4Buf.flip();
-        EXECUTOR.uniform4(program.locCurrentColor, vec4Buf);
+        send4(program.locCurrentColor, color.getRed(), color.getGreen(), color.getBlue(), color.getAlpha());
     }
 
     /**
@@ -416,52 +410,29 @@ public class Uniforms {
         if (program.locCurrentNormal == -1) return;
         // Upload current normal from FFPShaderManager's tracked normal
         final var normal = ShaderManager.getCurrentNormal();
-        vec3Buf.clear();
-        vec3Buf.put(normal.x);
-        vec3Buf.put(normal.y);
-        vec3Buf.put(normal.z);
-        vec3Buf.flip();
-        EXECUTOR.uniform3(program.locCurrentNormal, vec3Buf);
+        send3(program.locCurrentNormal, normal.x, normal.y, normal.z);
     }
 
     private void uploadTexGen(Program program) {
         final VertexKey vk = program.getVertexKey();
         final TexGenState tg = GLStateManager.getTextures().getTexGenState(0);
+        // S, T, R, Q in order; object-linear wins over eye-linear per coordinate
+        texGenCoord(vk.texGenModeS(), program.locTexGenObjPlaneS, program.locTexGenEyePlaneS, tg, org.lwjgl.opengl.GL11.GL_S);
+        texGenCoord(vk.texGenModeT(), program.locTexGenObjPlaneT, program.locTexGenEyePlaneT, tg, org.lwjgl.opengl.GL11.GL_T);
+        texGenCoord(vk.texGenModeR(), program.locTexGenObjPlaneR, program.locTexGenEyePlaneR, tg, org.lwjgl.opengl.GL11.GL_R);
+        texGenCoord(vk.texGenModeQ(), program.locTexGenObjPlaneQ, program.locTexGenEyePlaneQ, tg, org.lwjgl.opengl.GL11.GL_Q);
+    }
 
-        if (vk.texGenModeS() == VertexKey.TG_OBJ_LINEAR) {
-            uploadPlane(program.locTexGenObjPlaneS, tg.getObjectPlane(org.lwjgl.opengl.GL11.GL_S));
-        } else if (vk.texGenModeS() == VertexKey.TG_EYE_LINEAR) {
-            uploadPlane(program.locTexGenEyePlaneS, tg.getEyePlane(org.lwjgl.opengl.GL11.GL_S));
-        }
-
-        if (vk.texGenModeT() == VertexKey.TG_OBJ_LINEAR) {
-            uploadPlane(program.locTexGenObjPlaneT, tg.getObjectPlane(org.lwjgl.opengl.GL11.GL_T));
-        } else if (vk.texGenModeT() == VertexKey.TG_EYE_LINEAR) {
-            uploadPlane(program.locTexGenEyePlaneT, tg.getEyePlane(org.lwjgl.opengl.GL11.GL_T));
-        }
-
-        if (vk.texGenModeR() == VertexKey.TG_OBJ_LINEAR) {
-            uploadPlane(program.locTexGenObjPlaneR, tg.getObjectPlane(org.lwjgl.opengl.GL11.GL_R));
-        } else if (vk.texGenModeR() == VertexKey.TG_EYE_LINEAR) {
-            uploadPlane(program.locTexGenEyePlaneR, tg.getEyePlane(org.lwjgl.opengl.GL11.GL_R));
-        }
-
-        if (vk.texGenModeQ() == VertexKey.TG_OBJ_LINEAR) {
-            uploadPlane(program.locTexGenObjPlaneQ, tg.getObjectPlane(org.lwjgl.opengl.GL11.GL_Q));
-        } else if (vk.texGenModeQ() == VertexKey.TG_EYE_LINEAR) {
-            uploadPlane(program.locTexGenEyePlaneQ, tg.getEyePlane(org.lwjgl.opengl.GL11.GL_Q));
+    private void texGenCoord(int mode, int locObjPlane, int locEyePlane, TexGenState tg, int coord) {
+        if (mode == VertexKey.TG_OBJ_LINEAR) {
+            uploadPlane(locObjPlane, tg.getObjectPlane(coord));
+        } else if (mode == VertexKey.TG_EYE_LINEAR) {
+            uploadPlane(locEyePlane, tg.getEyePlane(coord));
         }
     }
 
     private void uploadPlane(int loc, float[] plane) {
-        if (loc == -1) return;
-        vec4Buf.clear();
-        vec4Buf.put(plane[0]);
-        vec4Buf.put(plane[1]);
-        vec4Buf.put(plane[2]);
-        vec4Buf.put(plane[3]);
-        vec4Buf.flip();
-        EXECUTOR.uniform4(loc, vec4Buf);
+        send4(loc, plane[0], plane[1], plane[2], plane[3]);
     }
 
     private void uploadClipPlanes(Program program) {
@@ -485,13 +456,8 @@ public class Uniforms {
         for (int i = 0; i < 4; i++) {
             if (program.locTexEnvColor[i] != -1) {
                 final var envState = GLStateManager.getTextures().getTexEnvState(i);
-                vec4Buf.clear();
-                vec4Buf.put(envState.envColorR);
-                vec4Buf.put(envState.envColorG);
-                vec4Buf.put(envState.envColorB);
-                vec4Buf.put(envState.envColorA);
-                vec4Buf.flip();
-                EXECUTOR.uniform4(program.locTexEnvColor[i], vec4Buf);
+                send4(program.locTexEnvColor[i], envState.envColorR, envState.envColorG,
+                    envState.envColorB, envState.envColorA);
             }
         }
 
@@ -527,23 +493,17 @@ public class Uniforms {
             final float density = fog.getDensity();
             final float range = end - start;
 
-            vec4Buf.clear();
-            vec4Buf.put(range != 0.0f ? -1.0f / range : 0.0f);     // [0]: -1/(end-start)
-            vec4Buf.put(range != 0.0f ? end / range : 1.0f);         // [1]: end/(end-start)
-            vec4Buf.put((float)(density / LN2));        // [2]: density/ln(2)
-            vec4Buf.put((float)(density / SQRT_LN2));  // [3]: density/sqrt(ln(2))
-            vec4Buf.flip();
-            EXECUTOR.uniform4(program.locFogParams, vec4Buf);
+            // [0] -1/(end-start), [1] end/(end-start), [2] density/ln(2), [3] density/sqrt(ln(2))
+            send4(program.locFogParams,
+                range != 0.0f ? -1.0f / range : 0.0f,
+                range != 0.0f ? end / range : 1.0f,
+                (float) (density / LN2),
+                (float) (density / SQRT_LN2));
         }
 
         if (program.locFogColor != -1) {
-            vec4Buf.clear();
-            vec4Buf.put((float) fog.getFogColor().x);
-            vec4Buf.put((float) fog.getFogColor().y);
-            vec4Buf.put((float) fog.getFogColor().z);
-            vec4Buf.put(fog.getFogAlpha());
-            vec4Buf.flip();
-            EXECUTOR.uniform4(program.locFogColor, vec4Buf);
+            send4(program.locFogColor, (float) fog.getFogColor().x, (float) fog.getFogColor().y,
+                (float) fog.getFogColor().z, fog.getFogAlpha());
         }
     }
 
@@ -583,21 +543,12 @@ public class Uniforms {
     }
 
     private void uploadVec4(int loc, Vector4f v) {
-        if (loc == -1) return;
-        vec4Buf.clear();
-        vec4Buf.put(v.x);
-        vec4Buf.put(v.y);
-        vec4Buf.put(v.z);
-        vec4Buf.put(v.w);
-        vec4Buf.flip();
-        EXECUTOR.uniform4(loc, vec4Buf);
+        send4(loc, v.x, v.y, v.z, v.w);
     }
 
     public void destroy() {
-        memFree(mat4Buf);
-        memFree(mat3Buf);
-        memFree(vec4Buf);
-        memFree(vec3Buf);
-        memFree(clipPlaneBuf);
+        for (FloatBuffer buf : new FloatBuffer[] {mat4Buf, mat3Buf, vec4Buf, vec3Buf, clipPlaneBuf}) {
+            memFree(buf);
+        }
     }
 }
