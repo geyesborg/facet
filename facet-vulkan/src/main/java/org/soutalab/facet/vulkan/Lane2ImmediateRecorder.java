@@ -15831,7 +15831,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * lifecycles before its first terrain draw. When the drain is the plain
      * main-target case (the sky, the void plane and the sun ahead of the first
      * layer, nothing else queued), this path opens the frame's recording itself -
-     * the exact pair {@link #facet$ensureFrameRecordingForTerrain} opens with, so
+     * the exact pair {@link #facet$ensureFrameRecording} opens with, so
      * the entry's own ensure finds it recording and the R-100/R-141 premise is
      * unchanged - records the target's acquire barriers once, records the groups'
      * pass into that buffer with the window's own pass recorder, and leaves the
@@ -15885,7 +15885,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$dropPackWindowMainGroups();
         if (this.immediateGroups.isEmpty()) return true;
         if (countGroupsForTarget(this.targetRegistry.mainIdentity()) != this.immediateGroups.size()) return false;
-        if (!facet$ensureFrameRecordingForTerrain()) return false;
+        if (!facet$ensureFrameRecording()) return false;
         GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
                 ? (GllessFrameTarget) this.frameTarget : null;
         // The window's own reentrancy discipline, held for the merged record's
@@ -15943,8 +15943,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /**
-     * Opens the frame's recording for the terrain entry when no preceding
-     * window opened it (the A2 seat, FIX-ANDROID-LAYER8-2026-12-03). The pair
+     * Opens the frame's recording for an entry that arrives before any window
+     * opened it - the terrain entry (the A2 seat, FIX-ANDROID-LAYER8-2026-12-03)
+     * and, since item 14-kei, a direct-GL draw in the menu phase, where the GUI
+     * draws before any flush and CustomMainMenu's raw glBegin/glEnd quads were
+     * refused NO_FRAME every frame. The pair
      * is the one every other opener uses - the target's {@code beginFrame}
      * bookkeeping, then the coordinator's {@code beginFrame}, which continues
      * into an already-open buffer and otherwise picks the slot, resets and
@@ -15962,7 +15965,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * closed window, so the terrain entry's own guard stays the seat that
      * refuses the layer. Returns whether the frame is recording afterwards.
      */
-    boolean facet$ensureFrameRecordingForTerrain() {
+    boolean facet$ensureFrameRecording() {
         if (this.frame.commandState != null && this.frame.commandState.recording()) {
             return true;
         }

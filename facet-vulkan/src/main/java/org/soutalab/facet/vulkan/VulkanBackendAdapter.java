@@ -750,12 +750,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // refused every frame while TRANSLUCENT recorded - the same shape the
         // glprobe scene showed past its frame 294. The entry therefore opens
         // the frame's recording itself when the flush left none (the funnel's
-        // facet$ensureFrameRecordingForTerrain, the beginFrame pair the window
+        // facet$ensureFrameRecording, the beginFrame pair the window
         // and native-pass seats open with), and the R-100 guard below remains
         // the refusal for the frames where even that open cannot be established.
         this.funnel.facet$preflushBeforeTerrain();
         if (!this.frameCoordinator.commandState.recording()
-                && this.funnel.facet$ensureFrameRecordingForTerrain()) {
+                && this.funnel.facet$ensureFrameRecording()) {
             this.lane1SelfOpenedFrames++;
         }
         if (!this.frameCoordinator.commandState.recording()) {
