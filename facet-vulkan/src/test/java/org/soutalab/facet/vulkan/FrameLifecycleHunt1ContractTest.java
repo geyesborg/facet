@@ -1,8 +1,13 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.VkCommandBuffer;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -48,6 +53,172 @@ class FrameLifecycleHunt1ContractTest {
         String diagnostics = Files.readString(findRepoFile(DIAGNOSTICS_SOURCE));
         assertTrue(diagnostics.contains("frame.heldEntrySettleFailures()"),
                 "the verification summary surfaces the settle failure counter");
+    }
+
+    // ---- Execution tests ---------------------------------------------------------
+
+    // BH1-1's settle loop is pure CPU logic - it iterates plain callbacks, counts, and records -
+    // so the isolation the contract exists for is executed here on the harness coordinator:
+    // entries are fakes of the coordinator's own HeldEntry interface, and the settle runs its
+    // real loop over them.
+
+    /** BH1-1, executed: a throwing entry is counted and the entries behind it still run. */
+    @Test
+    void aThrowingSuccessCallbackIsCountedAndTheRestStillRun() throws ReflectiveOperationException {
+        FrameCoordinator frame = harness(11L);
+        AtomicInteger callbacks = new AtomicInteger();
+        List<FrameCoordinator.HeldEntry> entries = new ArrayList<>();
+        entries.add(held(FrameCoordinator.HeldKind.CLEAR, () -> {
+            throw new IllegalStateException("the entry's own failure");
+        }, callbacks));
+        entries.add(held(FrameCoordinator.HeldKind.LANE2, null, callbacks));
+        entries.add(held(FrameCoordinator.HeldKind.LANE1, null, callbacks));
+        frame.holdEntry(entries.get(0));
+        frame.holdEntry(entries.get(1));
+        frame.holdEntry(entries.get(2));
+
+        frame.settleCapture(11L, true);
+
+        assertEquals(1L, frame.heldEntrySettleFailures(),
+                "the throwing entry is counted, not silent");
+        assertEquals(2, callbacks.get(),
+                "the entries behind the throw still ran - the isolation the loop exists for");
+        assertEquals(0L, longField(frame, "heldClearsDropped"),
+                "the throwing entry's own drop never ran - the continue skips it");
+        assertEquals(1L, longField(frame, "heldLane2Dropped"),
+                "the surviving lane-2 entry is dropped by kind");
+        assertEquals(1L, longField(frame, "heldLane1Dropped"),
+                "the surviving lane-1 entry is dropped by kind");
+    }
+
+    /** BH1-1, executed: the failure settle replays each entry once, isolating throws the same way. */
+    @Test
+    void aThrowingFailureCallbackIsCountedAndTheRestReplay() throws ReflectiveOperationException {
+        FrameCoordinator frame = harness(13L);
+        AtomicInteger callbacks = new AtomicInteger();
+        frame.holdEntry(held(FrameCoordinator.HeldKind.LANE2, null, callbacks));
+        frame.holdEntry(held(FrameCoordinator.HeldKind.LANE2, () -> {
+            throw new IllegalStateException("the entry's own failure");
+        }, callbacks));
+        frame.holdEntry(held(FrameCoordinator.HeldKind.LANE2, null, callbacks));
+
+        frame.settleCapture(13L, false);
+
+        assertEquals(1L, frame.heldEntrySettleFailures(),
+                "the throwing entry is counted on the failure path too");
+        assertEquals(2, callbacks.get(),
+                "the entries behind the throw still replayed");
+        assertEquals(2L, longField(frame, "heldEntriesReplayed"),
+                "only the entries whose callback survived count as replayed");
+    }
+
+    /** A settle for a frame with no matching session is a counted mismatch, not a crash. */
+    @Test
+    void aSettleWithoutTheSessionIsACountedMismatch() throws ReflectiveOperationException {
+        FrameCoordinator frame = harness(17L);
+
+        frame.settleCapture(99L, true);
+
+        assertEquals(1L, longField(frame, "lane2CaptureSettleMismatch"),
+                "the mismatch is counted");
+        assertEquals(0L, frame.heldEntrySettleFailures(), "nothing else moved");
+    }
+
+    /** An entry added from inside a settle callback lands in the next queue, not the drained one. */
+    @Test
+    void anEntryAddedMidSettleSurvivesIntoTheLiveQueue() throws ReflectiveOperationException {
+        FrameCoordinator frame = harness(19L);
+        AtomicInteger late = new AtomicInteger();
+        FrameCoordinator.HeldEntry[] self = new FrameCoordinator.HeldEntry[1];
+        self[0] = new FrameCoordinator.HeldEntry() {
+            @Override
+            public FrameCoordinator.HeldKind kind() {
+                return FrameCoordinator.HeldKind.LANE2;
+            }
+
+            @Override
+            public void onPackSuccess() {
+                // The re-entrant hold: it must not be drained by this same settle.
+                frame.holdEntry(held(FrameCoordinator.HeldKind.CLEAR, null, late));
+            }
+
+            @Override
+            public void onPackFailure() {
+            }
+        };
+        frame.holdEntry(self[0]);
+
+        frame.settleCapture(19L, true);
+
+        assertEquals(0, late.get(),
+                "the re-entrant entry was not drained by the settle that queued it");
+        assertEquals(0L, longField(frame, "heldClearsDropped"),
+                "and its drop counter never moved");
+    }
+
+    private static FrameCoordinator.HeldEntry held(FrameCoordinator.HeldKind kind, Runnable failure,
+            AtomicInteger callbacks) {
+        return new FrameCoordinator.HeldEntry() {
+            @Override
+            public FrameCoordinator.HeldKind kind() {
+                return kind;
+            }
+
+            @Override
+            public void onPackSuccess() {
+                if (failure != null) {
+                    failure.run();
+                }
+                callbacks.incrementAndGet();
+            }
+
+            @Override
+            public void onPackFailure() {
+                if (failure != null) {
+                    failure.run();
+                }
+                callbacks.incrementAndGet();
+            }
+        };
+    }
+
+    private static FrameCoordinator.HeldEntry held(FrameCoordinator.HeldKind kind,
+            AtomicInteger callbacks) {
+        return held(kind, null, callbacks);
+    }
+
+    private static void setField(Object target, String name, Object value) throws ReflectiveOperationException {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private static long longField(Object target, String name) throws ReflectiveOperationException {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.getLong(target);
+    }
+
+    private static FrameCoordinator harness(long captureFrameId) throws ReflectiveOperationException {
+        VulkanContext context = TestInstances.allocate(VulkanContext.class);
+        setField(context, "submitReasons", new java.util.LinkedHashMap<String, Integer>());
+        setField(context, "retiredSlabBuffers", new java.util.ArrayList<>());
+        setField(context, "deviceLocalSlabsByType", new java.util.HashMap<>());
+        setField(context, "hostVisibleSlabsByType", new java.util.HashMap<>());
+        setField(context, "deviceLocalImageSlabsByType", new java.util.HashMap<>());
+        setField(context, "frameTargetImageSlabsByType", new java.util.HashMap<>());
+        setField(context, "flushBatchedSubmitCallers", new long[VulkanContext.FlushSubmitCaller.values().length]);
+        setField(context, "uploadBytesByKind", new long[2]);
+        setField(context, "uploadCopiesByKind", new long[2]);
+        setField(context, "pendingUploads", new java.util.ArrayList<>());
+        setField(context, "pendingBatchedSubmits", new java.util.ArrayList<>());
+
+        BackendDiagnostics reports = new BackendDiagnostics();
+        FrameCoordinator frame = new FrameCoordinator(context, reports);
+        Lane2ImmediateRecorder funnel = new Lane2ImmediateRecorder(context, frame, reports);
+        frame.funnel = funnel;
+        setField(frame, "captureSession", new org.soutalab.facet.vulkan.pack.Lane2CaptureSession(captureFrameId));
+        return frame;
     }
 
     /** BH1-2: a pre-submit failure hands the consumed borrow acquire wait back, on both submit paths. */
