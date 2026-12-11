@@ -402,7 +402,8 @@ public interface DirectGlVulkanSink {
          * One colour attachment's blend state (Vulkan enum values as plain ints, like the
          * enclosing record): the per-draw-buffer form of the uniform fields above, from
          * {@code glEnablei(GL_BLEND, i)} / {@code glBlendFuncSeparatei} /
-         * {@code glBlendEquationSeparatei}. {@code perAttachmentBlend} is empty while every
+         * {@code glBlendEquationSeparatei} / {@code glColorMaski} (whose per-buffer
+         * {@code colorWriteMask} rides here, q-1224). {@code perAttachmentBlend} is empty while every
          * buffer follows the uniform state - the common case, and the only form a device
          * without {@code independentBlend} may serve - and otherwise holds one entry per
          * attachment slot (eight, the renderer's attachment ceiling), so a slot the guest
@@ -410,7 +411,7 @@ public interface DirectGlVulkanSink {
          */
         public record AttachmentBlend(boolean blendEnable, int srcRgb, int dstRgb,
                                       int srcAlpha, int dstAlpha,
-                                      int equationRgb, int equationAlpha) {
+                                      int equationRgb, int equationAlpha, int colorWriteMask) {
         }
 
         /** GL's defaults, translated: ONE/ZERO blend, LESS depth, KEEP/KEEP/KEEP stencil. */
@@ -492,7 +493,8 @@ public interface DirectGlVulkanSink {
             for (AttachmentBlend attachment : perAttachmentBlend) {
                 int[] attachmentFields = {attachment.blendEnable() ? 1 : 0, attachment.srcRgb(),
                         attachment.dstRgb(), attachment.srcAlpha(), attachment.dstAlpha(),
-                        attachment.equationRgb(), attachment.equationAlpha()};
+                        attachment.equationRgb(), attachment.equationAlpha(),
+                        attachment.colorWriteMask()};
                 for (int field : attachmentFields) {
                     hash = (hash ^ field) * 0xBF58476D1CE4E5B9L;
                     hash ^= hash >>> 27;

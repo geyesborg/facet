@@ -51,9 +51,9 @@ One item is a goal rather than a finished replacement: the **Angelica** stack as
 
 ## Built Into Facet
 
-Facet also reimplements, clean-room and in its own shape, the mechanisms of several utility mods (see the "Built into Facet" accounting in [docs/mod-compatibility.md](docs/mod-compatibility.md)):
+Facet also reimplements, clean-room and in its own shape, the mechanisms of several utility mods:
 
-- **EntityCulling** (both the tr7zw and meldexun builds) — entity and block-entity occlusion culling. Facet tests each subject's AABB against its Hi-Z pyramid on the GPU instead of tracing CPU rays, and its implementation is the superset, so both builds are refused at startup.
+- **EntityCulling** / Entity Culling (both the tr7zw and meldexun builds) — entity and block-entity occlusion culling. Facet tests each subject's AABB against its Hi-Z pyramid on the GPU instead of tracing CPU rays, and its implementation is the superset, so both builds are refused at startup.
 - **TexFix** — releasing settled CPU-side texture data (sprite pixel data, the font atlas) after load settles. The release is census-first and opt-in (the `facet.releaseTextureCpuData` property); off by default.
 - **FPS Reducer** — the idle/unfocused frame cap, as the `idle_frame_cap` video setting (off by default).
 - **Visible-only animated textures** (the LoliASM / VanillaFix feature) — only animated sprites actually in use are ticked and re-uploaded (`animate_only_visible_textures`, on by default).
@@ -96,7 +96,6 @@ Facet supports Iris-format shader packs natively without any addon mod. Pack pro
   - **Conflicting screen / HUD / font mods:** Custom Loading Screen, SmoothFont, Gnetum.
   - **Lighting engines:** Phosphor (refused at startup) and Alfheim (unsupported; warns at startup). Use [Pulsar Lighting Engine](https://modrinth.com/mod/pulsar-lighting-engine) instead.
 
-For detailed compatibility notes, see [docs/mod-compatibility.md](docs/mod-compatibility.md).
 
 ## Building from Source
 
@@ -117,10 +116,8 @@ CPU-side checks (no GPU required):
 ```sh
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/check_celeritas_zero.py
-python3 scripts/check_agent_docs.py
 ```
 
-For development setup and GPU verification procedures, see [docs/development.md](docs/development.md).
 
 ## JitPack
 

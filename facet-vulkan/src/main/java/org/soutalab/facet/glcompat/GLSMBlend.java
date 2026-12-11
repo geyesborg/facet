@@ -126,6 +126,11 @@ public final class GLSMBlend {
     }
 
     public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        glColorMask(red, green, blue, alpha, false);
+    }
+
+    private static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha,
+                                    boolean bufferZeroOnly) {
         ctx().exitCapture.writeDepthColor(ExitStateCapture.COLOR_MASK);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
@@ -145,15 +150,21 @@ public final class GLSMBlend {
         final boolean bypass = BYPASS_CACHE || !caching;
         if (bypass || red != ctx().colorMask.red || green != ctx().colorMask.green || blue != ctx().colorMask.blue || alpha != ctx().colorMask.alpha) {
             if (caching) mod(ctx().colorMask).setAll(red, green, blue, alpha);
-            EXECUTOR.colorMask(red, green, blue, alpha);
+            if (bufferZeroOnly) {
+                EXECUTOR.colorMaski(0, red, green, blue, alpha);
+            } else {
+                EXECUTOR.colorMask(red, green, blue, alpha);
+            }
         }
     }
 
-    /** Indexed colour mask: index 0 is the single target, so it is the unindexed call. */
+    /** Indexed colour mask: index 0 takes the unindexed path for the cache/deferred
+     * seats but must not broadcast over the other buffers' recorded masks (q-1224). */
     public static void glColorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
         if (index == 0) {
-            glColorMask(red, green, blue, alpha);
+            glColorMask(red, green, blue, alpha, true);
         } else {
+            rejectExitCapture();
             EXECUTOR.colorMaski(index, red, green, blue, alpha);
         }
     }

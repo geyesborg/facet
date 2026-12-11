@@ -159,7 +159,8 @@ class PackLane2WindowUniformContractTest {
                 "private void patchUniforms(", "private void writeNormalMatrix(");
         // Zero-copy read migration (ffstep4-consumers-1208): the patch takes
         // the draw's facts as parameters; the caller sources the rendered
-        // item id from the session's view. H5 (q-facet-v040-0892) unified the
+        // item id from the one-shot drawFacts snapshot (e266b resolveInputFacts,
+        // same ring/payload stores). H5 (q-facet-v040-0892) unified the
         // two stores behind that view - inputRenderedItemId reads the ring
         // entry or the heap payload in place - so the payload branch and its
         // materialization are gone from the windows.
@@ -167,7 +168,7 @@ class PackLane2WindowUniformContractTest {
                         "writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, renderedItemId)"),
                 "the window patch does not write the draw's captured rendered item id:"
                         + " the hand draws keep the frame block's -1");
-        assertTrue(windows.contains("drawRenderedItemId = session.inputRenderedItemId(input.id())"),
+        assertTrue(windows.contains("drawRenderedItemId = drawFacts.renderedItemId"),
                 "the window draw does not source the rendered item id from the capture");
         assertFalse(windows.contains("session.payload("),
                 "the window draw materializes a capture payload again:"
@@ -194,13 +195,14 @@ class PackLane2WindowUniformContractTest {
                 "the window patch never lands the overlay in the entityColor seat");
         // Zero-copy read migration (ffstep4-consumers-1208): the patch reads
         // the overlay off its constants parameter; the caller sources the
-        // constants from the session's view. H5 (q-facet-v040-0892) unified
+        // constants from the one-shot drawFacts snapshot (e266b resolveInputFacts,
+        // same ring/payload stores). H5 (q-facet-v040-0892) unified
         // the two stores behind that view - inputConstants reads the ring
         // entry or the heap payload in place - so the payload branch and its
         // materialization are gone from the windows.
         assertTrue(patch.contains("constants.overlay()"),
                 "the window patch does not read the captured overlay");
-        assertTrue(windows.contains("drawConstants = session.inputConstants(input.id())"),
+        assertTrue(windows.contains("srcConstants = drawFacts.constants"),
                 "the window draw does not source the draw constants from the capture");
         assertFalse(windows.contains("session.payload("),
                 "the window draw materializes a capture payload again:"
