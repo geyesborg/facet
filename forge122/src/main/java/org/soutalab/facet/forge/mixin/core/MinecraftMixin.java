@@ -84,9 +84,27 @@ public class MinecraftMixin {
     private static long facet$lastResizeApplyMillis;
     private static int facet$resizeApplies;
 
+    private static int facet$loopCount;
+    private static boolean facet$settleResizeApplied;
+
     private static void facet$resizeWatchdog(Minecraft mc) {
         if (!RESIZE_WATCHDOG || !facet$resizeShimUsable) {
             return;
+        }
+        // The settle pass: even when the sizes never diverge, the startup resize ran before the backend
+        // and the present chain existed, so the framebuffer adoption it drove may have landed on nothing.
+        // One re-application after the loop has settled (the 60th iteration, a second or two in) re-runs
+        // the same vanilla chain with everything live. Logged distinctly, so a fixed menu with no
+        // divergence lines attributes the cure to this re-application rather than to the divergence leg.
+        facet$loopCount++;
+        if (!facet$settleResizeApplied && facet$loopCount == 60 && mc.displayWidth > 0 && mc.displayHeight > 0) {
+            facet$settleResizeApplied = true;
+            System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle apply=" + mc.displayWidth + "x" + mc.displayHeight);
+            try {
+                mc.resize(mc.displayWidth, mc.displayHeight);
+            } catch (RuntimeException | LinkageError failed) {
+                System.out.println("[Facet] FACET_RESIZE_WATCHDOG settle apply failed: " + failed);
+            }
         }
         int width;
         int height;
