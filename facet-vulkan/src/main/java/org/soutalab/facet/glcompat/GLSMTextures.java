@@ -245,17 +245,17 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, IntBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapUploadType(internalformat, format, type);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromIntBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState)));
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromIntBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
         runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
             if (shouldUseDSA(target)) {
-                RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalformat, width, height, border, format, type, pixels);
+                RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalFormat, width, height, border, format, pixelType, pixels);
             } else {
                 // Non-main thread or proxy texture - use direct GL call
-                EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+                EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
             }
         });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
@@ -265,13 +265,13 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, FloatBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapUploadType(internalformat, format, type);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromFloatBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState)));
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromFloatBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
         runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
-            EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+            EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
         });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
         maybeGenerateMipmap(target, level);
@@ -280,13 +280,13 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, DoubleBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapUploadType(internalformat, format, type);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromDoubleBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState)));
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromDoubleBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
         runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
-            EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+            EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
         });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
         maybeGenerateMipmap(target, level);
@@ -295,16 +295,16 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapUploadType(internalformat, format, type);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromByteBuffer(target, level, internalformat, width, height, border, format, type, pixels, ctx().pixelUnpackState)));
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromByteBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels != null ? pixels.asIntBuffer() : null);
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels != null ? pixels.asIntBuffer() : null);
         runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
             if (shouldUseDSA(target)) {
-                RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalformat, width, height, border, format, type, pixels);
+                RenderSystem.textureImage2D(getBoundTextureForServerState(), target, level, internalFormat, width, height, border, format, pixelType, pixels);
             } else {
-                EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels);
+                EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels);
             }
         });
         if (mode == RecordMode.NONE && RenderSystem.isLTW()) LTWWorkaround.onTexImage2D(target, level, format, pixels != null);
@@ -314,12 +314,12 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, long pixels_buffer_offset) {
         rejectExitCapture();
-        internalformat = changeFormatIfDeprecated(internalformat);
-        type = remapUploadType(internalformat, format, type);
+        final int internalFormat = changeFormatIfDeprecated(internalformat);
+        final int pixelType = remapUploadType(internalFormat, format, type);
         requireNotRecording("glTexImage2D with buffer offset in display lists not yet supported");
-        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalformat, width, height, border, format, type, pixels_buffer_offset);
+        TextureInfoCache.INSTANCE.onTexImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels_buffer_offset);
         runGpuBracket(GpuCommandType.TEX_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
-            EXECUTOR.texImage2D(target, level, internalformat, width, height, border, format, type, pixels_buffer_offset);
+            EXECUTOR.texImage2D(target, level, internalFormat, width, height, border, format, pixelType, pixels_buffer_offset);
         });
         maybeGenerateMipmap(target, level);
 
@@ -387,33 +387,33 @@ public final class GLSMTextures {
     public static void glTexParameteri(int target, int pname, int param) {
         rejectExitCapture();
         if (handleRemovedTexParam(target, pname, param)) return;
-        param = remapTexClamp(pname, param);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameteri(target, pname, param));
+        final var clampedParam = remapTexClamp(pname, param);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameteri(target, pname, clampedParam));
         if (mode == RecordMode.COMPILE) return;
         if (getActiveTextureUnit() != 0) beforeUncapturedStateChange();
         if (target != GL11.GL_TEXTURE_2D) {
-            EXECUTOR.texParameteri(target, pname, param);
+            EXECUTOR.texParameteri(target, pname, clampedParam);
             return;
         }
-        if (!updateTexParameteriCache(getBoundTextureInfo(), pname, param)) return;
+        if (!updateTexParameteriCache(getBoundTextureInfo(), pname, clampedParam)) return;
 
-        EXECUTOR.texParameteri(target, pname, param);
+        EXECUTOR.texParameteri(target, pname, clampedParam);
     }
 
     public static void glTexParameterf(int target, int pname, float param) {
         rejectExitCapture();
         if (handleRemovedTexParam(target, pname, param > 0 ? (int) (param + 0.5f) : (int) (param - 0.5f))) return;
-        param = remapTexClamp(pname, param);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameterf(target, pname, param));
+        final var clampedParam = remapTexClamp(pname, param);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordTexParameterf(target, pname, clampedParam));
         if (mode == RecordMode.COMPILE) return;
         if (getActiveTextureUnit() != 0) beforeUncapturedStateChange();
         if (target != GL11.GL_TEXTURE_2D) {
-            EXECUTOR.texParameterf(target, pname, param);
+            EXECUTOR.texParameterf(target, pname, clampedParam);
             return;
         }
-        if (!updateTexParameterfCache(target, getBoundTextureForServerState(), pname, param)) return;
+        if (!updateTexParameterfCache(target, getBoundTextureForServerState(), pname, clampedParam)) return;
 
-        EXECUTOR.texParameterf(target, pname, param);
+        EXECUTOR.texParameterf(target, pname, clampedParam);
     }
 
     public static int glGetTexParameteri(int target, int pname) {
@@ -506,16 +506,16 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-        type = remapPixelTypeForGLES(format, type);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromByteBuffer(target, level, xoffset, yoffset, width, height, format, type, pixels, ctx().pixelUnpackState)));
+        final int pixelType = remapPixelTypeForGLES(format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromByteBuffer(target, level, xoffset, yoffset, width, height, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
         runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
             if (shouldUseDSA(target)) {
                 // Use DSA to upload directly to the texture - keeps GL binding state unchanged
-                RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, type, pixels);
+                RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
             } else {
                 // Non-main thread or proxy texture - use direct GL call
-                EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+                EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
             }
         });
         TextureInfoCache.INSTANCE.onTexSubImage2D(target, level);
@@ -525,15 +525,15 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
         rejectExitCapture();
-        type = remapPixelTypeForGLES(format, type);
-        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromIntBuffer(target, level, xoffset, yoffset, width, height, format, type, pixels, ctx().pixelUnpackState)));
+        final int pixelType = remapPixelTypeForGLES(format, type);
+        final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromIntBuffer(target, level, xoffset, yoffset, width, height, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
         runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), true, () -> {
             if (shouldUseDSA(target)) {
-                RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, type, pixels);
+                RenderSystem.textureSubImage2D(getBoundTextureForServerState(), target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
             } else {
                 // Non-main thread or proxy texture - use direct GL call
-                EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+                EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, pixelType, pixels);
             }
         });
         TextureInfoCache.INSTANCE.onTexSubImage2D(target, level);
@@ -543,10 +543,10 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels_buffer_offset) {
         rejectExitCapture();
-        type = remapPixelTypeForGLES(format, type);
+        final int pixelType = remapPixelTypeForGLES(format, type);
         requireNotRecording("glTexSubImage2D with buffer offset in display lists not yet supported");
         runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
-            EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels_buffer_offset);
+            EXECUTOR.texSubImage2D(target, level, xoffset, yoffset, width, height, format, pixelType, pixels_buffer_offset);
         });
         TextureInfoCache.INSTANCE.onTexSubImage2D(target, level);
         maybeGenerateMipmap(target, level);
@@ -996,31 +996,31 @@ public final class GLSMTextures {
 
     public static void glTexImage1D(int target, int level, int internalformat, int width, int border, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            internalformat = changeFormatIfDeprecated(internalformat);
-            type = remapUploadType(internalformat, format, type);
+            final int internalFormat = changeFormatIfDeprecated(internalformat);
+            final int pixelType = remapUploadType(internalFormat, format, type);
             requireNotRecording("glTexImage1D in display lists not yet implemented");
             suspendPixelUnpackBuffer();
-            EXECUTOR.texImage1D(target, level, internalformat, width, border, format, type, pixels);
+            EXECUTOR.texImage1D(target, level, internalFormat, width, border, format, pixelType, pixels);
             restorePixelUnpackBuffer();
         }
 
     public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
-            internalformat = changeFormatIfDeprecated(internalformat);
-            type = remapUploadType(internalformat, format, type);
+            final int internalFormat = changeFormatIfDeprecated(internalformat);
+            final int pixelType = remapUploadType(internalFormat, format, type);
             requireNotRecording("glTexImage3D in display lists not yet implemented");
             runGpuBracket(GpuCommandType.TEX_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
-                EXECUTOR.texImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels);
+                EXECUTOR.texImage3D(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels);
             });
         }
 
     public static void glTexImage3D(int target, int level, int internalformat, int width, int height, int depth, int border, int format, int type, IntBuffer pixels) {
         rejectExitCapture();
-            internalformat = changeFormatIfDeprecated(internalformat);
-            type = remapUploadType(internalformat, format, type);
+            final int internalFormat = changeFormatIfDeprecated(internalformat);
+            final int pixelType = remapUploadType(internalFormat, format, type);
             requireNotRecording("glTexImage3D in display lists not yet implemented");
             runGpuBracket(GpuCommandType.TEX_IMAGE_3D, () -> target, () -> packDimensions(width, height), true, () -> {
-                EXECUTOR.texImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels);
+                EXECUTOR.texImage3D(target, level, internalFormat, width, height, depth, border, format, pixelType, pixels);
             });
         }
 
