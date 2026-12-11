@@ -1770,8 +1770,31 @@ public final class TextureCopyService {
      * host route applies it to pixels read back; the native route applies it to its scratch image on the GPU.
      */
     private boolean windowAlphaSource(int readFbo, long image) {
-        return readFbo == 0 && this.host.currentRenderTarget() == 0L && this.host.frameTarget() != null
-                && image == this.host.frameTarget().colorImage();
+        long frameImage = this.host.frameTarget() == null ? 0L : this.host.frameTarget().colorImage();
+        GllessFrameTarget glless = this.host.offTargetTarget();
+        long defaultPairImage = glless == null ? 0L : glless.offTargetColorImage();
+        return windowAlphaSource(readFbo, this.host.currentRenderTarget(), frameImage, defaultPairImage, image);
+    }
+
+    /**
+     * The pure form of {@link #windowAlphaSource(int, long)}, separate so the rule can be tested without a device.
+     * The default pair is the default framebuffer's stand-in in the GL-less route: a binding of GL name 0 that is
+     * not the main framebuffer routes its draws there and a copy out of name 0 resolves to its image (see the
+     * routing in {@link #ownedReadImage}). It therefore owes the same alpha rule as the frame image -
+     * GL's default framebuffer has no alpha bits whichever image stands in for it. Measured on the title screen
+     * (issue #1178): the panorama copies resolved to the default pair, this predicate matched only the frame
+     * image, so neither the host route's force nor the native route's opaque copy ran and the copies served
+     * alpha &asymp;0.43 into the panorama's DynamicTexture, whose SRC_ALPHA composite then darkened the menu.
+     */
+    static boolean windowAlphaSource(int readFbo, long currentRenderTarget, long frameImage,
+            long defaultPairImage, long image) {
+        if (readFbo != 0 || image == 0L) {
+            return false;
+        }
+        if (defaultPairImage != 0L && image == defaultPairImage) {
+            return true;
+        }
+        return currentRenderTarget == 0L && frameImage != 0L && image == frameImage;
     }
 
     /** Three decimals of a depth, so 0.750 and 1.000 are readable in the one line this instrument prints. */
