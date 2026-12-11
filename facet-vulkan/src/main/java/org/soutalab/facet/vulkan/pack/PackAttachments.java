@@ -780,53 +780,81 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
-     * Records every accumulated barrier as one {@code vkCmdPipelineBarrier2}
+     * Image barriers recorded per {@code vkCmdPipelineBarrier2} slice in
+     * {@link #flushBarriers}. One {@code VkImageMemoryBarrier2} is ~96 B on
+     * the stack, so a slice stays near 12 KiB of the 64 KiB MemoryStack.
+     */
+    static final int BARRIER_SLICE = 128;
+
+    /** End index (exclusive) of the barrier slice starting at {@code from}. */
+    static int barrierSliceEnd(int from, int count) {
+        return Math.min(from + BARRIER_SLICE, count);
+    }
+
+    /**
+     * Records every accumulated barrier with {@code vkCmdPipelineBarrier2}
      * and clears the set. A no-op when nothing is pending, so flush points
      * cost nothing on passes that transition nothing.
+     *
+     * <p>The pending count is uncapped (the slot array doubles), so the
+     * barriers are recorded in {@link #BARRIER_SLICE}-sized slices, each
+     * under its own stack frame, instead of calloc-ing the whole set into
+     * one frame (~96 B per barrier exhausts the stack near 680 pending).
+     * Slices record in order and each transition is applied exactly once;
+     * the accumulated memory barrier rides the first slice, and later
+     * slices record after it, so the synchronization is never weaker than
+     * the single combined call.
      */
     void flushBarriers(VkCommandBuffer cmd) {
         if (pendingBarrierCount == 0 && !pendingMemoryBarrier) {
             return;
         }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default();
-            if (pendingBarrierCount > 0) {
-                VkImageMemoryBarrier2.Buffer barriers =
-                        VkImageMemoryBarrier2.calloc(pendingBarrierCount, stack);
-                for (int i = 0; i < pendingBarrierCount; i++) {
-                    BarrierSlot pending = pendingBarrierSlots[i];
-                    VkImageMemoryBarrier2 b = barriers.get(i);
-                    b.sType$Default()
-                            .srcStageMask(pending.srcStageMask)
-                            .srcAccessMask(pending.srcAccessMask)
-                            .dstStageMask(pending.dstStageMask)
-                            .dstAccessMask(pending.dstAccessMask)
-                            .oldLayout(pending.oldLayout)
-                            .newLayout(pending.newLayout)
-                            .srcQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
-                            .dstQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
-                            .image(pending.image);
-                    b.subresourceRange()
-                            .aspectMask(pending.aspectMask)
-                            .baseMipLevel(pending.baseMipLevel)
-                            .levelCount(pending.levelCount)
-                            .baseArrayLayer(0).layerCount(1);
+        boolean memoryPending = pendingMemoryBarrier;
+        int from = 0;
+        do {
+            int to = barrierSliceEnd(from, pendingBarrierCount);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default();
+                if (to > from) {
+                    VkImageMemoryBarrier2.Buffer barriers =
+                            VkImageMemoryBarrier2.calloc(to - from, stack);
+                    for (int i = from; i < to; i++) {
+                        BarrierSlot pending = pendingBarrierSlots[i];
+                        VkImageMemoryBarrier2 b = barriers.get(i - from);
+                        b.sType$Default()
+                                .srcStageMask(pending.srcStageMask)
+                                .srcAccessMask(pending.srcAccessMask)
+                                .dstStageMask(pending.dstStageMask)
+                                .dstAccessMask(pending.dstAccessMask)
+                                .oldLayout(pending.oldLayout)
+                                .newLayout(pending.newLayout)
+                                .srcQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
+                                .dstQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
+                                .image(pending.image);
+                        b.subresourceRange()
+                                .aspectMask(pending.aspectMask)
+                                .baseMipLevel(pending.baseMipLevel)
+                                .levelCount(pending.levelCount)
+                                .baseArrayLayer(0).layerCount(1);
+                    }
+                    dependency.pImageMemoryBarriers(barriers);
                 }
-                dependency.pImageMemoryBarriers(barriers);
+                if (memoryPending) {
+                    org.lwjgl.vulkan.VkMemoryBarrier2.Buffer memory =
+                            org.lwjgl.vulkan.VkMemoryBarrier2.calloc(1, stack);
+                    memory.get(0).sType$Default()
+                            .srcStageMask(pendingMemorySrcStage)
+                            .srcAccessMask(pendingMemorySrcAccess)
+                            .dstStageMask(pendingMemoryDstStage)
+                            .dstAccessMask(pendingMemoryDstAccess);
+                    dependency.pMemoryBarriers(memory);
+                }
+                org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+                org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dependency);
             }
-            if (pendingMemoryBarrier) {
-                org.lwjgl.vulkan.VkMemoryBarrier2.Buffer memory =
-                        org.lwjgl.vulkan.VkMemoryBarrier2.calloc(1, stack);
-                memory.get(0).sType$Default()
-                        .srcStageMask(pendingMemorySrcStage)
-                        .srcAccessMask(pendingMemorySrcAccess)
-                        .dstStageMask(pendingMemoryDstStage)
-                        .dstAccessMask(pendingMemoryDstAccess);
-                dependency.pMemoryBarriers(memory);
-            }
-            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
-            org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dependency);
-        }
+            memoryPending = false;
+            from = to;
+        } while (from < pendingBarrierCount);
         pendingBarrierCount = 0;
         pendingMemoryBarrier = false;
         pendingMemorySrcStage = 0L;
