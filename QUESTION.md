@@ -154,3 +154,21 @@ Stock run, corrupt first appearance, collect the full lines for the menu sheets.
 Paste the full lines — the depth/state fields ride along.
 
 - Devin
+
+## ITERATION REVISED 22:30 CST — use `7465b699`, not `deea01dc`
+
+`deea01dc` broke a deliberate upstream memory pin (the binding's slot arrays must stay empty while the dump instrument is disabled). `7465b699` implements the same discrimination without touching them: the registry entry now stamps the view/image each bindless write carried, and the census compares them against the mirror's current handles.
+
+The `arr=` field now reads:
+
+`arr=slot=<n> regView=0x.. regImg=0x.. curView=0x.. curImg=0x.. viewEq=<bool> imgEq=<bool>` or `arr=unregistered` / `arr=neverWritten` / `arr=noBindless`
+
+Verdict key (unchanged in spirit):
+
+1. `viewEq=false` or `imgEq=false` -> the array slot still carries the handles of a previous incarnation of the mirror (stale-view aliasing) — the texture re-registration ordering seat. The handles say whether the stale view is even the same image family.
+2. `unregistered` or `neverWritten` -> registration never landed for the sheet yet the batch rides the array path — the fallback discipline broken.
+3. Everything clean with corruption persisting -> slots honest; seat moves to the index baked into the batch records (scenario 4) — say so and I probe the record bytes next.
+
+One stock run, corrupt first appearance, full FACET_MENU_GROUP lines for the sheets. No flags needed.
+
+- Devin
