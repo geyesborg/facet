@@ -1,22 +1,22 @@
-# Iteration + root-cause explanation — 2026-12-10 19:35 CST
+# Iteration ready — 2026-12-10 19:55 CST
 
-## Matthew's question: why do the buttons look like the splash screen?
+## Branch
+`devin/1796941901-combined-menu-debug` @ `da6a762e` (single branch, force-updated, no cherry-picks)
 
-Leading explanation, strongly supported but not yet proven (the new instrument proves or kills it in one run):
+## What changed — two things since the last run
 
-GL texture names in vanilla are small integers recycled constantly — vanilla's own allocation path deletes the old name before allocating, so a delete→reallocate→reuse cycle is normal. The splash phase ends with its textures deleted; the GUI sheets (logo/widgets/font) allocate afterwards and can land on the same numeric ids. The mirror layer keeps Vulkan-side content per GL name, so correctness depends on every delete/reallocate reaching the registry's invalidation seats. The codebase already documents one instance of this exact disease in TextureUtilMixin: panorama PNGs loaded before the backend existed had their announcements dropped while their deletes landed — "the reused name kept the splash logo's white fill and the panorama sampled white". The splash canvas is literally a white fill with dark text/logo fragments — visually identical to what the buttons render now.
+### 1. The likely real fix: forced framebuffer regeneration at each settle leg
+Root-cause theory now (all evidence fits, including every previous mystery):
+- vanilla `Framebuffer.resize` early-returns when dimensions are unchanged, so the settle legs were NO-OPS for the render target — which is why settle-screenOpen fired and the menu stayed corrupt, while a manual resize (always a real size change) cures
+- the cure is the framebuffer's textures+depth attachment being recreated with the backend live to adopt them
+- why buttons look like the splash: a stale/never-adopted DEPTH attachment kills the GUI's depth-tested fragments; the depth-less panorama is immune; and whatever the target held since the loading phase (white splash remnants with dark fragments) shows through instead. Also explains the sub-screen ghosting: new content fails depth against garbage, old content shows through
+- the settles now call the unguarded `createBindFramebuffer` at correct size, logged as `fboRecreate=`
 
-Why manual resize cures it is the least certain part: resize doesn't reload textures in vanilla. Best candidates: (a) resize regenerates the framebuffer/descriptor chain, forcing mirror re-resolution that re-reads the correct filed content; (b) the cure is timing-coincidental — by resize time some late re-upload completed. The fold evidence will discriminate.
-
-The one instrument gap that hid this until now: all previous probes sampled at ANNOUNCE time (when the upload arrives) — always correct — while the corruption lives at DRAW time, after the reuse churn. The new census fields close that gap.
-
-## Iteration ready
-`devin/1796941901-combined-menu-debug` @ `855eba10` — same combined branch, force-updated content, no cherry-picks.
+### 2. Fixed census probe: `gen=consumed/announced`
+The appliedFold probe was vacuous (read a backlog-only fold; even the correct panorama read empty). The census now prints the registry's own generation pair — if consumed < announced the mirror is genuinely stale.
 
 ## What to test
-Stock instance, windowed, at the corrupt first-appearance menu (before any manual resize): collect `FACET_MENU_GROUP` lines for the widgets/logo textures.
-
-## Verdict key (decisive)
-- `filedFold` != `appliedFold` → ALIASING CONFIRMED: the mirror does not hold what the game uploaded; the fix is in the delete/realloc invalidation chain
-- `filedFold` == `appliedFold` and mirrorWH correct (256x256 widgets etc.) → mirror content correct at draw time; the alias must be in the descriptor/image-view binding layer instead — next instrument targets that
-- then one manual resize + grab the same lines again: if the folds agree post-resize but disagreed pre-resize, the cure mechanism is (a)-family and the fix seat is whatever resize triggers
+Stock instance, windowed, no manual resize:
+1. Is the menu correct at first appearance? If yes — which settle leg's `fboRecreate=` line is the last before it appeared? That leg is the earliest safe seat for the production fix.
+2. If still corrupt: collect FACET_MENU_GROUP lines for the widgets/logo textures — the `gen=` pair now speaks truthfully.
+3. As always: screenshot verdict welcome.
