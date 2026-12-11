@@ -2694,7 +2694,7 @@ public final class FacetGllessHint {
      */
     public static int vanillaMatrixCall;
     public static final int MATRIX_PUSH = 1, MATRIX_POP = 2, MATRIX_MODE = 3, MATRIX_IDENTITY = 4, MATRIX_ORTHO = 5,
-            MATRIX_TRANSLATE = 6, MATRIX_SCALE = 7, MATRIX_ROTATE = 8;
+            MATRIX_TRANSLATE = 6, MATRIX_SCALE = 7, MATRIX_ROTATE = 8, MATRIX_FRUSTUM = 10;
 
     /**
      * {@return the backend to mirror a raw GL11 matrix call into}, or null when the call is the one a vanilla
@@ -5310,6 +5310,7 @@ public final class FacetGllessHint {
     /** Minimum sample shading fraction (glMinSampleShading, q-1182). */
     public static void glMinSampleShading(float value) {
         org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value);
+        org.soutalab.facet.glcompat.GLSMRasterizer.glMinSampleShading(value);
     }
 
     // Indexed array/vector spellings (q-1209): the scalar indexed seats above existed
