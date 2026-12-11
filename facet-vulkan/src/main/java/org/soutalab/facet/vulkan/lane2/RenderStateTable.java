@@ -502,11 +502,24 @@ public final class RenderStateTable {
     }
 
     public void setColorMask(int mask) {
+        // Write-through to the raster ledger, as cull and fog already do: the clear
+        // seats (the carried main clear, the latch issue, the effective-mask rule)
+        // read NativeRasterState.colorMask() at glClear time, and in single-table
+        // mode the GlStateManager route cancels its body, so without this write an
+        // alpha-only mask set through GlStateManager (VoxelMap's destination-alpha
+        // mask pass) never reached them and its clear erased every channel. The
+        // excursion-entry syncToHousehold republishing is too late for a clear
+        // issued in between.
+        NativeRasterState raster = NativeRasterState.current();
         if (this.colorWriteMask == mask) {
+            if (raster.colorMask() != mask) {
+                raster.colorMask(mask);
+            }
             return;
         }
         flushBeforeChange();
         this.colorWriteMask = mask;
+        raster.colorMask(mask);
         this.keyVersion++;
         markDirty(DIRTY_COLOR | DIRTY_KEY);
     }

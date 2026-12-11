@@ -3042,6 +3042,23 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /**
+     * Files a texture attachment arriving through the capture dispatch (the direct
+     * routes and the legacy name switch) under the bound framebuffer, exactly as
+     * {@link #framebufferTexture2DRoute} does for the transformer route: the GLSM
+     * destination executes the attach on the converter side, but the Lane 2
+     * registration reads this record for the colour texture, the identity and the
+     * chain pair - without it a dispatch-attached framebuffer (VoxelMap's EXT
+     * minimap target) registered with no colour texture and its draws and samples
+     * never met (item 19).
+     */
+    static void recordFramebufferTextureAttach(int target, int attachment, int textarget, int texture, int level) {
+        DirectGlCaptureEntry entry = installed;
+        if (entry != null) {
+            entry.framebufferTexture2D(target, attachment, textarget, texture, level);
+        }
+    }
+
     /** The transformer's named-framebuffer texture route (the DSA spelling). */
     public static void namedFramebufferTexture(int framebuffer, int attachment, int texture, int level) {
         if (framebuffer == 0 || level != 0) {
@@ -5155,23 +5172,39 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         routes.put("glClampColor",
                 c -> GLSMRasterizer.glClampColor((int) c[0], (int) c[1]));
         // The framebuffer attach family: the destinations are the name switch's own, verbatim.
+        // The texture-attach forms additionally file the attachment record the Lane 2
+        // registration reads (recordFramebufferTextureAttach): the GLSM destination alone
+        // left the attachment table empty for a caller arriving through this dispatch -
+        // VoxelMap's EXT framebuffer attached here, so its bind registered an identity
+        // with no colour texture, no chain pair was ensured, and the composite sampled
+        // the texture's zero-initialised upload (the black minimap, item 19). The hint
+        // route has always filed both; this dispatch now does the same.
         for (String name : new String[] {"glBindRenderbuffer", "glBindRenderbufferEXT", "glBindRenderbufferARB"}) {
             routes.put(name, c -> GLSMFramebuffer.glBindRenderbuffer((int) c[0], (int) c[1]));
         }
         for (String name : new String[] {"glFramebufferTexture2D", "glFramebufferTexture2DEXT",
                 "glFramebufferTexture2DARB"}) {
-            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], (int) c[2],
-                    (int) c[3], (int) c[4]));
+            routes.put(name, c -> {
+                GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], (int) c[2],
+                        (int) c[3], (int) c[4]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+            });
         }
         for (String name : new String[] {"glFramebufferTexture1D", "glFramebufferTexture1DEXT",
                 "glFramebufferTexture1DARB"}) {
-            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture1D((int) c[0], (int) c[1], (int) c[2],
-                    (int) c[3], (int) c[4]));
+            routes.put(name, c -> {
+                GLSMFramebuffer.glFramebufferTexture1D((int) c[0], (int) c[1], (int) c[2],
+                        (int) c[3], (int) c[4]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+            });
         }
         for (String name : new String[] {"glFramebufferTexture3D", "glFramebufferTexture3DEXT",
                 "glFramebufferTexture3DARB"}) {
-            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture3D((int) c[0], (int) c[1], (int) c[2],
-                    (int) c[3], (int) c[4], (int) c[5]));
+            routes.put(name, c -> {
+                GLSMFramebuffer.glFramebufferTexture3D((int) c[0], (int) c[1], (int) c[2],
+                        (int) c[3], (int) c[4], (int) c[5]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+            });
         }
         for (String name : new String[] {"glFramebufferRenderbuffer", "glFramebufferRenderbufferEXT",
                 "glFramebufferRenderbufferARB"}) {
@@ -5427,19 +5460,26 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glFramebufferTexture2D": case "glFramebufferTexture2DEXT": case "glFramebufferTexture2DARB":
                 GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
                 return 0L;
             case "glFramebufferTexture1D":
                 GLSMFramebuffer.glFramebufferTexture1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
                 return 0L;
             case "glFramebufferTexture3D":
                 GLSMFramebuffer.glFramebufferTexture3D((int) c[0], (int) c[1], (int) c[2], (int) c[3],
                         (int) c[4], (int) c[5]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
                 return 0L;
             case "glFramebufferTextureLayer":
                 GLSMFramebuffer.glFramebufferTextureLayer((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], 0x0DE1 /* GL_TEXTURE_2D */,
+                        (int) c[2], (int) c[3]);
                 return 0L;
             case "glFramebufferTexture":
                 GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], 0x0DE1 /* GL_TEXTURE_2D */,
+                        (int) c[2], (int) c[3]);
+                recordFramebufferTextureAttach((int) c[0], (int) c[1], 0x0DE1 /* GL_TEXTURE_2D */,
                         (int) c[2], (int) c[3]);
                 return 0L;
             case "glFramebufferRenderbuffer": case "glFramebufferRenderbufferEXT": case "glFramebufferRenderbufferARB":

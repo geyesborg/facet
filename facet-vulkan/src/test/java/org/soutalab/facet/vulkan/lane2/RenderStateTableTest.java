@@ -131,6 +131,30 @@ class RenderStateTableTest {
     }
 
     @Test
+    void colorMaskWritesThroughToTheRasterLedgerTheClearSeatsRead() {
+        NativeRasterState raster = NativeRasterState.current();
+        int before = raster.colorMask();
+        try {
+            raster.colorMask(0xF);
+            // VoxelMap's destination-alpha mask pass sets (F,F,F,T) through
+            // GlStateManager, which in single-table mode writes only this table
+            // and cancels its body; the clear seats read the raster ledger, so
+            // the alpha-only mask must be there before the glClear that follows.
+            this.table.setColorMask(false, false, false, true);
+            assertEquals(0x8, raster.colorMask(),
+                    "an alpha-only mask reaches the ledger the clear seats read");
+            this.table.setColorMask(0xF);
+            assertEquals(0xF, raster.colorMask());
+            // A redundant table write still repairs a ledger another route moved.
+            raster.colorMask(0x8);
+            this.table.setColorMask(0xF);
+            assertEquals(0xF, raster.colorMask());
+        } finally {
+            raster.colorMask(before);
+        }
+    }
+
+    @Test
     void matrixStacksPushPopAndComposeLikeTheRegister() {
         float[] top = new float[16];
         this.table.translate(1.0f, 2.0f, 3.0f);
