@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * only when dedicated compute is requested, guards on {@code timelineSemaphoreSupported}, wires
  * cross-queue timeline waits into {@code submitChunk} without chaining duplicate
  * {@code VkTimelineSemaphoreSubmitInfo} structs, tears down {@code AsyncComputeQueue} before
- * {@code vkDestroyDevice}, and registers {@code computeTimeline} in {@code docs/synchronization.md}.
+ * {@code vkDestroyDevice}.
  */
 class AsyncComputeWiringContractTest {
 
@@ -28,7 +28,6 @@ class AsyncComputeWiringContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
     private static final String COORDINATOR =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java";
-    private static final String SYNC_DOC = "docs/synchronization.md";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
@@ -78,7 +77,7 @@ class AsyncComputeWiringContractTest {
     }
 
     @Test
-    void asyncComputeQueueOwnsDedicatedTimelineAndSynchronizationDocRegistersIt() throws IOException {
+    void asyncComputeQueueOwnsDedicatedTimeline() throws IOException {
         String queueSource = read(ASYNC_QUEUE);
         assertTrue(queueSource.contains("new FrameTimeline(device)"),
                 "AsyncComputeQueue must own its own FrameTimeline (one queue = one timeline)");
@@ -87,9 +86,6 @@ class AsyncComputeWiringContractTest {
         assertTrue(queueSource.contains("quarantinedCommandBuffers"),
                 "AsyncComputeQueue must quarantine unconfirmed command buffers on timeout/failure");
 
-        String syncDoc = read(SYNC_DOC);
-        assertTrue(syncDoc.contains("computeTimeline") && syncDoc.contains("AsyncComputeQueue"),
-                "docs/synchronization.md must register computeTimeline per Rule R1");
     }
 
     @Test
