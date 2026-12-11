@@ -1096,6 +1096,15 @@ final class CopyReadSide {
                 // The frame bridge's converter seat: the machinery's pass
                 // begins close this sink's held main instance through it.
                 DirectGlFrameBridge.registerConverterSink(funnel.directGlSink);
+                // Item 14-kei: a direct-GL draw that arrives before any window opened
+                // the frame's recording (the menu phase - CustomMainMenu's raw
+                // glBegin/glEnd image quads) opens it here instead of being refused
+                // NO_FRAME. Queued Lane 2 groups drain first so geometry offered
+                // before this draw keeps its order under it.
+                funnel.directGlSink.setFrameRecordingOpener(() -> {
+                    funnel.flushPendingBeforeGlDraw();
+                    return funnel.facet$ensureFrameRecording();
+                });
             }
         }
         return funnel.textureRegistry;

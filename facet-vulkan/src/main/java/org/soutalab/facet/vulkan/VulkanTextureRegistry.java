@@ -369,9 +369,15 @@ public final class VulkanTextureRegistry {
      */
     /**
      * Pending announced {@link java.awt.image.BufferedImage}s keyed by GL texture name, bounded by
-     * {@link #MAX_ANNOUNCED_IMAGE_BYTES} (LRU eviction on overflow) and released immediately once
-     * uploaded into the texture's Vulkan mirror. Previously every announced image stayed pinned in
-     * JVM heap for the entire session (hundreds of MB to >1 GB in a 250-mod pack).
+     * {@link #MAX_ANNOUNCED_IMAGE_BYTES} and released immediately once uploaded into the texture's
+     * Vulkan mirror. Previously every announced image stayed pinned in JVM heap for the entire
+     * session (hundreds of MB to >1 GB in a 250-mod pack). Overflow does not drop the oldest
+     * announcement: an unconsumed announcement is the only copy of that texture's pixels (the
+     * captured upload does not cover every whole-image upload - item 14-kei, the FTB custom-menu
+     * background and icons, leg q-facet-v040-1064), so dropping it under the byte cap left the
+     * first draw with no source and the menu sampled the white stand-in. The oldest announcement
+     * is instead consumed into its mirror at eviction time, which frees the heap image exactly as
+     * a plain eviction did while keeping the pixels where the draw path resolves them.
      */
     static final long MAX_ANNOUNCED_IMAGE_BYTES = 64L * 1024L * 1024L;
     private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.awt.image.BufferedImage> announcedImages =
@@ -380,6 +386,7 @@ public final class VulkanTextureRegistry {
             new it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet();
     private long announcedImageBytes;
     private long evictedAnnouncedImages;
+    private long evictedAnnouncedMaterialized;
 
     private static long approxImageBytes(java.awt.image.BufferedImage image) {
         return image == null ? 0L : Math.max(4L, (long) image.getWidth() * (long) image.getHeight() * 4L);
@@ -402,6 +409,18 @@ public final class VulkanTextureRegistry {
             if (evicted != null) {
                 this.announcedImageBytes -= approxImageBytes(evicted);
                 this.evictedAnnouncedImages++;
+                // Consume before dropping: this announcement may be the sole copy of the
+                // texture's pixels, so the mirror is built from it now (the same conversion
+                // get() would run at the first draw) and the generation is marked consumed,
+                // leaving that draw a plain hit. A failed conversion keeps the old behaviour -
+                // the heap bound still holds - and is visible as evicted without materialized.
+                if (this.fromImage(oldestId, evicted, true) != null) {
+                    int generation = announcedGenerationOfInt(oldestId);
+                    if (generation != 0) {
+                        setConsumedGeneration(oldestId, generation);
+                    }
+                    this.evictedAnnouncedMaterialized++;
+                }
             }
         }
         if (this.announcedImageBytes < 0L) {
@@ -429,6 +448,11 @@ public final class VulkanTextureRegistry {
     /** {@return number of pending announced BufferedImages evicted under the LRU byte cap}. */
     public long evictedAnnouncedImages() {
         return this.evictedAnnouncedImages;
+    }
+
+    /** {@return evicted announcements consumed into their mirror instead of being dropped}. */
+    public long evictedAnnouncedMaterialized() {
+        return this.evictedAnnouncedMaterialized;
     }
     private final it.unimi.dsi.fastutil.ints.IntOpenHashSet staleIds =
             new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
