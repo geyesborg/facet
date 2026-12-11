@@ -78,6 +78,35 @@ public final class GLSMBuffers {
         for (int name : names) action.accept(name);
     }
 
+    // ---- cleanroom helpers (q-1347): substantive-core plumbing, own expression ----
+
+    /** Runs {@code action} with the buffer bound to {@code target}, when one is bound. */
+    private static void withBoundBuffer(int target,
+                                        java.util.function.BiConsumer<GLContextState, Integer> action) {
+        final GLContextState glCtx = ctx();
+        final int buffer = bufferForTarget(glCtx, target);
+        if (buffer != 0) action.accept(glCtx, buffer);
+    }
+
+    /** Tells the FFP layer derived data for {@code buffer} went stale, when it tracks any. */
+    private static void notifyBufferRespecified(GLContextState glCtx, int buffer) {
+        if (!FfpExtendedAttribs.isEmpty()) FfpExtendedAttribs.onBufferRespecified(glCtx, buffer);
+    }
+
+    /** Map entry preamble: reject, then the write-map bookkeeping for the access form. */
+    private static void prepareBufferMap(int target, int access, boolean range) {
+        rejectExitCapture();
+        if (range) onBufferMapRange(target, access);
+        else onBufferMap(target, access);
+    }
+
+    /** Indexed bind: track the slot first, then issue the executor bind. */
+    private static void bindIndexedBuffer(int target, int index, int buffer, Runnable executorBind) {
+        rejectExitCapture();
+        trackIndexedBufferBinding(ctx(), target, index, buffer);
+        executorBind.run();
+    }
+
     public static void glDeleteBuffers(int buffer) {
         rejectExitCapture();
         if (buffer == 0) return;
@@ -138,9 +167,7 @@ public final class GLSMBuffers {
 
     private static void onBufferRespec(int target) {
         rejectExitCapture();
-        final GLContextState glCtx = ctx();
-        final int buffer = bufferForTarget(glCtx, target);
-        if (buffer != 0) onNamedBufferRespec(buffer);
+        withBoundBuffer(target, (glCtx, buffer) -> onNamedBufferRespec(buffer));
     }
 
     private static void onNamedBufferRespec(int buffer) {
@@ -166,27 +193,21 @@ public final class GLSMBuffers {
     }
 
     private static void onBufferWriteMap(int target) {
-        final GLContextState glCtx = ctx();
-        final int buffer = bufferForTarget(glCtx, target);
-        if (buffer == 0) return;
-        glCtx.writeMappedBuffers.add(buffer);
-        if (!FfpExtendedAttribs.isEmpty()) FfpExtendedAttribs.onBufferRespecified(glCtx, buffer);
+        withBoundBuffer(target, (glCtx, buffer) -> {
+            glCtx.writeMappedBuffers.add(buffer);
+            notifyBufferRespecified(glCtx, buffer);
+        });
     }
 
     private static void onBufferUnmap(int target) {
-        final GLContextState glCtx = ctx();
-        final int buffer = bufferForTarget(glCtx, target);
-        if (buffer == 0) return;
-        if (glCtx.writeMappedBuffers.remove(buffer) && !FfpExtendedAttribs.isEmpty()) {
-            FfpExtendedAttribs.onBufferRespecified(glCtx, buffer);
-        }
+        withBoundBuffer(target, (glCtx, buffer) -> {
+            if (glCtx.writeMappedBuffers.remove(buffer)) notifyBufferRespecified(glCtx, buffer);
+        });
     }
 
     /** Immutable storage handed to a persistent map is rewritten without any further buffer call. */
     private static void markPersistentlyMapped(int target) {
-        final GLContextState glCtx = ctx();
-        final int buffer = bufferForTarget(glCtx, target);
-        if (buffer != 0) FfpExtendedAttribs.markPersistent(glCtx, buffer);
+        withBoundBuffer(target, FfpExtendedAttribs::markPersistent);
     }
 
     private static void onBufferStorage(int target, int flags) {
@@ -205,26 +226,22 @@ public final class GLSMBuffers {
         }
 
     public static ByteBuffer glMapBuffer(int target, int access) {
-        rejectExitCapture();
-        onBufferMap(target, access);
+        prepareBufferMap(target, access, false);
         return EXECUTOR.mapBuffer(target, access);
     }
 
     public static ByteBuffer glMapBuffer(int target, int access, long length, ByteBuffer old_buffer) {
-        rejectExitCapture();
-        onBufferMap(target, access);
+        prepareBufferMap(target, access, false);
         return EXECUTOR.mapBuffer(target, access, length, old_buffer);
     }
 
     public static ByteBuffer glMapBufferRange(int target, long offset, long length, int access) {
-        rejectExitCapture();
-        onBufferMapRange(target, access);
+        prepareBufferMap(target, access, true);
         return EXECUTOR.mapBufferRange(target, offset, length, access);
     }
 
     public static long glMapBufferRangeAddress(int target, long offset, long length, int access) {
-        rejectExitCapture();
-        onBufferMapRange(target, access);
+        prepareBufferMap(target, access, true);
         return EXECUTOR.mapBufferRangeAddress(target, offset, length, access);
     }
 
@@ -235,15 +252,12 @@ public final class GLSMBuffers {
     }
 
     public static void glBindBufferBase(int target, int index, int buffer) {
-        rejectExitCapture();
-        trackIndexedBufferBinding(ctx(), target, index, buffer);
-        EXECUTOR.bindBufferBase(target, index, buffer);
+        bindIndexedBuffer(target, index, buffer, () -> EXECUTOR.bindBufferBase(target, index, buffer));
     }
 
     public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) {
-        rejectExitCapture();
-        trackIndexedBufferBinding(ctx(), target, index, buffer);
-        EXECUTOR.bindBufferRange(target, index, buffer, offset, size);
+        bindIndexedBuffer(target, index, buffer,
+            () -> EXECUTOR.bindBufferRange(target, index, buffer, offset, size));
     }
 
     /**

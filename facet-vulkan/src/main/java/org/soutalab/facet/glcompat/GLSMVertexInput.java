@@ -49,6 +49,57 @@ public final class GLSMVertexInput {
         for (int name : names) action.accept(name);
     }
 
+    // ---- cleanroom helpers (q-1347): substantive-core plumbing, own expression ----
+
+    /** Shared enable/disable body for a conventional client array. */
+    private static void setClientState(int cap, boolean enabled, String verb) {
+        rejectExitCapture();
+        final int conv = VAOManager.pnameToConventional(cap, ctx().clientActiveTextureUnit);
+        if (conv < 0) {
+            warnOnce("client-state-" + cap, verb + "(0x{}) is not a client array GLSM tracks; ignoring",
+                Integer.toHexString(cap));
+            return;
+        }
+        ctx().vaos.applyConventionalEnabled(conv, enabled);
+        final int flag = clientStateToVertexFlag(cap);
+        if (flag != 0) {
+            if (enabled) ShaderManager.getInstance().enableClientVertexFlag(flag);
+            else ShaderManager.getInstance().disableClientVertexFlag(flag);
+        }
+    }
+
+    /**
+     * One interleaved-array block (texture / color / normal): present blocks
+     * enable their client array and set its pointer, absent ones disable it.
+     * {@code kind} selects the array: 0 texture, 1 color, 2 normal.
+     */
+    private static void emitInterleavedBlock(int kind, boolean present, int comps, int type,
+                                             int stride, long pointer) {
+        final int cap = switch (kind) {
+            case 0 -> GL11.GL_TEXTURE_COORD_ARRAY;
+            case 1 -> GL11.GL_COLOR_ARRAY;
+            default -> GL11.GL_NORMAL_ARRAY;
+        };
+        if (!present) {
+            glDisableClientState(cap);
+            return;
+        }
+        glEnableClientState(cap);
+        switch (kind) {
+            case 0 -> glTexCoordPointer(comps, GL11.GL_FLOAT, stride, pointer);
+            case 1 -> glColorPointer(comps, type, stride, pointer);
+            default -> glNormalPointer(GL11.GL_FLOAT, stride, pointer);
+        }
+    }
+
+    /** DSA int getter seat: the value is read inside the named-VAO seat, then written out. */
+    private static void readVertexArrayInt(int vaobj, long params, java.util.function.IntSupplier seatValue) {
+        if (params == 0L) return;
+        final int[] value = {0};
+        withVertexArray(vaobj, () -> value[0] = seatValue.getAsInt());
+        org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
+    }
+
     public static void glSecondaryColorPointer(int size, boolean unsigned, int stride, ByteBuffer data) {
         final int type = unsigned ? GL11.GL_UNSIGNED_BYTE : GL11.GL_BYTE;
         ffpClientArrayPointer(VAOManager.CONV_SECONDARY_COLOR, size, type, true, stride, data);
@@ -65,27 +116,11 @@ public final class GLSMVertexInput {
     }
 
     public static void glEnableClientState(int cap) {
-        rejectExitCapture();
-        final int conv = VAOManager.pnameToConventional(cap, ctx().clientActiveTextureUnit);
-        if (conv < 0) {
-            warnOnce("client-state-" + cap, "glEnableClientState(0x{}) is not a client array GLSM tracks; ignoring", Integer.toHexString(cap));
-            return;
-        }
-        ctx().vaos.applyConventionalEnabled(conv, true);
-        final int flag = clientStateToVertexFlag(cap);
-        if (flag != 0) ShaderManager.getInstance().enableClientVertexFlag(flag);
+        setClientState(cap, true, "glEnableClientState");
     }
 
     public static void glDisableClientState(int cap) {
-        rejectExitCapture();
-        final int conv = VAOManager.pnameToConventional(cap, ctx().clientActiveTextureUnit);
-        if (conv < 0) {
-            warnOnce("client-state-" + cap, "glDisableClientState(0x{}) is not a client array GLSM tracks; ignoring", Integer.toHexString(cap));
-            return;
-        }
-        ctx().vaos.applyConventionalEnabled(conv, false);
-        final int flag = clientStateToVertexFlag(cap);
-        if (flag != 0) ShaderManager.getInstance().disableClientVertexFlag(flag);
+        setClientState(cap, false, "glDisableClientState");
     }
 
     public static void glVertexAttribPointer(int index, int size, int type, boolean normalized, int stride, long offset) {
@@ -239,26 +274,9 @@ public final class GLSMVertexInput {
 
             if (stride == 0) stride = defstride;
 
-            if (tflag) {
-                glEnableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
-                glTexCoordPointer(tcomps, GL11.GL_FLOAT, stride, pointer + toffset);
-            } else {
-                glDisableClientState(GL11.GL_TEXTURE_COORD_ARRAY);
-            }
-
-            if (cflag) {
-                glEnableClientState(GL11.GL_COLOR_ARRAY);
-                glColorPointer(ccomps, ctype, stride, pointer + coffset);
-            } else {
-                glDisableClientState(GL11.GL_COLOR_ARRAY);
-            }
-
-            if (nflag) {
-                glEnableClientState(GL11.GL_NORMAL_ARRAY);
-                glNormalPointer(GL11.GL_FLOAT, stride, pointer + noffset);
-            } else {
-                glDisableClientState(GL11.GL_NORMAL_ARRAY);
-            }
+            emitInterleavedBlock(0, tflag, tcomps, GL11.GL_FLOAT, stride, pointer + toffset);
+            emitInterleavedBlock(1, cflag, ccomps, ctype, stride, pointer + coffset);
+            emitInterleavedBlock(2, nflag, 0, GL11.GL_FLOAT, stride, pointer + noffset);
 
             glEnableClientState(GL11.GL_VERTEX_ARRAY);
             glVertexPointer(vcomps, GL11.GL_FLOAT, stride, pointer + voffset);
@@ -324,22 +342,14 @@ public final class GLSMVertexInput {
 
     /** GL_ELEMENT_ARRAY_BUFFER_BINDING reads the named VAO's EBO; other pnames answer 0. */
     public static void glGetVertexArrayiv(int vaobj, int pname, long params) {
-        if (params == 0L) return;
-        final int[] value = {0};
-        withVertexArray(vaobj, () -> {
-            if (pname == 0x8895) value[0] = ctx().vaos.boundEBO; // GL_ELEMENT_ARRAY_BUFFER_BINDING
-        });
-        org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
+        // GL_ELEMENT_ARRAY_BUFFER_BINDING
+        readVertexArrayInt(vaobj, params, () -> pname == 0x8895 ? ctx().vaos.boundEBO : 0);
     }
 
     /** GL_VERTEX_ATTRIB_ARRAY_ENABLED reads the named VAO's attrib state; other pnames answer 0. */
     public static void glGetVertexArrayIndexediv(int vaobj, int index, int pname, long params) {
-        if (params == 0L) return;
-        final int[] value = {0};
-        withVertexArray(vaobj, () -> {
-            if (pname == 0x8622) value[0] = ctx().vaos.isAttribEnabled(index) ? 1 : 0;
-        });
-        org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
+        // GL_VERTEX_ATTRIB_ARRAY_ENABLED
+        readVertexArrayInt(vaobj, params, () -> pname == 0x8622 && ctx().vaos.isAttribEnabled(index) ? 1 : 0);
     }
 
     public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
