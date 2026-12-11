@@ -21446,6 +21446,47 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
+    /**
+     * The content the game filed for one GL name, as the capture store's fold - or {@code Long.MIN_VALUE}
+     * when nothing is filed. Paired with {@link #facet$appliedFoldFor} in the menu census: the two folds
+     * naming different content while the group samples is the draw-time aliasing the announce-time pixel
+     * probe cannot see - the splash canvas's fill living on under a reused name.
+     */
+    private long facet$filedFoldFor(int glTextureId) {
+        try {
+            return org.soutalab.facet.vulkan.VulkanTextureRegistry.captureStore()
+                    .textureFiledContentHash(glTextureId, 0);
+        } catch (RuntimeException | LinkageError error) {
+            return Long.MIN_VALUE;
+        }
+    }
+
+    /** {@return the fold of the content the mirror actually applied for that name}. */
+    private long facet$appliedFoldFor(int glTextureId) {
+        try {
+            if (this.textureRegistry == null) {
+                return Long.MIN_VALUE;
+            }
+            org.soutalab.facet.vulkan.VulkanGlTexture texture = this.textureRegistry.get(glTextureId);
+            return texture == null ? Long.MIN_VALUE : texture.facet$backlogContentFold();
+        } catch (RuntimeException | LinkageError error) {
+            return Long.MIN_VALUE;
+        }
+    }
+
+    /** {@return the mirror image's extent for that name, so a right-content wrong-size alias shows}. */
+    private String facet$mirrorExtentFor(int glTextureId) {
+        try {
+            if (this.textureRegistry == null) {
+                return "none";
+            }
+            org.soutalab.facet.vulkan.VulkanGlTexture texture = this.textureRegistry.get(glTextureId);
+            return texture == null ? "none" : texture.width() + "x" + texture.height();
+        } catch (RuntimeException | LinkageError error) {
+            return "error";
+        }
+    }
+
     /** How many immediate groups have printed their raw and stored projections. */
     int formatProbeLogged;
 
@@ -24600,6 +24641,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " projDiag=" + round3(group.projection == null ? 0.0f : group.projection[0]) + ","
                             + round3(group.projection == null ? 0.0f : group.projection[5])
                             + " uv=" + PixelSignatures.facet$meshVertexPreview(mesh)
+                            + " filedFold=" + java.lang.Long.toHexString(facet$filedFoldFor(group.texture))
+                            + " appliedFold=" + java.lang.Long.toHexString(facet$appliedFoldFor(group.texture))
+                            + " mirrorWH=" + facet$mirrorExtentFor(group.texture)
                             + " alphaFunc=" + (group.state == null || group.state.length <= 14 ? -1 : group.state[14])
                             + " alphaRef=" + (group.state == null || group.state.length <= 6 ? -1.0f
                                     : Float.intBitsToFloat(group.state[6]))
