@@ -429,7 +429,12 @@ public final class ForgeSectionScanner {
                     if (warmShouldDefer(frameWarmed[0], System.nanoTime(), deadlineNanos)) {
                         return false;
                     }
-                    table.populateRow(id);
+                    org.soutalab.facet.vulkan.FramePassTimings.begin("stWarmRow");
+                    try {
+                        table.populateRow(id);
+                    } finally {
+                        org.soutalab.facet.vulkan.FramePassTimings.end("stWarmRow");
+                    }
                     frameWarmed[0]++;
                 }
             }
