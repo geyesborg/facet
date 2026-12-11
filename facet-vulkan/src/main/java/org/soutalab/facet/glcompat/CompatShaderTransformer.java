@@ -334,21 +334,8 @@ public class CompatShaderTransformer {
 
         for (int lineIndex = 0; lineIndex < lines.length; lineIndex++) {
             if (GLES_IFDEF_PATTERN.matcher(lines[lineIndex]).matches()) {
-                int endIndex = lineIndex + 1;
-                boolean foundPrecision = false;
-                boolean onlyPrecision = true;
-
-                while (endIndex < lines.length && !ENDIF_PATTERN.matcher(lines[endIndex]).matches()) {
-                    final String line = lines[endIndex];
-                    if (PRECISION_DECLARATION_PATTERN.matcher(line).matches()) {
-                        foundPrecision = true;
-                    } else if (!line.isBlank() && !line.stripLeading().startsWith("//")) {
-                        onlyPrecision = false;
-                    }
-                    endIndex++;
-                }
-
-                if (foundPrecision && onlyPrecision && endIndex < lines.length) {
+                final int endIndex = precisionOnlyBlockEnd(lines, lineIndex);
+                if (endIndex >= 0) {
                     lineIndex = endIndex;
                     continue;
                 }
@@ -361,6 +348,26 @@ public class CompatShaderTransformer {
         }
 
         return result.toString();
+    }
+
+    /**
+     * End index of the {@code #ifdef GL_ES} block starting at {@code start} when the block
+     * holds nothing but precision declarations, blank lines and comments; -1 otherwise
+     * (including an unterminated block).
+     */
+    private static int precisionOnlyBlockEnd(String[] lines, int start) {
+        boolean foundPrecision = false;
+        int index = start + 1;
+        while (index < lines.length && !ENDIF_PATTERN.matcher(lines[index]).matches()) {
+            final String line = lines[index];
+            if (PRECISION_DECLARATION_PATTERN.matcher(line).matches()) {
+                foundPrecision = true;
+            } else if (!line.isBlank() && !line.stripLeading().startsWith("//")) {
+                return -1;
+            }
+            index++;
+        }
+        return foundPrecision && index < lines.length ? index : -1;
     }
 
     /**
@@ -623,8 +630,10 @@ public class CompatShaderTransformer {
         return new GlslConditionalExpression(expression, macros, targetVersion).evaluate() != 0;
     }
 
+    private static final Pattern MACRO_OPERAND_PATTERN = Pattern.compile("[ \\t]*([A-Za-z_][A-Za-z0-9_]*)");
+
     private static String macroOperand(String line, int directiveOffset) {
-        final Matcher matcher = Pattern.compile("[ \\t]*([A-Za-z_][A-Za-z0-9_]*)")
+        final Matcher matcher = MACRO_OPERAND_PATTERN
                 .matcher(line.substring(directiveOffset + 1));
         if (!matcher.lookingAt()) {
             throw new IllegalArgumentException("Malformed macro operand in directive: " + line.trim());
@@ -675,7 +684,7 @@ public class CompatShaderTransformer {
         }
 
         long evaluate() {
-            final long value = parseOr();
+            final long value = parseBinary(0);
             skipWhitespace();
             if (pos != source.length()) {
                 throw new IllegalArgumentException("Trailing tokens in #if expression: " + source.substring(pos));
@@ -683,100 +692,69 @@ public class CompatShaderTransformer {
             return value;
         }
 
-        private long parseOr() {
-            long value = parseAnd();
+        // Binary operator levels, loosest binding first. Within a level the
+        // longest spelling comes first so ">=" is tried before ">".
+        private static final String[][] BINARY_LEVELS = {
+            {"||"},
+            {"&&"},
+            {"==", "!="},
+            {">=", "<=", ">", "<"},
+            {"+", "-"},
+            {"*", "/", "%"},
+        };
+
+        private long parseBinary(int level) {
+            if (level == BINARY_LEVELS.length) {
+                return parseUnary();
+            }
+            long value = parseBinary(level + 1);
             while (true) {
                 skipWhitespace();
-                if (match("||")) {
-                    final long right = parseAnd();
-                    value = (value != 0 || right != 0) ? 1 : 0;
-                } else {
+                final String operator = matchOperator(BINARY_LEVELS[level]);
+                if (operator == null) {
                     return value;
                 }
+                final long right = parseBinary(level + 1);
+                value = applyBinary(operator, value, right);
             }
         }
 
-        private long parseAnd() {
-            long value = parseEquality();
-            while (true) {
-                skipWhitespace();
-                if (match("&&")) {
-                    final long right = parseEquality();
-                    value = (value != 0 && right != 0) ? 1 : 0;
-                } else {
-                    return value;
+        private String matchOperator(String[] spellings) {
+            for (String spelling : spellings) {
+                if (match(spelling)) {
+                    return spelling;
                 }
             }
+            return null;
         }
 
-        private long parseEquality() {
-            long value = parseRelational();
-            while (true) {
-                skipWhitespace();
-                if (match("==")) {
-                    value = value == parseRelational() ? 1 : 0;
-                } else if (match("!=")) {
-                    value = value != parseRelational() ? 1 : 0;
-                } else {
-                    return value;
-                }
-            }
-        }
-
-        private long parseRelational() {
-            long value = parseAdditive();
-            while (true) {
-                skipWhitespace();
-                if (match(">=")) {
-                    value = value >= parseAdditive() ? 1 : 0;
-                } else if (match("<=")) {
-                    value = value <= parseAdditive() ? 1 : 0;
-                } else if (match(">")) {
-                    value = value > parseAdditive() ? 1 : 0;
-                } else if (match("<")) {
-                    value = value < parseAdditive() ? 1 : 0;
-                } else {
-                    return value;
-                }
-            }
-        }
-
-        private long parseAdditive() {
-            long value = parseMultiplicative();
-            while (true) {
-                skipWhitespace();
-                if (match("+")) {
-                    value += parseMultiplicative();
-                } else if (match("-")) {
-                    value -= parseMultiplicative();
-                } else {
-                    return value;
-                }
-            }
-        }
-
-        private long parseMultiplicative() {
-            long value = parseUnary();
-            while (true) {
-                skipWhitespace();
-                if (match("*")) {
-                    value *= parseUnary();
-                } else if (match("/")) {
-                    final long divisor = parseUnary();
-                    if (divisor == 0) {
+        private long applyBinary(String operator, long left, long right) {
+            return switch (operator) {
+                case "||" -> (left != 0 || right != 0) ? 1 : 0;
+                case "&&" -> (left != 0 && right != 0) ? 1 : 0;
+                case "==" -> left == right ? 1 : 0;
+                case "!=" -> left != right ? 1 : 0;
+                case ">=" -> left >= right ? 1 : 0;
+                case "<=" -> left <= right ? 1 : 0;
+                case ">" -> left > right ? 1 : 0;
+                case "<" -> left < right ? 1 : 0;
+                case "+" -> left + right;
+                case "-" -> left - right;
+                case "*" -> left * right;
+                case "/" -> {
+                    if (right == 0) {
                         throw new IllegalArgumentException("Division by zero in #if expression");
                     }
-                    value /= divisor;
-                } else if (match("%")) {
-                    final long divisor = parseUnary();
-                    if (divisor == 0) {
+                    yield left / right;
+                }
+                case "%" -> {
+                    if (right == 0) {
                         throw new IllegalArgumentException("Modulo by zero in #if expression");
                     }
-                    value %= divisor;
-                } else {
-                    return value;
+                    yield left % right;
                 }
-            }
+                default -> throw new IllegalArgumentException("Unknown operator in #if expression: " + operator);
+            };
         }
 
         private long parseUnary() {
@@ -796,7 +774,7 @@ public class CompatShaderTransformer {
         private long parsePrimary() {
             skipWhitespace();
             if (match("(")) {
-                final long value = parseOr();
+                final long value = parseBinary(0);
                 skipWhitespace();
                 if (!match(")")) {
                     throw new IllegalArgumentException("Missing closing parenthesis in #if expression");
