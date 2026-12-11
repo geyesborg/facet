@@ -7221,7 +7221,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * opt-in ({@code -Dfacet.debug.probes=facet.jm.tileDump}) and off by default, so the
      * production path is untouched.
      */
-    static final int[] JM_TILE_TEXTURE_NAMES = {286, 287, 288, 289};
+    static final int[] JM_TILE_TEXTURE_NAMES = jmTileTextureNames();
+
+    /**
+     * The dump's texture names: the JM tiles by default, or the single name a
+     * {@code facet.jm.tileDump=<name>} probe value carries - the VoxelMap FBO
+     * readback (item 19) dumps its colour texture through the same instrument.
+     */
+    static int[] jmTileTextureNames() {
+        Integer override = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump");
+        return override != null && override > 0
+                ? new int[] {override}
+                : new int[] {286, 287, 288, 289};
+    }
     /** Whether the JM tile-texture dump instrument is armed for this run. */
     static final boolean JM_TILE_DUMP =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.tileDump");
