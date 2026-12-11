@@ -84,10 +84,11 @@ public class CommonTransformer {
 		}
 
 		root.rename("gl_Fog", "iris_Fog");
-		root.injectVariable("uniform float iris_FogDensity;");
-		root.injectVariable("uniform float iris_FogStart;");
-		root.injectVariable("uniform float iris_FogEnd;");
-		root.injectVariable("uniform vec4 iris_FogColor;");
+		for (String fogUniform : new String[] {
+				"uniform float iris_FogDensity;", "uniform float iris_FogStart;",
+				"uniform float iris_FogEnd;", "uniform vec4 iris_FogColor;"}) {
+			root.injectVariable(fogUniform);
+		}
 		root.injectFunction("struct iris_FogParameters {vec4 color;float density;float start;float end;float scale;};");
 		// The scale guards its degenerate span (diagnosis T1-2): a host whose fog
 		// start equals its fog end (fog disabled states report both as the same
@@ -98,8 +99,10 @@ public class CommonTransformer {
 		root.injectFunction("iris_FogParameters iris_Fog = iris_FogParameters(iris_FogColor, iris_FogDensity, iris_FogStart, iris_FogEnd, iris_FogEnd > iris_FogStart ? 1.0f / (iris_FogEnd - iris_FogStart) : 0.0f);");
 
 		root.renameFunctionCall(GlslTransformHelpers.TEXTURE_RENAMES);
-		root.renameAndWrapShadow("shadow2D", "texture");
-		root.renameAndWrapShadow("shadow2DLod", "textureLod");
+		for (String[] shadowRename : new String[][] {
+				{"shadow2D", "texture"}, {"shadow2DLod", "textureLod"}}) {
+			root.renameAndWrapShadow(shadowRename[0], shadowRename[1]);
+		}
 		AdaptiveShadowBoundsTransformer.transform(root, parameters.type);
 
 		if (parameters instanceof AttributeParameters attributes && attributes.clipPlaneEmulation) {
@@ -177,20 +180,15 @@ public class CommonTransformer {
 		// glsm_ClipPlanesEnabled is false is undefined behavior and clips away 100% of
 		// non-terrain geometry on Intel ANV (UHD 630). Always initialize all 8 distances to 0.0
 		// at main() entry before the conditional clip-plane dot products.
-		root.prependMain(
-			"{ gl_ClipDistance[0] = 0.0; gl_ClipDistance[1] = 0.0; gl_ClipDistance[2] = 0.0; gl_ClipDistance[3] = 0.0; "
-			+ "gl_ClipDistance[4] = 0.0; gl_ClipDistance[5] = 0.0; gl_ClipDistance[6] = 0.0; gl_ClipDistance[7] = 0.0; }"
-		);
-		root.appendMain(
-			"{ if (glsm_ClipPlanesEnabled) { vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; "
-			+ "gl_ClipDistance[0] = dot(glsm_ClipPlane[0], _cp_ep); "
-			+ "gl_ClipDistance[1] = dot(glsm_ClipPlane[1], _cp_ep); "
-			+ "gl_ClipDistance[2] = dot(glsm_ClipPlane[2], _cp_ep); "
-			+ "gl_ClipDistance[3] = dot(glsm_ClipPlane[3], _cp_ep); "
-			+ "gl_ClipDistance[4] = dot(glsm_ClipPlane[4], _cp_ep); "
-			+ "gl_ClipDistance[5] = dot(glsm_ClipPlane[5], _cp_ep); "
-			+ "gl_ClipDistance[6] = dot(glsm_ClipPlane[6], _cp_ep); "
-			+ "gl_ClipDistance[7] = dot(glsm_ClipPlane[7], _cp_ep); } }"
-		);
+		StringBuilder zeroClip = new StringBuilder("{ ");
+		StringBuilder applyClip = new StringBuilder(
+			"{ if (glsm_ClipPlanesEnabled) { vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; ");
+		for (int plane = 0; plane < 8; plane++) {
+			zeroClip.append("gl_ClipDistance[").append(plane).append("] = 0.0; ");
+			applyClip.append("gl_ClipDistance[").append(plane)
+				.append("] = dot(glsm_ClipPlane[").append(plane).append("], _cp_ep); ");
+		}
+		root.prependMain(zeroClip.append('}').toString());
+		root.appendMain(applyClip.append("} }").toString());
 	}
 }

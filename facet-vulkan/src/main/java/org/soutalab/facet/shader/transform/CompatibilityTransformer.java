@@ -62,9 +62,17 @@ public class CompatibilityTransformer {
         "float cloud_movement = (iris_worldTimeSmooth + mod(worldDay,100)*24000.0) / 24.0 * Cloud_Speed;";
 
     static String patchCaveSkyholeClouds(String fragment) {
-        String patched = CLOUD_RGB_SKYHOLE.matcher(fragment).replaceAll("VolumetricClouds.rgb *= 1.0;");
-        patched = CLOUD_ALPHA_SKYHOLE.matcher(patched).replaceAll("VolumetricClouds.a = mix(VolumetricClouds.a, 1.0, 0.0);");
-        return SKY_COLOR_SKYHOLE.matcher(patched).replaceAll("isSky ? 0.0 : 0.0");
+        // Neutralize each skyhole factor in turn: rgb scale, alpha mix, sky color term.
+        Object[][] neutralizations = {
+            {CLOUD_RGB_SKYHOLE, "VolumetricClouds.rgb *= 1.0;"},
+            {CLOUD_ALPHA_SKYHOLE, "VolumetricClouds.a = mix(VolumetricClouds.a, 1.0, 0.0);"},
+            {SKY_COLOR_SKYHOLE, "isSky ? 0.0 : 0.0"},
+        };
+        String patched = fragment;
+        for (Object[] step : neutralizations) {
+            patched = ((Pattern) step[0]).matcher(patched).replaceAll((String) step[1]);
+        }
+        return patched;
     }
 
     static String patchVolumetricCloudReferenceDistance(String fragment) {
@@ -76,15 +84,19 @@ public class CompatibilityTransformer {
         String position = referenceMatcher.group(1);
         String replacement;
         if (DEPTHTEX0_DECLARATION.matcher(fragment).find()) {
+            // Fold in every auxiliary depth sampler the fragment both declares and fetches.
             final StringBuilder depthSamples = new StringBuilder();
-            if (DEPTHTEX1_DECLARATION.matcher(fragment).find() && DEPTHTEX1_USAGE.matcher(fragment).find()) {
-                depthSamples.append("_irisCloudDepth = min(_irisCloudDepth, texelFetch(depthtex1, _irisCloudTexel, 0).x);\n");
-            }
-            if (DH_DEPTHTEX_DECLARATION.matcher(fragment).find() && DH_DEPTHTEX_USAGE.matcher(fragment).find()) {
-                depthSamples.append("_irisCloudDepth = min(_irisCloudDepth, texelFetch(dhDepthTex, _irisCloudTexel, 0).x);\n");
-            }
-            if (DH_DEPTHTEX1_DECLARATION.matcher(fragment).find() && DH_DEPTHTEX1_USAGE.matcher(fragment).find()) {
-                depthSamples.append("_irisCloudDepth = min(_irisCloudDepth, texelFetch(dhDepthTex1, _irisCloudTexel, 0).x);\n");
+            Object[][] auxiliaryDepth = {
+                {DEPTHTEX1_DECLARATION, DEPTHTEX1_USAGE, "depthtex1"},
+                {DH_DEPTHTEX_DECLARATION, DH_DEPTHTEX_USAGE, "dhDepthTex"},
+                {DH_DEPTHTEX1_DECLARATION, DH_DEPTHTEX1_USAGE, "dhDepthTex1"},
+            };
+            for (Object[] sampler : auxiliaryDepth) {
+                if (((Pattern) sampler[0]).matcher(fragment).find()
+                        && ((Pattern) sampler[1]).matcher(fragment).find()) {
+                    depthSamples.append("_irisCloudDepth = min(_irisCloudDepth, texelFetch(")
+                        .append(sampler[2]).append(", _irisCloudTexel, 0).x);\n");
+                }
             }
             String depthReplacement = """
                 float lViewPosM = length(%s) < maxdist ? length(%s) - 1.0 : 100000000.0;
@@ -218,9 +230,7 @@ public class CompatibilityTransformer {
             // check if the patch types have sources and continue if not
             boolean hasAny = false;
             for (PatchShaderType currentType : patchTypes) {
-                if (trees.get(currentType) != null) {
-                    hasAny = true;
-                }
+                hasAny |= trees.get(currentType) != null;
             }
             if (!hasAny) {
                 continue;
