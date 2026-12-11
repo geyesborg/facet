@@ -2824,6 +2824,35 @@ public final class VulkanTextureRegistry {
         return external == null ? null : external.width() + "x" + external.height();
     }
 
+    /** {@return a compact census of the bindless slot registration for this name: the slot, what it
+     * was last written with, and how that compares to the mirror's current handles - or why absent}. */
+    public String facet$bindlessSlotCensus(int glTextureId) {
+        if (this.bindlessBinding == null) {
+            return "noBindless";
+        }
+        int handle = this.bindlessBinding.handleOf(glTextureId);
+        if (handle == org.soutalab.facet.vulkan.bindless.BindlessTextureTable.INVALID_HANDLE) {
+            return "unregistered";
+        }
+        int slot = this.bindlessBinding.slotOf(handle);
+        if (slot < 0) {
+            return "noSlot";
+        }
+        Entry entry = this.entries.get((int) glTextureId);
+        long slotView = this.bindlessBinding.writtenViewAt(slot);
+        long slotImage = this.bindlessBinding.writtenImageAt(slot);
+        StringBuilder out = new StringBuilder();
+        out.append("slot=").append(slot)
+                .append(" writtenGl=").append(this.bindlessBinding.writtenGlIdAt(slot))
+                .append(" slotView=0x").append(Long.toHexString(slotView))
+                .append(" slotImg=0x").append(Long.toHexString(slotImage));
+        if (entry != null) {
+            out.append(" viewEq=").append(slotView == entry.texture.view())
+                    .append(" imgEq=").append(slotImage == entry.texture.image());
+        }
+        return out.toString();
+    }
+
     /** {@return whether an announced image still waits to be consumed for this name - the un-converted source}. */
     public boolean facet$announcedImagePending(int glTextureId) {
         return this.announcedImages.containsKey((int) glTextureId);

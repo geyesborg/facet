@@ -21461,6 +21461,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /** {@return the bindless array slot census for that name, so the array-path aliasing shows in the
+     * always-on census: a slot whose writtenGl is another texture, or whose view/image mismatch the
+     * mirror's current handles, is the white-rectangle mechanism in one line. */
+    private String facet$arraySlotFor(int glTextureId) {
+        try {
+            return this.textureRegistry == null ? "noRegistry" : this.textureRegistry.facet$bindlessSlotCensus(glTextureId);
+        } catch (RuntimeException | LinkageError error) {
+            return "err";
+        }
+    }
+
     /** {@return the per-texture binding truth for that name at draw time: the descriptor set the window
      * captured, the key it was captured under, and the texture's current key - a keyEq=false is the
      * stale-binding aliasing itself, and a noBinding says the slot rides the array or colour path. */
@@ -24725,6 +24736,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + "/" + facet$announcedGenerationFor(group.texture)
                             + " mirrorWH=" + facet$mirrorExtentFor(group.texture)
                             + " bind=" + facet$bindingTruthFor(group.texture)
+                            + " arr=" + facet$arraySlotFor(group.texture)
                             + " alphaFunc=" + (group.state == null || group.state.length <= 14 ? -1 : group.state[14])
                             + " alphaRef=" + (group.state == null || group.state.length <= 6 ? -1.0f
                                     : Float.intBitsToFloat(group.state[6]))

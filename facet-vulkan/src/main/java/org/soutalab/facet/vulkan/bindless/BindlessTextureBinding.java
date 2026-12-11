@@ -92,20 +92,16 @@ public final class BindlessTextureBinding {
         this.array = array;
         this.slotWriter = slotWriter;
         this.retireValueSource = retireValueSource;
-        if (SLOT_DUMP_ENABLED) {
-            this.writtenImages = new long[capacity];
-            this.writtenViews = new long[capacity];
-            this.writtenSamplers = new long[capacity];
-            this.writtenGlIds = new int[capacity];
-            java.util.Arrays.fill(this.writtenGlIds, -1);
-            this.slotJournal = new java.util.ArrayList<String>();
-        } else {
-            this.writtenImages = null;
-            this.writtenViews = null;
-            this.writtenSamplers = null;
-            this.writtenGlIds = null;
-            this.slotJournal = null;
-        }
+        // The written-handle arrays are always allocated: four array writes per registration
+        // are nothing next to the descriptor write they describe, and the draw-time census reads
+        // them without the dump property. Only the journal stays property-gated - it is the part
+        // that allocates per event.
+        this.writtenImages = new long[capacity];
+        this.writtenViews = new long[capacity];
+        this.writtenSamplers = new long[capacity];
+        this.writtenGlIds = new int[capacity];
+        java.util.Arrays.fill(this.writtenGlIds, -1);
+        this.slotJournal = SLOT_DUMP_ENABLED ? new java.util.ArrayList<String>() : null;
     }
 
     public BindlessTextureBinding(BindlessDescriptorArray array, LongSupplier retireValueSource) {
@@ -194,7 +190,7 @@ public final class BindlessTextureBinding {
 
     private void recordSlotWrite(int glId, int slot, long imageView, long sampler, long image,
                                  boolean rewrite) {
-        if (!SLOT_DUMP_ENABLED || slot < 0) {
+        if (slot < 0) {
             return;
         }
         this.writtenImages[slot] = image;
