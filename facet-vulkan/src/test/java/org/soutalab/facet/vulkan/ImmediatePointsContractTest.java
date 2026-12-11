@@ -103,7 +103,7 @@ class ImmediatePointsContractTest {
      * no other offered-key bit leaks into the standard key.
      */
     @Test
-    void theStandardKeyCarriesTheTopologyBits() {
+    void theStandardKeyCarriesTheTopologyBits() throws Exception {
         Lane2ImmediateRecorder recorder = TestInstances.allocate(Lane2ImmediateRecorder.class);
         int format = VulkanImmediateFormats.POSITION_COLOR;
         int[] state = Lane2ImmediateRecorder.facet$immediateStandardState(1, true, false, false, false);
