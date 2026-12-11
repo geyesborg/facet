@@ -142,7 +142,6 @@ import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
  * Render-thread only, like everything it touches.
  */
 public final class VulkanDirectGlSink implements DirectGlVulkanSink {
-    private static int HAND_CENSUS1256;
 
     /** The converter's uniform-block convention: set 0, binding 0, one block per program. */
     static final int UNIFORM_SET = 0;
@@ -248,10 +247,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     public void submitDraw(DirectGlDrawState state, VertexBindingSpan vertices, IndexSpan indices,
                            DrawCommand draw) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
-        if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() && HAND_CENSUS1256++ < 300) {
-            System.out.println("[Facet] FACET_HAND_SINK1256 program=" + state.programHandle()
-                    + " target=" + state.renderTargetId() + " indexed=" + draw.indexed());
-        }
         flushPendingCompute();
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
@@ -800,17 +795,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private long allocateSamplerSet(MemoryStack stack, ResolvedSampler[] textures) {
         long generation = DirectGlFrameBridge.frameGeneration();
         long cached = this.samplerSetCache.find(generation, textures);
-        if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive() && HAND_CENSUS1256 < 600) {
-            StringBuilder sb = new StringBuilder("[Facet] FACET_SAMPLERSET1256 hit=").append(cached != VK_NULL_HANDLE ? 1 : 0)
-                    .append(" set=").append(cached).append(" gen=").append(generation);
-            for (int i = 0; i < textures.length; i++) {
-                sb.append(" b").append(i).append("=[img=").append(textures[i].image())
-                        .append(" view=").append(textures[i].imageView())
-                        .append(" sampler=").append(textures[i].sampler())
-                        .append(" layout=").append(textures[i].imageLayout()).append(']');
-            }
-            System.out.println(sb);
-        }
         if (cached != VK_NULL_HANDLE) {
             return cached;
         }
@@ -1821,6 +1805,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     ExtendedFixedState.AttachmentBlend perBuffer = independent
                             && i < ext.perAttachmentBlend().size()
                             ? ext.perAttachmentBlend().get(i) : null;
+                    // colorWriteMask may differ per attachment without the
+                    // independentBlend feature (only the blend enable/factors/ops
+                    // must agree), so a recorded glColorMaski (q-1224) applies even
+                    // where the blend fields above fall back to the uniform form.
+                    ExtendedFixedState.AttachmentBlend maskSource =
+                            i < ext.perAttachmentBlend().size()
+                                    ? ext.perAttachmentBlend().get(i) : null;
                     attachment.get(i)
                             .blendEnable(perBuffer != null
                                     ? perBuffer.blendEnable() : key.blendEnabled())
@@ -1832,7 +1823,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             .dstAlphaBlendFactor(perBuffer != null ? perBuffer.dstAlpha() : ext.dstAlpha())
                             .alphaBlendOp(perBuffer != null
                                     ? perBuffer.equationAlpha() : ext.blendEquationAlpha())
-                            .colorWriteMask(key.colorWriteMask());
+                            .colorWriteMask(maskSource != null
+                                    ? maskSource.colorWriteMask() : key.colorWriteMask());
                 }
                 blending.pAttachments(attachment);
             }

@@ -1425,9 +1425,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      */
     public static void colorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
         if (index != 0) {
+            // q-1224: a per-buffer mask is recorded for the sink pipeline's
+            // colorWriteMask; dropping it wrote every channel of that buffer.
+            org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(index, red, green, blue, alpha);
             return;
         }
-        GLStateManager.glColorMask(red, green, blue, alpha);
+        org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(0, red, green, blue, alpha);
         NativeRasterState.current().colorMask((red ? 0x1 : 0) | (green ? 0x2 : 0)
                 | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
     }
@@ -5264,6 +5267,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glUniform3i":
                 GLSMPrograms.glUniform3i((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+                return 0L;
+            case "glUniformMatrix2fv": case "glUniformMatrix2fvARB":
+                if (c[3] != 0L) {
+                    GLSMPrograms.glUniformMatrix2((int) c[0], c[2] != 0L,
+                            MemoryUtil.memFloatBuffer(c[3], (int) c[1] * 4));
+                }
                 return 0L;
             case "glUniformMatrix3fv": case "glUniformMatrix3fvARB":
                 if (c[3] != 0L) {

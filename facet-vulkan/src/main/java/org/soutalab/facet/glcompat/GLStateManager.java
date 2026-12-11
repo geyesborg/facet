@@ -219,7 +219,11 @@ public class GLStateManager {
         rejectExitCapture();
         if (BatchStateGuard.isSuspended()) return;
         if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
-        BatchStateGuard.beforeChange();
+        // No drain installed (the steady modpack case): beforeChange would only
+        // re-check suspension, thread and record mode inside run() and return.
+        // The generation bump is the part attrib-stack restore actually reads,
+        // so it stays unconditional on this path.
+        if (BatchStateGuard.hasFlush()) BatchStateGuard.beforeChange();
         ctx().batchStateGeneration++;
     }
 
@@ -3227,7 +3231,10 @@ public class GLStateManager {
     static void setLineStippleActive(boolean active) {
         if (lineStippleActive != active) {
             lineStippleActive = active;
-            EXECUTOR.provokingVertex(active ? GL32.GL_FIRST_VERTEX_CONVENTION : GL32.GL_LAST_VERTEX_CONVENTION);
+            // Restore the user's own convention, not a hardcoded LAST: a guest
+            // that set GL_FIRST_VERTEX_CONVENTION kept losing it after the
+            // first stippled line draw (q-1193).
+            EXECUTOR.provokingVertex(active ? GL32.GL_FIRST_VERTEX_CONVENTION : ctx().provokingVertexMode);
         }
     }
 

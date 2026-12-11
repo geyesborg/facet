@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Check that every startup refusal in FacetCompetitors.KNOWN is documented in both compat docs.
+"""Check that every startup refusal in FacetCompetitors.KNOWN is documented in the README.
 
 Extracted from the retired `scripts/check_addon_surface.py` (stage 0 addon-surface abolition,
 decision D-87): Ledger II/III addon-surface checks were removed, while startup-refusal drift
-checking against `docs/mod-compatibility.md` and `notworkingmods.md` stays active.
+checking against `README.md` stays active.
 
 Exit status is 0 when clean and 1 when a problem is reported.
 """
@@ -15,11 +15,11 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 COMPETITORS = Path("forge122/src/main/java/org/soutalab/facet/core/FacetCompetitors.java")
-REFUSAL_DOCS = (Path("docs/mod-compatibility.md"), Path("notworkingmods.md"))
+REFUSAL_DOCS = (Path("README.md"),)
 
 
 def check_refusals(root=ROOT):
-    """Return the problems with the startup-refusal tables (code list against both docs)."""
+    """Return the problems with the startup-refusal list (code list against the README)."""
     root = Path(root)
     problems = []
     source = root / COMPETITORS
@@ -47,7 +47,7 @@ def main():
         print(f"FAIL: {problem}", file=sys.stderr)
     if problems:
         return 1
-    print("Competitor refusals: the startup-refusal list in FacetCompetitors.KNOWN matches both docs.")
+    print("Competitor refusals: the startup-refusal list in FacetCompetitors.KNOWN matches the README.")
     return 0
 
 

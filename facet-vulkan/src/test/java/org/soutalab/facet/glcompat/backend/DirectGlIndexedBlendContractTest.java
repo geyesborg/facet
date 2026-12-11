@@ -91,6 +91,30 @@ final class DirectGlIndexedBlendContractTest {
     }
 
     @Test
+    void perBufferColorMaskReachesTheSinkFormAndBroadcastEndsIt() {
+        // q-1224: glColorMaski beyond buffer 0 was recorded nowhere the pipeline
+        // read, so that attachment wrote every channel regardless of the mask.
+        DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
+        tracker.colorMask(true, false, false, true);
+        tracker.colorMaski(2, false, true, false, false);
+        assertEquals(0b1001, tracker.colorMaskForBuffer(0));
+        assertEquals(0b0010, tracker.colorMaskForBuffer(2));
+        assertEquals(0b1001, tracker.colorMaskForBuffer(3),
+                "a buffer nobody wrote follows buffer 0");
+        var attachments = tracker.perAttachmentBlend();
+        assertEquals(8, attachments.size(), "a mask deviation alone raises the form");
+        assertEquals(0b1001, attachments.get(0).colorWriteMask());
+        assertEquals(0b0010, attachments.get(2).colorWriteMask());
+        // An indexed buffer-0 write is not a broadcast: buffer 2's mask survives it.
+        tracker.colorMaski(0, true, true, true, true);
+        assertEquals(0b0010, tracker.colorMaskForBuffer(2));
+        // The unindexed form sets every draw buffer, ending the deviation.
+        tracker.colorMask(false, false, false, true);
+        assertEquals(0b1000, tracker.colorMaskForBuffer(2));
+        assertTrue(tracker.perAttachmentBlend().isEmpty());
+    }
+
+    @Test
     void unindexedSettersBroadcastAndEndPerBufferDeviations() {
         DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
         tracker.blendFuncSeparatei(2, ONE, ZERO, ONE, ZERO);
