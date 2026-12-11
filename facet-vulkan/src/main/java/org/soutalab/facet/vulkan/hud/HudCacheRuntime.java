@@ -22,7 +22,7 @@ import java.util.Map;
  * <p>
  * OFF guarantee: until {@link #configure(boolean, int)} enables the cache, every entry point is a
  * no-op, the target is never created and {@link Snapshot#allocatedBytes()} reads 0 - the ruling's
- * "OFF 時 0 MB・実行 0 行" stated as numbers a test can read.
+ * "0 MB when OFF, zero lines executed" stated as numbers a test can read.
  * <p>
  * The recorder-side composite and redirect seat ({@link CompositeSeat}) is registered by
  * {@code VulkanBackendAdapter} when {@code Lane2ImmediateRecorder} is constructed, and

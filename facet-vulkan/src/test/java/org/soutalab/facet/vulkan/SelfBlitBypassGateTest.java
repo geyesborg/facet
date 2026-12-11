@@ -49,7 +49,7 @@ class SelfBlitBypassGateTest {
                 + Paths.get("").toAbsolutePath());
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) -------------------
+    // ---- Documented structural exceptions -------------------
     // The mixin seats below bind at runtime inside a running game, so no CPU instance can drive
     // them; they remain source pins. The downstream guarantee they rely on is executed above.
 

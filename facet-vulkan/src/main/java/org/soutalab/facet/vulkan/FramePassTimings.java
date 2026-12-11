@@ -9,7 +9,7 @@ import java.util.Arrays;
  * Attributes the frame's own time to the passes inside it, so the profiler's unattributed
  * {@code gameRenderer} residual has a name.
  * <p>
- * Why this exists: the user's lag-spike capture (perf-ring's decode, {@code docs/plan.md} §0.227) shows 358 frames
+ * Why this exists: the user's lag-spike capture (perf-ring's decode, §0.227) shows 358 frames
  * over 20 s with a mean of 55.9 ms and spikes whose {@code gameRenderer} self time is 318.6 ms against 25.0 ms in
  * median frames - and the profiler's named children explain only about 72 ms of it. Roughly 246 ms per spike frame
  * belongs to no section at all, and {@code frameFenceWaitMillis} is 0.14 ms per wait, orders of magnitude too small.

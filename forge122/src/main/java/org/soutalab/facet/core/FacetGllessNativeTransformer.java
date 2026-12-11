@@ -53,10 +53,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // the other order. glLightfv/glLightModelfv and the whole unconditional colour family are routed above,
             // and are therefore absent.
             // The lighting scalar setters and glShadeModel are routed to their GLSM seats in
-            // DEFAULT_RETURN_ROUTES (e99) and therefore absent; the vector forms stay listed
-            // until their buffer routes land.
-            "glLightiv", "glLightModeliv", "glMaterialfv",
-            // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
+            // DEFAULT_RETURN_ROUTES (e99), and the pointer-form vector setters
+            // (glLightiv/glLightModeliv/glMaterialfv) are routed to their GLSMLighting
+            // buffer seats (e105); all are therefore absent from this set.
+                        // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
             // so an entry here never answers them (the listing is kept for the names that have no route).
             "glTexCoord2f", "glTexCoord2d", "glVertex3f",
             // The uniform setters, the shader source, compilation, attachment and link are routed to the converter's
@@ -736,6 +736,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             case "glBlendFuncSeparate": expected = "(IIII)V"; break;
             case "glBlendEquation": expected = "(I)V"; break;
             case "glBlendEquationSeparate": expected = "(II)V"; break;
+            case "glBlendColor": expected = "(FFFF)V"; break;
             case "glColorMask": expected = "(ZZZZ)V"; break;
             case "glCullFace":
             case "glFrontFace": expected = "(I)V"; break;
@@ -1184,6 +1185,20 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmapEXT", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Raw 3D texture remainder (e187 census): seats existed and the 2D spellings
+            // are routed, but these 3D natives had no raw route, so a compressed volume
+            // upload, a named-volume patch, or a copy into a volume slice was counted
+            // away and never arrived.
+            {"glCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr"},
+            {"nglCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr"},
+            {"glCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr"},
+            {"nglCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr"},
+            {"glCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr"},
+            {"nglCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr"},
+            {"glTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr"},
+            {"nglTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr"},
+            {"glCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D"},
+            {"nglCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D"},
             // Raw GL43 vertex-binding family and GL42 image-unit binding: seats in
             // GLSMVertexInput/GLSMTextures, raw route absent (e166 census).
             {"glBindVertexBuffer", "(IIJI)V", "glBindVertexBuffer"},
@@ -1665,6 +1680,36 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // glArrayElement emits one vertex from the enabled client arrays into the open
             // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
             {"glArrayElement", "(I)V", "glArrayElement"},
+            // ARB/NV bindless-texture handles (e254 census): not advertised and no GL
+            // handle is ever minted, but the raw spellings had no route, so calls vanished
+            // into the counted fallback. Routed to the GLSMTextures seats, which answer
+            // 0/false honestly and refuse resident/uniform writes by name.
+            {"glGetTextureHandleARB", "(I)J", "glGetTextureHandleARB"},
+            {"glGetTextureHandleNV", "(I)J", "glGetTextureHandleNV"},
+            {"glGetTextureSamplerHandleARB", "(II)J", "glGetTextureSamplerHandleARB"},
+            {"glGetTextureSamplerHandleNV", "(II)J", "glGetTextureSamplerHandleNV"},
+            {"glGetImageHandleARB", "(IIZII)J", "glGetImageHandleARB"},
+            {"glGetImageHandleNV", "(IIZII)J", "glGetImageHandleNV"},
+            {"glMakeTextureHandleResidentARB", "(J)V", "glMakeTextureHandleResidentARB"},
+            {"glMakeTextureHandleResidentNV", "(J)V", "glMakeTextureHandleResidentNV"},
+            {"glMakeTextureHandleNonResidentARB", "(J)V", "glMakeTextureHandleNonResidentARB"},
+            {"glMakeTextureHandleNonResidentNV", "(J)V", "glMakeTextureHandleNonResidentNV"},
+            {"glMakeImageHandleResidentARB", "(JI)V", "glMakeImageHandleResidentARB"},
+            {"glMakeImageHandleResidentNV", "(JI)V", "glMakeImageHandleResidentNV"},
+            {"glMakeImageHandleNonResidentARB", "(J)V", "glMakeImageHandleNonResidentARB"},
+            {"glMakeImageHandleNonResidentNV", "(J)V", "glMakeImageHandleNonResidentNV"},
+            {"glIsTextureHandleResidentARB", "(J)Z", "glIsTextureHandleResidentARB"},
+            {"glIsTextureHandleResidentNV", "(J)Z", "glIsTextureHandleResidentNV"},
+            {"glIsImageHandleResidentARB", "(J)Z", "glIsImageHandleResidentARB"},
+            {"glIsImageHandleResidentNV", "(J)Z", "glIsImageHandleResidentNV"},
+            {"glUniformHandleui64ARB", "(IJ)V", "glUniformHandleui64ARB"},
+            {"glUniformHandleui64NV", "(IJ)V", "glUniformHandleui64NV"},
+            {"glProgramUniformHandleui64ARB", "(IIJ)V", "glProgramUniformHandleui64ARB"},
+            {"glProgramUniformHandleui64NV", "(IIJ)V", "glProgramUniformHandleui64NV"},
+            {"nglUniformHandleui64vARB", "(IIJ)V", "nglUniformHandleui64vARB"},
+            {"nglUniformHandleui64vNV", "(IIJ)V", "nglUniformHandleui64vNV"},
+            {"nglProgramUniformHandleui64vARB", "(IIIJ)V", "nglProgramUniformHandleui64vARB"},
+            {"nglProgramUniformHandleui64vNV", "(IIIJ)V", "nglProgramUniformHandleui64vNV"},
             // Transform-feedback varying declaration (q-1267): routed to the guard seat;
             // capture is unavailable, so the declaration is refused by name.
             {"glTransformFeedbackVaryings", "(I[Ljava/lang/CharSequence;I)V", "glTransformFeedbackVaryings"},
@@ -1706,6 +1751,32 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglGetActiveSubroutineUniformName", "(IIIIJJ)V", "glGetActiveSubroutineUniformNameNative"},
             {"glGetActiveSubroutineName", "(IIIILjava/nio/IntBuffer;Ljava/nio/ByteBuffer;)V", "glGetActiveSubroutineName"},
             {"nglGetActiveSubroutineName", "(IIIIJJ)V", "glGetActiveSubroutineNameNative"},
+            // train3 (e125/e131/e132/e162) raw routes re-integrated onto current main (train11):
+            {"glPolygonMode", "(II)V", "glPolygonMode"},
+            {"glPointParameterf", "(IF)V", "glPointParameterf"},
+            {"glPointParameteri", "(II)V", "glPointParameteri"},
+            {"glPointParameterfv", "(ILjava/nio/FloatBuffer;)V", "glPointParameterfv"},
+            {"glPointParameteriv", "(ILjava/nio/IntBuffer;)V", "glPointParameteriv"},
+            {"glClipPlane", "(ILjava/nio/DoubleBuffer;)V", "glClipPlane"},
+            {"glTexGenf", "(IIF)V", "glTexGenf"},
+            {"glTexGeni", "(III)V", "glTexGeni"},
+            {"glTexGend", "(IID)V", "glTexGend"},
+            {"glTexGenfv", "(IILjava/nio/FloatBuffer;)V", "glTexGenfv"},
+            {"glTexGeniv", "(IILjava/nio/IntBuffer;)V", "glTexGeniv"},
+            {"glTexGendv", "(IILjava/nio/DoubleBuffer;)V", "glTexGendv"},
+            {"nglTexGenfv", "(IIJ)V", "glTexGenPtrF"},
+            {"nglTexGeniv", "(IIJ)V", "glTexGenPtrI"},
+            {"nglTexGendv", "(IIJ)V", "glTexGenPtrD"},
+            {"glPolygonOffsetClamp", "(FFF)V", "glPolygonOffsetClamp"},
+            {"glPolygonStipple", "(Ljava/nio/ByteBuffer;)V", "glPolygonStipple"},
+            {"nglPolygonStipple", "(J)V", "glPolygonStipplePtr"},
+            {"glClientActiveTexture", "(I)V", "glClientActiveTexture"},
+            {"glClientActiveTextureARB", "(I)V", "glClientActiveTexture"},
+            {"glInterleavedArrays", "(IIJ)V", "glInterleavedArrays"},
+            {"nglInterleavedArrays", "(IIJ)V", "glInterleavedArrays"},
+            {"glPixelTransferf", "(IF)V", "glPixelTransferf"},
+            {"glPixelTransferi", "(II)V", "glPixelTransferi"},
+            {"glAccum", "(IF)V", "glAccum"},
             {"glNormal3b", "(BBB)V", "glNormal3b"},
             {"glNormal3s", "(SSS)V", "glNormal3s"},
             {"glNormal3d", "(DDD)V", "glNormal3d"},
@@ -3798,6 +3869,34 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 1);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glLightModelfv", "(IJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // Raw pointer-form light/material parameters: the int/float buffer seats in GLSMLighting
+            // already exist; only these ngl* spellings were dropped as no-ops (e105 census).
+            if (("glLightiv".equals(name) || "nglLightiv".equals(name)) && "(IIJ)V".equals(descriptor)) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glLightiv", "(IIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glLightModeliv".equals(name) || "nglLightModeliv".equals(name)) && "(IJ)V".equals(descriptor)) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.LLOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glLightModeliv", "(IJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glMaterialfv".equals(name) || "nglMaterialfv".equals(name)) && "(IIJ)V".equals(descriptor)) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMaterialfv", "(IIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

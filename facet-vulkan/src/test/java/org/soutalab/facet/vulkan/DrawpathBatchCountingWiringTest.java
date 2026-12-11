@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   {@code totalPostAcceptDrops=} with the live sum.</li>
  *   <li>DP-33: {@code offTargetRedirects} prints its live value in {@code verificationSummary()}.</li>
  * </ul>
- * Two minimal structural exceptions remain per {@code docs/test-contracts.md} for device-bound
+ * Two minimal structural exceptions remain for device-bound
  * seats that CPU tests cannot drive:
  * <ol>
  *   <li>{@code drawPendingImmediate}'s {@code groupDrew} gate around drawn/recorded/sky accounting
@@ -263,10 +263,10 @@ class DrawpathBatchCountingWiringTest {
                 "VERIFY prints live offTargetRedirects: " + summary);
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) ----------
+    // ---- Documented structural exceptions ----------
 
     /**
-     * Structural exception per {@code docs/test-contracts.md}: {@code drawPendingImmediate}
+     * Structural exception: {@code drawPendingImmediate}
      * binds pipelines and descriptor sets onto a live frame command buffer and cannot be driven
      * without a live {@code VkDevice}. The fallback drop-return contract is executed directly in
      * {@link #fallbacksReturnFalseOnDrop()}; this test pins the {@code groupDrew} accounting gate
@@ -301,7 +301,7 @@ class DrawpathBatchCountingWiringTest {
     }
 
     /**
-     * Structural exception per {@code docs/test-contracts.md}: triggering a live off-target
+     * Structural exception: triggering a live off-target
      * routing failure requires a device-bound target switch failure. The VERIFY summary print is
      * executed directly in {@link #offTargetRedirectPrintsOnVerify()}; this test pins the single
      * increment seat beside {@code lastOffTargetFailure = describe(error)}.

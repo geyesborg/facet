@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   record-twin quad groups regardless of {@code closedInUiBracket} / {@code fromFontRun}
  *   (stage 6 twin population).</li>
  * </ul>
- * Two minimal structural exceptions remain per {@code docs/test-contracts.md} for device-bound
+ * Two minimal structural exceptions remain for device-bound
  * internals that CPU tests cannot intercept without modifying production code:
  * <ol>
  *   <li>Pre-submit state installation order inside {@code facet$submitFontRun} and the group-close
@@ -277,10 +277,10 @@ class FontRunSinkContractTest {
                 "font-stamped record-twin quad groups remain batch-eligible");
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) ----------
+    // ---- Documented structural exceptions ----------
 
     /**
-     * Structural exception per {@code docs/test-contracts.md}: {@link Lane2ImmediateRecorder} is
+     * Structural exception: {@link Lane2ImmediateRecorder} is
      * {@code final} and an accepted {@code submitImmediateBatch} requires a live {@code VkDevice},
      * so pre-submit state installation order and the group-close {@code fromFontRun} provenance
      * stamp cannot be intercepted mid-call on CPU. Save/restore symmetry on refusal and throw is
@@ -318,7 +318,7 @@ class FontRunSinkContractTest {
     }
 
     /**
-     * Structural exception per {@code docs/test-contracts.md}: {@code facet$tryCaptureBatchGroup}
+     * Structural exception: {@code facet$tryCaptureBatchGroup}
      * stages vertices into a live GPU frame linear ring and cannot be executed without a
      * {@code VkDevice}. Pins ordered capture for {@code fromFontRun} groups and fallback counting
      * without touching {@code fontRunRefusals}.

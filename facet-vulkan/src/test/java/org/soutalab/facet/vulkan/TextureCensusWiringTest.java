@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@link BackendDiagnostics#verificationSummary()} splices the face-table, section and
  *   rect-hash census fragments unconditionally.</li>
  * </ul>
- * Structural exceptions remain per {@code docs/test-contracts.md} for the device-bound write
+ * Structural exceptions remain for the device-bound write
  * seats: the supply notes inside {@code VulkanGlTexture}'s upload paths, the watch-arm
  * ordering in {@code CopyReadSide}, the rect-table retention inside {@code Lane1TerrainFrontend}'s
  * push, and the slab read-back seats inside {@code TerrainSectionStore}.
@@ -225,7 +225,7 @@ class TextureCensusWiringTest {
                 "the rect hash census fragment rides the verification summary: missing in output");
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) -----------
+    // ---- Documented structural exceptions -----------
 
     /**
      * Structural exception: the supply note seats sit inside {@code VulkanGlTexture}'s

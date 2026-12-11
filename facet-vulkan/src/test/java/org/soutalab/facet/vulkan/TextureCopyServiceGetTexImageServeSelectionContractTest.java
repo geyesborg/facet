@@ -34,8 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   answer.</li>
  * </ul>
  * The serve line itself runs inside {@code TextureCopyService.facet$getTexImage}, which reads
- * back images on a live device, so its wiring remains a documented structural exception per
- * {@code docs/test-contracts.md}.
+ * back images on a live device, so its wiring remains a documented structural exception.
  */
 final class TextureCopyServiceGetTexImageServeSelectionContractTest {
 
@@ -127,7 +126,7 @@ final class TextureCopyServiceGetTexImageServeSelectionContractTest {
                 "an unborrowed present clears the borrowed flag");
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) -----------
+    // ---- Documented structural exceptions -----------
 
     /**
      * Structural exception: {@code TextureCopyService.facet$getTexImage} reads back images on a

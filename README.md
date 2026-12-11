@@ -18,6 +18,18 @@
 
 ## Overview
 
+> **Project status: pre-release.** Facet has not shipped a supported release
+> yet. The first public release will be **0.4.0**, and it ships only when the
+> reported rendering defects are fixed and Facet beats Celeritas on the
+> project's benchmark scenes. Every existing release on the
+> [Releases page](https://github.com/souta-lab/facet/releases) is an old
+> pre-release marked **DO NOT USE** — please do not install them. If you want
+> to test the current state, use a CI build artifact instead (see
+> [Trying a CI build](#trying-a-ci-build-experimental)) or build from source.
+> Questions and show-and-tell belong in
+> [Discussions](https://github.com/souta-lab/facet/discussions); reproducible
+> bugs belong in [Issues](https://github.com/souta-lab/facet/issues).
+
 Facet replaces Minecraft 1.12.2's renderer on CleanroomMC with a native Vulkan 1.3 engine. It creates the game window without an OpenGL context and renders terrain, entities, items, particles, sky, clouds, and the GUI directly through Vulkan.
 
 Facet is a full rewrite from the former `celtium` codebase. It is not based on Celeritas and contains zero Celeritas code.
@@ -47,6 +59,9 @@ Facet owns the entire rendering pipeline, so the renderer and shader mods in its
 - **Custom Loading Screen (CLS)** — the mod cannot run alongside Facet, which draws the loading screen natively; CLS screen configurations are interpreted on Facet's own splash surface instead, so existing CLS setups still apply.
 - **LOD mods** — LOD is a supported, built-in feature of Facet: its own LOD system (Lane 4) builds simplified terrain from live chunks and from region files on disk, and draws it beyond the loaded area in the same pipeline. The video-settings toggle is off by default for now, while the final LOD acceptance gates complete.
 
+- **Gnetum** — HUD caching. Facet caches the HUD into front/back targets, redraws only a rotating pass of elements per frame (partitioned by measured element cost), and composites the completed front face each frame. It is built in and on by default (`useHudCache` in the video settings); elements without a reliable dirty signal stay on the every-frame path.
+- **SmoothFont** — font rendering quality. Facet already draws text on its own native batched glyph path, which is why SmoothFont cannot coexist with it. The supersampled-glyph quality replacement (clean glyphs at fractional GUI scales) is in progress, not finished — this entry tracks that work rather than claiming it.
+
 One item is a goal rather than a finished replacement: the **Angelica** stack as a whole — a Vulkan-native counterpart to the 1.7.10 GL-backend mod. Facet's Direct-GL converter already serves the mods that issue raw OpenGL calls; full Angelica equivalence is the stated design target, not a claim.
 
 ## Built Into Facet
@@ -72,7 +87,7 @@ Facet also reimplements, clean-room and in its own shape, the mechanisms of seve
 ## Installation
 
 1. Prepare a CleanroomMC 0.7+ instance (Cleanroom Relauncher) configured to run on Java 25 or newer.
-2. Download `facet-forge-mc1.12.2-<version>.jar` from [Releases](https://github.com/souta-lab/facet/releases) and place it in `mods/`. Use the plain distribution jar, not `-dev` or `-reobf`.
+2. Once 0.4.0 is released, download `facet-forge-mc1.12.2-<version>.jar` from [Releases](https://github.com/souta-lab/facet/releases) and place it in `mods/`. Use the plain distribution jar, not `-dev` or `-reobf`. Until then there is no supported download — see [Trying a CI build](#trying-a-ci-build-experimental) if you want to test anyway.
 3. Remove any other renderer or shader-pipeline mods (Celeritas, OptiFine, Demonica, and Celeritas addons). See [Compatibility](#compatibility).
 4. If you use a lighting engine mod, use [Pulsar Lighting Engine](https://modrinth.com/mod/pulsar-lighting-engine). Alfheim and Phosphor are not supported.
 5. Launch the game. Video settings and shader packs can be configured from **Options → Video Settings**.
@@ -117,6 +132,25 @@ CPU-side checks (no GPU required):
 python3 -m unittest discover -s scripts/tests -p 'test_*.py'
 python3 scripts/check_celeritas_zero.py
 ```
+
+## Trying a CI build (experimental)
+
+Every green CI run on `main` uploads a `facet-forge-1122` artifact containing
+the distribution jar built from that exact commit. These builds are
+**experimental snapshots, not releases**: they can contain unfinished work,
+break existing setups, and carry no support promise. They exist so testers
+can verify fixes on hardware the maintainers do not have.
+
+To try one: open the [Actions tab](https://github.com/souta-lab/facet/actions),
+pick the latest successful `Facet` run on `main`, download the
+`facet-forge-1122` artifact, and put the jar in `mods/` as in
+[Installation](#installation). Always note the commit hash of the run when
+reporting anything about a CI build — "latest" is not a version. Back up your
+world before testing, and do not redistribute CI jars as releases.
+
+Versioning follows [Semantic Versioning](https://semver.org/) in its 0.x
+form: while the major version is 0, the minor version (0.3 → 0.4) is the
+breaking/feature boundary and the patch version carries fixes.
 
 
 ## JitPack
@@ -164,7 +198,65 @@ correctness, so the vanilla bar was reset to ≤ 0.6 ms; the RX 6400 result abov
 meets it and is ahead of the pinned Celeritas line (0.604 ms). UHD 630 vanilla is
 not listed: it has no established measurement on the current build yet.
 
+## Why It's Fast
+
+Facet is not an OpenGL renderer with a Vulkan shim underneath. The game window is
+created without an OpenGL context, and terrain, entities, items, particles, sky,
+clouds, the GUI, and the shader-pack pipeline all run on native Vulkan 1.3 paths.
+Only mods that issue raw OpenGL calls go through the general-purpose Direct-GL
+converter; everything Facet owns bypasses it. That split is the foundation: the
+hot paths are designed for Vulkan's explicit model instead of paying to emulate
+OpenGL's implicit one.
+
+The main mechanisms, roughly in order of where frame time goes:
+
+- **GPU-driven terrain.** Chunk sections are meshed into a packed 24-byte vertex
+  format and drawn with indirect drawing, so the CPU does not issue a draw call
+  per section. Visibility is decided with a Hi-Z occlusion pyramid on the GPU,
+  and the terrain draw list is retained frame to frame: a visibility graph with
+  padded-frustum hysteresis means small camera movements reuse the previous
+  frame's decisions instead of rebuilding them (in the benchmark legs, draw-list
+  rebuilds dropped from 597/600 frames to 11/600). Translucent ordering and its
+  staging buffers are cached the same way, keyed by epoch.
+- **Culling before shading.** Entities and block entities are tested against the
+  Hi-Z pyramid on the GPU rather than ray-traced on the CPU, and terrain cutout
+  work is bucketed by distance. Work that cannot reach the screen is removed
+  before it costs vertex or fragment time.
+- **A native shader-pack pipeline.** Iris-format packs are parsed in-house and
+  compiled into Facet's own Vulkan pass graph — there is no Iris fork and no GL
+  state machine in the loop. The `perf/2x-mega-push` series (PR #961) added, among
+  other things: shadow-map reuse across frames with camera-motion invalidation,
+  a depth-only prepass for the main solid pass, half-resolution deferred/composite
+  planning with a bilateral upsampler, dynamic fragment shading rate, and SPIR-V
+  level pruning so pack shaders do not sample mip levels they never need.
+- **CPU overhead removal.** The 1.12.2 frame is full of small fixed costs, and
+  Facet caches or skips the ones that repeat unchanged: the 16×16 lightmap is
+  only re-uploaded when its pixels actually change, glyph quads are coalesced
+  into batched runs, baked models replay through a fast path, and only animated
+  sprites actually in use are ticked and re-uploaded.
+- **Designed for weak GPUs first.** Facet requires no vendor-specific extensions
+  (no mesh shaders) and picks its trade-offs for integrated graphics: depth-format
+  selection for iGPUs, nearest-mipmap atlas sampling where anisotropic filtering
+  is expensive, and distance-based cutout bucketing tuned separately for iGPU and
+  discrete parts. On a weak GPU the bottleneck is bandwidth and fill rate, so the
+  wins that matter are the ones that remove pixels and vertices before shading —
+  culling, half-resolution passes, shadow reuse — and those same removals scale
+  up to stronger hardware instead of being tuned away. The [Performance](#performance)
+  table shows the result on both an RX 6400 and a UHD 630 under identical conditions.
+
+Numbers in this README come from Facet's own benchmark legs on real hardware,
+with reference figures pinned from measurements under the same conditions. Where
+a feature is unfinished (LOD's final acceptance gates, the SmoothFont quality
+replacement above), the text says so instead of rounding it up to done.
+
 ## License
+
+Facet is developed in the open and in English. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for how to report bugs, propose changes,
+and get a pull request reviewed, and
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations.
+Security issues should be reported privately — see [SECURITY.md](SECURITY.md).
+
 
 Facet is licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**.
 

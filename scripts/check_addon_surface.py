@@ -42,7 +42,7 @@ Conversion notes (0.3 -> current tree; the 0.3 form is not copied where the tree
   method either. The behaviour difference itself (a mod hooking that method no longer steers
   Facet's terrain light) is a property of the snapshot mesher, not something this lint can hold.
 - **The docs-table sync (former rule R3) is not restored.** The ledger's third representation,
-  the table in `docs/mod-compatibility.md`, was abolished together with the Celeritas addon
+  the table in, was abolished together with the Celeritas addon
   connection surface (decision D-87, 2026-11-27); the surviving discipline is a code-side rule
   whose representations are this list, the mixin tree and the citing javadoc. Rebuilding a docs
   table for the abolished contract would misstate what Facet supports.

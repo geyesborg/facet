@@ -4022,8 +4022,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // published by the flip after the pass; an unflipped output renders
             // into the image later passes read - writing it to the alternate
             // image would bury it where no reader looks. The flip list itself
-            // is decided once, at plan construction (flip parity, canonical in
-            // docs/shaderpack-semantics.md); this seat only applies it.
+            // is decided once, at plan construction (flip parity); this seat only applies it.
             boolean fullOpaqueNoDiscard = (viewport == null || viewport.isFull())
                     && isOpaqueFullOverwrite(key, outputs, blendSpec);
             // Dead outputs are dropped to VK_NULL_HANDLE and never touched by

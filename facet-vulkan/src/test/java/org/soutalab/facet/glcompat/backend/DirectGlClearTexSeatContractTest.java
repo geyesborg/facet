@@ -21,7 +21,7 @@ import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus.Reason;
 
 /**
- * q-1246 (e193裁定の後継): the clearTex / programBinary / specialize seats.
+ * q-1246 (successor to the e193 ruling): the clearTex / programBinary / specialize seats.
  * clearTexImage and clearTexSubImage were empty bodies (and the clearTexImage
  * caller dropped the fill texel), programBinary/getProgramBinary were empty
  * bodies that left stale link state standing, and specializeShader threw at
