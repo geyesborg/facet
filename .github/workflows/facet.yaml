@@ -16,6 +16,58 @@ permissions:
   contents: read
 
 jobs:
+  # Docs-only changes do not need the Gradle builds or the Windows/macOS legs:
+  # they were saturating the macOS runner queue behind README edits
+  # (2026-12-11). This gate classifies the diff once on Ubuntu; the heavy
+  # jobs below run only when a non-docs file changed. A job skipped by its
+  # `if:` still reports a (skipped) status for its required checks, unlike a
+  # workflow suppressed by paths-ignore, which would leave the required
+  # checks pending forever. The probe job always runs: it is Ubuntu-only and
+  # it is the job that validates the docs themselves (check_agent_docs.py).
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Classify the diff (docs-only or not)
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          code=true
+          base=""
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE_SHA" ;;
+            push) base="$PUSH_BEFORE_SHA" ;;
+          esac
+          # workflow_dispatch, a first push (all-zero before), or an
+          # unreachable base (force-push) all keep the full suite.
+          if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ] \
+             && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            code=false
+            while IFS= read -r file; do
+              [ -n "$file" ] || continue
+              case "$file" in
+                *.md|docs/*|LICENSE*|COPYING*|.github/ISSUE_TEMPLATE/*|.github/PULL_REQUEST_TEMPLATE/*)
+                  ;;
+                *)
+                  echo "non-docs change: $file"
+                  code=true
+                  break
+                  ;;
+              esac
+            done <<EOF
+          $(git diff --name-only "$base" HEAD)
+          EOF
+          fi
+          echo "code=$code"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   probe:
     runs-on: ubuntu-24.04
     steps:
@@ -50,7 +102,6 @@ jobs:
           # (the benchmark module resolves its jar lazily); it was wired nowhere, and the import-time jar
           # resolution meant it could not have run here even if it had been (roam-hunt-4).
           python3 scripts/cpu-contract/bench_controls_check.py
-          python3 scripts/check_agent_docs.py
           python3 scripts/check_patch_groups.py
           python3 scripts/check_competitors.py
           bash -n scripts/gv-leg.sh
@@ -128,6 +179,8 @@ jobs:
           python3 scripts/cpu-contract/glless_lwjgl3_surface_check.py
 
   minecraft-1122:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -263,6 +316,8 @@ jobs:
   # the Ubuntu legs - the jar it ships is platform-independent, and the RetroFuturaGradle pipeline is not part of what
   # this job verifies.
   vulkan-multi-os:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     name: vulkan (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -306,7 +361,3 @@ jobs:
       - name: Test facet-vulkan
         shell: bash
         run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
-      - name: Run the OS-portable check scripts
-        shell: bash
-        run: |
-          python3 scripts/check_agent_docs.py

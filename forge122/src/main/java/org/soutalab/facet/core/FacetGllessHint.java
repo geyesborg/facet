@@ -2903,6 +2903,31 @@ public final class FacetGllessHint {
         }
     }
 
+    /** {@code glVertex4s}: short locals arrive sign-extended; projects by {@code w} like the other 4-forms. */
+    public static void glLegacyVertex4s(int x, int y, int z, int w) {
+        glLegacyVertex4f(x, y, z, w);
+    }
+
+    /**
+     * {@code glVertex2fv/3fv/4fv} and the dv/iv/sv spellings: the pointer is the first component of one
+     * vertex, and the count says how many components the call names. The texcoord family already routes
+     * its buffer forms; a vertex spelling left unrouted loses the vertex itself, not just its state.
+     */
+    public static void glLegacyVertexV(int type, int count, long address) {
+        if (address == 0L || count < 2) {
+            return;
+        }
+        float x = facet$legacyCoord(type, address, 0);
+        float y = facet$legacyCoord(type, address, 1);
+        if (count == 2) {
+            glLegacyVertex2f(x, y);
+        } else if (count == 3) {
+            glLegacyVertex3f(x, y, facet$legacyCoord(type, address, 2));
+        } else {
+            glLegacyVertex4f(x, y, facet$legacyCoord(type, address, 2), facet$legacyCoord(type, address, 3));
+        }
+    }
+
     public static void glLegacyTexCoord2f(float u, float v) {
         org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
         try {
@@ -3755,6 +3780,99 @@ public final class FacetGllessHint {
     /** A raw {@code GL31.glUniformBlockBinding}: assigns a uniform block to a binding point. */
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) {
         org.soutalab.facet.glcompat.GLSMPrograms.glUniformBlockBinding(program, blockIndex, binding);
+    }
+
+    /** A raw {@code GL11.glRenderMode}: the return value reports hits/feedback size, so it must reach the seat. */
+    public static int glRenderMode(int mode) {
+        return org.soutalab.facet.glcompat.GLSMDraws.glRenderMode(mode);
+    }
+
+    /** A raw {@code GL11.glPassThrough}: writes a marker token into the feedback buffer. */
+    public static void glPassThrough(float token) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPassThrough(token);
+    }
+
+    /** A raw {@code GL11.glSelectBuffer}: routed to the seat, which warns selection is not emulated. */
+    public static void glSelectBuffer(int size, long buffer) {
+        if (size <= 0 || buffer == 0L) return;
+        org.soutalab.facet.glcompat.GLSMDraws.glSelectBuffer(
+                org.lwjgl.system.MemoryUtil.memIntBuffer(buffer, size));
+    }
+
+    /** A raw {@code GL11.glFeedbackBuffer}: hands the feedback buffer to the seat. */
+    public static void glFeedbackBuffer(int size, int type, long buffer) {
+        if (size <= 0 || buffer == 0L) return;
+        org.soutalab.facet.glcompat.GLSMDraws.glFeedbackBuffer(type,
+                org.lwjgl.system.MemoryUtil.memFloatBuffer(buffer, size));
+    }
+
+    /** A raw {@code GL11.glInitNames}: name-stack stub seat (deliberate, selection not emulated). */
+    public static void glInitNames() {
+        org.soutalab.facet.glcompat.GLSMDraws.glInitNames();
+    }
+
+    /** A raw {@code GL11.glPushName}: name-stack stub seat. */
+    public static void glPushName(int name) {
+        org.soutalab.facet.glcompat.GLSMDraws.glPushName(name);
+    }
+
+    /** A raw {@code GL11.glPopName}: name-stack stub seat. */
+    public static void glPopName() {
+        org.soutalab.facet.glcompat.GLSMDraws.glPopName();
+    }
+
+    /** A raw {@code GL11.glLoadName}: name-stack stub seat. */
+    public static void glLoadName(int name) {
+        org.soutalab.facet.glcompat.GLSMDraws.glLoadName(name);
+    }
+
+    // Raw GL43 vertex-binding family and image-unit binding: the GLSM seats served the
+    // mirrored path, but no raw route answered these spellings, so a mod setting up a VAO
+    // through GL43 (or binding an image unit through GL42) straight through LWJGL fell into
+    // the counted fallback and the seat kept its previous state (e166 census).
+    public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glBindVertexBuffer(bindingindex, buffer, offset, stride);
+    }
+
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribBinding(attribindex, bindingindex);
+    }
+
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribFormat(attribindex, size, type, normalized, relativeoffset);
+    }
+
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) {
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribIFormat(attribindex, size, type, relativeoffset);
+    }
+
+    public static void glBindImageTexture(int unit, int texture, int level, boolean layered, int layer, int access, int format) {
+        org.soutalab.facet.glcompat.GLSMTextures.glBindImageTexture(unit, texture, level, layered, layer, access, format);
+    }
+
+    /** A raw {@code GL15.glBeginQuery}: starts the occlusion/timer query the result routes answer for. */
+    public static void glBeginQuery(int target, int id) {
+        org.soutalab.facet.glcompat.GLSMQueries.glBeginQuery(target, id);
+    }
+
+    /** A raw {@code GL15.glEndQuery}: closes the active query on {@code target}. */
+    public static void glEndQuery(int target) {
+        org.soutalab.facet.glcompat.GLSMQueries.glEndQuery(target);
+    }
+
+    /** A raw {@code GL33.glQueryCounter}: records the timer counter into the query object. */
+    public static void glQueryCounter(int id, int target) {
+        org.soutalab.facet.glcompat.GLSMQueries.glQueryCounter(id, target);
+    }
+
+    /** A raw {@code GL11.glFlush}: submits pending work without waiting for completion. */
+    public static void glFlush() {
+        org.soutalab.facet.glcompat.GLSMDraws.glFlush();
+    }
+
+    /** A raw {@code GL11.glFinish}: the synchronisation point mods wait on before reading back. */
+    public static void glFinish() {
+        org.soutalab.facet.glcompat.GLSMDraws.glFinish();
     }
 
     /**
@@ -4671,6 +4789,61 @@ public final class FacetGllessHint {
         glSecondaryColor3ui(org.lwjgl.system.MemoryUtil.memGetInt(address),
                 org.lwjgl.system.MemoryUtil.memGetInt(address + 4L),
                 org.lwjgl.system.MemoryUtil.memGetInt(address + 8L));
+    }
+
+    // Raw generic vertex attributes: the GLSMCurrentAttribs seat existed for the mirrored
+    // path, but no raw route answered these spellings, so a mod setting a constant attribute
+    // straight through GL20 kept the executor's default (0, 0, 0, 1) (e155 census).
+    public static void glVertexAttrib1s(int index, short v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1s(index, v0);
+    }
+
+    public static void glVertexAttrib1f(int index, float v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1f(index, v0);
+    }
+
+    public static void glVertexAttrib1d(int index, double v0) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib1d(index, v0);
+    }
+
+    public static void glVertexAttrib2s(int index, short v0, short v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2s(index, v0, v1);
+    }
+
+    public static void glVertexAttrib2f(int index, float v0, float v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2f(index, v0, v1);
+    }
+
+    public static void glVertexAttrib2d(int index, double v0, double v1) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib2d(index, v0, v1);
+    }
+
+    public static void glVertexAttrib3s(int index, short v0, short v1, short v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3s(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib3f(int index, float v0, float v1, float v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3f(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib3d(int index, double v0, double v1, double v2) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib3d(index, v0, v1, v2);
+    }
+
+    public static void glVertexAttrib4s(int index, short v0, short v1, short v2, short v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4s(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4f(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4d(int index, double v0, double v1, double v2, double v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4d(index, v0, v1, v2, v3);
+    }
+
+    public static void glVertexAttrib4Nub(int index, byte v0, byte v1, byte v2, byte v3) {
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glVertexAttrib4Nub(index, v0, v1, v2, v3);
     }
 
     // Raw generic vertex attributes, vector and integer spellings (e222, q-1226; the scalar

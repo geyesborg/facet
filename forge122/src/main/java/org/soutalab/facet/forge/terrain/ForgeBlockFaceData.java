@@ -164,6 +164,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private long bakeCensusDuplicateQuads;
     private final boolean[] bakeCensusCounted;
     private long bakeCensusLastPrintedPopulatedRows;
+    private long rescueCensusLastPrintedPopulatedRows;
+    private int rescueCensusLastPrintedCandidates = -1;
 
     /** Populated-row cadence at which populateStateRow re-prints the bake census line. */
     static final long BAKE_CENSUS_REPRINT_ROWS = 1000L;
@@ -622,6 +624,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             bakeCensusLastPrintedPopulatedRows = populatedRowsCount;
             System.out.println(bakeCensusLine());
         }
+        // The belt-rescue branch census: its counters accumulate in appendQuad
+        // as rows populate, and without a print seat the instrument never
+        // reaches a leg log (found unwired 2026-12-11, N2 acceptance leg
+        // q-facet-v040-1075). Print when the candidate count moves, throttled
+        // to one line per ten populated rows so a subset scene still leaves a
+        // late line and a modpack build does not spam.
+        if (rescueCensusCandidates != rescueCensusLastPrintedCandidates
+                && populatedRowsCount - rescueCensusLastPrintedPopulatedRows >= 10L) {
+            rescueCensusLastPrintedPopulatedRows = populatedRowsCount;
+            rescueCensusLastPrintedCandidates = rescueCensusCandidates;
+            printRescueCensus();
+        }
 
         if (builtQuads != null) {
             residentQuadBytes += builtQuads.approxBytes;
@@ -767,6 +781,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // line carries their totals; populateStateRow re-prints the line with
         // the accumulated real totals as lazy population grows.
         System.out.println(data.bakeCensusLine());
+        printRescueCensus();
         return data;
     }
 
