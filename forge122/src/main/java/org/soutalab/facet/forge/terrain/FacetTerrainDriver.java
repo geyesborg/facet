@@ -106,31 +106,6 @@ public final class FacetTerrainDriver {
     private static final long SNAPSHOT_BUDGET_LOAD_NANOS =
             org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetLoadUs", 2000L) * 1_000L;
     /**
-     * Wall budget for one frame's cold-fill warm split once the world is loaded
-     * in (item 21, q-facet-v040-1321): before a section is captured, the lazy
-     * face-table rows of its neighbourhood palettes are populated under this
-     * budget, and a section whose rows are not all warm is deferred to a later
-     * frame. The snapshot budget above could never bound this cost - it checks
-     * only after an issue, so the first fill of a frame paid every cold row of
-     * its 27-section neighbourhood at once (stAsync worst 917 ms on the join
-     * leg, p95 92 ms). The warm budget is larger than the snapshot budget
-     * because warming is the load-in's critical path, but it is still two
-     * orders below the spike it replaces. Overridable for validation only, via
-     * {@code facet.lane1.warmBudgetUs}.
-     */
-    private static final long WARM_BUDGET_NANOS =
-            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.warmBudgetUs", 2000L) * 1_000L;
-    /**
-     * Load-in counterpart of {@link #WARM_BUDGET_NANOS} (same 256-resident
-     * boundary as the snapshot budgets): the join's first sections face the
-     * whole cold table, so they get a wider slice per frame - 8 ms of warming
-     * still keeps the frame two orders below the unbounded cold fill, and the
-     * neighbourhood's rows are warm within a few frames instead of crawling.
-     * Overridable for validation only, via {@code facet.lane1.warmBudgetLoadUs}.
-     */
-    private static final long WARM_BUDGET_LOAD_NANOS =
-            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.warmBudgetLoadUs", 8000L) * 1_000L;
-    /**
      * Finished builds uploaded per frame at most. This must stay below
      * {@link #MAX_PENDING_BUILDS}: the drain can only ever see the pending map's
      * contents, so the old value of 160 could never bind and a cold-load backlog
@@ -2631,10 +2606,6 @@ public final class FacetTerrainDriver {
                 : 0;
         org.soutalab.facet.vulkan.FramePassTimings.end("stPrepare");
         long budgetStart = System.nanoTime();
-        // Frame-scoped warm progress counter (q-facet-v040-1357): shared by
-        // every pick this frame so the one-row minimum guarantee fires once
-        // per frame, not once per pick past the deadline.
-        int[] frameWarmed = new int[1];
         int snapshots = 0;
         for (int i = 0; i < picks; i++) {
             long k = buildPickKeys[i];
@@ -2649,15 +2620,15 @@ public final class FacetTerrainDriver {
                 continue;
             }
             int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
-            // The cold-fill warm split (item 21, q-facet-v040-1321): populate the
-            // neighbourhood palettes' lazy face-table rows under the frame's warm
-            // budget before capturing, inside stAsync so the span stays honest. A
-            // section whose rows are not all warm stays dirty and ends the
-            // frame's scheduling - the budget was spent warming, and the capture
-            // that follows in a later frame then pays only warm rows. At least
-            // one row populates per frame (frame-scoped, q-facet-v040-1357),
-            // so the queue always advances without each pick re-arming the
-            // minimum past the deadline.
+            // The cold-fill warm split (item 21, q-facet-v040-1321; background
+            // form q-facet-v040-1362): queue the neighbourhood palettes' cold
+            // lazy face-table rows for the background row warmer before
+            // capturing, inside stAsync so the span stays honest. A section
+            // whose rows are not all warm stays dirty and defers to a later
+            // frame; the next pick still schedules if its rows are warm. A
+            // single cold row measured ~90 ms of render-thread CPU, so no
+            // render-thread budget could bound it - population moved off the
+            // render thread instead.
             WorldSectionSnapshot snapshot = null;
             RawSectionNeighborhood raw = null;
             boolean usedRaw = false;
@@ -2674,21 +2645,23 @@ public final class FacetTerrainDriver {
             try {
                 boolean warm;
                 boolean warmFailed = false;
+                org.soutalab.facet.vulkan.FramePassTimings.begin("stWarm");
                 try {
                     warm = ForgeSectionScanner.warmNeighbourhoodStates(
-                            sharedRawCache, world, faceData, sx, sy, sz,
-                            budgetStart + warmBudgetNanos(resident.size()), frameWarmed);
+                            sharedRawCache, world, faceData, sx, sy, sz);
                 } catch (Throwable warmFailure) {
                     fillFailures++;
                     buildFailureSurface.note(sx, sy, sz, warmFailure);
                     warm = false;
                     warmFailed = true;
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("stWarm");
                 }
                 if (!warm) {
                     // The key was never un-dirtied, so a deferral leaves its dirty
-                    // age and the markDirty funnel's side effects untouched. A
-                    // throwing row is isolated like a fill failure - the next pick
-                    // still schedules - while a budget deferral ends the frame.
+                    // age and the markDirty funnel's side effects untouched. Both
+                    // a cold-row deferral and a throwing scan move on to the
+                    // next pick; this section retries next frame.
                     deferred = !warmFailed;
                 } else {
                     unmarkDirty(k);
@@ -2696,13 +2669,23 @@ public final class FacetTerrainDriver {
                     snapshot = scheduler.acquireSnapshot();
                     raw = scheduler.acquireRawNeighborhood();
                     try {
-                        usedRaw = ForgeSectionScanner.captureRaw(
-                                sharedRawCache,
-                                raw, snapshot, world, faceData, fluids, sx, sy, sz);
+                        org.soutalab.facet.vulkan.FramePassTimings.begin("stCapture");
+                        try {
+                            usedRaw = ForgeSectionScanner.captureRaw(
+                                    sharedRawCache,
+                                    raw, snapshot, world, faceData, fluids, sx, sy, sz);
+                        } finally {
+                            org.soutalab.facet.vulkan.FramePassTimings.end("stCapture");
+                        }
                         if (!usedRaw) {
                             scheduler.releaseRawNeighborhood(raw);
                             raw = null;
-                            ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                            org.soutalab.facet.vulkan.FramePassTimings.begin("stFill");
+                            try {
+                                ForgeSectionScanner.fill(snapshot, world, faceData, fluids, sx, sy, sz);
+                            } finally {
+                                org.soutalab.facet.vulkan.FramePassTimings.end("stFill");
+                            }
                         }
                         filled = true;
                     } catch (Throwable fillFailure) {
@@ -2732,7 +2715,7 @@ public final class FacetTerrainDriver {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stAsync");
             }
             if (deferred) {
-                break;
+                continue;
             }
             if (!filled) {
                 continue;
@@ -2840,12 +2823,6 @@ public final class FacetTerrainDriver {
                 : SNAPSHOT_BUDGET_NANOS;
     }
 
-    /** The per-frame cold-fill warm budget by load state (item 21, q-facet-v040-1321). */
-    static long warmBudgetNanos(int residentCount) {
-        return residentCount < 256
-                ? WARM_BUDGET_LOAD_NANOS
-                : WARM_BUDGET_NANOS;
-    }
 
     /**
      * Selects the {@code limit} nearest schedulable sections out of {@code dirty} into
