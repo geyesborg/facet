@@ -5603,6 +5603,55 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     GLSMLighting.glMateriali((int) c[0], (int) c[1], (int) c[2]);
                 }
                 return 0L;
+            // Raw lighting vector setters (q-1201): same seats as the scalar forms
+            // above; the vector names sat in the no-op table, so a mod setting
+            // light/material/light-model vectors straight through GL11 never
+            // reached them. glLightfv/glLightModelfv join here too: their hint
+            // route only mirrored position/diffuse/ambient to the backend, so
+            // every other pname was dropped. Guards mirror GL error cases and
+            // an undefined pname reads nothing (component count 0).
+            case "glLightfv": {
+                int n = GLSMLighting.lightParamComponents((int) c[1]);
+                if (n > 0 && c[2] != 0L && c[0] >= 0x4000 && c[0] < 0x4008) {
+                    GLSMLighting.glLight((int) c[0], (int) c[1], MemoryUtil.memFloatBuffer(c[2], n));
+                }
+                return 0L;
+            }
+            case "glLightiv": {
+                int n = GLSMLighting.lightParamComponents((int) c[1]);
+                if (n > 0 && c[2] != 0L && c[0] >= 0x4000 && c[0] < 0x4008) {
+                    GLSMLighting.glLight((int) c[0], (int) c[1], MemoryUtil.memIntBuffer(c[2], n));
+                }
+                return 0L;
+            }
+            case "glMaterialfv": {
+                int n = GLSMLighting.materialParamComponents((int) c[1]);
+                if (n > 0 && c[2] != 0L && (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408)) {
+                    GLSMLighting.glMaterial((int) c[0], (int) c[1], MemoryUtil.memFloatBuffer(c[2], n));
+                }
+                return 0L;
+            }
+            case "glMaterialiv": {
+                int n = GLSMLighting.materialParamComponents((int) c[1]);
+                if (n > 0 && c[2] != 0L && (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408)) {
+                    GLSMLighting.glMaterial((int) c[0], (int) c[1], MemoryUtil.memIntBuffer(c[2], n));
+                }
+                return 0L;
+            }
+            case "glLightModelfv": {
+                int n = GLSMLighting.lightModelParamComponents((int) c[0]);
+                if (n > 0 && c[1] != 0L) {
+                    GLSMLighting.glLightModel((int) c[0], MemoryUtil.memFloatBuffer(c[1], n));
+                }
+                return 0L;
+            }
+            case "glLightModeliv": {
+                int n = GLSMLighting.lightModelParamComponents((int) c[0]);
+                if (n > 0 && c[1] != 0L) {
+                    GLSMLighting.glLightModel((int) c[0], MemoryUtil.memIntBuffer(c[1], n));
+                }
+                return 0L;
+            }
             case "glClipPlane":
                 if (c[1] != 0L) {
                     GLSMRasterizer.glClipPlane((int) c[0], MemoryUtil.memDoubleBuffer(c[1], 4));

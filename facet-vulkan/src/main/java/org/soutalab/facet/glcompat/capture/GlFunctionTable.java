@@ -560,5 +560,9 @@ public final class GlFunctionTable {
         // unknown-symbol record and its default shape never landed.
         DirectGlCaptureEntry.fn("glNamedFramebufferParameteri", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_INT);
         DirectGlCaptureEntry.fn("glGetNamedFramebufferParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        // Appended last (q-1201/q-1303): glMaterialiv was never registered, so its
+        // capture route in DirectGlCaptureEntry was unreachable and the name fell
+        // into the unknown-symbol record. SEM_NOOP row; the router is the route.
+        DirectGlCaptureEntry.fn("glMaterialiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, A_INT, A_INT, A_PTR);
     }
 }

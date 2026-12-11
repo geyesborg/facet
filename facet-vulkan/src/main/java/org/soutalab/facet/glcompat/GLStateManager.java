@@ -3125,7 +3125,9 @@ public class GLStateManager {
             case GL11.GL_EMISSION -> ctx().frontMaterial.setEmission(params);
             case GL11.GL_SHININESS -> ctx().frontMaterial.setShininess(params);
             case GL11.GL_AMBIENT_AND_DIFFUSE -> {
+                params.mark();
                 ctx().frontMaterial.setAmbient(params);
+                params.reset();
                 ctx().frontMaterial.setDiffuse(params);
             }
             case GL11.GL_COLOR_INDEXES -> ctx().frontMaterial.setColorIndexes(params);
@@ -3140,7 +3142,9 @@ public class GLStateManager {
             case GL11.GL_EMISSION -> ctx().backMaterial.setEmission(params);
             case GL11.GL_SHININESS -> ctx().backMaterial.setShininess(params);
             case GL11.GL_AMBIENT_AND_DIFFUSE -> {
+                params.mark();
                 ctx().backMaterial.setAmbient(params);
+                params.reset();
                 ctx().backMaterial.setDiffuse(params);
             }
             case GL11.GL_COLOR_INDEXES -> ctx().backMaterial.setColorIndexes(params);
@@ -3155,7 +3159,9 @@ public class GLStateManager {
             case GL11.GL_EMISSION -> ctx().frontMaterial.setEmission(params);
             case GL11.GL_SHININESS -> ctx().frontMaterial.setShininess(params);
             case GL11.GL_AMBIENT_AND_DIFFUSE -> {
+                params.mark();
                 ctx().frontMaterial.setAmbient(params);
+                params.reset();
                 ctx().frontMaterial.setDiffuse(params);
             }
             case GL11.GL_COLOR_INDEXES -> ctx().frontMaterial.setColorIndexes(params);
@@ -3170,7 +3176,9 @@ public class GLStateManager {
             case GL11.GL_EMISSION -> ctx().backMaterial.setEmission(params);
             case GL11.GL_SHININESS -> ctx().backMaterial.setShininess(params);
             case GL11.GL_AMBIENT_AND_DIFFUSE -> {
+                params.mark();
                 ctx().backMaterial.setAmbient(params);
+                params.reset();
                 ctx().backMaterial.setDiffuse(params);
             }
             case GL11.GL_COLOR_INDEXES -> ctx().backMaterial.setColorIndexes(params);

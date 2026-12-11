@@ -54,9 +54,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // and are therefore absent.
             // The lighting scalar setters and glShadeModel are routed to their GLSM seats in
             // DEFAULT_RETURN_ROUTES (e99), and the pointer-form vector setters
-            // (glLightiv/glLightModeliv/glMaterialfv) are routed to their GLSMLighting
-            // buffer seats (e105); all are therefore absent from this set.
-                        // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
+            // (glLightiv/glLightModeliv/glMaterialfv/glMaterialiv) are routed to their
+            // GLSMLighting buffer seats (e105/q-1201); all are therefore absent from this set.
             // so an entry here never answers them (the listing is kept for the names that have no route).
             "glTexCoord2f", "glTexCoord2d", "glVertex3f",
             // The uniform setters, the shader source, compilation, attachment and link are routed to the converter's
@@ -4098,6 +4097,15 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 2);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glMaterialfv", "(IIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if (("glMaterialiv".equals(name) || "nglMaterialiv".equals(name)) && "(IIJ)V".equals(descriptor)) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMaterialiv", "(IIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
