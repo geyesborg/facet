@@ -34,6 +34,7 @@ import org.lwjgl.vulkan.VkCommandBuffer;
  * Threading: render thread only, which is where both the GL binds and the uploads happen.
  */
 public final class VulkanTextureRegistry {
+    private static int bindlessStampSkips;
 
     /**
      * The texture capture store this registry owns: the single seat for texture level parameters, upload
@@ -507,6 +508,16 @@ public final class VulkanTextureRegistry {
                     && texture.view() != 0L && texture.sampler() != 0L) {
                 entry.bindlessKey = texture.key();
                 entry.bindlessKeyValid = true;
+                entry.bindlessView = texture.view();
+                entry.bindlessImage = texture.image();
+            } else if (texture.view() != 0L && texture.sampler() != 0L && bindlessStampSkips < 40) {
+                // The write was live enough for the binding to accept, but the stamp did not land:
+                // which half of the guard failed decides whether a slot-and-stamp mismatch is an
+                // entry replacement or an ordering defect.
+                bindlessStampSkips++;
+                System.out.println("[Facet] FACET_BINDSTAMP_SKIP gl=" + glTextureId
+                        + " entryNull=" + (entry == null)
+                        + " textureMismatch=" + (entry != null && entry.texture != texture));
             }
         }
     }
