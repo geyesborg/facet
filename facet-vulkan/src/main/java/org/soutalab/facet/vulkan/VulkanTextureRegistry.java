@@ -2812,6 +2812,18 @@ public final class VulkanTextureRegistry {
         this.consumedGenerationByTexture[id] = generation;
     }
 
+    /** {@return whether this name resolves to a published external image rather than a mirror}. */
+    public boolean facet$isExternal(int glTextureId) {
+        return this.externalImages.containsKey((int) glTextureId);
+    }
+
+    /** {@return the external image's extent for this name, or null - the aliasing tell: a sheet-sized name
+     * resolving to a window-sized image is the recycled-id fault itself. */
+    public String facet$externalExtent(int glTextureId) {
+        VulkanGlTexture external = this.externalImages.get((int) glTextureId);
+        return external == null ? null : external.width() + "x" + external.height();
+    }
+
     /** {@return whether an announced image still waits to be consumed for this name - the un-converted source}. */
     public boolean facet$announcedImagePending(int glTextureId) {
         return this.announcedImages.containsKey((int) glTextureId);

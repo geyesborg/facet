@@ -21461,6 +21461,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /** {@return the external-resolution fact for that name: "-" for a mirror, the extent when published}. */
+    private String facet$externalFor(int glTextureId) {
+        try {
+            if (this.textureRegistry == null) {
+                return "?";
+            }
+            String extent = this.textureRegistry.facet$externalExtent(glTextureId);
+            return extent == null ? "-" : extent;
+        } catch (RuntimeException | LinkageError error) {
+            return "err";
+        }
+    }
+
     /** {@return whether the mirror for that name holds full content - never-filled is the white-rectangle seat}. */
     private boolean facet$mirrorFullFor(int glTextureId) {
         try {
@@ -24678,6 +24691,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + round3(group.projection == null ? 0.0f : group.projection[5])
                             + " uv=" + PixelSignatures.facet$meshVertexPreview(mesh)
                             + " filedFold=" + java.lang.Long.toHexString(facet$filedFoldFor(group.texture))
+                            + " ext=" + facet$externalFor(group.texture)
                             + " full=" + facet$mirrorFullFor(group.texture)
                             + " annPend=" + facet$announcedPendingFor(group.texture)
                             + " init=" + facet$fullyInitializedFor(group.texture)
