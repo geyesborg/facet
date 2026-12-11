@@ -94,22 +94,28 @@ RASTER_SETTERS = [
 ]
 
 
+def method_bodies(text, name):
+    """Return the bodies of every `[modifier] void name(...)` overload, by brace matching."""
+    bodies = []
+    for match in re.finditer(r'(?:public|private|protected)(?:\s+(?:static|final))*' + r'\s+void\s+' + re.escape(name) + r'(?=[\s(,])', text):
+        start = text.index('{', match.end() - 1)
+        depth = 0
+        for index in range(start, len(text)):
+            char = text[index]
+            if char == '{':
+                depth += 1
+            elif char == '}':
+                depth -= 1
+                if depth == 0:
+                    bodies.append(text[start:index])
+                    break
+    return bodies
+
+
 def method_body(text, name):
     """Return the body of `[modifier] void name(...)` ... } by brace matching, or None."""
-    match = re.search(r'(?:public|private|protected)(?:\s+(?:static|final))*' + r'\s+void\s+' + re.escape(name), text)
-    if not match:
-        return None
-    start = text.index('{', match.end() - 1)
-    depth = 0
-    for index in range(start, len(text)):
-        char = text[index]
-        if char == '{':
-            depth += 1
-        elif char == '}':
-            depth -= 1
-            if depth == 0:
-                return text[start:index]
-    return None
+    bodies = method_bodies(text, name)
+    return bodies[0] if bodies else None
 
 
 def check_backend(text, failures):
@@ -178,11 +184,19 @@ def check_entry(text, failures):
     # delegation to a sibling door that does; a door that starts storing state bare would
     # bypass every boundary at once.
     for path, door in GLSM_DOORS:
-        body = method_body(path.read_text(encoding='utf-8'), door)
-        if body is None:
+        bodies = method_bodies(path.read_text(encoding='utf-8'), door)
+        if not bodies:
             failures.append('entry: GLSM door %s not found in %s' % (door, path.name))
-        elif ('EXECUTOR.' not in body and 'beforeModify(' not in body
-                and 'tryBlend' not in body and 'GLSMBlend.' not in body):
+            continue
+        # Overloads count as one door (q-1224 split glColorMask into a delegating public
+        # form plus a private worker): at least one overload must apply through the
+        # machinery, and every other overload must delegate to a sibling overload
+        # instead of storing state bare.
+        def applies(body):
+            return ('EXECUTOR.' in body or 'beforeModify(' in body
+                    or 'tryBlend' in body or 'GLSMBlend.' in body)
+        if not any(applies(body) for body in bodies) or not all(
+                applies(body) or (door + '(') in body for body in bodies):
             failures.append('entry: GLSM door %s no longer applies through its boundary machinery' % door)
 
 

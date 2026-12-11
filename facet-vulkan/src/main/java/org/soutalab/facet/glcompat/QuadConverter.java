@@ -56,6 +56,10 @@ public final class QuadConverter {
 
     private static int eboId;
     private static int maxQuads;
+    // The provoking convention the shared EBO's index form was built for
+    // (q-1193): LAST builds the v3-lead rotation, FIRST the v0-lead natural
+    // form. A mode change rebuilds the buffer in place.
+    private static int builtProvokingMode = 0x8E4E;
 
     /** Scratch EBO for converted quad-element draws (drawQuadElementsAsTriangles). */
     private static int scratchEboId;
@@ -63,8 +67,15 @@ public final class QuadConverter {
 
     private QuadConverter() {}
 
+    /** q-1193: the guest's glProvokingVertex convention, read at conversion time. */
+    private static boolean provokingFirst() {
+        return GLStateManager.ctx().provokingVertexMode == 0x8E4D;
+    }
+
     private static void ensureCapacity(int quadCount) {
-        if (quadCount <= maxQuads) return;
+        int mode = GLStateManager.ctx().provokingVertexMode;
+        if (quadCount <= maxQuads && mode == builtProvokingMode) return;
+        boolean first = mode == 0x8E4D; // GL_FIRST_VERTEX_CONVENTION
 
         // Round up to power of 2 for amortized growth
         int newMaxQuads = Math.max(256, maxQuads);
@@ -81,17 +92,16 @@ public final class QuadConverter {
         long ptr = memAddress0(indexData);
         for (int i = 0; i < newMaxQuads; i++) {
             final int base = i * 4;
-            // Rotated so v3 leads both triangles: under the sink's FIRST
-            // provoking convention v3 then provokes for both, reproducing
-            // GL_LAST_VERTEX_CONVENTION semantics (see class javadoc).
-            // Triangle 1: 3, 0, 1
-            memPutInt(ptr, base + 3);
-            memPutInt(ptr + 4, base);
-            memPutInt(ptr + 8, base + 1);
-            // Triangle 2: 3, 1, 2
-            memPutInt(ptr + 12, base + 3);
-            memPutInt(ptr + 16, base + 1);
-            memPutInt(ptr + 20, base + 2);
+            // LAST: rotated so v3 leads both triangles (sink FIRST then
+            // provokes from v3, reproducing GL_LAST semantics). FIRST: v0
+            // leads both, the vertex GL_FIRST names for the whole quad.
+            int lead = first ? base : base + 3;
+            memPutInt(ptr, lead);
+            memPutInt(ptr + 4, first ? base + 1 : base);
+            memPutInt(ptr + 8, first ? base + 2 : base + 1);
+            memPutInt(ptr + 12, lead);
+            memPutInt(ptr + 16, first ? base + 2 : base + 1);
+            memPutInt(ptr + 20, first ? base + 3 : base + 2);
             ptr += 24;
         }
 
@@ -99,6 +109,7 @@ public final class QuadConverter {
         // index offset as a client pointer when the real EBO binding is stale.
         GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, eboId);
         EXECUTOR.bufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, indexData, GL15.GL_STATIC_DRAW);
+        builtProvokingMode = mode;
 
         memFree(indexData);
         maxQuads = newMaxQuads;
@@ -263,12 +274,13 @@ public final class QuadConverter {
             // sink's FIRST provoking convention v3 provokes for both
             // (GL_LAST_VERTEX_CONVENTION semantics; see class javadoc).
             final long o = (long) i * 24;
-            memPutInt(dstAddr + o, d);
-            memPutInt(dstAddr + o + 4, a);
-            memPutInt(dstAddr + o + 8, b);
-            memPutInt(dstAddr + o + 12, d);
-            memPutInt(dstAddr + o + 16, b);
-            memPutInt(dstAddr + o + 20, c);
+            boolean first = provokingFirst();
+            memPutInt(dstAddr + o, first ? a : d);
+            memPutInt(dstAddr + o + 4, first ? b : a);
+            memPutInt(dstAddr + o + 8, first ? c : b);
+            memPutInt(dstAddr + o + 12, first ? a : d);
+            memPutInt(dstAddr + o + 16, first ? c : b);
+            memPutInt(dstAddr + o + 20, first ? d : c);
         }
 
         memFree(src);
@@ -297,8 +309,9 @@ public final class QuadConverter {
             final int a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
             final long o = (long) i * 24;
             // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
-            memPutInt(dstAddr + o, d);     memPutInt(dstAddr + o + 4, a);  memPutInt(dstAddr + o + 8, b);
-            memPutInt(dstAddr + o + 12, d); memPutInt(dstAddr + o + 16, b); memPutInt(dstAddr + o + 20, c);
+            boolean first = provokingFirst();
+            memPutInt(dstAddr + o, first ? a : d);     memPutInt(dstAddr + o + 4, first ? b : a);  memPutInt(dstAddr + o + 8, first ? c : b);
+            memPutInt(dstAddr + o + 12, first ? a : d); memPutInt(dstAddr + o + 16, first ? c : b); memPutInt(dstAddr + o + 20, first ? d : c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
@@ -323,8 +336,9 @@ public final class QuadConverter {
             final short a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
             final long o = (long) i * 12;
             // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
-            memPutShort(dstAddr + o, d);     memPutShort(dstAddr + o + 2, a);  memPutShort(dstAddr + o + 4, b);
-            memPutShort(dstAddr + o + 6, d); memPutShort(dstAddr + o + 8, b);  memPutShort(dstAddr + o + 10, c);
+            boolean first = provokingFirst();
+            memPutShort(dstAddr + o, first ? a : d);     memPutShort(dstAddr + o + 2, first ? b : a);  memPutShort(dstAddr + o + 4, first ? c : b);
+            memPutShort(dstAddr + o + 6, first ? a : d); memPutShort(dstAddr + o + 8, first ? c : b);  memPutShort(dstAddr + o + 10, first ? d : c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_SHORT, 2);
@@ -364,8 +378,9 @@ public final class QuadConverter {
             }
             final long o = (long) i * 24;
             // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
-            memPutInt(dstAddr + o, d);     memPutInt(dstAddr + o + 4, a);  memPutInt(dstAddr + o + 8, b);
-            memPutInt(dstAddr + o + 12, d); memPutInt(dstAddr + o + 16, b); memPutInt(dstAddr + o + 20, c);
+            boolean first = provokingFirst();
+            memPutInt(dstAddr + o, first ? a : d);     memPutInt(dstAddr + o + 4, first ? b : a);  memPutInt(dstAddr + o + 8, first ? c : b);
+            memPutInt(dstAddr + o + 12, first ? a : d); memPutInt(dstAddr + o + 16, first ? c : b); memPutInt(dstAddr + o + 20, first ? d : c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
@@ -421,18 +436,19 @@ public final class QuadConverter {
      * one pass.
      */
     public static void triangulateQuads(long srcAddr, int srcType, long dstAddr, int dstType, int quadCount, int minVtx) {
+        boolean first = provokingFirst();
         for (int i = 0; i < quadCount; i++) {
             final int a = readIndex(srcAddr, srcType, i * 4)     - minVtx;
             final int b = readIndex(srcAddr, srcType, i * 4 + 1) - minVtx;
             final int c = readIndex(srcAddr, srcType, i * 4 + 2) - minVtx;
             final int d = readIndex(srcAddr, srcType, i * 4 + 3) - minVtx;
             final int o = i * 6;
-            writeIndex(dstAddr, dstType, o,     d);
-            writeIndex(dstAddr, dstType, o + 1, a);
-            writeIndex(dstAddr, dstType, o + 2, b);
-            writeIndex(dstAddr, dstType, o + 3, d);
-            writeIndex(dstAddr, dstType, o + 4, b);
-            writeIndex(dstAddr, dstType, o + 5, c);
+            writeIndex(dstAddr, dstType, o,     first ? a : d);
+            writeIndex(dstAddr, dstType, o + 1, first ? b : a);
+            writeIndex(dstAddr, dstType, o + 2, first ? c : b);
+            writeIndex(dstAddr, dstType, o + 3, first ? a : d);
+            writeIndex(dstAddr, dstType, o + 4, first ? c : b);
+            writeIndex(dstAddr, dstType, o + 5, first ? d : c);
         }
     }
 

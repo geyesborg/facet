@@ -201,11 +201,10 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.colorMask(red, green, blue, alpha);
     }
 
-    /** Indexed colour mask: index 0 is the single target; higher indices must not clobber it. */
+    /** Indexed colour mask: buffer 0 lands on the live mask; higher indices are
+     * recorded per buffer (q-1224) instead of being dropped or clobbering buffer 0. */
     public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
-        if (index == 0) {
-            this.runtime.stateTracker.colorMask(red, green, blue, alpha);
-        }
+        this.runtime.stateTracker.colorMaski(index, red, green, blue, alpha);
     }
 
     public void cullFace(int mode) {
@@ -1596,9 +1595,22 @@ public final class DirectGlExecutor {
         this.runtime.programStore.programParameteri(program, pname, value);
     }
 
-    public void provokingVertex(int provokeMode) {}
+    public void provokingVertex(int provokeMode) {
+        // q-1193 consumption: the sink has no provoking-vertex pipeline state, so
+        // the mode is consumed where indices are synthesized (quad expansion in
+        // the assembler). Triangle/strip/fan flat supply stays FIRST until the
+        // VK_EXT_provoking_vertex pipeline seat lands.
+        this.runtime.drawAssembler.provokingVertex(provokeMode);
+    }
 
-    public void clampColor(int target, int mode) {}
+    public void clampColor(int target, int mode) {
+        // q-1193: no consumption seat is needed yet. The only served readback
+        // forms (TextureCopyService.facet$readPixels) write fixed-point
+        // destinations (GL_UNSIGNED_BYTE / GL_UNSIGNED_INT_8_8_8_8_REV), which
+        // GL clamps to [0,1] on conversion regardless of GL_CLAMP_READ_COLOR;
+        // GL_FLOAT readback is refused, so an unclamped float answer can never
+        // be owed. Serving float readback must consume the clamp seat first.
+    }
 
     public void pushDebugGroup(int source, int id, CharSequence message) {}
 
