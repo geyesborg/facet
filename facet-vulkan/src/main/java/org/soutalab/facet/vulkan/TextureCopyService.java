@@ -565,14 +565,26 @@ public final class TextureCopyService {
                         // route they are different images, and the frame target's corner is the previous present's
                         // composite (measured 2026-12-11: corner RGB matched the final frame's top-left, logo
                         // fragment included, identical across all seven blur copies).
-                        this.host.submitCopySource();
-                        this.host.waitForIdle();
-                        int[] probe = readImageRectangle(image, x, y, width, height,
-                                facet$readRestingLayout(image));
+                        // The rectangle needs the same row flip the host route applies below: GL's (0,0) corner is
+                        // the bottom-left, which in a borrowed frame image sits at flipY(height, y, height), not at
+                        // row 0. Reading row 0 measured the presented frame's top-left (logo included) on every
+                        // copy, which is the identical-across-copies reading above - a probe seat, not a copy seat.
+                        // A declined submit likewise leaves the source unsubmitted, so the read is skipped and
+                        // named instead of reporting the stale corner as this copy's source.
+                        boolean submitted = this.host.submitCopySource();
+                        boolean idle = submitted && this.host.waitForIdle();
+                        int probeY = facet$borrowedFrameImage(image)
+                                ? PresentFlip.flipY(sourceImageHeight, y, height) : y;
+                        int[] probe = idle ? readImageRectangle(image, x, probeY, width, height,
+                                facet$readRestingLayout(image)) : null;
+                        if (!idle) {
+                            corner = "unsubmitted";
+                        }
                         if (probe != null && probe.length > 0) {
                             long sumR = 0L;
                             long sumG = 0L;
                             long sumB = 0L;
+                            long sumA = 0L;
                             int bright = 0;
                             for (int pixel : probe) {
                                 int r = (pixel >> 16) & 0xFF;
@@ -581,17 +593,19 @@ public final class TextureCopyService {
                                 sumR += r;
                                 sumG += g;
                                 sumB += b;
+                                sumA += (pixel >>> 24) & 0xFF;
                                 if (r + g + b > 690) {
                                     bright++;
                                 }
                             }
                             corner = String.format(java.util.Locale.ROOT,
-                                    "mean=%.1f rgb=%.1f,%.1f,%.1f bright=%.4f",
+                                    "mean=%.1f rgb=%.1f,%.1f,%.1f alpha=%.1f bright=%.4f",
                                     Float.valueOf((float) ((double) (sumR + sumG + sumB)
                                             / (double) (probe.length * 3))),
                                     Float.valueOf((float) ((double) sumR / (double) probe.length)),
                                     Float.valueOf((float) ((double) sumG / (double) probe.length)),
                                     Float.valueOf((float) ((double) sumB / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumA / (double) probe.length)),
                                     Float.valueOf((float) bright / (float) probe.length));
                             if (VulkanGlTexture.mirrorDumpConfigured()) {
                                 java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil
