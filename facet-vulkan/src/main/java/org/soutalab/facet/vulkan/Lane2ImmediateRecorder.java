@@ -16377,6 +16377,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             this.reports.record(frameLine);
                         }
                     }
+                    // Issue #955 GUI discrimination: the menu window drain order is arrival order
+                    // (faces, blur quads, then the main window carrying logo/buttons last), yet the
+                    // presented frame holds the panorama only. Reading the frame image at the logo
+                    // and button rectangles at each menu window boundary separates "the GUI never
+                    // landed in the frame image" from "it landed and a later window or the present
+                    // replaced it". Bounded with the window census; menu phase only.
+                    if (!this.worldPassActive && this.menuWindowCensus > 0 && this.menuWindowCensus <= 64
+                            && this.frameTarget.colorImage() != 0L) {
+                        System.out.println("[Facet] FACET_MENU_PATCH window=" + this.menuWindowCensus
+                                + " identity=" + (identity == 0L ? "0"
+                                        : this.targetRegistry.currentIsMain() ? "main"
+                                        : "0x" + Long.toHexString(identity))
+                                + " frameImage=0x" + Long.toHexString(this.frameTarget.colorImage())
+                                + " logo=" + this.facet$patchMean(this.frameTarget.colorImage(), 228, 90, 64)
+                                + " button=" + this.facet$patchMean(this.frameTarget.colorImage(), 339, 324, 64)
+                                + " centre=" + this.facet$patchMean(this.frameTarget.colorImage(), 608, 328, 64));
+                    }
                     // Every window of frame 0, the centre of the frame image and of the pair, but only the changes are
                     // printed: the splash redraws its framebuffer many times in one presented frame, and the presented
                     // picture is whatever the last of those left. A state trace says which window whitened a frame
