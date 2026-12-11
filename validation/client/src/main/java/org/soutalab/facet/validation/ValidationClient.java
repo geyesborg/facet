@@ -2301,6 +2301,17 @@ public final class ValidationClient {
     private boolean facet$interopChecked;
     /** Set once the named-screen knob has been acted on, so the screen is opened once per leg. */
     private boolean facet$namedScreenOpened;
+    /**
+     * Pause-screen cycle state (issue #1121): with {@code screen=gamemenu} and
+     * {@code screenCyclePeriod>0} the pause screen is opened and closed repeatedly instead of
+     * once, so a leg can judge terrain presentation across repeated open/close - the acceptance
+     * shape for the intermittent terrain dropout behind the pause screen, which a single open
+     * at tick 30 (terrain still loading) cannot measure. Default period 0 keeps every existing
+     * leg's single-open behaviour unchanged.
+     */
+    private int facet$screenCycleOpens;
+    private int facet$screenCycleCloses;
+    private int facet$screenCycleNextTick = -1;
     /** The tick the named screen opened and the requested scroll amount, so the scroll runs once, five ticks later. */
     private int facet$namedScreenScrollTicks;
     private int facet$namedScreenScrollBy;
@@ -7150,7 +7161,40 @@ public final class ValidationClient {
         // options screen, so three legs read lineBatchesNarrowed=0 and the counter could not be accepted in principle.
         // This opens one of them by name, defaulting to nothing so no existing leg or calibration key moves.
         String screenRequest = HarnessConfig.string("screen", "");
-        if (worldTicks >= 30 && !facet$namedScreenOpened && !screenRequest.isEmpty()) {
+        int screenCyclePeriod = HarnessConfig.integer("screenCyclePeriod", 0);
+        boolean screenCycle = screenCyclePeriod > 0 && "gamemenu".equalsIgnoreCase(screenRequest);
+        if (screenCycle) {
+            int cycleStartTick = HarnessConfig.integer("screenCycleStartTick", 200);
+            int cycleCount = HarnessConfig.integer("screenCycleCount", 5);
+            if (this.facet$screenCycleNextTick < 0) {
+                this.facet$screenCycleNextTick = cycleStartTick;
+            }
+            if (worldTicks >= this.facet$screenCycleNextTick
+                    && this.facet$screenCycleCloses < cycleCount) {
+                boolean open = mc.currentScreen instanceof net.minecraft.client.gui.GuiIngameMenu;
+                if (!open && this.facet$screenCycleOpens < cycleCount) {
+                    mc.displayGuiScreen(new net.minecraft.client.gui.GuiIngameMenu());
+                    this.facet$screenCycleOpens++;
+                    if (this.facet$screenCycleOpens == 1) {
+                        report.addProperty("namedScreenOpened",
+                                net.minecraft.client.gui.GuiIngameMenu.class.getName());
+                        report.addProperty("namedScreenOpenedAtTick", worldTicks);
+                    }
+                    System.out.println("[Facet] FACET_SCREEN_CYCLE open=" + this.facet$screenCycleOpens
+                            + " tick=" + worldTicks);
+                } else if (open) {
+                    mc.displayGuiScreen(null);
+                    this.facet$screenCycleCloses++;
+                    System.out.println("[Facet] FACET_SCREEN_CYCLE close=" + this.facet$screenCycleCloses
+                            + " tick=" + worldTicks);
+                }
+                report.addProperty("screenCycleOpens", Integer.valueOf(this.facet$screenCycleOpens));
+                report.addProperty("screenCycleCloses", Integer.valueOf(this.facet$screenCycleCloses));
+                report.addProperty("screenCycleLastTick", Integer.valueOf(worldTicks));
+                this.facet$screenCycleNextTick = worldTicks + screenCyclePeriod;
+            }
+        }
+        if (!screenCycle && worldTicks >= 30 && !facet$namedScreenOpened && !screenRequest.isEmpty()) {
             facet$namedScreenOpened = true;
             try {
                 net.minecraft.client.gui.GuiScreen requested = null;
