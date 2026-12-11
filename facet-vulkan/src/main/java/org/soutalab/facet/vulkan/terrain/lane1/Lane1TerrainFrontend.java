@@ -4863,12 +4863,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // (pipelineFor reads faceCullEnabled and nothing else): the axis stream
             // culls back faces - its winding guarantee (see pipelineFor) makes every
             // packed quad front-facing from its outward side only. The general stream
-            // likewise culls back faces for SOLID and CUTOUT (!translucent), matching
-            // vanilla OpenGL's GL_CULL_FACE and FacetPackCompiler: cross-model plants
+            // likewise culls back faces for every kind, matching vanilla OpenGL's
+            // GL_CULL_FACE and FacetPackCompiler (whose terrain programs cull for
+            // every non-shadow kind, gbuffers_water included): cross-model plants
             // (tallgrass, flowers) bake coplanar front/back quad pairs with mirrored
             // UVs, so leaving culling off causes 1-ULP Z-fighting flicker while moving.
-            // TRANSLUCENT general draws keep culling off so underwater views of the
-            // single-sided top water surface remain visible.
+            // TRANSLUCENT general draws cull too: the liquid top surface is a
+            // single-sided quad wound for viewing from above, and vanilla does not
+            // draw its underside - keeping culling off here rendered the bright
+            // saturated water surface from underwater at ~2.1x vanilla's blue
+            // (item 28, leg727/leg743).
             axisPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(axisWords,
                             solid ? solidFragmentWords : cutout ? cutoutFragmentWords : fragmentWords),
@@ -4876,7 +4880,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     alphaCutoff(kind), !translucent, true, plan);
             generalPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(generalWords, solid ? solidGeneralFragmentWords : generalFragmentWords), formats, blend,
-                    alphaCutoff(kind), !translucent, !translucent, plan);
+                    alphaCutoff(kind), !translucent, true, plan);
         }
     }
 
