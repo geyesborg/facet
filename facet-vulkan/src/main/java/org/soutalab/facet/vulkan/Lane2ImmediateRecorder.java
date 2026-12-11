@@ -16724,6 +16724,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     }
                     this.frameTarget.endFrame();
                     org.soutalab.facet.vulkan.FramePassTimings.end("winEnd");
+                    // Issue #955 GUI discrimination, second seat: the boundary patch read the
+                    // rotated image, so it cannot say what this window left. Read the same
+                    // rectangles here, after the main menu window's submission, on the image
+                    // handle the window drew into - before the present rotates it away.
+                    if (!this.worldPassActive && this.targetRegistry.currentIsMain()
+                            && this.menuWindowCensus > 0 && this.menuWindowCensus <= 64
+                            && this.frameTarget.colorImage() != 0L) {
+                        System.out.println("[Facet] FACET_MENU_PATCH_POST window=" + this.menuWindowCensus
+                                + " frameImage=0x" + Long.toHexString(this.frameTarget.colorImage())
+                                + " logo=" + this.facet$patchMean(this.frameTarget.colorImage(), 228, 90, 64)
+                                + " button=" + this.facet$patchMean(this.frameTarget.colorImage(), 339, 324, 64)
+                                + " centre=" + this.facet$patchMean(this.frameTarget.colorImage(), 608, 328, 64));
+                    }
                     opened = false;
                     this.terrainStatistics.notePassSubmissions();
                     this.immediateStatistics.noteImmediateWindows();
