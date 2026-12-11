@@ -137,9 +137,7 @@ JitPack builds the `forge122` subproject with JDK 25. Its Maven publication uses
 
 ## Performance
 
-Frame rates measured with Facet's own benchmark legs. Each table is one GPU; where a
-table combines sessions, each row names its own build and form, and figures from
-different sessions are never placed in the same row. Reference figures are pinned
+Frame rates measured with Facet's own benchmark legs. Reference figures are pinned
 values measured once under the same conditions.
 
 ### AMD Radeon RX 6400 / Intel UHD Graphics 630 — 1280×720, measured 2026-12-10
@@ -165,29 +163,6 @@ pinned Celeritas frame time (≤ 0.302 ms) was judged unreachable without giving
 correctness, so the vanilla bar was reset to ≤ 0.6 ms; the RX 6400 result above
 meets it and is ahead of the pinned Celeritas line (0.604 ms). UHD 630 vanilla is
 not listed: it has no established measurement on the current build yet.
-
-### Intel HD Graphics 620 — 1280×720, measured 2026-12-06 – 2026-12-07
-
-Two sessions on this GPU; the rows are not from the same run, so each row names its
-own build and date. All are generated-world measurements (seed 12345678) at render
-distance 12, in flight; validation layers and present readback off (speed form). FPS
-is derived from the median (p50) frame time — p50 is the typical frame. Reference
-figures are pinned values measured once under the same conditions.
-
-| Scene | Facet | Reference | Build / form |
-| --- | ---: | ---: | --- |
-| Vanilla | 129 FPS | Celeritas: 208 FPS | `811ba3b0` (main), in flight, 2026-12-06. Runs: `agera-2x-plan-1206` |
-| BSL v10.1.8 | 23.0 FPS | Demonica (OpenGL) + BSL: 21.9 FPS | `811ba3b0` (main), in flight, 2026-12-06. Runs: `agera-2x-plan-1206` |
-| ComplementaryReimagined r5.9.3 | 20.2 FPS | Demonica (OpenGL) + Complementary: 10.5 FPS | `43b2ea33` (main), in flight, 2026-12-07. Runs: `leg566-1207` |
-
-The Complementary row is **+92% FPS** against the Demonica reference (Facet p50 frame
-time 49.574 ms; Demonica pinned at 95.273 ms). It is the first established
-Complementary measurement on this GPU since the pack's shader compilation ran away:
-on the builds immediately before it, compilation accumulated memory until the process
-was killed before the pack became active. The fix — a cap on transitive expansion in
-the register-pressure pass (PR #718) — is what made the run complete. At 20.2 FPS the
-pack is still just short of the project's own target of half the reference frame time
-(21.0 FPS).
 
 ## License
 
