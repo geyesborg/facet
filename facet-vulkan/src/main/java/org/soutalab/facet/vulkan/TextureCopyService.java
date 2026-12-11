@@ -552,38 +552,71 @@ public final class TextureCopyService {
                 // against 122.1 for a panorama-only frame) and the blur chain magnified it across the background.
                 boolean pendingBeforeCopy = this.host.hasPendingImmediateWork();
                 this.host.flushPendingBeforeGlDraw();
-                if (COPY_ORDER_PROBE && this.copyOrderLogs < 20) {
+                if (COPY_ORDER_PROBE && this.copyOrderLogs < 40 && this.host.presentSerial() >= 50) {
                     this.copyOrderLogs++;
                     // What the corner holds *after* the flush: the copy's own source, measured before the copy takes it.
                     // A landscape here means the draws land where they should and the blit reads elsewhere; the overlay's
                     // text means the panorama is not drawn yet at this point in the frame.
                     String corner = "unread";
-                    if (this.host.frameTarget() != null && x == 0 && y == 0 && width <= 256 && height <= 256) {
+                    if (x == 0 && y == 0 && width <= 256 && height <= 256) {
                         // Wait first: without it the read can see the image as it stood before this frame's draws were
                         // executed, which is how "the corner holds text" was measured on schedules that had simply not
-                        // run yet.
+                        // run yet. Read the copy's own source image, not the frame target: on the borrowed-window
+                        // route they are different images, and the frame target's corner is the previous present's
+                        // composite (measured 2026-12-11: corner RGB matched the final frame's top-left, logo
+                        // fragment included, identical across all seven blur copies).
+                        this.host.submitCopySource();
                         this.host.waitForIdle();
-                        int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, width, height,
-                                this.host.frameTarget().colorImageLayout());
+                        int[] probe = readImageRectangle(image, x, y, width, height,
+                                facet$readRestingLayout(image));
                         if (probe != null && probe.length > 0) {
-                            long sum = 0L;
+                            long sumR = 0L;
+                            long sumG = 0L;
+                            long sumB = 0L;
                             int bright = 0;
                             for (int pixel : probe) {
                                 int r = (pixel >> 16) & 0xFF;
                                 int g = (pixel >> 8) & 0xFF;
                                 int b = pixel & 0xFF;
-                                sum += r + g + b;
+                                sumR += r;
+                                sumG += g;
+                                sumB += b;
                                 if (r + g + b > 690) {
                                     bright++;
                                 }
                             }
-                            corner = String.format(java.util.Locale.ROOT, "mean=%.1f bright=%.4f",
-                                    Float.valueOf((float) ((double) sum / (double) (probe.length * 3))),
+                            corner = String.format(java.util.Locale.ROOT,
+                                    "mean=%.1f rgb=%.1f,%.1f,%.1f bright=%.4f",
+                                    Float.valueOf((float) ((double) (sumR + sumG + sumB)
+                                            / (double) (probe.length * 3))),
+                                    Float.valueOf((float) ((double) sumR / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumG / (double) probe.length)),
+                                    Float.valueOf((float) ((double) sumB / (double) probe.length)),
                                     Float.valueOf((float) bright / (float) probe.length));
+                            if (VulkanGlTexture.mirrorDumpConfigured()) {
+                                java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil
+                                        .memAlloc(width * height * 4);
+                                try {
+                                    for (int index = 0; index < probe.length; index++) {
+                                        int value = probe[index];
+                                        rgba.put(index * 4, (byte) ((value >> 16) & 0xFF));
+                                        rgba.put(index * 4 + 1, (byte) ((value >> 8) & 0xFF));
+                                        rgba.put(index * 4 + 2, (byte) (value & 0xFF));
+                                        rgba.put(index * 4 + 3, (byte) ((value >>> 24) & 0xFF));
+                                    }
+                                    VulkanGlTexture.dumpStageImage(
+                                            "corner-p" + this.host.presentSerial() + "-c"
+                                                    + (this.copiesThisPresent + 1),
+                                            rgba, width, height);
+                                } finally {
+                                    org.lwjgl.system.MemoryUtil.memFree(rgba);
+                                }
+                            }
                         }
                     }
                     System.out.println("[Facet] FACET_COPY_ORDER present=" + this.host.presentSerial()
-                            + " call=" + (this.copiesThisPresent + 1) + " pending=" + pendingBeforeCopy
+                            + " call=" + (this.copiesThisPresent + 1)
+                            + " pending=" + pendingBeforeCopy
                             + " src=" + x + "," + y + " " + width + "x" + height + " corner=" + corner);
                 }
                 if (!this.host.submitCopySource()) {
@@ -621,7 +654,10 @@ public final class TextureCopyService {
                         this.textureCopyBlits++;
                         putCopyCache(copyCacheIndex, destName, level, xoffset, yoffset, x, y, width, height, image,
                                 copyMarker);
+                        this.copiesThisPresent++;
+                        this.copyCallsThisPresent++;
                         this.textureCopiesServed++;
+                        this.textureCopiesServedThisPresent++;
                         this.textureCopiesServedLastPresent++;
                         return "served";
                     }
