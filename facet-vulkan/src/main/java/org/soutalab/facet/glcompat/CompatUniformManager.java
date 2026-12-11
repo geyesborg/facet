@@ -19,6 +19,7 @@ import org.soutalab.facet.glcompat.states.MaterialState;
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
+import org.joml.Vector4f;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL20;
@@ -82,29 +83,24 @@ public class CompatUniformManager {
 
     private static final String[] UNIFORM_NAMES;
 
+    /** Names of the fixed slots 0..19, in slot order. */
+    private static final String[] BASE_NAMES = {
+        "glsm_ModelViewMatrix", "glsm_ModelViewMatrixInverse",
+        "glsm_ProjectionMatrix", "glsm_ProjectionMatrixInverse",
+        "glsm_NormalMatrix", "glsm_LightmapTextureMatrix",
+        "glsm_FogDensity", "glsm_FogStart",
+        "glsm_FogEnd", "glsm_FogColor",
+        "iris_ModelViewMatrix", "iris_ProjectionMatrix",
+        "iris_NormalMatrix", "iris_LightmapTextureMatrix",
+        "iris_TextureMatrix", "glsm_currentAlphaTest",
+        "glsm_SceneColor", "glsm_ClipPlane[0]",
+        "glsm_ClipPlanesEnabled", "iris_ColorModulator",
+    };
+
     static {
         UNIFORM_NAMES = new String[LOC_COUNT];
-        UNIFORM_NAMES[LOC_MODELVIEW] = "glsm_ModelViewMatrix";
-        UNIFORM_NAMES[LOC_MODELVIEW_INVERSE] = "glsm_ModelViewMatrixInverse";
-        UNIFORM_NAMES[LOC_PROJECTION] = "glsm_ProjectionMatrix";
-        UNIFORM_NAMES[LOC_PROJECTION_INVERSE] = "glsm_ProjectionMatrixInverse";
-        UNIFORM_NAMES[LOC_NORMAL] = "glsm_NormalMatrix";
-        UNIFORM_NAMES[LOC_LIGHTMAP_TEXTURE_MATRIX] = "glsm_LightmapTextureMatrix";
-        UNIFORM_NAMES[LOC_FOG_DENSITY] = "glsm_FogDensity";
-        UNIFORM_NAMES[LOC_FOG_START] = "glsm_FogStart";
-        UNIFORM_NAMES[LOC_FOG_END] = "glsm_FogEnd";
-        UNIFORM_NAMES[LOC_FOG_COLOR] = "glsm_FogColor";
-        UNIFORM_NAMES[LOC_IRIS_MODELVIEW] = "iris_ModelViewMatrix";
-        UNIFORM_NAMES[LOC_IRIS_PROJECTION] = "iris_ProjectionMatrix";
-        UNIFORM_NAMES[LOC_IRIS_NORMAL] = "iris_NormalMatrix";
-        UNIFORM_NAMES[LOC_IRIS_LIGHTMAP_TEXTURE_MATRIX] = "iris_LightmapTextureMatrix";
-        UNIFORM_NAMES[LOC_IRIS_TEXTURE_MATRIX] = "iris_TextureMatrix";
-        UNIFORM_NAMES[LOC_ALPHA_TEST_REF] = "glsm_currentAlphaTest";
-        UNIFORM_NAMES[LOC_SCENE_COLOR] = "glsm_SceneColor";
-        UNIFORM_NAMES[LOC_CLIP_PLANES] = "glsm_ClipPlane[0]";
-        UNIFORM_NAMES[LOC_CLIP_PLANES_ENABLED] = "glsm_ClipPlanesEnabled";
+        System.arraycopy(BASE_NAMES, 0, UNIFORM_NAMES, 0, BASE_NAMES.length);
         UNIFORM_NAMES[LOC_CLIP_PLANE_MASK] = "glsm_ClipPlaneMask";
-        UNIFORM_NAMES[LOC_IRIS_COLOR_MODULATOR] = "iris_ColorModulator";
         for (int li = 0; li < 2; li++) {
             for (int fi = 0; fi < LIGHT_FIELDS; fi++) {
                 UNIFORM_NAMES[LOC_LIGHT_BASE + li * LIGHT_FIELDS + fi] = "glsm_LightSource[" + li + "]." + LIGHT_FIELD_NAMES[fi];
@@ -277,101 +273,90 @@ public class CompatUniformManager {
         state.markTextureMatrixUploaded(GLStateManager.getTexMatrixGeneration());
     }
 
+    // Guarded uploads: a -1 location (uniform absent from the program) is a no-op.
+    private static void u1f(int[] locs, int slot, float value) {
+        if (locs[slot] != -1) EXECUTOR.uniform1f(locs[slot], value);
+    }
+
+    private static void u1i(int[] locs, int slot, int value) {
+        if (locs[slot] != -1) EXECUTOR.uniform1i(locs[slot], value);
+    }
+
+    private static void u4f(int[] locs, int slot, Vector4f v) {
+        if (locs[slot] != -1) EXECUTOR.uniform4f(locs[slot], v.x, v.y, v.z, v.w);
+    }
+
+    private static void send4(FloatBuffer buf, int loc, float x, float y, float z, float w) {
+        buf.clear();
+        buf.put(x).put(y).put(z).put(w);
+        buf.flip();
+        EXECUTOR.uniform4(loc, buf);
+    }
+
+    /** One matrix into the shared buffer, fanned out to the glsm and iris slots in that order. */
+    private static void mat4Pair(int[] locs, int glsmSlot, int irisSlot, Matrix4f matrix, UploadBuffers buffers) {
+        if (locs[glsmSlot] == -1 && locs[irisSlot] == -1) return;
+        matrix.get(buffers.mat4Buf);
+        if (locs[glsmSlot] != -1) EXECUTOR.uniformMatrix4(locs[glsmSlot], false, buffers.mat4Buf);
+        if (locs[irisSlot] != -1) EXECUTOR.uniformMatrix4(locs[irisSlot], false, buffers.mat4Buf);
+    }
+
+    private static void mat4Inverse(int[] locs, int slot, Matrix4f matrix, UploadBuffers buffers) {
+        if (locs[slot] == -1) return;
+        matrix.invert(buffers.scratchMatrix);
+        buffers.scratchMatrix.get(buffers.mat4Buf);
+        EXECUTOR.uniformMatrix4(locs[slot], false, buffers.mat4Buf);
+    }
+
+    private static void texMat(int[] locs, int slot, int unit, UploadBuffers buffers) {
+        if (locs[slot] == -1) return;
+        GLStateManager.getTextures().getTextureUnitMatrix(unit).get(buffers.mat4Buf);
+        EXECUTOR.uniformMatrix4(locs[slot], false, buffers.mat4Buf);
+    }
+
     private static void uploadMatrices(int[] locs, boolean mvChanged, boolean projChanged, boolean texMatChanged) {
         final Matrix4f mv = GLStateManager.getModelViewMatrix();
         final Matrix4f proj = GLStateManager.getProjectionMatrix();
         final UploadBuffers buffers = UPLOAD_BUFFERS.get();
 
         if (mvChanged) {
-            // ModelView
-            if (locs[LOC_MODELVIEW] != -1 || locs[LOC_IRIS_MODELVIEW] != -1) {
-                mv.get(buffers.mat4Buf);
-                if (locs[LOC_MODELVIEW] != -1) {
-                    EXECUTOR.uniformMatrix4(locs[LOC_MODELVIEW], false, buffers.mat4Buf);
-                }
-                if (locs[LOC_IRIS_MODELVIEW] != -1) {
-                    EXECUTOR.uniformMatrix4(locs[LOC_IRIS_MODELVIEW], false, buffers.mat4Buf);
-                }
-            }
+            mat4Pair(locs, LOC_MODELVIEW, LOC_IRIS_MODELVIEW, mv, buffers);
+            mat4Inverse(locs, LOC_MODELVIEW_INVERSE, mv, buffers);
 
-            // ModelView Inverse
-            if (locs[LOC_MODELVIEW_INVERSE] != -1) {
-                mv.invert(buffers.scratchMatrix);
-                buffers.scratchMatrix.get(buffers.mat4Buf);
-                EXECUTOR.uniformMatrix4(locs[LOC_MODELVIEW_INVERSE], false, buffers.mat4Buf);
-            }
-
-            // Normal Matrix (inverse-transpose of upper-left 3x3 of ModelView)
+            // Normal matrix (inverse-transpose of upper-left 3x3 of ModelView), glsm slot then iris slot
             if (locs[LOC_NORMAL] != -1 || locs[LOC_IRIS_NORMAL] != -1) {
                 mv.normal(buffers.normalMatrix);
                 buffers.normalMatrix.get(buffers.mat3Buf);
-                if (locs[LOC_NORMAL] != -1) {
-                    EXECUTOR.uniformMatrix3(locs[LOC_NORMAL], false, buffers.mat3Buf);
-                }
-                if (locs[LOC_IRIS_NORMAL] != -1) {
-                    EXECUTOR.uniformMatrix3(locs[LOC_IRIS_NORMAL], false, buffers.mat3Buf);
-                }
+                if (locs[LOC_NORMAL] != -1) EXECUTOR.uniformMatrix3(locs[LOC_NORMAL], false, buffers.mat3Buf);
+                if (locs[LOC_IRIS_NORMAL] != -1) EXECUTOR.uniformMatrix3(locs[LOC_IRIS_NORMAL], false, buffers.mat3Buf);
             }
         }
 
         if (projChanged) {
-            // Projection
-            if (locs[LOC_PROJECTION] != -1 || locs[LOC_IRIS_PROJECTION] != -1) {
-                proj.get(buffers.mat4Buf);
-                if (locs[LOC_PROJECTION] != -1) {
-                    EXECUTOR.uniformMatrix4(locs[LOC_PROJECTION], false, buffers.mat4Buf);
-                }
-                if (locs[LOC_IRIS_PROJECTION] != -1) {
-                    EXECUTOR.uniformMatrix4(locs[LOC_IRIS_PROJECTION], false, buffers.mat4Buf);
-                }
-            }
-
-            // Projection Inverse
-            if (locs[LOC_PROJECTION_INVERSE] != -1) {
-                proj.invert(buffers.scratchMatrix);
-                buffers.scratchMatrix.get(buffers.mat4Buf);
-                EXECUTOR.uniformMatrix4(locs[LOC_PROJECTION_INVERSE], false, buffers.mat4Buf);
-            }
+            mat4Pair(locs, LOC_PROJECTION, LOC_IRIS_PROJECTION, proj, buffers);
+            mat4Inverse(locs, LOC_PROJECTION_INVERSE, proj, buffers);
         }
 
         if (texMatChanged) {
-            // Iris lightmap texture matrix (constant)
+            // Iris lightmap matrix is the precomputed constant; the glsm slot takes the
+            // live unit-1 matrix and the iris texture slot the live unit-0 matrix.
             if (locs[LOC_IRIS_LIGHTMAP_TEXTURE_MATRIX] != -1) {
                 EXECUTOR.uniformMatrix4(locs[LOC_IRIS_LIGHTMAP_TEXTURE_MATRIX], false, buffers.lightmapMatrixBuf);
             }
-
-            // glsm_LightmapTextureMatrix — actual GLSM texture unit 1 matrix (set by enableLightmap())
-            if (locs[LOC_LIGHTMAP_TEXTURE_MATRIX] != -1) {
-                GLStateManager.getTextures().getTextureUnitMatrix(1).get(buffers.mat4Buf);
-                EXECUTOR.uniformMatrix4(locs[LOC_LIGHTMAP_TEXTURE_MATRIX], false, buffers.mat4Buf);
-            }
-
-            // iris_TextureMatrix — texture unit 0 matrix (animated by glints, etc.)
-            if (locs[LOC_IRIS_TEXTURE_MATRIX] != -1) {
-                GLStateManager.getTextures().getTextureUnitMatrix(0).get(buffers.mat4Buf);
-                EXECUTOR.uniformMatrix4(locs[LOC_IRIS_TEXTURE_MATRIX], false, buffers.mat4Buf);
-            }
+            texMat(locs, LOC_LIGHTMAP_TEXTURE_MATRIX, 1, buffers);
+            texMat(locs, LOC_IRIS_TEXTURE_MATRIX, 0, buffers);
         }
     }
 
     private static void uploadFragmentUniforms(int[] locs) {
         // Fog uniforms
         FogStateStack fog = GLStateManager.getFogState();
-        FloatBuffer vec4Buf = UPLOAD_BUFFERS.get().vec4Buf;
-        if (locs[LOC_FOG_DENSITY] != -1) {
-            EXECUTOR.uniform1f(locs[LOC_FOG_DENSITY], Math.max(0.0f, fog.getDensity()));
-        }
-        if (locs[LOC_FOG_START] != -1) {
-            EXECUTOR.uniform1f(locs[LOC_FOG_START], fog.getStart());
-        }
-        if (locs[LOC_FOG_END] != -1) {
-            EXECUTOR.uniform1f(locs[LOC_FOG_END], fog.getEnd());
-        }
+        u1f(locs, LOC_FOG_DENSITY, Math.max(0.0f, fog.getDensity()));
+        u1f(locs, LOC_FOG_START, fog.getStart());
+        u1f(locs, LOC_FOG_END, fog.getEnd());
         if (locs[LOC_FOG_COLOR] != -1) {
-            vec4Buf.clear();
-            vec4Buf.put((float) fog.getFogColor().x).put((float) fog.getFogColor().y).put((float) fog.getFogColor().z).put(fog.getFogAlpha());
-            vec4Buf.flip();
-            EXECUTOR.uniform4(locs[LOC_FOG_COLOR], vec4Buf);
+            send4(UPLOAD_BUFFERS.get().vec4Buf, locs[LOC_FOG_COLOR],
+                (float) fog.getFogColor().x, (float) fog.getFogColor().y, (float) fog.getFogColor().z, fog.getFogAlpha());
         }
 
         // Alpha test reference — core profile replacement for GL_ALPHA_TEST
@@ -394,11 +379,8 @@ public class CompatUniformManager {
         }
 
         final var color = GLStateManager.getColor();
-        FloatBuffer vec4Buf = UPLOAD_BUFFERS.get().vec4Buf;
-        vec4Buf.clear();
-        vec4Buf.put(color.getRed()).put(color.getGreen()).put(color.getBlue()).put(color.getAlpha());
-        vec4Buf.flip();
-        EXECUTOR.uniform4(locs[LOC_IRIS_COLOR_MODULATOR], vec4Buf);
+        send4(UPLOAD_BUFFERS.get().vec4Buf, locs[LOC_IRIS_COLOR_MODULATOR],
+            color.getRed(), color.getGreen(), color.getBlue(), color.getAlpha());
     }
 
     /**
@@ -407,14 +389,11 @@ public class CompatUniformManager {
     private static void uploadSceneColor(int[] locs) {
         final MaterialState mat = GLStateManager.getFrontMaterial();
         final LightModelState lm = GLStateManager.getLightModel();
-        FloatBuffer vec4Buf = UPLOAD_BUFFERS.get().vec4Buf;
-        vec4Buf.clear();
-        vec4Buf.put(mat.emission.x + mat.ambient.x * lm.ambient.x)
-               .put(mat.emission.y + mat.ambient.y * lm.ambient.y)
-               .put(mat.emission.z + mat.ambient.z * lm.ambient.z)
-               .put(mat.diffuse.w);
-        vec4Buf.flip();
-        EXECUTOR.uniform4(locs[LOC_SCENE_COLOR], vec4Buf);
+        send4(UPLOAD_BUFFERS.get().vec4Buf, locs[LOC_SCENE_COLOR],
+            mat.emission.x + mat.ambient.x * lm.ambient.x,
+            mat.emission.y + mat.ambient.y * lm.ambient.y,
+            mat.emission.z + mat.ambient.z * lm.ambient.z,
+            mat.diffuse.w);
     }
 
     private static void uploadLightSources(int[] locs) {
@@ -424,14 +403,10 @@ public class CompatUniformManager {
             final int base = LOC_LIGHT_BASE + li * LIGHT_FIELDS;
             final LightState light = lights[li];
 
-            if (locs[base + LF_AMBIENT] != -1)
-                EXECUTOR.uniform4f(locs[base + LF_AMBIENT], light.ambient.x, light.ambient.y, light.ambient.z, light.ambient.w);
-            if (locs[base + LF_DIFFUSE] != -1)
-                EXECUTOR.uniform4f(locs[base + LF_DIFFUSE], light.diffuse.x, light.diffuse.y, light.diffuse.z, light.diffuse.w);
-            if (locs[base + LF_SPECULAR] != -1)
-                EXECUTOR.uniform4f(locs[base + LF_SPECULAR], light.specular.x, light.specular.y, light.specular.z, light.specular.w);
-            if (locs[base + LF_POSITION] != -1)
-                EXECUTOR.uniform4f(locs[base + LF_POSITION], light.position.x, light.position.y, light.position.z, light.position.w);
+            u4f(locs, base + LF_AMBIENT, light.ambient);
+            u4f(locs, base + LF_DIFFUSE, light.diffuse);
+            u4f(locs, base + LF_SPECULAR, light.specular);
+            u4f(locs, base + LF_POSITION, light.position);
             if (locs[base + LF_HALF_VECTOR] != -1) {
                 // halfVector = normalize(normalize(position.xyz) + eye), eye=(0,0,1) for infinite viewer
                 float hx, hy, hz;
@@ -454,28 +429,23 @@ public class CompatUniformManager {
                 EXECUTOR.uniform4f(locs[base + LF_HALF_VECTOR], hx, hy, hz, 0.0f);
             }
             if (locs[base + LF_SPOT_DIRECTION] != -1) EXECUTOR.uniform3f(locs[base + LF_SPOT_DIRECTION], light.spotDirection.x, light.spotDirection.y, light.spotDirection.z);
-            if (locs[base + LF_SPOT_EXPONENT] != -1) EXECUTOR.uniform1f(locs[base + LF_SPOT_EXPONENT], light.spotExponent);
-            if (locs[base + LF_SPOT_CUTOFF] != -1) EXECUTOR.uniform1f(locs[base + LF_SPOT_CUTOFF], light.spotCutoff);
-            if (locs[base + LF_SPOT_COS_CUTOFF] != -1) EXECUTOR.uniform1f(locs[base + LF_SPOT_COS_CUTOFF], light.spotCosCutoff);
-            if (locs[base + LF_CONSTANT_ATTEN] != -1) EXECUTOR.uniform1f(locs[base + LF_CONSTANT_ATTEN], light.constantAttenuation);
-            if (locs[base + LF_LINEAR_ATTEN] != -1) EXECUTOR.uniform1f(locs[base + LF_LINEAR_ATTEN], light.linearAttenuation);
-            if (locs[base + LF_QUADRATIC_ATTEN] != -1) EXECUTOR.uniform1f(locs[base + LF_QUADRATIC_ATTEN], light.quadraticAttenuation);
+            u1f(locs, base + LF_SPOT_EXPONENT, light.spotExponent);
+            u1f(locs, base + LF_SPOT_CUTOFF, light.spotCutoff);
+            u1f(locs, base + LF_SPOT_COS_CUTOFF, light.spotCosCutoff);
+            u1f(locs, base + LF_CONSTANT_ATTEN, light.constantAttenuation);
+            u1f(locs, base + LF_LINEAR_ATTEN, light.linearAttenuation);
+            u1f(locs, base + LF_QUADRATIC_ATTEN, light.quadraticAttenuation);
         }
     }
 
     private static void uploadMaterial(int[] locs) {
         if (!hasUniformLocation(locs, LOC_MAT_BASE, MAT_FIELDS)) return;
         final MaterialState mat = GLStateManager.getFrontMaterial();
-        if (locs[LOC_MAT_BASE + MF_EMISSION] != -1)
-            EXECUTOR.uniform4f(locs[LOC_MAT_BASE + MF_EMISSION], mat.emission.x, mat.emission.y, mat.emission.z, mat.emission.w);
-        if (locs[LOC_MAT_BASE + MF_AMBIENT] != -1)
-            EXECUTOR.uniform4f(locs[LOC_MAT_BASE + MF_AMBIENT], mat.ambient.x, mat.ambient.y, mat.ambient.z, mat.ambient.w);
-        if (locs[LOC_MAT_BASE + MF_DIFFUSE] != -1)
-            EXECUTOR.uniform4f(locs[LOC_MAT_BASE + MF_DIFFUSE], mat.diffuse.x, mat.diffuse.y, mat.diffuse.z, mat.diffuse.w);
-        if (locs[LOC_MAT_BASE + MF_SPECULAR] != -1)
-            EXECUTOR.uniform4f(locs[LOC_MAT_BASE + MF_SPECULAR], mat.specular.x, mat.specular.y, mat.specular.z, mat.specular.w);
-        if (locs[LOC_MAT_BASE + MF_SHININESS] != -1)
-            EXECUTOR.uniform1f(locs[LOC_MAT_BASE + MF_SHININESS], mat.shininess);
+        u4f(locs, LOC_MAT_BASE + MF_EMISSION, mat.emission);
+        u4f(locs, LOC_MAT_BASE + MF_AMBIENT, mat.ambient);
+        u4f(locs, LOC_MAT_BASE + MF_DIFFUSE, mat.diffuse);
+        u4f(locs, LOC_MAT_BASE + MF_SPECULAR, mat.specular);
+        u1f(locs, LOC_MAT_BASE + MF_SHININESS, mat.shininess);
     }
 
     static boolean hasUniformLocation(int[] locations, int offset, int count) {
@@ -488,12 +458,8 @@ public class CompatUniformManager {
     }
 
     private static void uploadClipPlanes(int[] locs) {
-        if (locs[LOC_CLIP_PLANE_MASK] != -1) {
-            EXECUTOR.uniform1i(locs[LOC_CLIP_PLANE_MASK], GLStateManager.ctx().clipPlaneEnabledMask);
-        }
-        if (locs[LOC_CLIP_PLANES_ENABLED] != -1) {
-            EXECUTOR.uniform1i(locs[LOC_CLIP_PLANES_ENABLED], GLStateManager.anyClipPlaneEnabled() ? 1 : 0);
-        }
+        u1i(locs, LOC_CLIP_PLANE_MASK, GLStateManager.ctx().clipPlaneEnabledMask);
+        u1i(locs, LOC_CLIP_PLANES_ENABLED, GLStateManager.anyClipPlaneEnabled() ? 1 : 0);
         if (locs[LOC_CLIP_PLANES] != -1) {
             final ClipPlaneState cps = GLStateManager.getClipPlaneState();
             FloatBuffer clipPlaneBuf = UPLOAD_BUFFERS.get().clipPlaneBuf;
