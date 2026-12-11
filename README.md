@@ -60,7 +60,7 @@ Facet owns the entire rendering pipeline, so the renderer and shader mods in its
 - **LOD mods** — LOD is a supported, built-in feature of Facet: its own LOD system (Lane 4) builds simplified terrain from live chunks and from region files on disk, and draws it beyond the loaded area in the same pipeline. The video-settings toggle is off by default for now, while the final LOD acceptance gates complete.
 
 - **Gnetum** — HUD caching. Facet caches the HUD into front/back targets, redraws only a rotating pass of elements per frame (partitioned by measured element cost), and composites the completed front face each frame. It is built in and on by default (`useHudCache` in the video settings); elements without a reliable dirty signal stay on the every-frame path.
-- **SmoothFont** — font rendering quality. Facet already draws text on its own native batched glyph path, which is why SmoothFont cannot coexist with it. The supersampled-glyph quality replacement (clean glyphs at fractional GUI scales) is in progress, not finished — this entry tracks that work rather than claiming it.
+- **SmoothFont** — font rendering quality. Facet already draws text on its own native batched glyph path, which is why SmoothFont cannot coexist with it. The glyph atlas is supersampled (bilinearly upscaled, cell-clamped, linear-filtered), so glyphs stay clean at fractional GUI scales instead of snapping to whole texels.
 
 One item is a goal rather than a finished replacement: the **Angelica** stack as a whole — a Vulkan-native counterpart to the 1.7.10 GL-backend mod. Facet's Direct-GL converter already serves the mods that issue raw OpenGL calls; full Angelica equivalence is the stated design target, not a claim.
 
@@ -246,8 +246,8 @@ The main mechanisms, roughly in order of where frame time goes:
 
 Numbers in this README come from Facet's own benchmark legs on real hardware,
 with reference figures pinned from measurements under the same conditions. Where
-a feature is unfinished (LOD's final acceptance gates, the SmoothFont quality
-replacement above), the text says so instead of rounding it up to done.
+a feature is unfinished (LOD's final acceptance gates above), the text says so
+instead of rounding it up to done.
 
 ## License
 

@@ -7,7 +7,6 @@ import net.minecraft.client.renderer.texture.TextureUtil;
 import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.util.ResourceLocation;
 
-import java.awt.Graphics;
 import java.awt.image.BufferedImage;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -34,6 +33,16 @@ import org.soutalab.facet.core.DebugProps;
  * the one texture, a whole string draws with one bind and one texture, and the drawn pixels are the bytes this class
  * wrote - there is no per-page texture resolution left to misaddress.
  * <p>
+ * <p>
+ * Supersampling (the SmoothFont replacement): the sheets are bitmaps, so a glyph has no outline to re-rasterise
+ * at a higher resolution - what fractional GUI scales need is a reconstruction filter instead of nearest-texel
+ * stepping, which makes stroke widths alternate by a whole device pixel. The atlas therefore stores each sheet
+ * bilinearly upscaled by {@link #supersample} (cell-clamped, so no neighbouring glyph bleeds into an edge texel)
+ * and uploads with linear filtering; sampling the upscaled atlas at a fractional scale then interpolates the
+ * glyph instead of snapping it, and at an exact integer scale the sample points land back on the source texels.
+ * The factor adapts to the packed size ({@link #chooseSupersample}) so a full unicode pack or an HD font pack
+ * keeps a bounded atlas - those already carry more texels per glyph than the vanilla sheets do.
+ * <p>
  * Layout: a 16x16 grid of {@link #unicodeDim}-sized page cells, page {@code p} at
  * {@code ((p & 15) * unicodeDim, (p >> 4) * unicodeDim)}, with the ASCII sheet drawn underneath at
  * {@code (0, 16 * unicodeDim)} in its own {@link #asciiDim} square. The UV helpers answer the same rectangle for the
@@ -54,11 +63,36 @@ public final class FacetFontAtlas {
     private static final boolean MIRROR_FONT_ATLAS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.mirrorFontAtlas");
     private static final String ATLAS_DUMP = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.fontAtlas.dump");
 
-    /** The unicode page edge length this build measured from the resources (vanilla ships 256). */
+    /** The unicode page cell edge in atlas pixels: the measured sheet edge times {@link #supersample}. */
     private static int unicodeDim = 256;
 
-    /** The ASCII sheet edge length this build measured (vanilla ships 128). */
+    /** The ASCII strip edge in atlas pixels: the measured sheet edge times {@link #supersample}. */
     private static int asciiDim = 128;
+
+    /** Bilinear upscale factor the current atlas was rasterised with; 1 when the packed atlas is already large. */
+    private static int supersample = 1;
+
+    /** Widest/tallest atlas edge the supersampler will produce, whatever the pack ships. */
+    static final int MAX_ATLAS_DIM = 8192;
+
+    /** Texel budget for the supersampled atlas (gray+alpha: twice this many heap bytes, transiently). */
+    static final long MAX_ATLAS_TEXELS = 33_554_432L;
+
+    /**
+     * {@return the supersample factor for a packed atlas of {@code atlasW x atlasH} source pixels}: 4 for the
+     * vanilla page set, less as the packed atlas grows, never past {@link #MAX_ATLAS_DIM} on an edge or
+     * {@link #MAX_ATLAS_TEXELS} in area. Pure, so the budget is unit-testable without a resource manager.
+     */
+    static int chooseSupersample(int atlasW, int atlasH) {
+        for (int factor : new int[] {4, 2}) {
+            long w = (long) atlasW * factor;
+            long h = (long) atlasH * factor;
+            if (w <= MAX_ATLAS_DIM && h <= MAX_ATLAS_DIM && w * h <= MAX_ATLAS_TEXELS) {
+                return factor;
+            }
+        }
+        return 1;
+    }
     private static ResourceLocation asciiSource = ASCII_LOCATION;
     private static boolean asciiLinear;
 
@@ -183,12 +217,15 @@ public final class FacetFontAtlas {
         // The page's origin in the compacted atlas: present pages are packed, absent ones share the blank cell.
         float pageX = pageOriginX(page);
         float pageY = pageOriginY(page);
-        float x = pageX + (ch % 16 * 16) + f;
-        float y = pageY + (ch & 255) / 16 * 16;
-        out[0] = x / atlasW;
-        out[1] = y / atlasH;
-        out[2] = (x + f4) / atlasW;
-        out[3] = (y + 15.98F) / atlasH;
+        // Source texels scale by the supersampled cell size (vanilla sheet: 256); the half-texel inset keeps
+        // linear samples inside this glyph's ink instead of the neighbouring cell's.
+        float scale = unicodeDim / 256.0F;
+        float x = pageX + ((ch % 16 * 16) + f) * scale;
+        float y = pageY + ((ch & 255) / 16 * 16) * scale;
+        out[0] = (x + 0.5F) / atlasW;
+        out[1] = (y + 0.5F) / atlasH;
+        out[2] = (x + Math.max(1.0F, f4 * scale) - 0.5F) / atlasW;
+        out[3] = (y + 15.98F * scale - 0.5F) / atlasH;
     }
 
     /** {@return the atlas-space x origin of unicode page {@code page}, from the packing that built this atlas}. */
@@ -220,10 +257,11 @@ public final class FacetFontAtlas {
         float f = (float) width - 0.01F;
         float x = (index % 16 * 8) * scale;
         float y = asciiOriginY() + (index / 16 * 8) * scale;
-        out[0] = x / atlasW;
-        out[1] = y / atlasH;
-        out[2] = (x + (f - 1.0F) * scale) / atlasW;
-        out[3] = (y + 7.99F * scale) / atlasH;
+        // Half-texel inset, as in unicodeUV: linear filtering must not pull the neighbouring cell in.
+        out[0] = (x + 0.5F) / atlasW;
+        out[1] = (y + 0.5F) / atlasH;
+        out[2] = (x + Math.max(1.0F, (f - 1.0F) * scale) - 0.5F) / atlasW;
+        out[3] = (y + 7.99F * scale - 0.5F) / atlasH;
     }
 
     /** Coordinates for pack glyphs whose ink width is independent of the pen advance. */
@@ -231,8 +269,9 @@ public final class FacetFontAtlas {
         float scale = asciiDim / 128.0F;
         float left = (index % 16 * 8) * scale;
         float top = asciiOriginY() + (index / 16 * 8) * scale;
-        // Keep linear samples inside the glyph cell, including the last row of a page.
-        float inset = asciiLinear ? 0.5F : 0.0F;
+        // Keep linear samples inside the glyph cell, including the last row of a page. The atlas always
+        // uploads linear now (supersampling), so the inset is unconditional.
+        float inset = 0.5F;
         out[0] = (left + inset) / atlasW;
         out[1] = (top + inset) / atlasH;
         out[2] = (left + Math.max(inset, ink * scale - inset)) / atlasW;
@@ -275,7 +314,8 @@ public final class FacetFontAtlas {
         registerAtlasRemaps();
         System.out.println("[Facet] font atlas built: " + atlasW + "x" + atlasH
                 + " " + (packing != null ? packing.toString() : "packing=none")
-                + " unicodeDim=" + unicodeDim + " asciiDim=" + asciiDim + " texture=" + atlasName
+                + " unicodeDim=" + unicodeDim + " asciiDim=" + asciiDim + " supersample=" + supersample
+                + " texture=" + atlasName
                 + " imageBytes=" + atlasImageBytes + " loadFailures=" + loadFailureCount()
                 + " format=" + (org.soutalab.facet.vulkan.GrayAlphaImage.isGrayAlpha(image) ? "gray+alpha" : "argb"));
         if (MIRROR_FONT_ATLAS) {
@@ -363,8 +403,13 @@ public final class FacetFontAtlas {
             measuredAscii = asciiSheet.getWidth();
         }
         // 128 is the vanilla sheet size; a missing one draws a blank strip like a missing page.
-        unicodeDim = measuredPage;
-        asciiDim = measuredAscii;
+        // Supersampling: plan once at source size to price the factor, then plan the atlas at the scaled cell
+        // size. Every geometry helper reads unicodeDim/asciiDim, so the scaled dims are the one place the
+        // factor enters the UV math (unicodeUV/asciiUV divide by the vanilla sheet size).
+        FacetFontAtlasPacking sourcePlan = FacetFontAtlasPacking.plan(measuredPage, measuredAscii, present);
+        supersample = chooseSupersample(sourcePlan.atlasWidth(), sourcePlan.atlasHeight());
+        unicodeDim = measuredPage * supersample;
+        asciiDim = measuredAscii * supersample;
         // Compacted placement (issue #429 section 11): the grid is as small as the shipped pages allow, and the
         // glyphs of a page no pack ships share one blank cell instead of a reserved 256-cell grid.
         packing = FacetFontAtlasPacking.plan(unicodeDim, asciiDim, present);
@@ -471,23 +516,140 @@ public final class FacetFontAtlas {
             }
             BufferedImage page = loadUnicodePage(mc, p);
             // A missing page (or a counted load failure) leaves its cell blank, like the per-page path.
-            if (page != null && (page.getWidth() != unicodeDim || page.getHeight() != unicodeDim
-                    || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, page,
-                            (int) pageOriginX(p), (int) pageOriginY(p)))) {
+            if (page != null && (page.getWidth() * supersample != unicodeDim
+                    || page.getHeight() * supersample != unicodeDim
+                    || !blitSupersampledGray(image, page, (int) pageOriginX(p), (int) pageOriginY(p)))) {
                 return null;
             }
         }
-        if (ascii != null && (ascii.getWidth() != asciiDim || ascii.getHeight() != asciiDim
-                || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, ascii, 0, (int) asciiOriginY()))) {
+        if (ascii != null && (ascii.getWidth() * supersample != asciiDim
+                || ascii.getHeight() * supersample != asciiDim
+                || !blitSupersampledGray(image, ascii, 0, (int) asciiOriginY()))) {
             return null;
         }
         return image;
     }
 
+    /**
+     * One axis of the supersampling reconstruction: for each destination texel, the two source texels it
+     * interpolates between and the weight of the second. Source coordinates are clamped inside the glyph cell
+     * (a sheet is a 16x16 grid of cells) so an edge texel never mixes in the neighbouring glyph - the UV
+     * half-texel inset then only has to guard the linear filter, not the rasteriser.
+     */
+    private static void supersampleAxis(int srcDim, int factor, int[] lo, int[] hi, float[] weight) {
+        int cell = Math.max(1, srcDim / 16);
+        for (int d = 0; d < srcDim * factor; d++) {
+            float src = (d + 0.5F) / factor - 0.5F;
+            int cellStart = (d / (cell * factor)) * cell;
+            float clamped = Math.max(cellStart, Math.min(cellStart + cell - 1.0F, src));
+            int a = (int) Math.floor(clamped);
+            lo[d] = a;
+            hi[d] = Math.min(cellStart + cell - 1, a + 1);
+            weight[d] = clamped - a;
+        }
+    }
+
+    /**
+     * Bilinearly upscales {@code src} by {@link #supersample} into the gray+alpha atlas at ({@code x}, {@code y}),
+     * interpolating premultiplied (gray*alpha, alpha) so transparent texels do not halo. Returns false - the
+     * caller then builds the ARGB atlas - when a visible texel is not neutral, exactly as the 1:1 blit did.
+     */
+    private static boolean blitSupersampledGray(BufferedImage dst, BufferedImage src, int x, int y) {
+        int factor = supersample;
+        int sw = src.getWidth();
+        int sh = src.getHeight();
+        if (x < 0 || y < 0 || x + sw * factor > dst.getWidth() || y + sh * factor > dst.getHeight()) {
+            return false;
+        }
+        int[] pixels = src.getRGB(0, 0, sw, sh, null, 0, sw);
+        for (int argb : pixels) {
+            int a = argb >>> 24;
+            if (a != 0 && (((argb >> 16) & 0xFF) != ((argb >> 8) & 0xFF)
+                    || ((argb >> 8) & 0xFF) != (argb & 0xFF))) {
+                return false;
+            }
+        }
+        int[] xLo = new int[sw * factor];
+        int[] xHi = new int[sw * factor];
+        float[] xW = new float[sw * factor];
+        int[] yLo = new int[sh * factor];
+        int[] yHi = new int[sh * factor];
+        float[] yW = new float[sh * factor];
+        supersampleAxis(sw, factor, xLo, xHi, xW);
+        supersampleAxis(sh, factor, yLo, yHi, yW);
+        byte[] out = org.soutalab.facet.vulkan.GrayAlphaImage.data(dst);
+        int stride = dst.getWidth();
+        for (int dy = 0; dy < sh * factor; dy++) {
+            int rowA = yLo[dy] * sw;
+            int rowB = yHi[dy] * sw;
+            float wy = yW[dy];
+            int outRow = ((y + dy) * stride + x) * 2;
+            for (int dx = 0; dx < sw * factor; dx++) {
+                float wx = xW[dx];
+                float alpha = 0.0F;
+                float grayAlpha = 0.0F;
+                int[] corners = {pixels[rowA + xLo[dx]], pixels[rowA + xHi[dx]],
+                        pixels[rowB + xLo[dx]], pixels[rowB + xHi[dx]]};
+                float[] weights = {(1 - wx) * (1 - wy), wx * (1 - wy), (1 - wx) * wy, wx * wy};
+                for (int c = 0; c < 4; c++) {
+                    float a = (corners[c] >>> 24) * weights[c];
+                    alpha += a;
+                    grayAlpha += a * (corners[c] & 0xFF);
+                }
+                int alphaByte = Math.round(alpha);
+                out[outRow + dx * 2] = (byte) (alphaByte == 0 ? 0 : Math.round(grayAlpha / alpha));
+                out[outRow + dx * 2 + 1] = (byte) alphaByte;
+            }
+        }
+        return true;
+    }
+
+    /** The ARGB twin of {@link #blitSupersampledGray} for coloured or odd-sized pack sheets. */
+    private static void blitSupersampledArgb(BufferedImage dst, BufferedImage src, int x, int y) {
+        int factor = supersample;
+        int sw = src.getWidth();
+        int sh = src.getHeight();
+        int[] pixels = src.getRGB(0, 0, sw, sh, null, 0, sw);
+        int[] xLo = new int[sw * factor];
+        int[] xHi = new int[sw * factor];
+        float[] xW = new float[sw * factor];
+        int[] yLo = new int[sh * factor];
+        int[] yHi = new int[sh * factor];
+        float[] yW = new float[sh * factor];
+        supersampleAxis(sw, factor, xLo, xHi, xW);
+        supersampleAxis(sh, factor, yLo, yHi, yW);
+        int[] row = new int[sw * factor];
+        for (int dy = 0; dy < sh * factor; dy++) {
+            int rowA = yLo[dy] * sw;
+            int rowB = yHi[dy] * sw;
+            float wy = yW[dy];
+            for (int dx = 0; dx < sw * factor; dx++) {
+                float wx = xW[dx];
+                int[] corners = {pixels[rowA + xLo[dx]], pixels[rowA + xHi[dx]],
+                        pixels[rowB + xLo[dx]], pixels[rowB + xHi[dx]]};
+                float[] weights = {(1 - wx) * (1 - wy), wx * (1 - wy), (1 - wx) * wy, wx * wy};
+                float alpha = 0.0F;
+                float[] premultiplied = new float[3];
+                for (int c = 0; c < 4; c++) {
+                    float a = (corners[c] >>> 24) * weights[c];
+                    alpha += a;
+                    premultiplied[0] += a * ((corners[c] >> 16) & 0xFF);
+                    premultiplied[1] += a * ((corners[c] >> 8) & 0xFF);
+                    premultiplied[2] += a * (corners[c] & 0xFF);
+                }
+                int alphaByte = Math.round(alpha);
+                row[dx] = alphaByte == 0 ? 0 : (alphaByte << 24)
+                        | (Math.round(premultiplied[0] / alpha) << 16)
+                        | (Math.round(premultiplied[1] / alpha) << 8)
+                        | Math.round(premultiplied[2] / alpha);
+            }
+            dst.setRGB(x, y + dy, sw * factor, 1, row, 0, sw * factor);
+        }
+    }
+
     private static BufferedImage rasteriseArgb(Minecraft mc, BufferedImage ascii) {
         FacetFontAtlasPacking current = packing;
         BufferedImage image = new BufferedImage(atlasW, atlasH, BufferedImage.TYPE_INT_ARGB);
-        Graphics g = image.getGraphics();
         for (int p = 0; p < 256; p++) {
             if (current != null && !current.shipped(p)) {
                 continue;
@@ -495,13 +657,12 @@ public final class FacetFontAtlas {
             BufferedImage page = loadUnicodePage(mc, p);
             // A missing page (or a counted load failure) leaves its cell blank, like the per-page path.
             if (page != null) {
-                g.drawImage(page, (int) pageOriginX(p), (int) pageOriginY(p), null);
+                blitSupersampledArgb(image, page, (int) pageOriginX(p), (int) pageOriginY(p));
             }
         }
         if (ascii != null) {
-            g.drawImage(ascii, 0, (int) asciiOriginY(), null);
+            blitSupersampledArgb(image, ascii, 0, (int) asciiOriginY());
         }
-        g.dispose();
         return image;
     }
 
@@ -558,7 +719,9 @@ public final class FacetFontAtlas {
             org.soutalab.facet.vulkan.FontAtlasRegistry.invalidate();
             deleteGlTexture();
             this.getGlTextureId();
-            TextureUtil.uploadTextureImageAllocate(this.getGlTextureId(), this.content, asciiLinear, false);
+            // Linear always: the supersampled atlas is built to be interpolated (fractional GUI scales), and
+            // a pack that asked for blur keeps it. Nearest would throw the supersampling away.
+            TextureUtil.uploadTextureImageAllocate(this.getGlTextureId(), this.content, true, false);
             this.uploaded = true;
             atlasName = this.getGlTextureId();
             // The re-upload published a new GL name for the same atlas; the run keying's registrations must
