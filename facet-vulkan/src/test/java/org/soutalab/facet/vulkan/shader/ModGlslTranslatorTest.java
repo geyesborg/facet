@@ -2072,22 +2072,22 @@ class ModGlslTranslatorTest {
     private static final String LUX_TERRAIN_VERTEX = """
             #version 330
             layout(location = 0) in vec3 position;
-            layout(location = 2) in vec4 actinium_MultiTexCoord0;
-            layout(location = 3) in vec4 actinium_MultiTexCoord1;
-            out vec4 actinium_TexCoord0;
+            layout(location = 2) in vec4 glsm_MultiTexCoord0;
+            layout(location = 3) in vec4 glsm_MultiTexCoord1;
+            out vec4 glsm_TexCoord0;
             void main() {
-                actinium_TexCoord0 = actinium_MultiTexCoord0;
+                glsm_TexCoord0 = glsm_MultiTexCoord0;
                 gl_Position = vec4(position, 1.0);
             }
             """;
 
     private static final String LUX_TERRAIN_FRAGMENT = """
             #version 330
-            in vec4 actinium_TexCoord0;
-            in vec4 actinium_TexCoord1;
+            in vec4 glsm_TexCoord0;
+            in vec4 glsm_TexCoord1;
             layout(location = 0) out vec4 fragColor;
             void main() {
-                fragColor = vec4(actinium_TexCoord0.st, actinium_TexCoord1.st);
+                fragColor = vec4(glsm_TexCoord0.st, glsm_TexCoord1.st);
             }
             """;
 
@@ -2096,8 +2096,8 @@ class ModGlslTranslatorTest {
         ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(
                 LUX_TERRAIN_VERTEX, LUX_TERRAIN_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertEquals(List.of("actinium_TexCoord0", "actinium_TexCoord1"), result.varyings());
-        assertTrue(result.vertex().contains("actinium_TexCoord1 = actinium_MultiTexCoord1;"),
+        assertEquals(List.of("glsm_TexCoord0", "glsm_TexCoord1"), result.varyings());
+        assertTrue(result.vertex().contains("glsm_TexCoord1 = glsm_MultiTexCoord1;"),
                 "the synthesized output is fed from the attribute the source computes it from:\n"
                         + result.vertex());
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);

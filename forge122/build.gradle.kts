@@ -171,7 +171,7 @@ dependencies {
     }
     // The direct-GL converter and built-in shader pack interpreter use the GLSL
     // transformation library and its ANTLR 4 runtime. Both jars ship inside the
-    // mod jar, non-transitive as in Actinium's shadowBundle declarations.
+    // mod jar, non-transitive as in the upstream shadowBundle declarations.
     modEmbedDependencies("org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH") {
         isTransitive = false
     }

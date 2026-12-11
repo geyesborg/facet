@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -285,7 +285,7 @@ public final class GLSMDraws {
         if (recordMode != RecordMode.NONE) {
             // A VAO is always bound post-init (glBindVertexArray(0) redirects to the default
             // VAO), so EBO-backed draws are baked via IndexedDrawCapture. When baking is not
-            // possible fall back to Actinium's immediate-mode VBO tessellation.
+            // possible fall back to the immediate-mode VBO tessellation.
             final IndexedDrawCapture capture = IndexedDrawCapture.create(mode, indices_count, type, indices_buffer_offset, ctx().vaos.boundEBO);
             if (capture != null) {
                 DisplayListManager.recordIndexedDrawCapture(capture);

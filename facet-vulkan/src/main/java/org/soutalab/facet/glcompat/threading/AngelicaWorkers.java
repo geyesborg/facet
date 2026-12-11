@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.threading;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 public final class AngelicaWorkers {
-    private static final Logger LOGGER = LogManager.getLogger("Actinium");
+    private static final Logger LOGGER = LogManager.getLogger("Facet");
 
     private static final long IDLE_TIMEOUT_SECONDS = 120;
 
@@ -95,15 +95,15 @@ public final class AngelicaWorkers {
 
             resolveThreads();
             final AtomicInteger threadCounter = new AtomicInteger();
-            final ThreadFactory factory = r -> new Worker(r, "Actinium-Worker-" + threadCounter.getAndIncrement());
+            final ThreadFactory factory = r -> new Worker(r, "Facet-Worker-" + threadCounter.getAndIncrement());
             final ThreadPoolExecutor tpe = new ThreadPoolExecutor(resolvedThreads, resolvedThreads, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(), factory);
             tpe.prestartAllCoreThreads();
             executor = tpe;
-            LOGGER.debug("Created Actinium worker pool with {} prestarted threads", resolvedThreads);
+            LOGGER.debug("Created Facet worker pool with {} prestarted threads", resolvedThreads);
 
             if (scheduler == null || scheduler.isShutdown()) {
                 scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
-                    final Thread t = new Thread(r, "Actinium-Worker-Scheduler");
+                    final Thread t = new Thread(r, "Facet-Worker-Scheduler");
                     t.setDaemon(true);
                     return t;
                 });
@@ -224,7 +224,7 @@ public final class AngelicaWorkers {
             final long idleSeconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - lastActivityTime);
 
             if (idleSeconds >= IDLE_TIMEOUT_SECONDS && inFlight.get() == 0) {
-                LOGGER.debug("Shutting down idle Actinium worker pool after {} seconds", idleSeconds);
+                LOGGER.debug("Shutting down idle Facet worker pool after {} seconds", idleSeconds);
                 current.shutdown();
                 executor = null;
                 scheduler.shutdown();

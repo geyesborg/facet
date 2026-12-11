@@ -260,9 +260,9 @@ Security issues should be reported privately — see [SECURITY.md](SECURITY.md).
 
 Facet is licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**.
 
-Because Facet incorporates converted code derived from Actinium (LGPL-3.0), the license texts ([COPYING](COPYING) and [COPYING.LESSER](COPYING.LESSER)) are kept in the repository root and bundled inside every distribution jar, together with third-party notices in [facet-vulkan/THIRD_PARTY_NOTICES.md](facet-vulkan/THIRD_PARTY_NOTICES.md) and `licenses/`.
+Because Facet incorporates converted code derived from Angelica and GTNHLib (LGPL-3.0) and the Iris shader-pack machinery, the license texts ([COPYING](COPYING) and [COPYING.LESSER](COPYING.LESSER)) are kept in the repository root and bundled inside every distribution jar, together with third-party notices in [facet-vulkan/THIRD_PARTY_NOTICES.md](facet-vulkan/THIRD_PARTY_NOTICES.md) and `licenses/`.
 
 ## Credits
 
-- **Actinium** (`Actinium-Dev/Actinium`, LGPL-3.0) — the GL state machine and Iris-format shader-pack interpreter (originating from GTNewHorizons/Angelica, Iris, and a minimal subset of GTNHLib and mitchej123's LWJGL2 compatibility utilities) were converted natively into Facet's Vulkan architecture. See [facet-vulkan/THIRD_PARTY_NOTICES.md](facet-vulkan/THIRD_PARTY_NOTICES.md) for file-level attribution.
+- **Angelica / GTNHLib** (GTNewHorizons, LGPL-3.0) and **Iris** — the GL state machine and Iris-format shader-pack interpreter (with a minimal subset of GTNHLib and mitchej123's LWJGL2 compatibility utilities) were converted natively into Facet's Vulkan architecture. See [facet-vulkan/THIRD_PARTY_NOTICES.md](facet-vulkan/THIRD_PARTY_NOTICES.md) for file-level attribution.
 - **Neon (Gemini)** — architectural and design assistance.

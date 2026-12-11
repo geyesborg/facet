@@ -50,16 +50,16 @@ class PackComputeLoweringContractTest {
     @Test
     void arrayUniformFoldsIntoTheLayoutBlock() {
         PackUniformLayout layout = layoutWith(new Std140UniformPacker.ExtraUniform(
-                "actinium_ClipPlane", PackUniformLayout.UniformType.VEC4, 16, 128, 8, null));
+                "glsm_ClipPlane", PackUniformLayout.UniformType.VEC4, 16, 128, 8, null));
         String glsl = """
                 #version 450
                 layout(local_size_x = 1, local_size_y = 1) in;
-                uniform vec4 actinium_ClipPlane[8];
+                uniform vec4 glsm_ClipPlane[8];
                 uniform float frameTimeCounter;
                 uniform sampler2D texIn;
                 layout(rgba8) uniform writeonly image2D imgOut;
                 void main() {
-                    vec4 c = texture(texIn, vec2(0.0)) + actinium_ClipPlane[3]
+                    vec4 c = texture(texIn, vec2(0.0)) + glsm_ClipPlane[3]
                             + vec4(frameTimeCounter * 0.0000001);
                     imageStore(imgOut, ivec2(0), c);
                 }
@@ -81,7 +81,7 @@ class PackComputeLoweringContractTest {
         // offset reads padding as clip planes.
         int clipIndex = -1;
         for (int i = 0; i < layout.fields().size(); i++) {
-            if (layout.fields().get(i).name().equals("actinium_ClipPlane")) {
+            if (layout.fields().get(i).name().equals("glsm_ClipPlane")) {
                 clipIndex = i;
             }
         }
@@ -94,7 +94,7 @@ class PackComputeLoweringContractTest {
                 .orElseThrow(() -> new AssertionError("compute module declares no uniform buffer"));
         assertEquals(layout.fields().get(clipIndex).offsetBytes(),
                 info.memberOffset(ubo.pointeeTypeId(), clipIndex),
-                "actinium_ClipPlane sits at the layout offset in the folded block");
+                "glsm_ClipPlane sits at the layout offset in the folded block");
     }
 
     @Test

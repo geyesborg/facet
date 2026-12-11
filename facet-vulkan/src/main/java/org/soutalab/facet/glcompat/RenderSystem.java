@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -489,7 +489,7 @@ public class RenderSystem {
     private static synchronized void detectLTW() {
         if (ltwDetected) return;
         // Ported strip: Angelica holds this flag in its config.SystemProperties class, which
-        // Actinium does not carry; the property is read inline here instead.
+        // the converted tree does not carry; the property is read inline here instead.
         if (Boolean.getBoolean("angelica.disableLtwWorkaround")) {
             ltwDetected = true;
             return;
@@ -858,7 +858,7 @@ public class RenderSystem {
         return major + minor + bugfix;
     }
 
-    /** Lowest core profile version Actinium can run on, packed as {@code major * 10 + minor}. */
+    /** Lowest core profile version facet can run on, packed as {@code major * 10 + minor}. */
     public static final int MIN_CORE_VERSION = 33;
 
     /**

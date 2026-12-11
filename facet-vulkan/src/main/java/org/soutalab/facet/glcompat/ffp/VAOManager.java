@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.ffp;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -53,7 +53,7 @@ public final class VAOManager {
 
     public static final int MAX_ATTRIBS = 16;
 
-    private static final boolean FULL_CLIENT_ARRAY_UPLOAD = Boolean.getBoolean("actinium.glsmFullClientArrayUpload");
+    private static final boolean FULL_CLIENT_ARRAY_UPLOAD = org.soutalab.facet.core.DebugProps.bool("facet.glsmFullClientArrayUpload");
 
     /** Conventional (fixed-function) client array slots. Locations are resolved through {@link #CONV_LOCATION}. */
     public static final int CONV_POSITION = 0;

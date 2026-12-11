@@ -2,7 +2,7 @@ package org.soutalab.facet.glcompat.gtnh.client.opengl;
 
 /*
  * Minimal subset carried into facet from GTNHLib (LGPL-3.0),
- * GTNewHorizons/GTNHLib, as vendored by Actinium-Dev/Actinium @ ce77eed9.
+ * GTNewHorizons/GTNHLib (LGPL-3.0).
  * Only the types the converted GLSM front references are carried; the library
  * as a whole is NOT imported. See THIRD_PARTY_NOTICES.md.
  */

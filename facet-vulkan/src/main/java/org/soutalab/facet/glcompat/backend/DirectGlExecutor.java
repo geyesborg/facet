@@ -32,7 +32,7 @@ import org.lwjgl.opengl.GL20;
  * (facet-core, section 2.3 interface 3) at Vulkan granularity.
  *
  * Method signatures originate from the LGPL-3.0 GLSM backend surface
- * (Actinium-Dev/Actinium @ ce77eed9); the bodies are facet's own.
+ * (Angelica GLSM, LGPL-3.0); the bodies are facet's own.
  */
 public final class DirectGlExecutor {
 

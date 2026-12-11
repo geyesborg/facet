@@ -48,7 +48,7 @@ public class PropertiesPreprocessor {
 			// no listener attached, so lexer warnings (e.g. "Decimal constant starts with 0, but
 			// not octal") throw LexerException from addMacro itself; the preprocessor listener is
 			// never consulted there. A single bad define must not fail the whole pack load
-			// (production: ACTINIUM_VERSION=000058359 from version alpha-0.0.5-da83c59), so the
+			// (production: a version define with a leading-zero value), so the
 			// offending macro is skipped with a warning and processing continues.
 			for (String value : booleanValues) {
 				pp.addMacro(value);

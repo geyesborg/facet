@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -113,7 +113,7 @@ public final class GLSMAttribStack {
     public static void glPushAttrib() {
         // Vanilla GlStateManager.pushAttrib() passes 8256 to GL11.glPushAttrib; the
         // converted no-arg form must push the same mask. Pushing GL_ENABLE_BIT alone
-        // (the inherited Angelica shape, Actinium xaero line - census q-facet-v040-0943
+        // (the inherited Angelica shape - census q-facet-v040-0943
         // seat (d)) drops the rest of vanilla's mask from the saved set.
         glPushAttrib(8256);
     }

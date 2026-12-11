@@ -29,7 +29,7 @@ class FacetCompetitorsShadowTest {
     @Test
     void differentArtifactsDiffer() throws Exception {
         assertTrue(FacetCompetitors.sourcesDiffer(
-                url("file:/instance/mods/actinium.jar"), url("file:/instance/mods/facet.jar")));
+                url("file:/instance/mods/othermod.jar"), url("file:/instance/mods/facet.jar")));
     }
 
     @Test
@@ -53,7 +53,7 @@ class FacetCompetitorsShadowTest {
     @Test
     void differentJarsInEntryFormDiffer() throws Exception {
         assertTrue(FacetCompetitors.sourcesDiffer(
-                url("jar:file:/instance/mods/actinium.jar!/org/soutalab/facet/core/FacetLoadingPlugin.class"),
+                url("jar:file:/instance/mods/othermod.jar!/org/soutalab/facet/core/FacetLoadingPlugin.class"),
                 url("jar:file:/instance/mods/facet.jar!/org/soutalab/facet/FacetMod.class")));
     }
 
@@ -67,9 +67,9 @@ class FacetCompetitorsShadowTest {
 
     @Test
     void jarFileNameExtraction() throws Exception {
-        assertEquals("actinium.jar", FacetCompetitors.jarFileName(url("file:/instance/mods/actinium.jar")));
-        assertEquals("actinium.jar", FacetCompetitors.jarFileName(
-                url("jar:file:/instance/mods/actinium.jar!/com/dhj/actinium/Actinium.class")));
+        assertEquals("othermod.jar", FacetCompetitors.jarFileName(url("file:/instance/mods/othermod.jar")));
+        assertEquals("othermod.jar", FacetCompetitors.jarFileName(
+                url("jar:file:/instance/mods/othermod.jar!/com/example/othermod/OtherMod.class")));
         assertEquals("classes", FacetCompetitors.jarFileName(url("file:/home/dev/facet/build/classes/")));
         assertEquals("an unknown jar", FacetCompetitors.jarFileName(null));
     }

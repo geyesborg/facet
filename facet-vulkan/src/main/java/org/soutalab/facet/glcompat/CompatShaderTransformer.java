@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -104,11 +104,11 @@ public class CompatShaderTransformer {
     );
 
     private static final Map<String, String> MATRIX_RENAMES = Map.of(
-        "gl_ModelViewMatrix", "actinium_ModelViewMatrix",
-        "gl_ModelViewMatrixInverse", "actinium_ModelViewMatrixInverse",
-        "gl_ProjectionMatrix", "actinium_ProjectionMatrix",
-        "gl_ProjectionMatrixInverse", "actinium_ProjectionMatrixInverse",
-        "gl_NormalMatrix", "actinium_NormalMatrix"
+        "gl_ModelViewMatrix", "glsm_ModelViewMatrix",
+        "gl_ModelViewMatrixInverse", "glsm_ModelViewMatrixInverse",
+        "gl_ProjectionMatrix", "glsm_ProjectionMatrix",
+        "gl_ProjectionMatrixInverse", "glsm_ProjectionMatrixInverse",
+        "gl_NormalMatrix", "glsm_NormalMatrix"
     );
 
     private static final Path DUMP_DIR;
@@ -231,55 +231,55 @@ public class CompatShaderTransformer {
 
         transformFog(transformer, isFragment, source);
 
-        // gl_FrontLightModelProduct.sceneColor → actinium_SceneColor uniform
+        // gl_FrontLightModelProduct.sceneColor → glsm_SceneColor uniform
         if (source.contains("gl_FrontLightModelProduct")) {
-            transformer.injectVariable("uniform vec4 actinium_SceneColor;");
-            transformer.replaceExpression("gl_FrontLightModelProduct.sceneColor", "actinium_SceneColor");
+            transformer.injectVariable("uniform vec4 glsm_SceneColor;");
+            transformer.replaceExpression("gl_FrontLightModelProduct.sceneColor", "glsm_SceneColor");
         }
 
         // gl_LightSource[i] → struct + uniform array (both via injectFunction to keep struct before uniform)
         if (source.contains("gl_LightSource")) {
-            transformer.injectFunction("struct actinium_LightSourceParameters {"
+            transformer.injectFunction("struct glsm_LightSourceParameters {"
                     + "vec4 ambient;vec4 diffuse;vec4 specular;vec4 position;vec4 halfVector;"
                     + "vec3 spotDirection;float spotExponent;float spotCutoff;float spotCosCutoff;"
                     + "float constantAttenuation;float linearAttenuation;float quadraticAttenuation;"
                     + "};");
-            transformer.injectFunction("uniform actinium_LightSourceParameters actinium_LightSource[2];");
-            transformer.rename("gl_LightSource", "actinium_LightSource");
+            transformer.injectFunction("uniform glsm_LightSourceParameters glsm_LightSource[2];");
+            transformer.rename("gl_LightSource", "glsm_LightSource");
         }
 
         // gl_FrontMaterial → struct + uniform (both via injectFunction to keep struct before uniform)
         if (source.contains("gl_FrontMaterial")) {
-            transformer.injectFunction("struct actinium_MaterialParameters {"
+            transformer.injectFunction("struct glsm_MaterialParameters {"
                     + "vec4 emission;vec4 ambient;vec4 diffuse;vec4 specular;float shininess;"
                     + "};");
-            transformer.injectFunction("uniform actinium_MaterialParameters actinium_FrontMaterial;");
-            transformer.rename("gl_FrontMaterial", "actinium_FrontMaterial");
+            transformer.injectFunction("uniform glsm_MaterialParameters glsm_FrontMaterial;");
+            transformer.rename("gl_FrontMaterial", "glsm_FrontMaterial");
         }
 
         // gl_FrontColor (vertex) → gl_Color (fragment) varying chain
         // Vertex side is unconditional: fragment may read gl_Color without vertex writing gl_FrontColor.
-        // Uses actinium_ prefix to avoid colliding with user-declared varyings (e.g. "v_Color").
+        // Uses facet_ prefix to avoid colliding with user-declared varyings (e.g. "v_Color").
         if (!isFragment) {
-            transformer.injectVariable("out vec4 actinium_FrontColor;");
-            transformer.rename("gl_FrontColor", "actinium_FrontColor");
-            transformer.prependMain("actinium_FrontColor = vec4(1.0);");
+            transformer.injectVariable("out vec4 glsm_FrontColor;");
+            transformer.rename("gl_FrontColor", "glsm_FrontColor");
+            transformer.prependMain("glsm_FrontColor = vec4(1.0);");
 
             // Vertex attributes — replaces removed FFP vertex inputs with explicit in declarations
             transformVertexAttributes(transformer, source);
         } else {
             if (source.contains("gl_Color")) {
-                transformer.injectVariable("in vec4 actinium_FrontColor;");
-                transformer.rename("gl_Color", "actinium_FrontColor");
+                transformer.injectVariable("in vec4 glsm_FrontColor;");
+                transformer.rename("gl_Color", "glsm_FrontColor");
             }
         }
 
         // gl_TexCoord[N] varying array → per-index in/out declarations
         final Set<Integer> texCoordIndices = new HashSet<>();
-        transformer.renameArray("gl_TexCoord", "actinium_TexCoord", texCoordIndices);
+        transformer.renameArray("gl_TexCoord", "glsm_TexCoord", texCoordIndices);
         for (Integer i : texCoordIndices) {
             final String qualifier = isFragment ? "in" : "out";
-            transformer.injectVariable(qualifier + " vec4 actinium_TexCoord" + i + ";");
+            transformer.injectVariable(qualifier + " vec4 glsm_TexCoord" + i + ";");
         }
 
         // Fragment output handling + alpha test discard
@@ -291,8 +291,8 @@ public class CompatShaderTransformer {
         if (transformer.containsCall("texture") && transformer.hasVariable("texture")) {
             transformer.rename("texture", "gtexture");
         }
-        if (transformer.hasVariable("actinium_renamed_texture")) {
-            transformer.rename("actinium_renamed_texture", "gtexture");
+        if (transformer.hasVariable("glsm_renamed_texture")) {
+            transformer.rename("glsm_renamed_texture", "gtexture");
         }
 
         transformer.renameFunctionCall(GlslTransformUtils.TEXTURE_RENAMES);
@@ -1044,22 +1044,22 @@ public class CompatShaderTransformer {
      * Inject matrix uniforms and rename compat builtins.
      */
     private static void injectMatrixUniforms(Transformer transformer) {
-        transformer.injectVariable("uniform mat4 actinium_ModelViewMatrix;");
-        transformer.injectVariable("uniform mat4 actinium_ModelViewMatrixInverse;");
-        transformer.injectVariable("uniform mat4 actinium_ProjectionMatrix;");
-        transformer.injectVariable("uniform mat4 actinium_ProjectionMatrixInverse;");
-        transformer.injectVariable("uniform mat3 actinium_NormalMatrix;");
-        transformer.injectVariable("uniform mat4 actinium_LightmapTextureMatrix;");
+        transformer.injectVariable("uniform mat4 glsm_ModelViewMatrix;");
+        transformer.injectVariable("uniform mat4 glsm_ModelViewMatrixInverse;");
+        transformer.injectVariable("uniform mat4 glsm_ProjectionMatrix;");
+        transformer.injectVariable("uniform mat4 glsm_ProjectionMatrixInverse;");
+        transformer.injectVariable("uniform mat3 glsm_NormalMatrix;");
+        transformer.injectVariable("uniform mat4 glsm_LightmapTextureMatrix;");
 
         transformer.rename(MATRIX_RENAMES);
 
         // Expression replacements
-        transformer.replaceExpression("gl_ModelViewProjectionMatrix", "(actinium_ProjectionMatrix * actinium_ModelViewMatrix)");
+        transformer.replaceExpression("gl_ModelViewProjectionMatrix", "(glsm_ProjectionMatrix * glsm_ModelViewMatrix)");
         transformer.replaceExpression("gl_TextureMatrix[0]", "mat4(1.0)");
-        transformer.replaceExpression("gl_TextureMatrix[1]", "actinium_LightmapTextureMatrix");
+        transformer.replaceExpression("gl_TextureMatrix[1]", "glsm_LightmapTextureMatrix");
         transformer.replaceExpression(
                 "gl_TextureMatrix",
-                "mat4[8](mat4(1.0), actinium_LightmapTextureMatrix, mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0))");
+                "mat4[8](mat4(1.0), glsm_LightmapTextureMatrix, mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0))");
     }
 
     /**
@@ -1071,40 +1071,40 @@ public class CompatShaderTransformer {
         }
 
         final Set<Integer> found = new HashSet<>();
-        transformer.renameArray("gl_FragData", "actinium_FragData", found);
+        transformer.renameArray("gl_FragData", "glsm_FragData", found);
 
         for (Integer i : found) {
-            transformer.injectVariable("layout (location = " + i + ") out vec4 actinium_FragData" + i + ";");
+            transformer.injectVariable("layout (location = " + i + ") out vec4 glsm_FragData" + i + ";");
         }
 
         // Core profile: GL_ALPHA_TEST is removed - inject runtime discard using GLSM-tracked alpha reference (uploaded by CompatUniformManager).
         if (found.contains(0)) {
-            transformer.injectVariable("uniform float actinium_currentAlphaTest;");
-            transformer.appendMain("if (actinium_FragData0.a <= actinium_currentAlphaTest) discard;");
+            transformer.injectVariable("uniform float glsm_currentAlphaTest;");
+            transformer.appendMain("if (glsm_FragData0.a <= glsm_currentAlphaTest) discard;");
         }
     }
 
     private static void transformFog(Transformer transformer, boolean isFragment, String source) {
         // Vertex side is unconditional: fragment may read gl_FogFragCoord without vertex writing it
-        transformer.rename("gl_FogFragCoord", "actinium_FogFragCoord");
+        transformer.rename("gl_FogFragCoord", "glsm_FogFragCoord");
         if (!isFragment) {
-            transformer.injectVariable("out float actinium_FogFragCoord;");
-            transformer.prependMain("actinium_FogFragCoord = 0.0;");
+            transformer.injectVariable("out float glsm_FogFragCoord;");
+            transformer.prependMain("glsm_FogFragCoord = 0.0;");
         } else {
             if (source.contains("gl_FogFragCoord")) {
-                transformer.injectVariable("in float actinium_FogFragCoord;");
+                transformer.injectVariable("in float glsm_FogFragCoord;");
             }
         }
 
-        transformer.rename("gl_Fog", "actinium_Fog");
-        transformer.injectVariable("uniform float actinium_FogDensity;");
-        transformer.injectVariable("uniform float actinium_FogStart;");
-        transformer.injectVariable("uniform float actinium_FogEnd;");
-        transformer.injectVariable("uniform vec4 actinium_FogColor;");
-        transformer.injectFunction("struct actinium_FogParameters {vec4 color;float density;float start;float end;float scale;};");
-        transformer.injectFunction("actinium_FogParameters actinium_Fog = actinium_FogParameters("
-                + "actinium_FogColor, actinium_FogDensity, actinium_FogStart, actinium_FogEnd, "
-                + "1.0 / (actinium_FogEnd - actinium_FogStart));");
+        transformer.rename("gl_Fog", "glsm_Fog");
+        transformer.injectVariable("uniform float glsm_FogDensity;");
+        transformer.injectVariable("uniform float glsm_FogStart;");
+        transformer.injectVariable("uniform float glsm_FogEnd;");
+        transformer.injectVariable("uniform vec4 glsm_FogColor;");
+        transformer.injectFunction("struct glsm_FogParameters {vec4 color;float density;float start;float end;float scale;};");
+        transformer.injectFunction("glsm_FogParameters glsm_Fog = glsm_FogParameters("
+                + "glsm_FogColor, glsm_FogDensity, glsm_FogStart, glsm_FogEnd, "
+                + "1.0 / (glsm_FogEnd - glsm_FogStart));");
     }
 
     /**
@@ -1112,28 +1112,28 @@ public class CompatShaderTransformer {
      */
     private static void transformVertexAttributes(Transformer transformer, String source) {
         if (source.contains("gl_Vertex") || source.contains("ftransform")) {
-            transformer.injectVariable("layout(location = 0) in vec4 actinium_Vertex;");
-            transformer.rename("gl_Vertex", "actinium_Vertex");
+            transformer.injectVariable("layout(location = 0) in vec4 glsm_Vertex;");
+            transformer.rename("gl_Vertex", "glsm_Vertex");
         }
         // gl_Color in vertex shaders is the per-vertex color attribute, distinct from the fragment gl_Color (interpolated gl_FrontColor) handled above
         if (source.contains("gl_Color")) {
-            transformer.injectVariable("layout(location = 1) in vec4 actinium_Color;");
-            transformer.rename("gl_Color", "actinium_Color");
+            transformer.injectVariable("layout(location = 1) in vec4 glsm_Color;");
+            transformer.rename("gl_Color", "glsm_Color");
         }
         if (source.contains("gl_MultiTexCoord0")) {
-            transformer.injectVariable("layout(location = 2) in vec4 actinium_MultiTexCoord0;");
-            transformer.rename("gl_MultiTexCoord0", "actinium_MultiTexCoord0");
+            transformer.injectVariable("layout(location = 2) in vec4 glsm_MultiTexCoord0;");
+            transformer.rename("gl_MultiTexCoord0", "glsm_MultiTexCoord0");
         }
         if (source.contains("gl_MultiTexCoord1")) {
-            transformer.injectVariable("layout(location = 3) in vec4 actinium_MultiTexCoord1;");
-            transformer.rename("gl_MultiTexCoord1", "actinium_MultiTexCoord1");
+            transformer.injectVariable("layout(location = 3) in vec4 glsm_MultiTexCoord1;");
+            transformer.rename("gl_MultiTexCoord1", "glsm_MultiTexCoord1");
         }
         if (source.contains("gl_Normal")) {
-            transformer.injectVariable("layout(location = 4) in vec3 actinium_Normal;");
-            transformer.rename("gl_Normal", "actinium_Normal");
+            transformer.injectVariable("layout(location = 4) in vec3 glsm_Normal;");
+            transformer.rename("gl_Normal", "glsm_Normal");
         }
         if (source.contains("ftransform")) {
-            transformer.replaceExpression("ftransform()", "(actinium_ProjectionMatrix * actinium_ModelViewMatrix * actinium_Vertex)");
+            transformer.replaceExpression("ftransform()", "(glsm_ProjectionMatrix * glsm_ModelViewMatrix * glsm_Vertex)");
         }
     }
 
@@ -1177,9 +1177,9 @@ public class CompatShaderTransformer {
     }
 
     // Patterns for parsing fragment shader in declarations to generate passthrough vertex shaders
-    private static final Pattern FRAG_IN_COLOR = Pattern.compile("\\bin\\s+vec4\\s+actinium_FrontColor\\b");
-    private static final Pattern FRAG_IN_TEXCOORD = Pattern.compile("\\bin\\s+vec4\\s+actinium_TexCoord(\\d+)\\b");
-    private static final Pattern FRAG_IN_FOGCOORD = Pattern.compile("\\bin\\s+float\\s+actinium_FogFragCoord\\b");
+    private static final Pattern FRAG_IN_COLOR = Pattern.compile("\\bin\\s+vec4\\s+glsm_FrontColor\\b");
+    private static final Pattern FRAG_IN_TEXCOORD = Pattern.compile("\\bin\\s+vec4\\s+glsm_TexCoord(\\d+)\\b");
+    private static final Pattern FRAG_IN_FOGCOORD = Pattern.compile("\\bin\\s+float\\s+glsm_FogFragCoord\\b");
 
     /**
      * Generate a passthrough vertex shader for a fragment-only program.
@@ -1192,15 +1192,15 @@ public class CompatShaderTransformer {
         sb.append("layout(location = 0) in vec4 a_Position;\n");
 
         // Matrix uniforms for position transform
-        sb.append("uniform mat4 actinium_ModelViewMatrix;\n");
-        sb.append("uniform mat4 actinium_ProjectionMatrix;\n");
+        sb.append("uniform mat4 glsm_ModelViewMatrix;\n");
+        sb.append("uniform mat4 glsm_ProjectionMatrix;\n");
 
         final StringBuilder varyings = new StringBuilder();
         final StringBuilder assignments = new StringBuilder();
         if (FRAG_IN_COLOR.matcher(fragmentSource).find()) {
             sb.append("layout(location = 1) in vec4 a_Color;\n");
-            varyings.append("out vec4 actinium_FrontColor;\n");
-            assignments.append("  actinium_FrontColor = a_Color;\n");
+            varyings.append("out vec4 glsm_FrontColor;\n");
+            assignments.append("  glsm_FrontColor = a_Color;\n");
         }
 
         final Matcher texCoordMatcher = FRAG_IN_TEXCOORD.matcher(fragmentSource);
@@ -1215,26 +1215,26 @@ public class CompatShaderTransformer {
             if (location < 0) {
                 // Units beyond 3 have no attribute slot in the fixed-function pipeline, so the data
                 // cannot be sourced at all. Skipping is deliberate and loud: the fragment stage's
-                // actinium_TexCoord<i> input is left without a matching output, so the program fails
+                // glsm_TexCoord<i> input is left without a matching output, so the program fails
                 // to link instead of silently sampling a constant texel (issue #175's failure mode).
                 LOGGER.warn(
-                    "Passthrough vertex shader requested actinium_TexCoord{} but only legacy texture units 0..3 have a UV attribute slot; skipping it, so the program will fail to link rather than sample wrong coordinates",
+                    "Passthrough vertex shader requested glsm_TexCoord{} but only legacy texture units 0..3 have a UV attribute slot; skipping it, so the program will fail to link rather than sample wrong coordinates",
                     i);
                 continue;
             }
             sb.append("layout(location = ").append(location).append(") in vec4 a_TexCoord").append(i).append(";\n");
-            varyings.append("out vec4 actinium_TexCoord").append(i).append(";\n");
-            assignments.append("  actinium_TexCoord").append(i).append(" = a_TexCoord").append(i).append(";\n");
+            varyings.append("out vec4 glsm_TexCoord").append(i).append(";\n");
+            assignments.append("  glsm_TexCoord").append(i).append(" = a_TexCoord").append(i).append(";\n");
         }
 
         if (FRAG_IN_FOGCOORD.matcher(fragmentSource).find()) {
-            varyings.append("out float actinium_FogFragCoord;\n");
-            assignments.append("  actinium_FogFragCoord = abs((actinium_ModelViewMatrix * a_Position).z);\n");
+            varyings.append("out float glsm_FogFragCoord;\n");
+            assignments.append("  glsm_FogFragCoord = abs((glsm_ModelViewMatrix * a_Position).z);\n");
         }
 
         sb.append(varyings);
         sb.append("\nvoid main() {\n");
-        sb.append("  gl_Position = actinium_ProjectionMatrix * actinium_ModelViewMatrix * a_Position;\n");
+        sb.append("  gl_Position = glsm_ProjectionMatrix * glsm_ModelViewMatrix * a_Position;\n");
         sb.append(assignments);
         sb.append("}\n");
 

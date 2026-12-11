@@ -1,8 +1,8 @@
 package org.soutalab.facet.glcompat.shader;
 
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -33,9 +33,9 @@ public final class GlslVulkanPreprocess {
 
     private static final Logger LOGGER = LogManager.getLogger("GlslVulkanPreprocess");
 
-    public static final String SAMPLER_RENAMED = "actinium_sampler_renamed";
+    public static final String SAMPLER_RENAMED = "glsm_sampler_renamed";
 
-    public static final String RESERVED_RENAMED_PREFIX = "actinium_renamed_";
+    public static final String RESERVED_RENAMED_PREFIX = "glsm_renamed_";
 
     private static final Set<String> TARGET_RESERVED = Set.of(
         "try", "catch", "throw", "delete", "operator", "private", "protected", "friend", "virtual", "explicit",

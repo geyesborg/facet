@@ -65,8 +65,8 @@ public class CommonTransformer {
 			root.rename("texture", "gtexture");
 		}
 
-		if (root.hasVariable("actinium_renamed_texture")) {
-			root.rename("actinium_renamed_texture", "gtexture");
+		if (root.hasVariable("glsm_renamed_texture")) {
+			root.rename("glsm_renamed_texture", "gtexture");
 		}
 
 		// The pre-parse pass (GlslTransformHelpers.replaceTexture) renames the atlas
@@ -112,7 +112,7 @@ public class CommonTransformer {
 	private static String buildEmulatedVertexClip() {
 		String[] distances = new String[8];
 		for (int plane = 0; plane < distances.length; plane++) {
-			distances[plane] = "dot(actinium_ClipPlane[" + plane + "], _cp_ep)";
+			distances[plane] = "dot(glsm_ClipPlane[" + plane + "], _cp_ep)";
 		}
 		StringBuilder clip = new StringBuilder("{ vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; ");
 		clip.append("// native gl_ClipDistance\n");
@@ -128,7 +128,7 @@ public class CommonTransformer {
 		}
 		if (!parameters.clipDiscard || parameters.hasGeometry || parameters.hasTesselation) return;
 		if (parameters.type == ShaderType.VERTEX) {
-			root.injectVariable("uniform vec4 actinium_ClipPlane[8];");
+			root.injectVariable("uniform vec4 glsm_ClipPlane[8];");
 			
 			
 			root.prependMain(EMULATED_VERTEX_CLIP);
@@ -140,16 +140,16 @@ public class CommonTransformer {
 	}
 
 	static void injectNativeClipPlanes(Transformer root, boolean sdlGpu) {
-		root.injectVariable("uniform vec4 actinium_ClipPlane[8];");
+		root.injectVariable("uniform vec4 glsm_ClipPlane[8];");
 		if (sdlGpu) {
-			root.injectVariable("uniform int actinium_ClipPlaneMask;");
+			root.injectVariable("uniform int glsm_ClipPlaneMask;");
 			// SDL GPU consumes declared clip distances even when no user clip plane is enabled.
 			StringBuilder defaults = new StringBuilder("{ ");
-			StringBuilder clip = new StringBuilder("{ if (actinium_ClipPlaneMask != 0) { vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; ");
+			StringBuilder clip = new StringBuilder("{ if (glsm_ClipPlaneMask != 0) { vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; ");
 			for (int plane = 0; plane < 8; plane++) {
 				defaults.append("gl_ClipDistance[").append(plane).append("] = 0.0; ");
-				clip.append("if ((actinium_ClipPlaneMask & ").append(1 << plane).append(") != 0) ")
-					.append("gl_ClipDistance[").append(plane).append("] = dot(actinium_ClipPlane[").append(plane).append("], _cp_ep); ");
+				clip.append("if ((glsm_ClipPlaneMask & ").append(1 << plane).append(") != 0) ")
+					.append("gl_ClipDistance[").append(plane).append("] = dot(glsm_ClipPlane[").append(plane).append("], _cp_ep); ");
 			}
 			final String applyPlanes = clip.append("} }").toString();
 			root.prependMain(defaults.append('}').toString());
@@ -171,10 +171,10 @@ public class CommonTransformer {
 			root.appendMain(applyPlanes);
 			return;
 		}
-		root.injectVariable("uniform bool actinium_ClipPlanesEnabled;");
+		root.injectVariable("uniform bool glsm_ClipPlanesEnabled;");
 		// Vulkan 1.3 §27.1: any static use of BuiltIn ClipDistance enables all declared clip
 		// planes unconditionally; reading unwritten gl_ClipDistance[0..7] when
-		// actinium_ClipPlanesEnabled is false is undefined behavior and clips away 100% of
+		// glsm_ClipPlanesEnabled is false is undefined behavior and clips away 100% of
 		// non-terrain geometry on Intel ANV (UHD 630). Always initialize all 8 distances to 0.0
 		// at main() entry before the conditional clip-plane dot products.
 		root.prependMain(
@@ -182,15 +182,15 @@ public class CommonTransformer {
 			+ "gl_ClipDistance[4] = 0.0; gl_ClipDistance[5] = 0.0; gl_ClipDistance[6] = 0.0; gl_ClipDistance[7] = 0.0; }"
 		);
 		root.appendMain(
-			"{ if (actinium_ClipPlanesEnabled) { vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; "
-			+ "gl_ClipDistance[0] = dot(actinium_ClipPlane[0], _cp_ep); "
-			+ "gl_ClipDistance[1] = dot(actinium_ClipPlane[1], _cp_ep); "
-			+ "gl_ClipDistance[2] = dot(actinium_ClipPlane[2], _cp_ep); "
-			+ "gl_ClipDistance[3] = dot(actinium_ClipPlane[3], _cp_ep); "
-			+ "gl_ClipDistance[4] = dot(actinium_ClipPlane[4], _cp_ep); "
-			+ "gl_ClipDistance[5] = dot(actinium_ClipPlane[5], _cp_ep); "
-			+ "gl_ClipDistance[6] = dot(actinium_ClipPlane[6], _cp_ep); "
-			+ "gl_ClipDistance[7] = dot(actinium_ClipPlane[7], _cp_ep); } }"
+			"{ if (glsm_ClipPlanesEnabled) { vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; "
+			+ "gl_ClipDistance[0] = dot(glsm_ClipPlane[0], _cp_ep); "
+			+ "gl_ClipDistance[1] = dot(glsm_ClipPlane[1], _cp_ep); "
+			+ "gl_ClipDistance[2] = dot(glsm_ClipPlane[2], _cp_ep); "
+			+ "gl_ClipDistance[3] = dot(glsm_ClipPlane[3], _cp_ep); "
+			+ "gl_ClipDistance[4] = dot(glsm_ClipPlane[4], _cp_ep); "
+			+ "gl_ClipDistance[5] = dot(glsm_ClipPlane[5], _cp_ep); "
+			+ "gl_ClipDistance[6] = dot(glsm_ClipPlane[6], _cp_ep); "
+			+ "gl_ClipDistance[7] = dot(glsm_ClipPlane[7], _cp_ep); } }"
 		);
 	}
 }

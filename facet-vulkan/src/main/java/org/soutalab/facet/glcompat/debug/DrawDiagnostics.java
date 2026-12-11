@@ -27,7 +27,7 @@ public final class DrawDiagnostics {
     };
     private static volatile boolean enabled = resolveEnabled(
         org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.drawDiagnostics", null),
-        Boolean.getBoolean("actinium.glsm.verboseDrawLogs"), Boolean.getBoolean("actinium.glDebug"));
+        org.soutalab.facet.core.DebugProps.bool("facet.glsm.verboseDrawLogs"), org.soutalab.facet.core.DebugProps.bool("facet.glDebug"));
     private static volatile BooleanSupplier worldLoaded = () -> true;
 
     private DrawDiagnostics() {}

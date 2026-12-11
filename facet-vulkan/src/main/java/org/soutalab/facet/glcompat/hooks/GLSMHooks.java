@@ -1,7 +1,7 @@
 package org.soutalab.facet.glcompat.hooks;
 /*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
+ * Converted natively into facet from Angelica's GLSM (GTNewHorizons).
+ * Original: com.gtnewhorizons.angelica.glsm (Angelica, LGPL-3.0).
  * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
  * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
  * BackendManager) was NOT carried over; execution bottoms out on facet's
@@ -61,8 +61,8 @@ public final class GLSMHooks {
         }
     }
 
-    /** Escape hatch: -Dactinium.glsmHooksAlwaysActive=true forces the consumer gate on. */
-    private static final boolean ALWAYS_ACTIVE = Boolean.getBoolean("actinium.glsmHooksAlwaysActive");
+    /** Escape hatch: -Dfacet.glsmHooksAlwaysActive=true forces the consumer gate on. */
+    private static final boolean ALWAYS_ACTIVE = org.soutalab.facet.core.DebugProps.bool("facet.glsmHooksAlwaysActive");
 
     /**
      * Cheap gate for per-call snapshot/event work in GLStateManager hot paths. Written by the

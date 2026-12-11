@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The pack catalog's clip-plane injection follows the device's clip
  * feature (FIX-ANDROID-LAYER8-2026-12-03, seat B2-alpha). The attribute
- * transform injects the {@code actinium_ClipPlane[8]} block into every
+ * transform injects the {@code glsm_ClipPlane[8]} block into every
  * catalog vertex program - eight unconditional gl_ClipDistance writes at
  * main entry. On a clip-capable device those zero writes are load-bearing
  * (the R-358 seat: unwritten distances are undefined, and Intel ANV clips
@@ -60,7 +60,7 @@ class PackCatalogClipPlaneContractTest {
         String vsh = transformed.get(PatchShaderType.VERTEX);
         assertNotNull(vsh);
         assertTrue(vsh.contains("gl_Position"), vsh);
-        assertFalse(vsh.contains("actinium_ClipPlane"),
+        assertFalse(vsh.contains("glsm_ClipPlane"),
                 "the flagged-off transform must not declare the clip-plane uniforms: " + vsh);
         assertFalse(vsh.contains("gl_ClipDistance"),
                 "the flagged-off transform must not inject gl_ClipDistance writes: " + vsh);

@@ -27,8 +27,8 @@ import java.util.Enumeration;
  * measurement, and each marker class was verified in the mod's own jar, as the entry comments record.
  * <p>
  * The check has a second seat. The first seat is the coremod's {@code injectData}, but the plugin class name itself
- * could be shadowed: when this seat was built, the plugin was named {@code CeleritasLoadingPlugin} and Actinium's
- * jar carried a class with the same fully qualified name (a memberless existence marker); when that jar was
+ * could be shadowed: when this seat was built, the plugin was named {@code CeleritasLoadingPlugin} and another
+ * renderer's jar carried a class with the same fully qualified name (a memberless existence marker); when that jar was
  * processed first the loader resolved the name to the marker, could not instantiate it, logged one error line and
  * silently continued without Facet's coremod - no transformers, no mixins, no refusal. The S6-8 rename of the
  * plugin to {@code FacetLoadingPlugin} removed that collision structurally (no other jar ships the name), and
@@ -107,20 +107,10 @@ public final class FacetCompetitors {
                             + " (visible-only animated textures, idle frame cap) are built into Facet natively;"
                             + " remove this addon - see README.md"},
             // Whole-renderer coexistence refusals (2026-11-27): Facet holds the whole rendering stack
-            // itself, so neither of these runs alongside it. Actinium is a competing whole-renderer
-            // overhaul: its GLSM forwards every GL call to a single backend while Facet's engine owns
-            // the same surface, and it ships a second copy of the terrain renderer. Marker is its @Mod
-            // class, verified in the Actinium source tree (Actinium-Dev/Actinium, tip ce77eed9) and in
-            // the distributed Actinium-beta-0.1.0.jar (sha256
-            // fdaaff1147ad4cd18c710ba76b15b66755b332ebc38a805f7c1eb5c1d716d988). The
-            // CeleritasLoadingPlugin class name exists in both jars and must not be used as a marker.
+            // itself, so neither of these runs alongside it.
             // Demonica is the Angelica fork whose shader hosting Facet used to interoperate with; that
             // combination was retired when Facet took shader pack interpretation in-house. Marker is
             // its @Mod class, verified in Demonica-0.9.1.jar.
-            {"com/dhj/actinium/Actinium.class", "Actinium (actinium)",
-                    "the terrain renderer, the GL/shader pipeline and shader pack support. Facet now"
-                            + " provides all of these itself and cannot run together with Actinium;"
-                            + " remove Actinium - see README.md"},
             {"com/demonica/Demonica.class", "Demonica (demonica)",
                     "the shader pipeline. Facet now interprets shader packs itself, and the"
                             + " Facet + Demonica combination is no longer supported; remove Demonica"

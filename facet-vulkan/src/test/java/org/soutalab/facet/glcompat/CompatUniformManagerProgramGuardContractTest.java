@@ -37,8 +37,8 @@ class CompatUniformManagerProgramGuardContractTest {
 
     private static final String FOG_FRAGMENT = """
             #version 120
-            uniform float actinium_FogDensity;
-            void main() { gl_FragColor = vec4(actinium_FogDensity); }
+            uniform float glsm_FogDensity;
+            void main() { gl_FragColor = vec4(glsm_FogDensity); }
             """;
 
     private static final float DENSITY = 0.375f;
@@ -49,7 +49,7 @@ class CompatUniformManagerProgramGuardContractTest {
         GLStateManager.setDrawableGLHolder(Thread.currentThread());
     }
 
-    /** Creates and links a program exposing {@code actinium_FogDensity}, registered with the manager. */
+    /** Creates and links a program exposing {@code glsm_FogDensity}, registered with the manager. */
     private static int linkFogProgram() {
         int vertex = EXECUTOR.createShader(GL_VERTEX_SHADER);
         EXECUTOR.shaderSource(vertex, QUAD_VERTEX);
@@ -69,8 +69,8 @@ class CompatUniformManagerProgramGuardContractTest {
     }
 
     private static int fogLocation(int program) {
-        int location = EXECUTOR.getUniformLocation(program, "actinium_FogDensity");
-        assertNotEquals(-1, location, "the linked program must expose actinium_FogDensity");
+        int location = EXECUTOR.getUniformLocation(program, "glsm_FogDensity");
+        assertNotEquals(-1, location, "the linked program must expose glsm_FogDensity");
         return location;
     }
 

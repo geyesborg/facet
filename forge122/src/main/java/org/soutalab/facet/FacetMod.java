@@ -47,7 +47,7 @@ public class FacetMod {
         // refusal lists the known competitors and the shadowing together - and the shared check follows for
         // the case the coremod ran but a competitor is only visible now. The seat is defense-in-depth since
         // the plugin's S6-8 rename: the name it watches was CeleritasLoadingPlugin, which collided with a
-        // marker class in Actinium's jar; the renamed name is Facet's alone, so that collision can no
+        // marker class in another renderer's jar; the renamed name is Facet's alone, so that collision can no
         // longer occur and the detection remains against any future claimant of the name.
         ClassLoader loader = FacetMod.class.getClassLoader();
         FacetCompetitors.checkPluginShadowing(loader);

@@ -15,7 +15,7 @@ public final class PerfSampler {
     private static final int TOP_ENTRIES = 12;
     private static final String OVERRIDE = selectOverride(
         org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.perfSampler", null),
-        System.getProperty("actinium.glsmPerfDebug"));
+        System.getProperty("facet.glsmPerfDebug"));
     private static volatile boolean enabled = resolveEnabled(OVERRIDE, false);
 
     private static final Stage[] STAGES = Stage.values();
