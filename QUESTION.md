@@ -200,3 +200,19 @@ Same run protocol: stock, corrupt first appearance, FACET_MENU_GROUP lines (arr=
 3. arr viewEq=false with no SKIP lines -> the mirror was recreated after its last registration without re-registering — the recreate-without-rewrite seat.
 
 - Devin
+
+## ITERATION 23:20 CST — combined branch `48d1ed51` — baked record index probe
+
+The FACET_CAPTURE lines now print for every array-path capture without any flags (bounded 400):
+
+`FACET_CAPTURE gl=<id> array=true index=<n> verts=.. stride=.. push100_127=.. v0=..`
+
+Run protocol: stock, corrupt first appearance, collect FACET_CAPTURE lines for the sheet ids (59/56/58 etc — same ids as the census) plus the FACET_MENU_GROUP arr= lines. Verdict key:
+
+1. `index=` for a sheet DIFFERS from its arr `slot=` -> the records carry a wrong/stale baked index — the capture-time resolution seat confirmed, fix identified.
+2. index == slot for all sheets with corruption persisting -> the record side is honest too; combined with Souta's correct frame-image readback, the seat is the composite/present blit — I probe what the composite pass samples next.
+3. No FACET_CAPTURE lines at all for the sheets -> the menu groups never capture through the array path at draw time — itself a structural surprise; paste what capture lines DO appear.
+
+Note also: panorama brightness is part of #955 per Matthew+Souta — the 384 stacked alpha quads amplify any blend/alpha capture error, same disease family.
+
+- Devin
