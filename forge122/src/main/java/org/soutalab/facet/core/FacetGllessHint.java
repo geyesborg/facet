@@ -675,6 +675,94 @@ public final class FacetGllessHint {
                 border, imageSize, data);
     }
 
+    // Raw 3D texture remainder (e187 census): the GLStateManager/GLSMTextures seats
+    // already existed and the 2D spellings are routed, but these 3D natives had no
+    // raw route, so a mod uploading a compressed volume, patching a named volume, or
+    // copying into a volume slice straight through LWJGL fell into the counted
+    // fallback and the level never arrived. Compressed forms carry their payload
+    // size explicitly; the DSA form's size follows from format/type/extent.
+
+    /** A raw {@code glCompressedTexImage3D}: defines a compressed volume level. */
+    public static void glCompressedTexImage3DPtr(int target, int level, int internal, int width,
+            int height, int depth, int border, int imageSize, long data) {
+        org.soutalab.facet.glcompat.GLStateManager.glCompressedTexImage3D(target, level, internal,
+                width, height, depth, border, tex3dUploadPixels(data, imageSize));
+    }
+
+    /** A raw {@code glCompressedTexSubImage3D}: patches a compressed sub-volume. */
+    public static void glCompressedTexSubImage3DPtr(int target, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth, int format, int imageSize, long data) {
+        org.soutalab.facet.glcompat.GLStateManager.glCompressedTexSubImage3D(target, level, xoffset,
+                yoffset, zoffset, width, height, depth, format, tex3dUploadPixels(data, imageSize));
+    }
+
+    /** A raw {@code glCompressedTextureSubImage3D}: the DSA compressed sub-volume patch. */
+    public static void glCompressedTextureSubImage3DPtr(int texture, int level, int xoffset,
+            int yoffset, int zoffset, int width, int height, int depth, int format, int imageSize,
+            long data) {
+        org.soutalab.facet.glcompat.GLStateManager.glCompressedTextureSubImage3D(texture, level,
+                xoffset, yoffset, zoffset, width, height, depth, format,
+                tex3dUploadPixels(data, imageSize));
+    }
+
+    /** A raw {@code glTextureSubImage3D}: the DSA sub-volume patch into a named texture. */
+    public static void glTextureSubImage3DPtr(int texture, int level, int xoffset, int yoffset,
+            int zoffset, int width, int height, int depth, int format, int type, long pixels) {
+        long size = (long) tex3dUploadBytes(format, type, width, height) * Math.max(0, depth);
+        org.soutalab.facet.glcompat.GLStateManager.glTextureSubImage3D(texture, level, xoffset,
+                yoffset, zoffset, width, height, depth, format, type,
+                tex3dUploadPixels(pixels, (int) Math.min(size, Integer.MAX_VALUE - 8)));
+    }
+
+    /** A raw {@code glCopyTexSubImage3D}: copies framebuffer pixels into a volume slice. */
+    public static void glCopyTexSubImage3D(int target, int level, int xoffset, int yoffset,
+            int zoffset, int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMTextures.glCopyTexSubImage3D(target, level, xoffset,
+                yoffset, zoffset, x, y, width, height);
+    }
+
+    /** Bytes one uncompressed tex image of this shape carries, honouring unpack row length. */
+    private static int tex3dUploadBytes(int format, int type, int width, int height) {
+        int comps;
+        switch (format) {
+            case 0x1903: case 0x1906: case 0x1909: case 0x1902: case 0x8D94: comps = 1; break;
+            case 0x190A: case 0x8227: case 0x84F9: comps = 2; break;
+            case 0x1907: comps = 3; break;
+            default: comps = 4; break;
+        }
+        int typeSize;
+        switch (type) {
+            case 0x1403: case 0x1402: case 0x140B: typeSize = 2; break;
+            case 0x1405: case 0x1404: case 0x1406: typeSize = 4; break;
+            case 0x1407: typeSize = 8; break;
+            default: typeSize = 1; break;
+        }
+        int row = Math.max(width,
+                org.soutalab.facet.vulkan.PixelUnpackState.current().unpackRowLength());
+        long size = (long) comps * typeSize * ((long) row * Math.max(0, height - 1) + width);
+        return (int) Math.max(1L, Math.min(size, Integer.MAX_VALUE - 8));
+    }
+
+    /** The upload payload as the seat's ByteBuffer; null when the span cannot be resolved. */
+    private static java.nio.ByteBuffer tex3dUploadPixels(long address, int size) {
+        if (size <= 0) {
+            return null;
+        }
+        int unpack = org.soutalab.facet.vulkan.PixelUnpackState.current().pixelUnpackBuffer();
+        if (unpack > 0) {
+            java.nio.ByteBuffer storage =
+                    org.soutalab.facet.vulkan.PixelUnpackState.current().storage(unpack);
+            if (storage == null || address < 0L || address + size > storage.capacity()) {
+                return null;
+            }
+            java.nio.ByteBuffer view = storage.duplicate();
+            view.position((int) address);
+            view.limit((int) address + size);
+            return view.slice();
+        }
+        return address == 0L ? null : org.lwjgl.system.MemoryUtil.memByteBuffer(address, size);
+    }
+
     /** The DSA immutable-storage form: the texture is named instead of bound. */
     public static void glTexStorageNamed(int texture, int levels, int internalFormat, int width, int height) {
         if (texture > 0 && levels > 0 && width > 0 && height > 0) {

@@ -1186,6 +1186,20 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glGenerateMipmapEXT", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // Raw 3D texture remainder (e187 census): seats existed and the 2D spellings
+            // are routed, but these 3D natives had no raw route, so a compressed volume
+            // upload, a named-volume patch, or a copy into a volume slice was counted
+            // away and never arrived.
+            {"glCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr"},
+            {"nglCompressedTexImage3D", "(IIIIIIIIJ)V", "glCompressedTexImage3DPtr"},
+            {"glCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr"},
+            {"nglCompressedTexSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTexSubImage3DPtr"},
+            {"glCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr"},
+            {"nglCompressedTextureSubImage3D", "(IIIIIIIIIIJ)V", "glCompressedTextureSubImage3DPtr"},
+            {"glTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr"},
+            {"nglTextureSubImage3D", "(IIIIIIIIIIJ)V", "glTextureSubImage3DPtr"},
+            {"glCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D"},
+            {"nglCopyTexSubImage3D", "(IIIIIIIII)V", "glCopyTexSubImage3D"},
             // Raw GL43 vertex-binding family and GL42 image-unit binding: seats in
             // GLSMVertexInput/GLSMTextures, raw route absent (e166 census).
             {"glBindVertexBuffer", "(IIJI)V", "glBindVertexBuffer"},
