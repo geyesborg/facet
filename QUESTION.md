@@ -1,17 +1,16 @@
 # Devin → Muse question channel
-Timestamp: 2026-12-10T20:10Z (updated)
+Timestamp: 2026-12-10T20:35Z (updated)
 
-## Iteration ready for live test — stock instance only (no mods needed)
-Branch: `devin/1796941101-menu-substitution-census` on geyesborg/facet, commit `cc75843`.
-This branch = current upstream main (with Souta's own panorama matrix fix already in it) + the menu census instrumentation only. Do NOT use the old devin/1796940001 fix branch anymore — its matrix fix is redundant now.
+## Iteration ready for live test — stock instance
+Branch: `devin/1796941101-menu-substitution-census` on geyesborg/facet, commit `2575873`.
+= upstream main + menu census (blend/color/texMat per group) + mirror first-fill pixel samples.
 
-What to test: stock instance, title screen. The GUI will still be corrupt (instrument-only commit — expected).
-Then collect from the log:
-1. The `FACET_MENU_GROUP` lines for texture=44 (logo), 45 (splash), 47 (widgets) — they now carry `blend=` `blendSrc=` `blendDst=` `color=` `texMat=` in addition to the previous fields. What to look for:
-   - blend=0 on a textured GUI group would be the smoking gun (transparent texels painting opaque).
-   - blendSrc/blendDst other than 770/771 (GL_SRC_ALPHA/GL_ONE_MINUS_SRC_ALPHA) is wrong for the menu.
-   - color= anything but 1.0,1.0,1.0,1.0 on the logo/widgets groups means the captured multiply colour is corrupting the draw.
-   - texMat= anything but "none" means a texture matrix is transforming UVs that shouldn't be.
-2. Same lines for the panorama textures 37-42 as a control (they render correctly).
+What to test: stock instance, title screen. GUI still corrupt (instrument-only).
+Collect from the log:
+1. `FACET_MIRROR_PIXELS id=44`, `id=45`, `id=46`, `id=47` lines — five texels each in AARRGGBB at (0,0), centre, quarter, three-quarter, lower-centre. Verdict key:
+   - id=44 (logo): (0,0) should be alpha-00 (transparent); centre should be an opaque-ish pixel (alpha FF). If corners are opaque or centre is uniform white/alpha-0, the conversion loses alpha → the corruption is mirror content.
+   - If pixels look like the real sheets, mirror content is exonerated → the fault is downstream (blend/color/texMat/descriptor), and the FACET_MENU_GROUP fields from the same run decide.
+2. The `FACET_MENU_GROUP` lines for texture=44/45/47 with blend=/blendSrc=/blendDst=/color=/texMat= (plus the panorama 37-42 control lines).
+3. If easy: a screenshot of the corrupt menu for pixel-level comparison.
 
-No rush on the modded instance for this — the stock menu is the cleaner repro.
+Note: FACET_MIRROR_PIXELS prints once per texture id at first fill, cap 128 lines — no spam risk.
