@@ -4,14 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 
 import org.junit.jupiter.api.Test;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.GLStateManager;
-import org.soutalab.facet.glcompat.GLSMLighting;
 
 /**
  * Raw lighting vector routing contract (q-1201): glLightiv/glMaterialfv/
@@ -34,16 +32,15 @@ final class RawLightingVectorCaptureContractTest {
     @Test
     void captureRouteRecordsLightingVectors() throws Exception {
         var ctx = GLStateManager.ctx();
-        float spotX = ctx.lightDataStates[0].spotDirection.x;
-        float diffuseR = ctx.frontMaterial.diffuse.x;
-        float ambientR = ctx.lightModel.ambient.x;
+        var spotBefore = new org.joml.Vector3f(ctx.lightDataStates[0].spotDirection);
+        var diffuseBefore = new org.joml.Vector4f(ctx.frontMaterial.diffuse);
+        var ambientBefore = new org.joml.Vector4f(ctx.lightModel.ambient);
         float twoSide = ctx.lightModel.twoSide;
-        ByteBuffer floats = MemoryUtil.memAlloc(64);
-        ByteBuffer ints = MemoryUtil.memAlloc(64);
-        installEntry();
+        FloatBuffer floats = MemoryUtil.memAllocFloat(4);
+        IntBuffer ints = MemoryUtil.memAllocInt(4);
+        Object previousEntry = installEntry();
         try {
-            FloatBuffer f = floats.asFloatBuffer();
-            f.put(0, 0.25f).put(1, -0.5f).put(2, 0.75f).put(3, 1.0f);
+            floats.put(0, 0.25f).put(1, -0.5f).put(2, 0.75f).put(3, 1.0f);
             long addr = MemoryUtil.memAddress(floats);
             // A pname the old hint route dropped entirely.
             call("glLightfv", GL_LIGHT0, GL_SPOT_DIRECTION, addr);
@@ -53,8 +50,7 @@ final class RawLightingVectorCaptureContractTest {
             assertEquals(0.25f, ctx.frontMaterial.diffuse.x, 1e-6f);
             call("glLightModelfv", GL_LIGHT_MODEL_AMBIENT, addr);
             assertEquals(0.25f, ctx.lightModel.ambient.x, 1e-6f);
-            IntBuffer i = ints.asIntBuffer();
-            i.put(0, 1);
+            ints.put(0, 1);
             call("glLightModeliv", GL_LIGHT_MODEL_TWO_SIDE, MemoryUtil.memAddress(ints));
             assertEquals(1.0f, ctx.lightModel.twoSide, 1e-6f);
             // GL error cases: dropped, not thrown, nothing read.
@@ -65,30 +61,30 @@ final class RawLightingVectorCaptureContractTest {
             assertEquals(0.25f, ctx.lightDataStates[0].spotDirection.x, 1e-6f);
             assertEquals(0.25f, ctx.frontMaterial.diffuse.x, 1e-6f);
         } finally {
-            GLSMLighting.glLight(GL_LIGHT0, GL_SPOT_DIRECTION,
-                    FloatBuffer.wrap(new float[] {spotX, ctx.lightDataStates[0].spotDirection.y,
-                            ctx.lightDataStates[0].spotDirection.z}));
-            ctx.frontMaterial.diffuse.x = diffuseR;
-            ctx.lightModel.ambient.x = ambientR;
+            ctx.lightDataStates[0].spotDirection.set(spotBefore);
+            ctx.frontMaterial.diffuse.set(diffuseBefore);
+            ctx.lightModel.ambient.set(ambientBefore);
             ctx.lightModel.twoSide = twoSide;
+            uninstallEntry(previousEntry);
             MemoryUtil.memFree(floats);
             MemoryUtil.memFree(ints);
-            uninstallEntry();
         }
     }
 
-    private static void installEntry() throws Exception {
+    private static Object installEntry() throws Exception {
         var ctor = DirectGlCaptureEntry.class.getDeclaredConstructor();
         ctor.setAccessible(true);
         Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
         installed.setAccessible(true);
+        Object previous = installed.get(null);
         installed.set(null, ctor.newInstance());
+        return previous;
     }
 
-    private static void uninstallEntry() throws Exception {
+    private static void uninstallEntry(Object previous) throws Exception {
         Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
         installed.setAccessible(true);
-        installed.set(null, null);
+        installed.set(null, previous);
     }
 
     private static void call(String name, long... callArgs) throws Exception {
