@@ -80,9 +80,13 @@ public final class GLSMBuffers {
 
     // ---- cleanroom helpers (q-1347): substantive-core plumbing, own expression ----
 
+    /** Bound-buffer action; primitive buffer name so no boxed key reaches fastutil seats. */
+    private interface BoundBufferAction {
+        void accept(GLContextState glCtx, int buffer);
+    }
+
     /** Runs {@code action} with the buffer bound to {@code target}, when one is bound. */
-    private static void withBoundBuffer(int target,
-                                        java.util.function.BiConsumer<GLContextState, Integer> action) {
+    private static void withBoundBuffer(int target, BoundBufferAction action) {
         final GLContextState glCtx = ctx();
         final int buffer = bufferForTarget(glCtx, target);
         if (buffer != 0) action.accept(glCtx, buffer);
