@@ -1469,12 +1469,116 @@ final class DirectGlResourceStore {
                 || pname == GL_TEXTURE_WRAP_R;
     }
 
-    public void clearTexImage(int texture, int level, int format, int type) {
+    /**
+     * glClearTexImage: fills one whole level with the single texel {@code data}
+     * names (all-zero when {@code data} is null, as GL defines). The seat used to
+     * be an empty body and its caller dropped {@code data} on the floor, so a
+     * guest's clear silently never happened (q-1246). The fill rides the same
+     * upload seats every other texel write uses - the 2D table's
+     * {@code writeTexture} or a sampled image's {@code uploadTextureRegion} -
+     * with the converted RGBA8 texel tiled in bounded bands, so no new sink
+     * surface is needed. Shapes those seats cannot carry (depth/stencil, whose
+     * table write the sink refuses, and block-compressed, whose bytes are not
+     * RGBA8) and textures with no sink image yet refuse counted instead of
+     * pretending.
+     */
+    public void clearTexImage(int texture, int level, int format, int type, ByteBuffer data) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        if (rec == null || rec.width <= 0 || rec.height <= 0 || level < 0) {
+            noteUnservedTextureContent("clearTexImage of texture " + texture
+                    + " level " + level + " with no recorded level shape is dropped");
+            return;
+        }
+        int width = Math.max(1, rec.width >> level);
+        int height = Math.max(1, rec.height >> level);
+        int depth = Math.max(1, rec.depth >> level);
+        clearTexRegion(rec, texture, level, 0, 0, 0, width, height, depth, format, type, data);
     }
 
+    /** glClearTexSubImage: {@link #clearTexImage} over one sub-region of a level. */
     public void clearTexSubImage(int texture, int level, int xoffset, int yoffset, int zoffset,
                                  int width, int height, int depth, int format, int type,
                                  ByteBuffer data) {
+        DirectGlRecords.Texture rec = this.textures.get(texture);
+        if (rec == null || level < 0 || width <= 0 || height <= 0 || depth <= 0
+                || xoffset < 0 || yoffset < 0 || zoffset < 0) {
+            noteUnservedTextureContent("clearTexSubImage of texture " + texture
+                    + " level " + level + " with no recorded level shape is dropped");
+            return;
+        }
+        // Clamp to the level's recorded extent: GL errors an out-of-range region,
+        // and the upload seats must never be handed one.
+        int levelWidth = Math.max(1, rec.width >> level);
+        int levelHeight = Math.max(1, rec.height >> level);
+        int levelDepth = Math.max(1, rec.depth >> level);
+        width = Math.min(width, levelWidth - xoffset);
+        height = Math.min(height, levelHeight - yoffset);
+        depth = Math.min(depth, levelDepth - zoffset);
+        if (width <= 0 || height <= 0 || depth <= 0) {
+            noteUnservedTextureContent("clearTexSubImage region of texture " + texture
+                    + " level " + level + " lies outside the level and is dropped");
+            return;
+        }
+        clearTexRegion(rec, texture, level, xoffset, yoffset, zoffset,
+                width, height, depth, format, type, data);
+    }
+
+    /** The shared fill behind both clear seats; see {@link #clearTexImage}. */
+    private void clearTexRegion(DirectGlRecords.Texture rec, int texture, int level,
+                                int x, int y, int z, int width, int height, int depth,
+                                int format, int type, ByteBuffer data) {
+        if (this.shell.sink() == null || !rec.sinkCreated) {
+            noteUnservedTextureContent("clearTex of texture " + texture
+                    + " with no sink image yet is dropped");
+            return;
+        }
+        if (rec.internalFormat == GL_DEPTH_COMPONENT || rec.internalFormat == GL_DEPTH_STENCIL
+                || rec.internalFormat == GL_STENCIL_INDEX
+                || format == GL_DEPTH_COMPONENT || format == GL_DEPTH_STENCIL
+                || format == GL_STENCIL_INDEX) {
+            noteUnservedTextureContent("clearTex of depth/stencil texture " + texture
+                    + " is not served by the color upload seat");
+            return;
+        }
+        if (DirectGlCompressedFormats.isCompressed(rec.internalFormat)) {
+            noteUnservedTextureContent("clearTex of block-compressed texture " + texture
+                    + " is not served by the RGBA8 upload seat");
+            return;
+        }
+        if (rec.sinkDim == null && (z != 0 || depth != 1)) {
+            noteUnservedTextureContent("clearTex volume region of 2D table texture "
+                    + texture + " is dropped");
+            return;
+        }
+        // The fill texel in the sink's RGBA8 shape; a null data is GL's zero fill.
+        // An unconverted format/type pair already counted inside toRgba.
+        ByteBuffer texel = data == null
+                ? ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+                : toRgba(1, 1, format, type, data.duplicate());
+        if (texel == null) {
+            return;
+        }
+        int fill = texel.getInt(0);
+        // Tile in bands of at most ~4M texels so a huge level never asks for one
+        // level-sized direct allocation.
+        int bandRows = Math.max(1, (1 << 22) / Math.max(1, width * depth));
+        for (int row = 0; row < height; row += bandRows) {
+            int rows = Math.min(bandRows, height - row);
+            ByteBuffer band = ByteBuffer.allocateDirect(width * rows * depth * 4)
+                    .order(ByteOrder.nativeOrder());
+            for (int i = 0, n = width * rows * depth; i < n; i++) {
+                band.putInt(fill);
+            }
+            band.flip();
+            if (rec.sinkDim != null) {
+                this.shell.sink().textureOps().uploadTextureRegion(rec.sinkId,
+                        new TextureRegion(level, x, y + row, z, width, rows, depth),
+                        MemorySegment.ofBuffer(band));
+            } else {
+                this.shell.sink().textureOps().writeTexture(rec.sinkId, level,
+                        x, y + row, width, rows, MemorySegment.ofBuffer(band));
+            }
+        }
     }
 
     public void bindImageTexture(int unit, int texture, int level, boolean layered, int layer,
@@ -1523,6 +1627,57 @@ final class DirectGlResourceStore {
         if (rec != null) {
             rec.floatParams.put(pname, param);
         }
+    }
+
+    private static final int GL_TEXTURE_BORDER_COLOR = 0x1004;
+
+    /** Vector spelling: scalar pnames land in the same ledger as the scalar setter. */
+    public void samplerParameteriv(int sampler, int pname, int[] params) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null || params == null || params.length == 0) return;
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            rec.borderColorI = java.util.Arrays.copyOf(params, 4);
+        } else {
+            rec.intParams.put(pname, params[0]);
+        }
+    }
+
+    public void samplerParameterfv(int sampler, int pname, float[] params) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null || params == null || params.length == 0) return;
+        if (pname == GL_TEXTURE_BORDER_COLOR) {
+            rec.borderColor = java.util.Arrays.copyOf(params, 4);
+        } else {
+            rec.floatParams.put(pname, params[0]);
+        }
+    }
+
+    public int getSamplerParameteri(int sampler, int pname) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null) return 0;
+        Integer v = rec.intParams.get(pname);
+        if (v != null) return v;
+        Float f = rec.floatParams.get(pname);
+        return f == null ? 0 : Math.round(f);
+    }
+
+    public float getSamplerParameterf(int sampler, int pname) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        if (rec == null) return 0f;
+        Float f = rec.floatParams.get(pname);
+        if (f != null) return f;
+        Integer v = rec.intParams.get(pname);
+        return v == null ? 0f : v.floatValue();
+    }
+
+    public int[] getSamplerBorderColorI(int sampler) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        return rec == null || rec.borderColorI == null ? new int[4] : rec.borderColorI.clone();
+    }
+
+    public float[] getSamplerBorderColor(int sampler) {
+        DirectGlRecords.Sampler rec = this.samplers.get(sampler);
+        return rec == null || rec.borderColor == null ? new float[4] : rec.borderColor.clone();
     }
 
     // -- buffers ------------------------------------------------------------------------------------

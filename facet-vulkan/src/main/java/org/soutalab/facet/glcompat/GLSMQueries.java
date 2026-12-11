@@ -232,6 +232,10 @@ public final class GLSMQueries {
             case GL32.GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY -> getBoundTextureForTargetForServerState(GL32.GL_TEXTURE_2D_MULTISAMPLE_ARRAY);
             case GL40.GL_TEXTURE_BINDING_CUBE_MAP_ARRAY -> getBoundTextureForTargetForServerState(GL40.GL_TEXTURE_CUBE_MAP_ARRAY);
             case GL13.GL_SAMPLE_COVERAGE_INVERT -> ctx().sampleCoverageInvert ? 1 : 0;
+            case 0x8E4F -> ctx().provokingVertexMode; // GL_PROVOKING_VERTEX (q-1185)
+            case 0x891A -> ctx().clampVertexColor;    // GL_CLAMP_VERTEX_COLOR
+            case 0x891B -> ctx().clampFragmentColor;  // GL_CLAMP_FRAGMENT_COLOR
+            case GL30.GL_CLAMP_READ_COLOR -> ctx().clampReadColor;
             case GL13.GL_ACTIVE_TEXTURE -> GL13.GL_TEXTURE0 + getActiveTextureUnitForServerState();
             case GL11.GL_COLOR_MATERIAL_FACE -> ctx().colorMaterialFace.getValue();
             case GL11.GL_COLOR_MATERIAL_PARAMETER -> ctx().colorMaterialParameter.getValue();
@@ -302,6 +306,15 @@ public final class GLSMQueries {
             case GL11.GL_STENCIL_PASS_DEPTH_PASS -> ctx().stencilState.getZPassOpFront();
             case GL11.GL_STENCIL_WRITEMASK -> ctx().stencilState.getWriteMaskFront();
             case GL11.GL_STENCIL_CLEAR_VALUE -> ctx().stencilState.getClearValue();
+            // Back-face stencil pnames (GL20): answer from the same ledger as the front,
+            // not the executor fallback, so both faces read one record.
+            case 0x8800 -> ctx().stencilState.getFuncBack(); // GL_STENCIL_BACK_FUNC
+            case 0x8801 -> ctx().stencilState.getFailOpBack(); // GL_STENCIL_BACK_FAIL
+            case 0x8802 -> ctx().stencilState.getZFailOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_FAIL
+            case 0x8803 -> ctx().stencilState.getZPassOpBack(); // GL_STENCIL_BACK_PASS_DEPTH_PASS
+            case 0x8CA3 -> ctx().stencilState.getRefBack(); // GL_STENCIL_BACK_REF
+            case 0x8CA4 -> ctx().stencilState.getValueMaskBack(); // GL_STENCIL_BACK_VALUE_MASK
+            case 0x8CA5 -> ctx().stencilState.getWriteMaskBack(); // GL_STENCIL_BACK_WRITEMASK
 
             case GL15.GL_ARRAY_BUFFER_BINDING -> ctx().boundVBO;
             case GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING -> ctx().vaos.boundEBO;
@@ -552,6 +565,7 @@ public final class GLSMQueries {
                 GL11.GL_TEXTURE_ENV_COLOR, GL11.GL_COLOR_WRITEMASK -> widenFromFloat(pname, params, 4);
             case GL11.GL_CURRENT_NORMAL, GL14.GL_POINT_DISTANCE_ATTENUATION -> widenFromFloat(pname, params, 3);
             case GL11.GL_LINE_WIDTH_RANGE, GL12.GL_ALIASED_LINE_WIDTH_RANGE -> widenFromFloat(pname, params, 2);
+            case GL11.GL_CURRENT_INDEX, GL14.GL_CURRENT_FOG_COORDINATE -> widenFromFloat(pname, params, 1);
             default -> {
                 if (!HAS_MULTIPLE_SET.contains(pname)) {
                     params.put(pos, glGetDouble(pname));
@@ -597,6 +611,8 @@ public final class GLSMQueries {
             // must not disagree, and the device publication carries no line granularity.
             case GL11.GL_LINE_WIDTH_GRANULARITY -> 1.0f;
             case GL13.GL_SAMPLE_COVERAGE_VALUE -> ctx().sampleCoverageValue;
+            case GL11.GL_CURRENT_INDEX -> ctx().currentIndex;
+            case GL14.GL_CURRENT_FOG_COORDINATE -> ctx().currentFogCoordinate;
             case GL11.GL_MAX_CLIP_PLANES -> MAX_CLIP_PLANES;
             case GL11.GL_POINT_SIZE -> ctx().pointState.getSize();
             case GL14.GL_POINT_SIZE_MIN -> ctx().pointState.getMinSize();

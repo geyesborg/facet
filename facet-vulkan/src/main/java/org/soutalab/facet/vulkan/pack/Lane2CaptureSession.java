@@ -531,6 +531,112 @@ public final class Lane2CaptureSession {
         }
     }
 
+    /**
+     * Caller-owned, reusable snapshot of one input's draw facts (e266b):
+     * {@link #resolveInputFacts(long, InputFacts)} resolves the store
+     * (index, ring-backed vs heap payload) exactly once and fills every
+     * fact a window draw reads, replacing the ~16 per-draw
+     * {@code inputXxx(id)} re-resolutions in PackLane2Windows.tryDraw.
+     * No allocation per draw: the caller keeps one instance and refills
+     * it per input. Field semantics are term-for-term those of the
+     * individual accessors (absent ids answer the same neutral values).
+     */
+    public static final class InputFacts {
+        int index;
+        boolean ringBacked;
+        Payload payload;
+        boolean present;
+        int formatId;
+        int drawMode;
+        int entityId;
+        int renderedItemId;
+        int vertexCount;
+        PackVertexRepack.DrawConstants constants;
+        java.lang.foreign.MemorySegment segment;
+        byte[] bytes;
+        long textureView;
+        long textureSampler;
+        boolean modelViewPresent;
+        boolean projectionPresent;
+    }
+
+    /** Fills {@code facts} with one input's draw facts, resolving the store once. */
+    public void resolveInputFacts(long id, InputFacts facts) {
+        int index = (int) (id - 1L);
+        facts.index = index;
+        facts.ringBacked = inputRingBacked(id);
+        facts.payload = slot(index);
+        facts.present = facts.payload != null || facts.ringBacked;
+        facts.bytes = facts.payload != null ? facts.payload.vertices() : null;
+        if (facts.ringBacked) {
+            facts.formatId = this.captureRing.entryFormatId(index);
+            facts.drawMode = this.captureRing.entryDrawMode(index);
+            facts.entityId = this.captureRing.entryEntityId(index);
+            facts.renderedItemId = this.captureRing.entryRenderedItemId(index);
+            facts.constants = this.captureRing.entryConstants(index);
+            facts.segment = this.captureRing.entrySegment(index);
+            facts.textureView = this.captureRing.entryTextureView(index);
+            facts.textureSampler = this.captureRing.entryTextureSampler(index);
+            var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(facts.formatId);
+            int stride = layout != null ? layout.strideBytes() : 0;
+            facts.vertexCount = stride > 0
+                    ? this.captureRing.entryByteLength(index) / stride : 0;
+            facts.modelViewPresent = true;
+            facts.projectionPresent = true;
+        } else if (facts.payload != null) {
+            Payload payload = facts.payload;
+            facts.formatId = payload.formatId();
+            facts.drawMode = payload.drawMode();
+            facts.entityId = payload.entityId();
+            facts.renderedItemId = payload.renderedItemId();
+            facts.constants = payload.constants();
+            facts.segment = null;
+            facts.textureView = payload.textureView();
+            facts.textureSampler = payload.textureSampler();
+            facts.vertexCount = payload.vertices() != null ? payload.vertexCount() : 0;
+            facts.modelViewPresent = payload.modelView() != null
+                    && payload.modelView().length > 14;
+            facts.projectionPresent = payload.projection() != null
+                    && payload.projection().length > 14;
+        } else {
+            facts.formatId = 0;
+            facts.drawMode = 0;
+            facts.entityId = 0;
+            facts.renderedItemId = -1;
+            facts.constants = null;
+            facts.segment = null;
+            facts.textureView = 0L;
+            facts.textureSampler = 0L;
+            facts.vertexCount = 0;
+            facts.modelViewPresent = false;
+            facts.projectionPresent = false;
+        }
+    }
+
+    /** {@link #inputModelViewInto(long, float[])} served from resolved facts. */
+    public void inputModelViewInto(InputFacts facts, float[] dest) {
+        if (facts.ringBacked) {
+            this.captureRing.modelViewInto(facts.index, dest);
+            return;
+        }
+        if (facts.payload != null && facts.payload.modelView() != null) {
+            System.arraycopy(facts.payload.modelView(), 0, dest, 0,
+                    Math.min(16, facts.payload.modelView().length));
+        }
+    }
+
+    /** {@link #inputProjectionInto(long, float[])} served from resolved facts. */
+    public void inputProjectionInto(InputFacts facts, float[] dest) {
+        if (facts.ringBacked) {
+            this.captureRing.projectionInto(facts.index, dest);
+            return;
+        }
+        if (facts.payload != null && facts.payload.projection() != null) {
+            System.arraycopy(facts.payload.projection(), 0, dest, 0,
+                    Math.min(16, facts.payload.projection().length));
+        }
+    }
+
     /** The executor-gathered shadow block entities of the shadow window (census only). */
     public void noteShadowGatheredBlockEntities(int count) {
         this.shadowGatheredBlockEntities += count;

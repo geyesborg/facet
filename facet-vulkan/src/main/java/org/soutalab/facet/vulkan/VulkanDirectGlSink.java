@@ -1786,22 +1786,45 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .logicOpEnable(key.logicOpEnabled() && this.context.logicOpEnabled())
                     .logicOp(ext.logicOp());
             if (colorFormats.length > 0) {
-                // One blend state per colour location, each a copy of the draw's single
-                // fixed state: GL's blend enable, factors and write mask govern every
-                // draw buffer alike (the per-buffer indexed forms are not tracked), and
+                // One blend state per colour location. While no indexed blend state
+                // deviates, each entry is a copy of the draw's single fixed state and
                 // identical entries keep the pipeline legal whether or not the device
-                // exposes independent blending. A location with no attachment
-                // (VK_FORMAT_UNDEFINED in the tuple) still takes its entry - the blend
-                // array runs parallel to the rendering tuple - and never blends.
+                // exposes independent blending. When the guest did write per-buffer
+                // state (glEnablei(GL_BLEND, i) / glBlendFuncSeparatei /
+                // glBlendEquationSeparatei, carried in ext.perAttachmentBlend()), each
+                // location takes its own entry - but only where the device was created
+                // with independentBlend: differing entries without the feature are
+                // illegal, so such a device keeps the uniform form (buffer 0's state
+                // everywhere) rather than failing pipeline creation. A location with no
+                // attachment (VK_FORMAT_UNDEFINED in the tuple) still takes its entry -
+                // the blend array runs parallel to the rendering tuple - and never blends.
+                boolean independent = !ext.perAttachmentBlend().isEmpty()
+                        && this.context.independentBlendEnabled();
                 attachment = VkPipelineColorBlendAttachmentState.calloc(colorFormats.length, stack);
                 for (int i = 0; i < colorFormats.length; i++) {
+                    ExtendedFixedState.AttachmentBlend perBuffer = independent
+                            && i < ext.perAttachmentBlend().size()
+                            ? ext.perAttachmentBlend().get(i) : null;
+                    // colorWriteMask may differ per attachment without the
+                    // independentBlend feature (only the blend enable/factors/ops
+                    // must agree), so a recorded glColorMaski (q-1224) applies even
+                    // where the blend fields above fall back to the uniform form.
+                    ExtendedFixedState.AttachmentBlend maskSource =
+                            i < ext.perAttachmentBlend().size()
+                                    ? ext.perAttachmentBlend().get(i) : null;
                     attachment.get(i)
-                            .blendEnable(key.blendEnabled())
-                            .srcColorBlendFactor(ext.srcRgb()).dstColorBlendFactor(ext.dstRgb())
-                            .colorBlendOp(ext.blendEquationRgb())
-                            .srcAlphaBlendFactor(ext.srcAlpha()).dstAlphaBlendFactor(ext.dstAlpha())
-                            .alphaBlendOp(ext.blendEquationAlpha())
-                            .colorWriteMask(key.colorWriteMask());
+                            .blendEnable(perBuffer != null
+                                    ? perBuffer.blendEnable() : key.blendEnabled())
+                            .srcColorBlendFactor(perBuffer != null ? perBuffer.srcRgb() : ext.srcRgb())
+                            .dstColorBlendFactor(perBuffer != null ? perBuffer.dstRgb() : ext.dstRgb())
+                            .colorBlendOp(perBuffer != null
+                                    ? perBuffer.equationRgb() : ext.blendEquationRgb())
+                            .srcAlphaBlendFactor(perBuffer != null ? perBuffer.srcAlpha() : ext.srcAlpha())
+                            .dstAlphaBlendFactor(perBuffer != null ? perBuffer.dstAlpha() : ext.dstAlpha())
+                            .alphaBlendOp(perBuffer != null
+                                    ? perBuffer.equationAlpha() : ext.blendEquationAlpha())
+                            .colorWriteMask(maskSource != null
+                                    ? maskSource.colorWriteMask() : key.colorWriteMask());
                 }
                 blending.pAttachments(attachment);
             }
@@ -2901,12 +2924,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // Past the masked shader's attachment width the colour clear is dropped
         // rather than erased unmasked - GL's draw-buffer count keeps real guests
         // inside that width.
-        boolean maskedColor = (spec.clearMask() & COLOR_ASPECT) != 0
+        // A glClearBufferfv colour clear names one draw-buffer slot
+        // (colorAttachment >= 0); glClear names them all. A slot past the
+        // routing, or one routed to GL_NONE (no format), clears nothing -
+        // never a neighbouring attachment (q-facet-v040-1155).
+        boolean singleSlot = spec.colorAttachment() >= 0;
+        boolean slotLive = !singleSlot || (spec.colorAttachment() < targets.colorAttachments().size()
+                && targets.colorAttachments().get(spec.colorAttachment()).format()
+                        != VK10.VK_FORMAT_UNDEFINED);
+        boolean maskedColor = (spec.clearMask() & COLOR_ASPECT) != 0 && slotLive
                 && MaskedClearDraw.requiresMaskedForm(spec.colorWriteMask())
                 && !targets.colorAttachments().isEmpty()
                 && targets.colorAttachments().size() <= MaskedClearDraw.MAX_ATTACHMENTS;
         boolean dropColor = (spec.clearMask() & COLOR_ASPECT) != 0
-                && MaskedClearDraw.requiresMaskedForm(spec.colorWriteMask()) && !maskedColor
+                && (!slotLive || (MaskedClearDraw.requiresMaskedForm(spec.colorWriteMask()) && !maskedColor))
                 && !targets.colorAttachments().isEmpty();
         // A partial glStencilMask is the same violation on the stencil bits
         // (q-facet-v040-1153): the stencil half takes the masked draw (one draw
@@ -2925,7 +2956,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             depthStencil &= ~VK10.VK_IMAGE_ASPECT_STENCIL_BIT;
         }
         int colorCount = (spec.clearMask() & COLOR_ASPECT) == 0 || maskedColor || dropColor
-                ? 0 : targets.colorAttachments().size();
+                ? 0 : singleSlot ? 1 : targets.colorAttachments().size();
         int count = colorCount + (depthStencil == 0 ? 0 : 1);
         if (count == 0 && !maskedColor && !maskedStencil) {
             return;
@@ -2954,7 +2985,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             VkClearAttachment.Buffer attachments = VkClearAttachment.calloc(count, stack);
             for (int slot = 0; slot < colorCount; slot++) {
                 VkClearAttachment attachment = attachments.get(slot)
-                        .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT).colorAttachment(slot);
+                        .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                        .colorAttachment(singleSlot ? spec.colorAttachment() : slot);
                 attachment.clearValue().color()
                         .float32(0, spec.r()).float32(1, spec.g()).float32(2, spec.b()).float32(3, spec.a());
             }
@@ -2989,7 +3021,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             maskedColor ? spec.colorWriteMask() : 0,
                             new float[] {spec.r(), spec.g(), spec.b(), spec.a()},
                             maskedStencil ? spec.stencilWriteMask() : 0, spec.stencil(),
-                            x0, y0, x1 - x0, y1 - y0);
+                            x0, y0, x1 - x0, y1 - y0, spec.colorAttachment());
                     // The masked draw overwrote the viewport/scissor the ledger
                     // believes are recorded; the next draw must re-issue both.
                     this.dynamicStateLedger.invalidate();

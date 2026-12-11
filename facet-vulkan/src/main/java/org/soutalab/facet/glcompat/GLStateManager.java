@@ -219,7 +219,11 @@ public class GLStateManager {
         rejectExitCapture();
         if (BatchStateGuard.isSuspended()) return;
         if (DisplayListManager.getRecordMode() == RecordMode.COMPILE) return;
-        BatchStateGuard.beforeChange();
+        // No drain installed (the steady modpack case): beforeChange would only
+        // re-check suspension, thread and record mode inside run() and return.
+        // The generation bump is the part attrib-stack restore actually reads,
+        // so it stays unconditional on this path.
+        if (BatchStateGuard.hasFlush()) BatchStateGuard.beforeChange();
         ctx().batchStateGeneration++;
     }
 
@@ -1243,6 +1247,20 @@ public class GLStateManager {
 
     public static void glEdgeFlag(boolean flag) { GLSMCurrentAttribs.glEdgeFlag(flag); }
 
+    public static void glIndexd(double index) { GLSMCurrentAttribs.glIndexd(index); }
+
+    public static void glIndexf(float index) { GLSMCurrentAttribs.glIndexf(index); }
+
+    public static void glIndexi(int index) { GLSMCurrentAttribs.glIndexi(index); }
+
+    public static void glIndexs(short index) { GLSMCurrentAttribs.glIndexs(index); }
+
+    public static void glIndexub(byte index) { GLSMCurrentAttribs.glIndexub(index); }
+
+    public static void glFogCoordf(float coord) { GLSMCurrentAttribs.glFogCoordf(coord); }
+
+    public static void glFogCoordd(double coord) { GLSMCurrentAttribs.glFogCoordd(coord); }
+
     public static void glColor4f(float red, float green, float blue, float alpha) { GLSMCurrentAttribs.glColor4f(red, green, blue, alpha); }
 
             public static void glColor4d(double red, double green, double blue, double alpha) { GLSMCurrentAttribs.glColor4d(red, green, blue, alpha); }
@@ -1317,6 +1335,14 @@ public class GLStateManager {
             public static void glSecondaryColor3b(byte red, byte green, byte blue) { GLSMCurrentAttribs.glSecondaryColor3b(red, green, blue); }
 
             public static void glSecondaryColor3ub(byte red, byte green, byte blue) { GLSMCurrentAttribs.glSecondaryColor3ub(red, green, blue); }
+
+            public static void glSecondaryColor3s(short red, short green, short blue) { GLSMCurrentAttribs.glSecondaryColor3s(red, green, blue); }
+
+            public static void glSecondaryColor3us(short red, short green, short blue) { GLSMCurrentAttribs.glSecondaryColor3us(red, green, blue); }
+
+            public static void glSecondaryColor3i(int red, int green, int blue) { GLSMCurrentAttribs.glSecondaryColor3i(red, green, blue); }
+
+            public static void glSecondaryColor3ui(int red, int green, int blue) { GLSMCurrentAttribs.glSecondaryColor3ui(red, green, blue); }
 
     /** Helper for glSecondaryColor* - the color sum is emulated by the FFP shaders, nothing is sent to the driver. */
     static void changeSecondaryColor(float red, float green, float blue) {
@@ -3080,6 +3106,16 @@ public class GLStateManager {
             public static void glBindSamplers(int first, int[] samplers) { GLSMTextures.glBindSamplers(first, samplers); }
     public static void glSamplerParameteri(int sampler, int pname, int param) { GLSMTextures.glSamplerParameteri(sampler, pname, param); }
     public static void glSamplerParameterf(int sampler, int pname, float param) { GLSMTextures.glSamplerParameterf(sampler, pname, param); }
+    public static void glSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameteriv(int sampler, int pname, int[] params) { GLSMTextures.glSamplerParameteriv(sampler, pname, params); }
+    public static void glSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIiv(sampler, pname, params); }
+    public static void glSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glSamplerParameterIuiv(sampler, pname, params); }
+    public static void glSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
+    public static void glSamplerParameterfv(int sampler, int pname, float[] params) { GLSMTextures.glSamplerParameterfv(sampler, pname, params); }
+    public static void glGetSamplerParameteriv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameteriv(sampler, pname, params); }
+    public static void glGetSamplerParameterIiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIiv(sampler, pname, params); }
+    public static void glGetSamplerParameterIuiv(int sampler, int pname, IntBuffer params) { GLSMTextures.glGetSamplerParameterIuiv(sampler, pname, params); }
+    public static void glGetSamplerParameterfv(int sampler, int pname, FloatBuffer params) { GLSMTextures.glGetSamplerParameterfv(sampler, pname, params); }
 
     static void glMaterialFront(int pname, FloatBuffer params) {
         switch (pname) {
@@ -3195,7 +3231,10 @@ public class GLStateManager {
     static void setLineStippleActive(boolean active) {
         if (lineStippleActive != active) {
             lineStippleActive = active;
-            EXECUTOR.provokingVertex(active ? GL32.GL_FIRST_VERTEX_CONVENTION : GL32.GL_LAST_VERTEX_CONVENTION);
+            // Restore the user's own convention, not a hardcoded LAST: a guest
+            // that set GL_FIRST_VERTEX_CONVENTION kept losing it after the
+            // first stippled line draw (q-1193).
+            EXECUTOR.provokingVertex(active ? GL32.GL_FIRST_VERTEX_CONVENTION : ctx().provokingVertexMode);
         }
     }
 

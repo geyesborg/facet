@@ -1078,6 +1078,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean matricesDirty = true;
 
+    /**
+     * The state table's matrix version at the last capture of {@code glModelView}/
+     * {@code glProjection}. Under the single-table cutover the GlStateManager matrix
+     * calls write only the table and never reach the backend methods that set
+     * {@link #matricesDirty}, so the flag alone left the captured pair frozen at
+     * whatever a stray dirty-setting call last captured: the title panorama's six
+     * faces all baked with face 0's modelview and the menu GUI drew under the
+     * panorama projection (issue #955). The version comparison is the witness
+     * that route actually moves.
+     */
+    long capturedMatrixVersion = -1L;
+
 
     /** Largest absolute element difference seen between the mirrored matrices and the ones read from OpenGL. */
     float mirroredModelViewDelta = -1.0f;
@@ -1660,7 +1672,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     {
         this.fontBatch.facet$setFontRunState(new FontBatch.FontRunState() {
             @Override public boolean stalled() { return Lane2ImmediateRecorder.this.frame.gpuStalled; }
-            @Override public boolean matricesDirty() { return Lane2ImmediateRecorder.this.matricesDirty; }
+            @Override public boolean matricesDirty() {
+                // The table version beside the flag, as in facet$refreshMatricesIfDirty:
+                // a glyph appended after a single-table matrix write must refuse and
+                // let the normal path re-capture, not join a run under stale matrices.
+                return Lane2ImmediateRecorder.this.matricesDirty
+                        || Lane2ImmediateRecorder.this.immediateState.matrixVersion()
+                                != Lane2ImmediateRecorder.this.capturedMatrixVersion;
+            }
             @Override public boolean mainTarget() { return Lane2ImmediateRecorder.this.targetRegistry.currentIsMain(); }
             @Override public long targetIdentity() { return Lane2ImmediateRecorder.this.targetRegistry.currentIdentity(); }
             @Override public boolean texture2dEnabled() { return Lane2ImmediateRecorder.this.immediateState.texture2dEnabled(); }
@@ -2405,14 +2424,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     final long[] colorMaskHistogram = new long[16];
 
     /**
-     * Per-alpha-selector group counts, keyed primitively.
-     * <p>
-     * The draw loop counted these with {@code LinkedHashMap.merge(Integer, Long, ...)}: a Boxing Integer key, a fresh
-     * Long per group and a lambda to add one, on every group of every window (~180 a frame). The map exists to print a
-     * histogram, so the boxing is the entire cost of the instrument.
+     * Per-alpha-selector group counts over the closed selector domain: index 0 is "test disabled"
+     * and indices 1..8 are the GL alpha functions {@code GL_NEVER}..{@code GL_ALWAYS} (512..519),
+     * the only values {@link #facet$alphaFuncSelector(int[])} returns for a captured state the game
+     * could legally set. The histogram is diagnostics-only, so a hash probe per group (~334 groups
+     * a window on the measured scene) was pure instrument cost; an array increment replaces it.
+     * Out-of-domain values (an invalid captured enum or override) still land in
+     * {@link #alphaSelectorOverflowCounts} so the summary loses nothing.
      */
-    final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap alphaSelectorCounts =
+    final long[] alphaSelectorCounts = new long[9];
+
+    /** Out-of-domain alpha selectors only; empty on every legal capture. */
+    final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap alphaSelectorOverflowCounts =
             new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
+
+    /** {@return the {@link #alphaSelectorCounts} index for a selector, or -1 when out of domain} */
+    static int alphaSelectorIndex(int selector) {
+        if (selector == 0) {
+            return 0;
+        }
+        return selector >= 512 && selector <= 519 ? selector - 511 : -1;
+    }
 
     int lastAlphaSelector = -1;
 
@@ -4936,6 +4968,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     public void setLightmapUnitEnabled(boolean enabled) {
         this.lightmapUnitEnabled = enabled;
+        org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current().setLightmapUnitEnabled(enabled);
         if (enabled) {
             this.immediateStatistics.noteLightmapUnitEnables();
         } else {
@@ -4944,19 +4977,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /** Item 29(b) offer census (q-1142): the variant-test inputs for one ITEM batch. */
-    private void facet$noteItemOffer(int[] state, long stateKey, int boundTexture, int vertexCount) {
-        if (ITEM_OFFER_LINES++ >= 256) {
+    private void facet$noteItemOffer(int formatId, int[] state, long stateKey, int boundTexture, int vertexCount) {
+        if (ITEM_OFFER_LINES++ >= 512) {
             return;
         }
+        facet$materializeOfferState();
         float[] cap = this.owner.facet$lightmapForCapture();
-        System.out.println("[Facet] FACET_ITEM_OFFER state8=" + (state.length > 8 ? state[8] : -1)
+        System.out.println("[Facet] FACET_ITEM_OFFER fmt=" + formatId + " state8=" + (state.length > 8 ? state[8] : -1)
                 + " unit=" + (this.lightmapUnitEnabled ? 1 : 0)
                 + " flag=" + ((stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0 ? 1 : 0)
                 + " coords=" + (cap == null ? "null" : cap[0] + "," + cap[1])
                 + " tex=" + boundTexture + " verts=" + vertexCount
                 + " lmGlId=" + this.lightmapSourceGlId
                 + " lmSerial=" + (this.lightmapTexture == null ? -1 : this.lightmapTexture.instanceSerial())
-                + " lmBindless=" + facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId));
+                + " lmBindless=" + facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId)
+);
     }
 
     /** Item 29(b) record census (q-1142): the lit ITEM record's light-map pair as written. */
@@ -4964,11 +4999,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (ITEM_RECORD_LINES++ >= 128) {
             return;
         }
+        if (ITEM_RECORD_LINES == 50) {
+            System.out.println("[Facet] FACET_ITEM_RECORD dump=" + facet$mirrorProbe(16));
+        }
         System.out.println("[Facet] FACET_ITEM_RECORD coords="
                 + (group.lightmapCoords == null ? "null"
                         : group.lightmapCoords[0] + "," + group.lightmapCoords[1])
                 + " push208=" + push.getFloat(208) + "," + push.getFloat(212)
                 + " batches=" + group.batches + " tex=" + group.texture);
+    }
+
+    /** Item 29(b) prepare census (q-1142): the variant the ITEM pipeline resolved to. */
+    private void facet$noteItemPrepare(boolean itemLit, VulkanImmediateItemRecordsPipeline value,
+            long descriptor, int textureId) {
+        if (ITEM_PREPARE_LINES++ >= 128) {
+            return;
+        }
+        System.out.println("[Facet] FACET_ITEM_PREPARE itemLit=" + (itemLit ? 1 : 0)
+                + " lit=" + (value.lit() ? 1 : 0) + " lmOnly=" + (value.lightmapOnly() ? 1 : 0)
+                + " desc=" + descriptor + " tex=" + textureId
+                + " fallback=" + (this.facet$lastPrepareWasFallback ? 1 : 0));
     }
 
     public void setLightEnabled(int index, boolean enabled) {
@@ -10350,6 +10400,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // the submission, so the flag has to come back exactly as it was: the saved matrices are the ones the mirror
         // had, and if it had moved they are stale - leaving the flag clear would hand the next batch a stale matrix.
         boolean savedMatricesDirty = this.matricesDirty;
+        long savedCapturedMatrixVersion = this.capturedMatrixVersion;
         // The font-run provenance flag (see the field): set for the submission below, whose
         // group closes stamp themselves from it, and restored with the rest of the state.
         boolean savedFontRunSubmitting = this.fontRunSubmitting;
@@ -10378,6 +10429,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // between the append and this flush sets the flag, and submitImmediateBatchBody captures on it - which
             // would draw the run with a transform it was never appended under.
             this.matricesDirty = false;
+            // The same suppression for the table-version witness: a matrix write
+            // between append and flush moved the version, and the refresh would
+            // re-capture the live matrices over the run's installed pair.
+            this.capturedMatrixVersion = this.immediateState.matrixVersion();
             // The sink's contract is that a refused run comes back as false so FontBatch can retain it and offer it
             // again at the next flush - {@link FontBatch.RunSink}'s own doc: "a refused run that is dropped is text
             // drawn by nobody". This returned true unconditionally, so the retention queue could only ever be entered
@@ -10419,6 +10474,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             System.arraycopy(savedProjection, 0, this.glProjection, 0, 16);
             System.arraycopy(savedModelView, 0, this.glModelView, 0, 16);
             this.matricesDirty = savedMatricesDirty;
+            this.capturedMatrixVersion = savedCapturedMatrixVersion;
         }
     }
 
@@ -10810,6 +10866,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             NullRenderer.noteImmediateBatchDropped(vertexCount);
             return true;
         }
+        // The captured matrices are this batch's own before either path reads them:
+        // the fast path clones glProjection/glModelView into its snapshot ahead of
+        // the accept seat's refresh, so a matrix write since the last batch (the
+        // single-table route moves only the table version) would otherwise stamp
+        // the previous batch's transform on this one. The font-run submission
+        // suppresses both witnesses while its installed pair is in force, so this
+        // stays a no-op there.
+        facet$refreshMatricesIfDirty();
         if (facet$tryVanillaFastPath(vertexStride, formatId, vertexAddress, vertexCount, drawMode)) {
             // Taken by the fast path: the batch's bytes are in the frame ring and one SoA
             // row names it; the recorder's group machinery never sees it. It is drawn by
@@ -11968,8 +12032,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // read: this seat runs per batch, and the group seat notes the decision.
                 stateKey |= ITEM_LIGHTMAP_KEY_BIT;
             }
-            if (formatId == VulkanImmediateFormats.ITEM && LightmapMirrorCensus.enabled()) {
-                facet$noteItemOffer(state, stateKey, boundTexture, vertexCount);
+            if (LightmapMirrorCensus.enabled() && this.lightmapUnitEnabled) {
+                facet$noteItemOffer(formatId, state, stateKey, boundTexture, vertexCount);
             }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
@@ -13102,9 +13166,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * without marking the flag again.
      */
     private void facet$refreshMatricesIfDirty() {
-        if (this.matricesDirty) {
+        // The table's matrix version beside the flag: single-table GlStateManager
+        // writes move the version without ever setting the flag (issue #955, see
+        // capturedMatrixVersion). One long comparison per batch keeps the
+        // no-change path at the cost the flag alone had.
+        if (this.matricesDirty
+                || this.immediateState.matrixVersion() != this.capturedMatrixVersion) {
             captureGlMatrices();
             this.matricesDirty = false;
+            this.capturedMatrixVersion = this.immediateState.matrixVersion();
             compareMirroredAndLiveMatrices();
         }
     }
@@ -16950,6 +17020,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private static int LIGHTMAP_IMAGE_LINES;
     private static int ITEM_OFFER_LINES;
     private static int ITEM_RECORD_LINES;
+    private static int ITEM_PREPARE_LINES;
 
     private long lastUploadedLightmapImageHandle;
 
@@ -17584,6 +17655,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             descriptor = facet$descriptorSet(value.lit() || value.lightmapOnly()
                     ? value.descriptorSetFor(texture, this.lightmapTexture)
                     : value.descriptorSetFor(texture), "prepare");
+            if (LightmapMirrorCensus.enabled()) {
+                facet$noteItemPrepare(itemLit, value, descriptor, textureId);
+            }
             pipeline = value;
         } else if (format == 3) {
             VulkanImmediateBlockRecordsPipeline value = (VulkanImmediateBlockRecordsPipeline)
@@ -19477,12 +19551,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** {@return the selectors the push block carried, with their counts} - BH-03's written-value census. */
     String alphaSelectorSummary() {
-        if (this.alphaSelectorCounts.isEmpty()) {
-            return "none";
-        }
+        return alphaSelectorSummary(this.alphaSelectorCounts, this.alphaSelectorOverflowCounts);
+    }
+
+    static String alphaSelectorSummary(long[] counts,
+            it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap overflow) {
         StringBuilder text = new StringBuilder("[");
         boolean first = true;
-        for (it.unimi.dsi.fastutil.ints.Int2LongMap.Entry entry : this.alphaSelectorCounts.int2LongEntrySet()) {
+        for (int index = 0; index < counts.length; index++) {
+            if (counts[index] == 0L) {
+                continue;
+            }
+            if (!first) {
+                text.append(' ');
+            }
+            int selector = index == 0 ? 0 : index + 511;
+            text.append("0x").append(Integer.toHexString(selector)).append(':').append(counts[index]);
+            first = false;
+        }
+        for (it.unimi.dsi.fastutil.ints.Int2LongMap.Entry entry : overflow.int2LongEntrySet()) {
             if (!first) {
                 text.append(' ');
             }
@@ -19490,7 +19577,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     .append(entry.getLongValue());
             first = false;
         }
-        return text.append(']').toString();
+        return first ? "none" : text.append(']').toString();
     }
 
 
@@ -24616,7 +24703,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         push.putFloat(64 + i * 4, this.texGenPushScratch[i]);
                     }
                 }
-                this.alphaSelectorCounts.addTo(alphaSelector, 1L);
+                int alphaSelectorIndex = alphaSelectorIndex(alphaSelector);
+                if (alphaSelectorIndex >= 0) {
+                    this.alphaSelectorCounts[alphaSelectorIndex]++;
+                } else {
+                    this.alphaSelectorOverflowCounts.addTo(alphaSelector, 1L);
+                }
                 this.lastAlphaSelector = alphaSelector;
                 this.immediateStatistics.setLastAlphaPushReference(state.length > 6 ? Float.intBitsToFloat(state[6]) : Float.NaN);
                 int alphaReferenceBits = state.length > 6 ? state[6] : 0;

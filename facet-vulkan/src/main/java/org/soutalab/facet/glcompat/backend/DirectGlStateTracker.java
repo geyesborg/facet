@@ -86,14 +86,16 @@ final class DirectGlStateTracker {
     int stencilBackFunc = 0x0207, stencilBackRef, stencilBackFuncMask = 0xFFFFFFFF; // GL_ALWAYS
     int stencilBackWriteMask = 0xFFFFFFFF;
     int stencilBackFail = 0x1E00, stencilBackDepthFail = 0x1E00, stencilBackPass = 0x1E00; // GL_KEEP
-    // Per-draw-buffer blend factors for buffers beyond 0: the sink builds a single color
-    // attachment, so these cannot reach a pipeline yet, but the guest's calls are recorded
-    // (and answerable) instead of being silently dropped the way blendFuncSeparatei used
-    // to drop every buf != 0.
+    // Per-draw-buffer blend factors for buffers beyond 0. pushExtendedState folds these
+    // (with the indexed GL_BLEND exceptions) into the sink's per-attachment blend form,
+    // so a mod blending its MRT attachments differently reaches the pipeline instead of
+    // being silently dropped the way blendFuncSeparatei used to drop every buf != 0.
     final Map<Integer, int[]> blendFuncPerBuffer = new HashMap<>();
-    // Same record for the per-buffer blend equations (glBlendEquationi family): without it
-    // the indexed equation calls had nowhere to land and vanished even as records.
+    // Same record for the per-buffer blend equations (glBlendEquationi family).
     final Map<Integer, int[]> blendEquationPerBuffer = new HashMap<>();
+    // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
+    // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
+    final Map<Integer, Integer> colorMaskPerBuffer = new HashMap<>();
     final int[] viewport = {0, 0, 0, 0};
     final int[] scissor = {0, 0, 0, 0};
     final double[] depthRange = {0.0, 1.0};
@@ -243,7 +245,15 @@ final class DirectGlStateTracker {
                 unitBinding.beforeModify();
                 unitBinding.setBinding(name, GL_TEXTURE_2D);
             }
-            glsmTextures.getTextureUnitStates(unit).setEnabled(household.texture2dEnabled(unit));
+            // Item 29(b): unit 1's enable is the EntityRenderer lightmap bracket's, not the
+            // household per-unit flag's - at the hand excursion's entry the household flag
+            // reads disabled (the bracket's enableTexture2D lands through routes the table
+            // does not keep for unit 1), so the FFP variant was built without a lightmap
+            // sampler and the gun shaded full-bright at night. The bracket flag is the
+            // state real GL modulates by.
+            glsmTextures.getTextureUnitStates(unit).setEnabled(unit == 1
+                    ? Lane2StateMirror.current().lightmapUnitEnabled()
+                    : household.texture2dEnabled(unit));
         }
         Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {
@@ -544,11 +554,45 @@ final class DirectGlStateTracker {
                 this.scissor[0], this.scissor[1],
                 this.scissorSet ? this.scissor[2] : -1, this.scissorSet ? this.scissor[3] : -1,
                 this.lineWidth, (float) this.depthRange[0], (float) this.depthRange[1],
-                this.pointSize);
+                this.pointSize, perAttachmentBlend());
         if (!state.equals(this.lastPushedExtendedState)) {
             this.shell.sink().setExtendedFixedState(state);
             this.lastPushedExtendedState = state;
         }
+    }
+
+    /**
+     * The per-attachment blend form for the sink: empty while no indexed blend state
+     * deviates (the uniform fields then govern every buffer, and the push allocates
+     * nothing), otherwise one resolved entry per attachment slot. A deviation is any
+     * recorded per-buffer factor/equation set or any indexed GL_BLEND exception; slots
+     * the guest never wrote resolve through the same fallbacks the per-buffer queries
+     * answer with, so the pipeline and the readback cannot disagree.
+     */
+    java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> perAttachmentBlend() {
+        boolean deviates = !this.blendFuncPerBuffer.isEmpty()
+                || !this.blendEquationPerBuffer.isEmpty()
+                || !this.colorMaskPerBuffer.isEmpty()
+                || this.enabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
+                        .anyMatch(index -> index > 0)
+                || this.disabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
+                        .anyMatch(index -> index > 0);
+        if (!deviates) {
+            return java.util.List.of();
+        }
+        java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> attachments =
+                new java.util.ArrayList<>(8);
+        for (int buf = 0; buf < 8; buf++) {
+            int[] factors = blendFuncForBuffer(buf);
+            int[] equations = blendEquationForBuffer(buf);
+            attachments.add(new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
+                    isEnabledIndexed(GL_BLEND, buf),
+                    blendFactor(factors[0]), blendFactor(factors[1]),
+                    blendFactor(factors[2]), blendFactor(factors[3]),
+                    blendOp(equations[0]), blendOp(equations[1]),
+                    colorMaskForBuffer(buf)));
+        }
+        return attachments;
     }
 
     // GL -> Vulkan enum translations.
@@ -678,6 +722,8 @@ final class DirectGlStateTracker {
     }
 
     public void blendFunc(int sfactor, int dfactor) {
+        // The unindexed form sets every draw buffer, so any per-buffer deviation ends here.
+        this.blendFuncPerBuffer.clear();
         this.blendSrcRgb = sfactor;
         this.blendDstRgb = dfactor;
         this.blendSrcAlpha = sfactor;
@@ -685,6 +731,11 @@ final class DirectGlStateTracker {
     }
 
     public void blendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        this.blendFuncPerBuffer.clear();
+        setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+    }
+
+    private void setBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         this.blendSrcRgb = srcRGB;
         this.blendDstRgb = dstRGB;
         this.blendSrcAlpha = srcAlpha;
@@ -693,11 +744,9 @@ final class DirectGlStateTracker {
 
     public void blendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         if (buf == 0) {
-            blendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
+            // Buffer 0 alone: the other buffers' recorded sets must survive this call.
+            setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
         } else if (buf > 0) {
-            // Recorded, not dropped: the sink's single attachment cannot consume a
-            // per-buffer factor set yet, but the guest's state survives in the tracker
-            // (and answers through blendFuncForBuffer) instead of vanishing.
             this.blendFuncPerBuffer.put(buf, new int[]{srcRGB, dstRGB, srcAlpha, dstAlpha});
         }
     }
@@ -715,20 +764,25 @@ final class DirectGlStateTracker {
     }
 
     public void blendEquation(int mode) {
+        this.blendEquationPerBuffer.clear();
         this.blendEquationRgb = mode;
         this.blendEquationAlpha = mode;
     }
 
     public void blendEquationSeparate(int modeRGB, int modeAlpha) {
+        this.blendEquationPerBuffer.clear();
+        setBlendEquationSeparate(modeRGB, modeAlpha);
+    }
+
+    private void setBlendEquationSeparate(int modeRGB, int modeAlpha) {
         this.blendEquationRgb = modeRGB;
         this.blendEquationAlpha = modeAlpha;
     }
 
     public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
         if (buf == 0) {
-            blendEquationSeparate(modeRGB, modeAlpha);
+            setBlendEquationSeparate(modeRGB, modeAlpha);
         } else if (buf > 0) {
-            // Recorded, not dropped, for the same reason as blendFuncSeparatei above.
             this.blendEquationPerBuffer.put(buf, new int[]{modeRGB, modeAlpha});
         }
     }
@@ -760,10 +814,45 @@ final class DirectGlStateTracker {
     }
 
     public void colorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        // The unindexed form sets every draw buffer, so per-buffer deviations end here.
+        this.colorMaskPerBuffer.clear();
+        setColorMask(red, green, blue, alpha);
+    }
+
+    private void setColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         this.colorMask[0] = red;
         this.colorMask[1] = green;
         this.colorMask[2] = blue;
         this.colorMask[3] = alpha;
+    }
+
+    /** Indexed colour mask (q-1224): buffer 0 alone, or a recorded per-buffer mask. */
+    public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index == 0) {
+            // Buffer 0 alone: the other buffers' recorded masks must survive this call.
+            setColorMask(red, green, blue, alpha);
+        } else if (index > 0) {
+            this.colorMaskPerBuffer.put(index, (red ? 0x1 : 0) | (green ? 0x2 : 0)
+                    | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
+        }
+    }
+
+    /** {@return the RGBA write bits for one draw buffer} - buffer 0's live mask, a
+     * recorded per-buffer mask, or buffer 0's where none was recorded. */
+    int colorMaskForBuffer(int buf) {
+        if (buf > 0) {
+            Integer recorded = this.colorMaskPerBuffer.get(buf);
+            if (recorded != null) {
+                return recorded;
+            }
+        }
+        int mask = 0;
+        for (int i = 0; i < 4; i++) {
+            if (this.colorMask[i]) {
+                mask |= 1 << i;
+            }
+        }
+        return mask;
     }
 
     public void cullFace(int mode) {

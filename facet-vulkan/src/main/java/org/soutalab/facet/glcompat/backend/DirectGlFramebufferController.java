@@ -60,14 +60,14 @@ final class DirectGlFramebufferController {
     }
 
     void clearBufferfv(int buffer, int drawBuffer, FloatBuffer values) {
-        if (drawBuffer != 0) {
-            return;
-        }
         int offset = values.position();
-        if (buffer == 0x1800 && values.remaining() >= 4) { // GL_COLOR
+        if (buffer == 0x1800 && drawBuffer >= 0 && values.remaining() >= 4) { // GL_COLOR
+            // The drawBuffer names the one draw buffer this clear lands on;
+            // dropping every index past 0 left MRT guests (a pack clearing
+            // colortex1..n) with stale attachments (q-facet-v040-1155).
             clearFramebuffer(DirectGlVulkanSink.COLOR_ASPECT, values.get(offset), values.get(offset + 1),
-                    values.get(offset + 2), values.get(offset + 3), 0, 0);
-        } else if (buffer == 0x1801 && values.hasRemaining()) { // GL_DEPTH
+                    values.get(offset + 2), values.get(offset + 3), 0, 0, drawBuffer);
+        } else if (buffer == 0x1801 && drawBuffer == 0 && values.hasRemaining()) { // GL_DEPTH
             clearFramebuffer(DirectGlVulkanSink.DEPTH_ASPECT, 0, 0, 0, 0, values.get(offset), 0);
         }
     }
@@ -86,6 +86,11 @@ final class DirectGlFramebufferController {
     }
 
     private void clearFramebuffer(int aspects, float r, float g, float b, float a, float depth, int stencil) {
+        clearFramebuffer(aspects, r, g, b, a, depth, stencil, -1);
+    }
+
+    private void clearFramebuffer(int aspects, float r, float g, float b, float a, float depth, int stencil,
+                                  int colorAttachment) {
         if (!this.shell.stateTracker.depthMask) {
             aspects &= ~DirectGlVulkanSink.DEPTH_ASPECT;
         }
@@ -122,7 +127,7 @@ final class DirectGlFramebufferController {
             this.shell.sink().framebufferOps().clearFramebuffer(target, new ClearSpec(aspects, r, g, b, a,
                     Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.stateTracker.enabledCaps.contains(GL_SCISSOR_TEST),
                     this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3],
-                    colorWriteMask, stencilWriteMask));
+                    colorWriteMask, stencilWriteMask, colorAttachment));
         }
     }
 
@@ -436,8 +441,59 @@ final class DirectGlFramebufferController {
             return GL_FRAMEBUFFER_COMPLETE; // the default framebuffer is always complete
         }
         boolean any = !rec.textureAttachments.isEmpty() || !rec.renderbufferAttachments.isEmpty();
-        return any && rec.width > 0 && rec.height > 0 ? GL_FRAMEBUFFER_COMPLETE
+        if (any && rec.width > 0 && rec.height > 0) {
+            return GL_FRAMEBUFFER_COMPLETE;
+        }
+        // ARB_framebuffer_no_attachments: an attachmentless framebuffer with positive
+        // default width/height is complete; without them it stays missing-attachment.
+        return !any && rec.defaultWidth > 0 && rec.defaultHeight > 0 ? GL_FRAMEBUFFER_COMPLETE
                 : GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
+    }
+
+    /** glFramebufferParameteri seat: the default-shape ledger a no-attachments FBO reads. */
+    public void framebufferParameteri(int target, int pname, int param) {
+        setFramebufferParameter(currentFramebuffer(target), pname, param);
+    }
+
+    /** DSA form: the named framebuffer's ledger, bound or not (GL 4.5). */
+    public void namedFramebufferParameteri(int framebuffer, int pname, int param) {
+        setFramebufferParameter(this.framebuffers.get(framebuffer), pname, param);
+    }
+
+    private static void setFramebufferParameter(DirectGlRecords.Framebuffer rec, int pname, int param) {
+        if (rec == null) {
+            return;
+        }
+        switch (pname) {
+            case 0x9310 -> rec.defaultWidth = param; // GL_FRAMEBUFFER_DEFAULT_WIDTH
+            case 0x9311 -> rec.defaultHeight = param; // GL_FRAMEBUFFER_DEFAULT_HEIGHT
+            case 0x9312 -> rec.defaultLayers = param; // GL_FRAMEBUFFER_DEFAULT_LAYERS
+            case 0x9313 -> rec.defaultSamples = param; // GL_FRAMEBUFFER_DEFAULT_SAMPLES
+            case 0x9314 -> rec.defaultFixedSampleLocations = param != 0 ? 1 : 0;
+            default -> { }
+        }
+    }
+
+    public int getFramebufferParameteri(int target, int pname) {
+        return framebufferParameter(currentFramebuffer(target), pname);
+    }
+
+    public int getNamedFramebufferParameteri(int framebuffer, int pname) {
+        return framebufferParameter(this.framebuffers.get(framebuffer), pname);
+    }
+
+    private static int framebufferParameter(DirectGlRecords.Framebuffer rec, int pname) {
+        if (rec == null) {
+            return 0;
+        }
+        return switch (pname) {
+            case 0x9310 -> rec.defaultWidth;
+            case 0x9311 -> rec.defaultHeight;
+            case 0x9312 -> rec.defaultLayers;
+            case 0x9313 -> rec.defaultSamples;
+            case 0x9314 -> rec.defaultFixedSampleLocations;
+            default -> 0;
+        };
     }
 
     public int getFramebufferAttachmentParameteri(int target, int attachment, int pname) {

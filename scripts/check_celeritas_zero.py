@@ -94,7 +94,7 @@ WHITELIST = (
     },
     {
         "name": "documentation and legal attribution files",
-        "scope": "docs/, THIRD_PARTY_NOTICES.md, notworkingmods.md, verifiedmods.md",
+        "scope": "docs/, THIRD_PARTY_NOTICES.md, README.md, AGENTS.md, CONTRIBUTING.md",
         "checks": (2,),
         "source": "plan section 3.3 check 2 whitelist",
     },
@@ -114,7 +114,7 @@ WHITELIST = (
 )
 
 # Path fragments excluded from the check 2 scan (documentation / legal files).
-CHECK2_EXCLUDED_NAMES = {"THIRD_PARTY_NOTICES.md", "notworkingmods.md", "verifiedmods.md"}
+CHECK2_EXCLUDED_NAMES = {"THIRD_PARTY_NOTICES.md", "README.md", "AGENTS.md", "CONTRIBUTING.md"}
 
 # --- Check 5: provenance ------------------------------------------------------
 

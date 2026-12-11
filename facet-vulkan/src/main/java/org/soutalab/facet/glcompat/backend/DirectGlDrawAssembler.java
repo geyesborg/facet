@@ -54,6 +54,22 @@ final class DirectGlDrawAssembler {
     // GL_PRIMITIVE_RESTART cap is enabled (BH11-7: the setter used to be empty,
     // so the value was not even stored).
     private int primitiveRestartIndex;
+    // The glProvokingVertex convention (q-1193 consumption): GL initial value is
+    // GL_LAST_VERTEX_CONVENTION (0x8E4E). The sink itself stays on Vulkan's FIRST
+    // convention, so the quad expansion below chooses its lead vertex from this
+    // mode: LAST leads both triangles with the quad's fourth vertex, FIRST with
+    // its first. Written through DirectGlExecutor.provokingVertex.
+    private int provokingVertexMode = 0x8E4E;
+
+    void provokingVertex(int mode) {
+        if (mode == 0x8E4D || mode == 0x8E4E) { // GL_FIRST/LAST_VERTEX_CONVENTION
+            this.provokingVertexMode = mode;
+        }
+    }
+
+    private boolean provokingFirst() {
+        return this.provokingVertexMode == 0x8E4D;
+    }
 
     private static float[][] defaultGenericAttribs() {
         float[][] values = new float[16][4];
@@ -1595,6 +1611,7 @@ final class DirectGlDrawAssembler {
             }
             int guest = guestNames[i];
             fields.append("unit=").append(i)
+                    .append(" su=").append(program.samplerUnits[i])
                     .append(" guest=").append(guest)
                     .append(" sink=").append(program.samplerSinkScratch[i])
                     .append(" resolved=").append(program.samplerTexturesScratch[i]);
@@ -1608,6 +1625,12 @@ final class DirectGlDrawAssembler {
             }
             fields.append(" mirrorSource=")
                     .append(guest == 0 ? "no-entry" : this.shell.sink().facet$mirrorSourceFor(guest));
+        }
+        if (program.uniformBlock != null && program.uniformBlock.capacity() >= 288) {
+            fields.append(" ub208=").append(program.uniformBlock.getFloat(208))
+                    .append(',').append(program.uniformBlock.getFloat(212))
+                    .append(" ub224=").append(program.uniformBlock.getFloat(224))
+                    .append(',').append(program.uniformBlock.getFloat(244));
         }
         return fields.toString();
     }
@@ -2437,14 +2460,35 @@ final class DirectGlDrawAssembler {
         for (int q = 0; q < quads; q++) {
             int a = quadVertices[q * 4], b = quadVertices[q * 4 + 1];
             int c = quadVertices[q * 4 + 2], d = quadVertices[q * 4 + 3];
-            triangles[q * 6] = d;
-            triangles[q * 6 + 1] = a;
-            triangles[q * 6 + 2] = b;
-            triangles[q * 6 + 3] = d;
-            triangles[q * 6 + 4] = b;
-            triangles[q * 6 + 5] = c;
+            writeQuadTriangles(triangles, q * 6, a, b, c, d);
         }
         return streamIndices(triangles, triCount, subtract, GL_UNSIGNED_INT);
+    }
+
+    /**
+     * One quad's two triangles under the current provoking convention (q-1193):
+     * LAST (GL default) leads both with {@code d} so the sink's FIRST convention
+     * provokes from the fourth vertex; FIRST leads both with {@code a}, the
+     * vertex GL_FIRST_VERTEX_CONVENTION names for the whole quad. Both forms
+     * keep the CCW winding; the diagonal differs (d-b vs a-c), as it does
+     * between Mesa's two convention paths.
+     */
+    private void writeQuadTriangles(int[] triangles, int at, int a, int b, int c, int d) {
+        if (provokingFirst()) {
+            triangles[at] = a;
+            triangles[at + 1] = b;
+            triangles[at + 2] = c;
+            triangles[at + 3] = a;
+            triangles[at + 4] = c;
+            triangles[at + 5] = d;
+        } else {
+            triangles[at] = d;
+            triangles[at + 1] = a;
+            triangles[at + 2] = b;
+            triangles[at + 3] = d;
+            triangles[at + 4] = b;
+            triangles[at + 5] = c;
+        }
     }
 
     private IndexSpan sequentialQuadIndices(int rangeStart, int count, int subtract) {
@@ -2459,12 +2503,7 @@ final class DirectGlDrawAssembler {
             int b = a + 1;
             int c = a + 2;
             int d = a + 3;
-            triangles[q * 6] = d;
-            triangles[q * 6 + 1] = a;
-            triangles[q * 6 + 2] = b;
-            triangles[q * 6 + 3] = d;
-            triangles[q * 6 + 4] = b;
-            triangles[q * 6 + 5] = c;
+            writeQuadTriangles(triangles, q * 6, a, b, c, d);
         }
         return streamIndices(triangles, triCount, subtract, GL_UNSIGNED_INT);
     }

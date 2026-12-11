@@ -135,6 +135,10 @@ final class DirectGlRecords {
     static final class Sampler {
         final Map<Integer, Integer> intParams = new HashMap<>();
         final Map<Integer, Float> floatParams = new HashMap<>();
+        // GL_TEXTURE_BORDER_COLOR is the one four-component sampler pname; the
+        // float and integer spellings keep separate ledgers, as GL does.
+        float[] borderColor;
+        int[] borderColorI;
     }
 
     static final class Renderbuffer {
@@ -167,6 +171,12 @@ final class DirectGlRecords {
         int height;
         final List<Integer> drawBuffers = new ArrayList<>();
         int readBuffer = 0x8CE0; // GL_COLOR_ATTACHMENT0
+        /** ARB_framebuffer_no_attachments defaults (glFramebufferParameteri); fixed-sample-locations starts TRUE. */
+        int defaultWidth;
+        int defaultHeight;
+        int defaultLayers;
+        int defaultSamples;
+        int defaultFixedSampleLocations = 1;
     }
 
     static final class Shader {

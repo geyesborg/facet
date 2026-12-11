@@ -14,7 +14,7 @@ body:
       label: Pre-flight checklist
       options:
         - label: I searched the existing issues and this bug has not been reported yet.
-        - label: I checked [notworkingmods.md](https://github.com/souta-lab/facet/blob/main/notworkingmods.md) and the mod(s) involved are not listed as unsupported.
+        - label: I checked the [Compatibility section of the README](https://github.com/souta-lab/facet#compatibility) and the mod(s) involved are not listed as unsupported.
         - label: I tried to reproduce the problem with Facet as the only renderer-related mod (no other rendering mods installed), or I explain below why that is not possible.
   - type: input
     id: facet-version
