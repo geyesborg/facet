@@ -8223,6 +8223,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         + " shared=" + shared + " sharedDepths=" + target.sharedDepthCount());
             }
         }
+        // Publish the colour name over the pair image at registration, not only when a
+        // sampling group happens to ask: VoxelMap's composite quad never reached the
+        // sampling-side publication (measured 2026-12-11, item 19 - the name held no
+        // mirror and no published image, and the minimap sampled black), while the
+        // registration junction is where the name-to-pair association is made. The
+        // publish is idempotent over the same image.
+        if (color != 0 && colorExtent != null && colorExtent.length >= 2
+                && colorExtent[0] > 0 && colorExtent[1] > 0) {
+            facet$publishFramebufferColorTexture(color, identity,
+                    new long[] {color, colorExtent[0], colorExtent[1]});
+        }
     }
 
 
