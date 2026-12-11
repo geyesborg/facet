@@ -85,19 +85,53 @@ class DirectGlVertexInputReconcileTest {
     }
 
     @Test
-    void bothArrangementsRouteThroughTheReconciliation() throws IOException {
-        String source = Files.readString(findRepoFile(
-                "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlDrawAssembler.java"));
-        String canonical = methodBody(source, "private static DirectGlVulkanSink.AttribDesc[] layoutOf(",
-                "private static final int DECLARED_FLOAT");
-        assertTrue(canonical.contains("reconcileWithDeclaredInput("),
+    void bothArrangementsRouteThroughTheReconciliation() throws Exception {
+        // The routing proven by outcome rather than source shape: build one attribute whose data
+        // format disagrees with the declaration's numeric class, run both arrangement builders,
+        // and read the reconciled format out of what each returns. R32_UINT data against a
+        // declared int input must leave both builders as R32_SINT - an unreconciled arrangement
+        // would carry the data's UINT form. The seats are private statics and ResolvedAttrib a
+        // private record, so the drive is reflective; both live in this package's assembler.
+        Class<?> resolved = Class.forName(
+                "org.soutalab.facet.glcompat.backend.DirectGlDrawAssembler$ResolvedAttrib");
+        java.lang.reflect.Constructor<?> ctor = resolved.getDeclaredConstructor(
+                int.class, int.class, int.class, int.class, boolean.class,
+                boolean.class, int.class, long.class, boolean.class, int.class);
+        ctor.setAccessible(true);
+        // index 0, buffer 1, one 32-bit component of GL_UNSIGNED_INT (0x1405), no normalize,
+        // integer pointer, stride 4, offset 0, not generic, divisor 0.
+        Object attrib = ctor.newInstance(0, 1, 1, 0x1405, false, true, 4, 0L, false, 0);
+        java.util.List<Object> attribs = java.util.List.of(attrib);
+        java.util.Map<Integer, String> declared = java.util.Map.of(0, "int");
+
+        java.lang.reflect.Method layoutOf = DirectGlDrawAssembler.class.getDeclaredMethod(
+                "layoutOf", java.util.List.class, java.util.Map.class);
+        layoutOf.setAccessible(true);
+        java.lang.reflect.Method paddedLayoutOf = DirectGlDrawAssembler.class.getDeclaredMethod(
+                "paddedLayoutOf", java.util.List.class, java.util.Map.class);
+        paddedLayoutOf.setAccessible(true);
+
+        Object canonical = layoutOf.invoke(null, attribs, declared);
+        Object padded = paddedLayoutOf.invoke(null, attribs, declared);
+        assertEquals(VK10.VK_FORMAT_R32_SINT, formatOfFirst(canonical),
                 "the canonical arrangement's layout is reconciled");
-        String padded = methodBody(source, "private static DirectGlVulkanSink.AttribDesc[] paddedLayoutOf(",
-                "private static PrimitiveTopology topologyOf(");
-        assertTrue(padded.contains("reconcileWithDeclaredInput("),
+        assertEquals(VK10.VK_FORMAT_R32_SINT, formatOfFirst(padded),
                 "the repack arrangement's layout is reconciled");
-        assertTrue(source.contains("declaredTypesOf(program)"),
-                "the declared types come from the draw's own program");
+
+        // And the negative control through the same drive: a matching declaration passes the
+        // data's format through unchanged in both arrangements.
+        java.util.Map<Integer, String> matching = java.util.Map.of(0, "uint");
+        assertEquals(VK10.VK_FORMAT_R32_UINT, formatOfFirst(layoutOf.invoke(null, attribs, matching)),
+                "a matching declaration is not rewritten in the canonical arrangement");
+        assertEquals(VK10.VK_FORMAT_R32_UINT, formatOfFirst(paddedLayoutOf.invoke(null, attribs, matching)),
+                "a matching declaration is not rewritten in the repack arrangement");
+    }
+
+    private static int formatOfFirst(Object attribDescArray) throws Exception {
+        Object first = java.lang.reflect.Array.get(attribDescArray, 0);
+        java.lang.reflect.Method format = first.getClass().getDeclaredMethod("vkFormat");
+        format.setAccessible(true);
+        return (Integer) format.invoke(first);
     }
 
     // -- helpers ----------------------------------------------------------------
