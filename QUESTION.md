@@ -43,3 +43,18 @@ Use these together in one stock run — they discriminate every remaining plane 
 3. From before: `-Dfacet.vulkan.mirrorDump=<dir> -Dfacet.vulkan.mirrorDumpIds=<menu texture ids>` for device-image truth, plus the `ext=` census field and full `uv=` values.
 
 Suggested sequence: launch stock with everything on, wait for menu (corrupt), let frame 600's auto-resize fire, screenshot before/after, collect dumps + census lines.
+
+## ADDENDUM 20:35 CST — THE decisive experiment, zero-build: `-Dfacet.vulkan.mirrorPoisonFlat`
+
+This probe already exists and answers "does this draw sample that image" with only two possible answers. It fills the named texture's mirror with ONE flat colour, sticky across every write path:
+
+`-Dfacet.vulkan.mirrorPoisonFlat=<widgets-id>=ffff00ff` (opaque magenta; id=AARRGGBB hex, comma-separated for several)
+
+Run stock with the widgets texture id poisoned (use the id from that run's census, e.g. 59):
+
+- **Buttons render MAGENTA** -> the draw samples the mirror - the binding/descriptor chain is fine, and the fault is inside what the real writes land or how they are read back (fill execution, not bookkeeping - would contradict the gen/full evidence and reopen the content seat). Also then try `mirrorPoison` (checkerboard variant, same syntax) which detects degenerate UV mapping.
+- **Buttons stay WHITE** -> the draw does NOT sample this mirror at all - descriptor/view aliasing confirmed despite correct keys; the samples come from a different image. The fix seat is the descriptor-write or view-binding layer, full stop.
+
+This one flag discriminates the two remaining worlds in a single launch. Priority over everything else in the next run. Combine with the mirrorDump ids for the same textures.
+
+- Devin
