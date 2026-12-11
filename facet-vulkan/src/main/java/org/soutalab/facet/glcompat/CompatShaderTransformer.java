@@ -103,6 +103,11 @@ public class CompatShaderTransformer {
         String.join("|", COMPAT_BUILTINS) + "|\\b(?:attribute|varying)\\b"
     );
 
+    private static final String[][] SHADOW_RENAMES = {
+        {"shadow2D", "texture"}, {"shadow2DLod", "textureLod"}, {"shadow1D", "texture"},
+        {"shadow1DProj", "textureProj"}, {"shadow2DProj", "textureProj"}, {"shadow1DLod", "textureLod"},
+    };
+
     private static final Map<String, String> MATRIX_RENAMES = Map.of(
         "gl_ModelViewMatrix", "glsm_ModelViewMatrix",
         "gl_ModelViewMatrixInverse", "glsm_ModelViewMatrixInverse",
@@ -237,25 +242,20 @@ public class CompatShaderTransformer {
             transformer.replaceExpression("gl_FrontLightModelProduct.sceneColor", "glsm_SceneColor");
         }
 
-        // gl_LightSource[i] → struct + uniform array (both via injectFunction to keep struct before uniform)
-        if (source.contains("gl_LightSource")) {
-            transformer.injectFunction("struct glsm_LightSourceParameters {"
+        // Legacy lighting builtins become a struct type plus a uniform of that type
+        // (both via injectFunction so the struct lands before the uniform).
+        injectStructUniform(transformer, source, "gl_LightSource", "glsm_LightSource",
+                "struct glsm_LightSourceParameters {"
                     + "vec4 ambient;vec4 diffuse;vec4 specular;vec4 position;vec4 halfVector;"
                     + "vec3 spotDirection;float spotExponent;float spotCutoff;float spotCosCutoff;"
                     + "float constantAttenuation;float linearAttenuation;float quadraticAttenuation;"
-                    + "};");
-            transformer.injectFunction("uniform glsm_LightSourceParameters glsm_LightSource[2];");
-            transformer.rename("gl_LightSource", "glsm_LightSource");
-        }
-
-        // gl_FrontMaterial → struct + uniform (both via injectFunction to keep struct before uniform)
-        if (source.contains("gl_FrontMaterial")) {
-            transformer.injectFunction("struct glsm_MaterialParameters {"
+                    + "};",
+                "uniform glsm_LightSourceParameters glsm_LightSource[2];");
+        injectStructUniform(transformer, source, "gl_FrontMaterial", "glsm_FrontMaterial",
+                "struct glsm_MaterialParameters {"
                     + "vec4 emission;vec4 ambient;vec4 diffuse;vec4 specular;float shininess;"
-                    + "};");
-            transformer.injectFunction("uniform glsm_MaterialParameters glsm_FrontMaterial;");
-            transformer.rename("gl_FrontMaterial", "glsm_FrontMaterial");
-        }
+                    + "};",
+                "uniform glsm_MaterialParameters glsm_FrontMaterial;");
 
         // gl_FrontColor (vertex) → gl_Color (fragment) varying chain
         // Vertex side is unconditional: fragment may read gl_Color without vertex writing gl_FrontColor.
@@ -291,18 +291,14 @@ public class CompatShaderTransformer {
         if (transformer.containsCall("texture") && transformer.hasVariable("texture")) {
             transformer.rename("texture", "gtexture");
         }
-        if (transformer.hasVariable("glsm_renamed_texture")) {
-            transformer.rename("glsm_renamed_texture", "gtexture");
-        }
+        renameIfDeclared(transformer, "glsm_renamed_texture", "gtexture");
 
         transformer.renameFunctionCall(GlslTransformUtils.TEXTURE_RENAMES);
 
-        transformer.renameAndWrapShadow("shadow2D", "texture");
-        transformer.renameAndWrapShadow("shadow2DLod", "textureLod");
-        transformer.renameAndWrapShadow("shadow1D", "texture");
-        transformer.renameAndWrapShadow("shadow1DProj", "textureProj");
-        transformer.renameAndWrapShadow("shadow2DProj", "textureProj");
-        transformer.renameAndWrapShadow("shadow1DLod", "textureLod");
+        // Shadow-sampler family: legacy shadow* calls wrap onto the core texture* set.
+        for (String[] shadowRename : SHADOW_RENAMES) {
+            transformer.renameAndWrapShadow(shadowRename[0], shadowRename[1]);
+        }
 
         final String versionDirective = "#version " + targetVersion + " core\n";
         final String preprocessor = separatedSource.preprocessor().trim();
@@ -1043,23 +1039,52 @@ public class CompatShaderTransformer {
     /**
      * Inject matrix uniforms and rename compat builtins.
      */
+    // ---- cleanroom helpers (q-1337): table-driven families, own expression ----
+
+    private static void renameIfDeclared(Transformer transformer, String from, String to) {
+        if (transformer.hasVariable(from)) {
+            transformer.rename(from, to);
+        }
+    }
+
+    private static void injectStructUniform(Transformer transformer, String source,
+            String builtin, String renamed, String structDecl, String uniformDecl) {
+        if (!source.contains(builtin)) {
+            return;
+        }
+        transformer.injectFunction(structDecl);
+        transformer.injectFunction(uniformDecl);
+        transformer.rename(builtin, renamed);
+    }
+
+    private static void injectAll(Transformer transformer, String... declarations) {
+        for (String declaration : declarations) {
+            transformer.injectVariable(declaration);
+        }
+    }
+
     private static void injectMatrixUniforms(Transformer transformer) {
-        transformer.injectVariable("uniform mat4 glsm_ModelViewMatrix;");
-        transformer.injectVariable("uniform mat4 glsm_ModelViewMatrixInverse;");
-        transformer.injectVariable("uniform mat4 glsm_ProjectionMatrix;");
-        transformer.injectVariable("uniform mat4 glsm_ProjectionMatrixInverse;");
-        transformer.injectVariable("uniform mat3 glsm_NormalMatrix;");
-        transformer.injectVariable("uniform mat4 glsm_LightmapTextureMatrix;");
+        injectAll(transformer,
+                "uniform mat4 glsm_ModelViewMatrix;",
+                "uniform mat4 glsm_ModelViewMatrixInverse;",
+                "uniform mat4 glsm_ProjectionMatrix;",
+                "uniform mat4 glsm_ProjectionMatrixInverse;",
+                "uniform mat3 glsm_NormalMatrix;",
+                "uniform mat4 glsm_LightmapTextureMatrix;");
 
         transformer.rename(MATRIX_RENAMES);
 
-        // Expression replacements
-        transformer.replaceExpression("gl_ModelViewProjectionMatrix", "(glsm_ProjectionMatrix * glsm_ModelViewMatrix)");
-        transformer.replaceExpression("gl_TextureMatrix[0]", "mat4(1.0)");
-        transformer.replaceExpression("gl_TextureMatrix[1]", "glsm_LightmapTextureMatrix");
-        transformer.replaceExpression(
-                "gl_TextureMatrix",
-                "mat4[8](mat4(1.0), glsm_LightmapTextureMatrix, mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0))");
+        // Derived matrix expressions, most specific spelling first.
+        String[][] derived = {
+            {"gl_ModelViewProjectionMatrix", "(glsm_ProjectionMatrix * glsm_ModelViewMatrix)"},
+            {"gl_TextureMatrix[0]", "mat4(1.0)"},
+            {"gl_TextureMatrix[1]", "glsm_LightmapTextureMatrix"},
+            {"gl_TextureMatrix",
+                "mat4[8](mat4(1.0), glsm_LightmapTextureMatrix, mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0), mat4(1.0))"},
+        };
+        for (String[] pair : derived) {
+            transformer.replaceExpression(pair[0], pair[1]);
+        }
     }
 
     /**
@@ -1097,10 +1122,11 @@ public class CompatShaderTransformer {
         }
 
         transformer.rename("gl_Fog", "glsm_Fog");
-        transformer.injectVariable("uniform float glsm_FogDensity;");
-        transformer.injectVariable("uniform float glsm_FogStart;");
-        transformer.injectVariable("uniform float glsm_FogEnd;");
-        transformer.injectVariable("uniform vec4 glsm_FogColor;");
+        injectAll(transformer,
+                "uniform float glsm_FogDensity;",
+                "uniform float glsm_FogStart;",
+                "uniform float glsm_FogEnd;",
+                "uniform vec4 glsm_FogColor;");
         transformer.injectFunction("struct glsm_FogParameters {vec4 color;float density;float start;float end;float scale;};");
         transformer.injectFunction("glsm_FogParameters glsm_Fog = glsm_FogParameters("
                 + "glsm_FogColor, glsm_FogDensity, glsm_FogStart, glsm_FogEnd, "
@@ -1111,26 +1137,32 @@ public class CompatShaderTransformer {
      * Replace removed FFP vertex attributes with explicit {@code in} declarations at core profile attribute locations.
      */
     private static void transformVertexAttributes(Transformer transformer, String source) {
-        if (source.contains("gl_Vertex") || source.contains("ftransform")) {
-            transformer.injectVariable("layout(location = 0) in vec4 glsm_Vertex;");
-            transformer.rename("gl_Vertex", "glsm_Vertex");
-        }
-        // gl_Color in vertex shaders is the per-vertex color attribute, distinct from the fragment gl_Color (interpolated gl_FrontColor) handled above
-        if (source.contains("gl_Color")) {
-            transformer.injectVariable("layout(location = 1) in vec4 glsm_Color;");
-            transformer.rename("gl_Color", "glsm_Color");
-        }
-        if (source.contains("gl_MultiTexCoord0")) {
-            transformer.injectVariable("layout(location = 2) in vec4 glsm_MultiTexCoord0;");
-            transformer.rename("gl_MultiTexCoord0", "glsm_MultiTexCoord0");
-        }
-        if (source.contains("gl_MultiTexCoord1")) {
-            transformer.injectVariable("layout(location = 3) in vec4 glsm_MultiTexCoord1;");
-            transformer.rename("gl_MultiTexCoord1", "glsm_MultiTexCoord1");
-        }
-        if (source.contains("gl_Normal")) {
-            transformer.injectVariable("layout(location = 4) in vec3 glsm_Normal;");
-            transformer.rename("gl_Normal", "glsm_Normal");
+        // Each legacy attribute, when mentioned, gets an explicit in declaration at its
+        // fixed-function location and is renamed onto it. gl_Vertex is also pulled in by
+        // ftransform(), whose expansion reads it; gl_Color here is the per-vertex color
+        // attribute, distinct from the fragment gl_Color handled by the caller.
+        record Attribute(String[] triggers, String declaration, String builtin, String renamed) {}
+        Attribute[] attributes = {
+            new Attribute(new String[] {"gl_Vertex", "ftransform"},
+                    "layout(location = 0) in vec4 glsm_Vertex;", "gl_Vertex", "glsm_Vertex"),
+            new Attribute(new String[] {"gl_Color"},
+                    "layout(location = 1) in vec4 glsm_Color;", "gl_Color", "glsm_Color"),
+            new Attribute(new String[] {"gl_MultiTexCoord0"},
+                    "layout(location = 2) in vec4 glsm_MultiTexCoord0;", "gl_MultiTexCoord0", "glsm_MultiTexCoord0"),
+            new Attribute(new String[] {"gl_MultiTexCoord1"},
+                    "layout(location = 3) in vec4 glsm_MultiTexCoord1;", "gl_MultiTexCoord1", "glsm_MultiTexCoord1"),
+            new Attribute(new String[] {"gl_Normal"},
+                    "layout(location = 4) in vec3 glsm_Normal;", "gl_Normal", "glsm_Normal"),
+        };
+        for (Attribute attribute : attributes) {
+            boolean mentioned = false;
+            for (String trigger : attribute.triggers()) {
+                mentioned |= source.contains(trigger);
+            }
+            if (mentioned) {
+                transformer.injectVariable(attribute.declaration());
+                transformer.rename(attribute.builtin(), attribute.renamed());
+            }
         }
         if (source.contains("ftransform")) {
             transformer.replaceExpression("ftransform()", "(glsm_ProjectionMatrix * glsm_ModelViewMatrix * glsm_Vertex)");
@@ -1186,14 +1218,14 @@ public class CompatShaderTransformer {
      */
     public static String generatePassthroughVertexShader(String fragmentSource) {
         final StringBuilder sb = new StringBuilder(512);
-        sb.append("#version 330 core\n\n");
-
-        // Always have position
-        sb.append("layout(location = 0) in vec4 a_Position;\n");
-
-        // Matrix uniforms for position transform
-        sb.append("uniform mat4 glsm_ModelViewMatrix;\n");
-        sb.append("uniform mat4 glsm_ProjectionMatrix;\n");
+        // Version, position attribute, and the matrix uniforms for the position transform.
+        for (String line : new String[] {
+                "#version 330 core\n\n",
+                "layout(location = 0) in vec4 a_Position;\n",
+                "uniform mat4 glsm_ModelViewMatrix;\n",
+                "uniform mat4 glsm_ProjectionMatrix;\n"}) {
+            sb.append(line);
+        }
 
         final StringBuilder varyings = new StringBuilder();
         final StringBuilder assignments = new StringBuilder();
