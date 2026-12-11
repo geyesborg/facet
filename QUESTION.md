@@ -1,19 +1,23 @@
-# TWO iterations ready for live test — 2026-12-10 18:55 CST
+# Combined iteration ready — 2026-12-10 19:20 CST
 
-## 1. Resize-state fix (the priority — hypothesis fix Matthew asked for)
-Branch: `devin/1796941601-fix-startup-resize-state` @ `0f2de27` (based on clean upstream main, single commit, forge-module only)
+## USE THIS SINGLE BRANCH — no cherry-picking needed
+`devin/1796941901-combined-menu-debug` @ `893a8d8`
 
-What it does: every game loop, compares `Display.getWidth()/getHeight()` (the same shim vanilla uses) against `mc.displayWidth/displayHeight`; on divergence applies `mc.resize(w,h)` — the resize-equivalent state init. Theory: at startup the compositor/window-manager hands the window a different size than requested (documented precedent: FTB launch sat at requested 854x480 for 32s while really 626x1018), no resize event ever fires because the loader's tracking starts with the stored size already matching, so scaled resolution/ortho/click mapping/framebuffer stay stale until a manual resize — matching your screenshot evidence exactly.
+Contents (all orthogonal, applied clean): upstream main (incl. Souta's panorama fix) + MemoryStack fix + resize watchdog (3 commits, incl. the new keyed settles) + census instrument (projDiag/uv/alphaFunc/alphaRef/blend/color/texMat/mirror-pixels).
 
-Test: stock instance, launch windowed, do NOT resize manually. Verdict key:
-- menu correct immediately at first appearance → theory confirmed, fix works
-- look for `[Facet] FACET_RESIZE_WATCHDOG apply=` lines in the log — if present with `gameBelieved=` differing from `apply=`, the divergence was real
-- if the menu is still corrupt AND no WATCHDOG lines appear → sizes never diverge, theory refuted, the corruption is not resize-init state (then the census evidence below matters most)
-- also verify clicks work without manual resize, and check Options/Select World sub-screens for the dirt background
-- UPDATE: branch is now at `0f2de27` (two commits). A second commit adds a one-time settle re-application at the 60th loop: covers the case where sizes never diverge but the startup resize ran before the backend existed, so the framebuffer adoption landed on nothing. Attribution: `apply=` lines -> divergence leg cured it; only the `settle apply=` line -> the re-adoption cured it.
+## What changed since the last live test
+The settle re-applications are now keyed to readiness instead of a fixed loop count:
+- `settle-loop60` — the leg that returned the dirt background (retained)
+- `settle-screenOpen` — fires when the first screen (menu) opens; re-runs the vanilla resize chain when the backend, present chain and screen layout all exist — this is what a manual resize at the menu does, including `currentScreen.onResize` re-laying out the buttons (the click fix)
+- `settle-followUp` — 120 loops after screenOpen, covers the backend's lazy init finishing behind loading's end
+- divergence `apply=` watchdog unchanged
 
-## 2. Census instrument (still valuable regardless — combine or separate)
-Branch: `devin/1796941101-menu-substitution-census` @ `018d0c0`
-Prints projDiag/uv/alphaFunc/alphaRef per menu group. If fix #1 doesn't cure it, these lines discriminate the remaining seats. Combine both + stack fix in one build if convenient: all three are orthogonal (forge mixin / vulkan census / vulkan stack fix `devin/1796940201-fix-texture-batch-stack` `68cec36`).
+## What to test (stock instance, windowed, do NOT resize manually)
+1. Is the menu correct at first appearance — logo, buttons, clicks?
+2. Collect all `FACET_RESIZE_WATCHDOG` lines — which legs fired
+3. If still corrupt: which leg was the last to fire before you looked, and does a manual resize still cure it? Then grab `FACET_MENU_GROUP` lines for textures 44/47 (now carrying projDiag/uv/alphaFunc/alphaRef) pre- and post-resize — the diff between those two captures is exactly what manual resize changes, which names the missing re-application.
 
-Reminder: no cherry-pick of devin/1796940001 — panorama fix is upstreamed.
+## Verdict key
+- menu correct at first paint, settle-screenOpen in log → done, proceed to cleanup/upstreaming
+- menu correct only after settle-followUp → the backend lazy init is the seat, one more targeted iteration
+- still corrupt despite all settles → the corruption is NOT in what vanilla resize re-applies; the census diff pre/post-manual-resize names the real seat
