@@ -860,7 +860,7 @@ public record PackExecutionPlan(
          * ordinarily {@link BarrierSpec#NONE}. {@code depthtex2} has no copy of its own:
          * its snapshot point is depthtex1's, so the name aliases depthtex1's image in the
          * attachment tracker (P0-2). The depth textures' semantics are
-         * canonical in docs/shaderpack-semantics.md (Depth textures).
+         * canonical for depth textures.
          */
         record DepthCopyPass(String name, String sourceTarget, String destinationTarget,
                              BarrierSpec barrier) implements OrderedPass {

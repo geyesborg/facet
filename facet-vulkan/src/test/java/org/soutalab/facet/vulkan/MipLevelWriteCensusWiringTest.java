@@ -18,8 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * original source pins are replaced by direct executions of the census and of the verification
  * summary's splice. Distinct tests write distinct levels so the process-wide counters never
  * cross-contaminate. The upload seats inside {@code VulkanGlTexture} are device-bound, so the
- * wiring that feeds the census remains a documented structural exception per
- * {@code docs/test-contracts.md}.
+ * wiring that feeds the census remains a documented structural exception.
  */
 class MipLevelWriteCensusWiringTest {
 
@@ -132,7 +131,7 @@ class MipLevelWriteCensusWiringTest {
                 "the fragment reads the census aggregate live: " + summary);
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) --------------
+    // ---- Documented structural exception --------------
 
     /**
      * Structural exception: the seats that feed the census live inside

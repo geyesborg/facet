@@ -50,7 +50,7 @@ class DeviceLostRobustnessTest {
      * The settle itself: the absorbed result returns false (every caller already reads false as "release
      * nothing") and the throw survives for the results the rule does not absorb, in that order.
      * <p>
-     * Structural exception (docs/test-contracts.md): settleGpu issues
+     * Structural exception: settleGpu issues
      * {@code vkDeviceWaitIdle} on a live device and its branch is driven by that
      * call's result, so the seat cannot be executed without a device. The rule
      * it consults is the pure function executed above.
@@ -84,7 +84,7 @@ class DeviceLostRobustnessTest {
      * whose failure is already reported at the creation seat. It is a counted skip now, checked
      * before any submission happens.
      * <p>
-     * Execution split (docs/test-contracts.md): the no-backend case is executed by
+     * Execution split: the no-backend case is executed by
      * {@code FacetNativeDrawNoBackendTest} in forge122 (no backend installed is the
      * test JVM's natural state). The stalled and live-refusal branches stay a
      * structural exception here: the entry gates on

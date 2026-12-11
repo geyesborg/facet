@@ -30,7 +30,7 @@ package org.soutalab.facet.vulkan.pack;
  * longer happen). An abandoned attempt counts as a failure: the attempt was
  * consumed and did not succeed, and honesty about that is what unsticks BACKOFF.
  *
- * <p>The budget numbers are the ruling's uncalibrated [見積] values, named constants
+ * <p>The budget numbers are the ruling's uncalibrated [estimate] values, named constants
  * here; changing one takes a new ruling, not a code review opinion.
  */
 public final class PackActivationMachine {

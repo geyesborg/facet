@@ -196,7 +196,7 @@ class FontBatchRetainedOrderTest {
                 "the retained run kept its vertices through the copy the retention paid");
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) -------------------
+    // ---- Documented structural exception -------------------
 
     /**
      * Structural exception: the ordering is executed end to end above, but the shape invariant -

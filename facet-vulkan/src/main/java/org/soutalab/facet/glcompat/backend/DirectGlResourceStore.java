@@ -2456,8 +2456,21 @@ final class DirectGlResourceStore {
     }
 
     public void flushMappedBufferRange(int target, long offset, long length) {
-        DirectGlRecords.Buffer rec = boundBuffer(target);
-        if (rec == null || this.shell.sink() == null || !rec.sinkCreated || rec.shadow == null) {
+        flushMappedRange(boundBuffer(target), offset, length);
+    }
+
+    /**
+     * The DSA spelling of {@link #flushMappedBufferRange}: the buffer is named
+     * directly instead of resolved through a binding point. A delete-flagged
+     * name refuses, as every other name-based write does ({@link #liveBuffer}).
+     */
+    public void flushMappedNamedBufferRange(int buffer, long offset, long length) {
+        flushMappedRange(liveBuffer(buffer), offset, length);
+    }
+
+    private void flushMappedRange(DirectGlRecords.Buffer rec, long offset, long length) {
+        if (rec == null || this.shell.sink() == null || !rec.sinkCreated || rec.shadow == null
+                || offset < 0 || length <= 0 || offset >= rec.shadow.capacity()) {
             return;
         }
         ByteBuffer view = rec.shadow.duplicate();

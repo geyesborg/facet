@@ -1908,7 +1908,7 @@ public final class FacetPackCompiler {
         // The halves share the output list - the stage's attachment scope is one
         // contract, split in time - while their input lists are split per half
         // (O-3, above). The depthtex semantics this order implements are
-        // canonical in docs/shaderpack-semantics.md (Depth textures).
+        // canonical for depth textures.
         BarrierSpec gbufferEntryBarrier = barriers.consumeGBufferEntryBarrier(hasShadowPass);
         barriers.noteDepthWrite();
         passes.add(new OrderedPass.GBufferPass(
@@ -2292,8 +2292,7 @@ public final class FacetPackCompiler {
     }
 
     /**
-     * The single seat that decides a fullscreen pass's flip set (flip parity,
-     * canonical in docs/shaderpack-semantics.md): the set starts as the pass's
+     * The single seat that decides a fullscreen pass's flip set (flip parity): the set starts as the pass's
      * draw-buffer outputs - the implicit flip - and the pack's explicit flip
      * directives then apply as absolutes. The plan carries the result as the
      * pass's flipTargets and the executor applies it mechanically; no other

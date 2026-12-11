@@ -38,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * (no mirror registered for the destination, so the native route declines without touching a
  * device), and the host route ends at the proxy's {@code waitForIdle() = false}. The one part
  * no device-less test can drive is the blit submission itself; what remains structural is
- * documented per docs/test-contracts.md.
+ * documented
  */
 class TextureCopyOrderAndRefusalContractTest {
 
@@ -151,7 +151,7 @@ class TextureCopyOrderAndRefusalContractTest {
     }
 
     /**
-     * Structural exception per docs/test-contracts.md: inside the device route, the recorded
+     * Structural exception: inside the device route, the recorded
      * blit is submitted before "served" is answered. The submit is a device operation a
      * device-less test cannot reach - the blit refusal above always ends the native route
      * first - so the ordering is pinned in the source shape.

@@ -42,7 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * allocation, and teardown loops ({@code ensureSamplerPool}, {@code allocateSamplerSet},
  * {@code ensureProgramSetPool}, {@code allocateProgramSet}, {@code destroyShaderResourcesIdle})
  * invoke static {@code VK10} calls on a live {@code VkDevice}, so their wiring remains a
- * structural exception under {@code docs/test-contracts.md}.
+ * structural exception.
  * <p>
  * R4-25: {@link VulkanRetireQueue#dropFor(long)} and {@link VulkanRetireQueue#flushFor(long)}
  * compact surviving entries in a single pass with FIFO order preservation and linear-time
@@ -179,7 +179,7 @@ class DirectGlProgramPoolLifetimeContractTest {
     }
 
     /**
-     * Structural exception ({@code docs/test-contracts.md}): {@code ensureSamplerPool} and
+     * Structural exception: {@code ensureSamplerPool} and
      * {@code allocateSamplerSet} invoke static {@code VK10.vkCreateDescriptorPool},
      * {@code vkAllocateDescriptorSets}, and {@code vkFreeDescriptorSets} on a live {@code VkDevice},
      * so pool growth and per-pool slot return cannot run without a Vulkan device.
@@ -200,7 +200,7 @@ class DirectGlProgramPoolLifetimeContractTest {
     }
 
     /**
-     * Structural exception ({@code docs/test-contracts.md}): {@code ensureProgramSetPool} and
+     * Structural exception: {@code ensureProgramSetPool} and
      * {@code allocateProgramSet} invoke static {@code VK10} pool/set creation calls on a live
      * {@code VkDevice}.
      */
@@ -221,7 +221,7 @@ class DirectGlProgramPoolLifetimeContractTest {
     }
 
     /**
-     * Structural exception ({@code docs/test-contracts.md}): {@code destroyShaderResourcesIdle}
+     * Structural exception: {@code destroyShaderResourcesIdle}
      * invokes {@code VK10.vkDestroyDescriptorPool} directly on {@code this.device}.
      */
     @Test

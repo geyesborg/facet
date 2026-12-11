@@ -147,6 +147,7 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetAttachedShaders", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR, A_PTR);
         DirectGlCaptureEntry.fn("glGetPointerv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetBufferPointerv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetNamedBufferPointerv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetQueryObjectiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetQueryObjectuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetQueryObjecti64v", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
@@ -338,6 +339,8 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glBlendFuncSeparateIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_FUNC_SEPARATE_I, A_INT, A_INT, A_INT, A_INT, A_INT);
         DirectGlCaptureEntry.fn("glBlendEquationIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_I, A_INT, A_INT);
         DirectGlCaptureEntry.fn("glBlendEquationSeparateIndexedEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_EQUATION_SEPARATE_I, A_INT, A_INT, A_INT);
+        DirectGlCaptureEntry.fn("glBlendColor", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_COLOR, A_FLOAT, A_FLOAT, A_FLOAT, A_FLOAT);
+        DirectGlCaptureEntry.fn("glBlendColorEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_BLEND_COLOR, A_FLOAT, A_FLOAT, A_FLOAT, A_FLOAT);
         // BH-10: the Fancy-cloud depth-only pass reaches this through GlStateManager.colorMask, which is itself
         // cached and calls GL11.glColorMask only when the mask changes - so the stub is the one place that sees the
         // change that matters (false,false,false,false at RenderGlobal:1655).
@@ -411,7 +414,7 @@ public final class GlFunctionTable {
         String[] noops = {
                 "glBindRenderbuffer",
                 "glBindSampler", "glBindBufferBase", "glBindBufferRange",
-                "glBlendColor", "glDepthMask", "glDepthFunc", "glDepthRange",
+                "glDepthMask", "glDepthFunc", "glDepthRange",
                 "glClearBufferfv", "glClearBufferiv",
                 "glClearBufferuiv", "glStencilFunc", "glStencilFuncSeparate", "glStencilOp", "glStencilOpSeparate",
                 "glStencilMask", "glStencilMaskSeparate", "glPolygonMode",
@@ -444,7 +447,7 @@ public final class GlFunctionTable {
                 "glRenderbufferStorage", "glRenderbufferStorageMultisample",
                 "glTexSubImage1D", "glTexSubImage3D",
                 "glCompressedTexSubImage2D", "glGetTexImage",
-                "glGetCompressedTexImage", "glCopyBufferSubData", "glFlushMappedBufferRange", "glGetBufferSubData",
+                "glGetCompressedTexImage", "glCopyBufferSubData", "glFlushMappedBufferRange", "glFlushMappedNamedBufferRange", "glGetBufferSubData",
                 "glTexCoordPointer", "glColorPointer", "glNormalPointer", "glIndexPointer", "glEdgeFlagPointer",
                 "glSecondaryColorPointer", "glFogCoordPointer", "glInterleavedArrays", "glArrayElement", "glRects", "glClipPlane", "glSecondaryColor3fv", "glColor4fv",
                 "glDepthBoundsEXT", "glMultiDrawArraysIndirect", "glMultiDrawElementsIndirect", "glDrawArraysIndirect",

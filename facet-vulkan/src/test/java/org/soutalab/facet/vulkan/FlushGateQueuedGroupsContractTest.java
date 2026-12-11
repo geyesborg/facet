@@ -181,7 +181,7 @@ class FlushGateQueuedGroupsContractTest {
         field.set(target, value);
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) -------------------
+    // ---- Documented structural exception -------------------
 
     /** The flush entry's head: from its signature through the group-flush counter. */
     private static String flushGate(String source) {

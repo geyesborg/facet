@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * {@code facet$notePresentTime} - the one print site - emits the
  * {@code FACET_PRESENT_TIMING} line built from that summary on its 300-call cadence. The counter
  * increment seats live inside device-bound present paths, so they remain a documented structural
- * exception per {@code docs/test-contracts.md}.
+ * exception.
  */
 class PresentTimingReadersContractTest {
 
@@ -142,7 +142,7 @@ class PresentTimingReadersContractTest {
                 "the cadence re-arms: 301 is silent again: " + output());
     }
 
-    // ---- Documented structural exception (docs/test-contracts.md) ---------------
+    // ---- Documented structural exception ---------------
 
     /**
      * Structural exception: the counter increments seat inside device-bound present paths

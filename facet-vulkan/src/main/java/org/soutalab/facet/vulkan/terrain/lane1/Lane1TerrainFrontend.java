@@ -180,8 +180,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * positive-height), and Vulkan's framebuffer Y axis runs the other way from
      * OpenGL's window coordinates - so GL's counter-clockwise front faces are
      * Vulkan's clockwise ones. This is the same mapping {@code VulkanCullState}
-     * encodes for the immediate path, verified against real GL in
-     * docs/evidence/cull-face-2026-11-03.md. Declaring the OpenGL value here
+     * encodes for the immediate path, verified against real GL. Declaring the OpenGL value here
      * marks every outward terrain face as back-facing and culls it (the inside-out
      * terrain of 2026-11-29); {@code Lane1FrontFaceContractTest} pins this value
      * together with the shader's winding arithmetic.

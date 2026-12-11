@@ -46,7 +46,7 @@ public class TransformerRouteVerifierCheck {
         "glLineWidth", "glPointSize", "glPixelStorei",
         "glPushAttrib", "glPopAttrib", "glPushClientAttrib", "glPopClientAttrib",
         "glFogf", "glFogi", "nglFogfv", "nglFogiv",
-        "nglLightfv", "nglLightModelfv", "glListBase", "nglCallLists",
+        "nglLightfv", "nglLightModelfv", "nglLightiv", "nglLightModeliv", "nglMaterialfv", "glListBase", "nglCallLists",
         "glDeleteLists", "glNewList", "glEndList", "glCallList",
         "nglGetProgramResourceiv", "nglGetProgramResourceName", "nglGetActiveUniform",
         "nglGetActiveAttrib", "nglGetShaderSource", "nglGetAttachedShaders",

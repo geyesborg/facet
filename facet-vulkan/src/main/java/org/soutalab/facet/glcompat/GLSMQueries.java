@@ -232,6 +232,7 @@ public final class GLSMQueries {
             case GL32.GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY -> getBoundTextureForTargetForServerState(GL32.GL_TEXTURE_2D_MULTISAMPLE_ARRAY);
             case GL40.GL_TEXTURE_BINDING_CUBE_MAP_ARRAY -> getBoundTextureForTargetForServerState(GL40.GL_TEXTURE_CUBE_MAP_ARRAY);
             case GL13.GL_SAMPLE_COVERAGE_INVERT -> ctx().sampleCoverageInvert ? 1 : 0;
+            case 0x8E72 -> ctx().patchVertices; // GL_PATCH_VERTICES (e192)
             case 0x8E4F -> ctx().provokingVertexMode; // GL_PROVOKING_VERTEX (q-1185)
             case 0x891A -> ctx().clampVertexColor;    // GL_CLAMP_VERTEX_COLOR
             case 0x891B -> ctx().clampFragmentColor;  // GL_CLAMP_FRAGMENT_COLOR
@@ -613,6 +614,7 @@ public final class GLSMQueries {
             case GL13.GL_SAMPLE_COVERAGE_VALUE -> ctx().sampleCoverageValue;
             case GL11.GL_CURRENT_INDEX -> ctx().currentIndex;
             case GL14.GL_CURRENT_FOG_COORDINATE -> ctx().currentFogCoordinate;
+            case 0x8C37 -> ctx().minSampleShadingValue; // GL_MIN_SAMPLE_SHADING_VALUE (e192)
             case GL11.GL_MAX_CLIP_PLANES -> MAX_CLIP_PLANES;
             case GL11.GL_POINT_SIZE -> ctx().pointState.getSize();
             case GL14.GL_POINT_SIZE_MIN -> ctx().pointState.getMinSize();

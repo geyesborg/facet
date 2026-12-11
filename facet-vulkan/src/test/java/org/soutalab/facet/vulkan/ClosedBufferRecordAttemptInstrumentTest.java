@@ -39,7 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *   <li>{@code BackendDiagnostics.verificationSummary()} prints every R-111 counter key and
  *   the last-attempt tuple from live {@link Lane2ImmediateRecorder} state.</li>
  * </ul>
- * Three minimal structural exceptions remain per {@code docs/test-contracts.md} where CPU
+ * Three minimal structural exceptions remain where CPU
  * execution cannot reach the guarded seat:
  * <ol>
  *   <li>The cull entry seat inside {@code VulkanBackendAdapter} (requires a full terrain draw
@@ -297,10 +297,10 @@ class ClosedBufferRecordAttemptInstrumentTest {
                 "stalled finish clears frameBufferOpen alongside the state reset");
     }
 
-    // ---- Documented structural exceptions (docs/test-contracts.md) ----------
+    // ---- Documented structural exceptions ----------
 
     /**
-     * Structural exception per {@code docs/test-contracts.md}: the once-per-frame cull entry seat
+     * Structural exception: the once-per-frame cull entry seat
      * sits inside {@code VulkanBackendAdapter}'s device-bound terrain dispatch method and cannot be
      * invoked without a live {@code VkDevice} and terrain draw state.
      */
@@ -320,7 +320,7 @@ class ClosedBufferRecordAttemptInstrumentTest {
     }
 
     /**
-     * Structural exception per {@code docs/test-contracts.md}: {@code gpuMark} and
+     * Structural exception: {@code gpuMark} and
      * {@code recordFrameEndTimestamp} both early-return when {@code GpuPassTimingReport.enabled()}
      * is {@code false} (a {@code private static final boolean} read from JVM properties at class
      * load), so their recording-state guards are unreachable in the default test JVM.
@@ -352,7 +352,7 @@ class ClosedBufferRecordAttemptInstrumentTest {
     }
 
     /**
-     * Structural exception per {@code docs/test-contracts.md}: the live branch of
+     * Structural exception: the live branch of
      * {@code facet$finishFrameBuffer()} calls native {@code vkEndCommandBuffer} on a live
      * {@code VkCommandBuffer}, so the relative ordering of HiZ recording, {@code commandState.end()},
      * and clearing {@code frameBufferOpen} is pinned structurally here (the stalled branch is

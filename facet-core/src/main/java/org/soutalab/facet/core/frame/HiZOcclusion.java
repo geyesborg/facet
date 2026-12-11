@@ -1,7 +1,8 @@
 package org.soutalab.facet.core.frame;
 
 /**
- * The previous-frame Hi-Z occlusion test (issue #429 section 14: "前フレーム深度による occlusion の改良"),
+ * The previous-frame Hi-Z occlusion test (issue #429 section 14: occlusion from the previous
+ * frame's depth),
  * written once as the reference the cull compute shader mirrors.
  * <p>
  * The test answers one question: is this box completely behind geometry the previous frame already drew? It
