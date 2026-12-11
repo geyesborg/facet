@@ -2812,6 +2812,16 @@ public final class VulkanTextureRegistry {
         this.consumedGenerationByTexture[id] = generation;
     }
 
+    /** {@return the generation the game's writes for this name have reached, for the draw-time census}. */
+    public int facet$announcedGeneration(int glTextureId) {
+        return announcedGenerationOfInt(glTextureId);
+    }
+
+    /** {@return the generation the mirror actually holds, for the draw-time census}. */
+    public int facet$consumedGeneration(int glTextureId) {
+        return consumedGenerationOfInt(glTextureId);
+    }
+
     private void clearGeneration(int id) {
         if (id >= 0 && id < this.announcedGenerationByTexture.length) {
             this.announcedGenerationByTexture[id] = 0;

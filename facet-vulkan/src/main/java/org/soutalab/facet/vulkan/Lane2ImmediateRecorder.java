@@ -21461,16 +21461,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
-    /** {@return the fold of the content the mirror actually applied for that name}. */
-    private long facet$appliedFoldFor(int glTextureId) {
+    /** {@return the generation the mirror for that name holds - the draw-time half of the staleness pair}. */
+    private int facet$consumedGenerationFor(int glTextureId) {
         try {
-            if (this.textureRegistry == null) {
-                return Long.MIN_VALUE;
-            }
-            org.soutalab.facet.vulkan.VulkanGlTexture texture = this.textureRegistry.get(glTextureId);
-            return texture == null ? Long.MIN_VALUE : texture.facet$backlogContentFold();
+            return this.textureRegistry == null ? -1 : this.textureRegistry.facet$consumedGeneration(glTextureId);
         } catch (RuntimeException | LinkageError error) {
-            return Long.MIN_VALUE;
+            return -1;
+        }
+    }
+
+    /** {@return the generation the game's writes for that name have reached - the reference half}. */
+    private int facet$announcedGenerationFor(int glTextureId) {
+        try {
+            return this.textureRegistry == null ? -1 : this.textureRegistry.facet$announcedGeneration(glTextureId);
+        } catch (RuntimeException | LinkageError error) {
+            return -1;
         }
     }
 
@@ -24642,7 +24647,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + round3(group.projection == null ? 0.0f : group.projection[5])
                             + " uv=" + PixelSignatures.facet$meshVertexPreview(mesh)
                             + " filedFold=" + java.lang.Long.toHexString(facet$filedFoldFor(group.texture))
-                            + " appliedFold=" + java.lang.Long.toHexString(facet$appliedFoldFor(group.texture))
+                            + " gen=" + facet$consumedGenerationFor(group.texture)
+                            + "/" + facet$announcedGenerationFor(group.texture)
                             + " mirrorWH=" + facet$mirrorExtentFor(group.texture)
                             + " alphaFunc=" + (group.state == null || group.state.length <= 14 ? -1 : group.state[14])
                             + " alphaRef=" + (group.state == null || group.state.length <= 6 ? -1.0f
