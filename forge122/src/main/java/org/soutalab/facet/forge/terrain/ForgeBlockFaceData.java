@@ -529,7 +529,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /** Populates state {@code id}'s lazy row now (the warm split's one-row unit). */
     void populateRow(int id) {
+        long start = System.nanoTime();
         ensurePopulated(id);
+        long ms = (System.nanoTime() - start) / 1_000_000L;
+        if (ms >= 2) {
+            System.out.println("[Facet] FACET_SLOW_ROW id=" + id + " ms=" + ms
+                    + " state=" + (id >= 0 && id < states.size() ? states.get(id) : null));
+        }
     }
 
     /**
