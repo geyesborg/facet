@@ -24512,6 +24512,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " offerMvNonIdentity=" + group.offerMvNonIdentityBatches + "/" + group.batches
                             + " whiteSub=" + group.whiteStandInBatches
                             + " blackSub=" + group.blackStandInBatches
+                            // The draw-state facts the flat-white/flat-black corruption discriminates
+                            // (issue #955's menu half): whether blending is even on for the group
+                            // (state key bit 0), the factors it uses, the colour the vertices are
+                            // multiplied by, and the texture affine the shader applies when present.
+                            // A group whose transparent texels paint opaque is either unblended or
+                            // multiplied by a colour the capture misread.
+                            + " blend=" + ((group.stateKey & 1) == 1 ? 1 : 0)
+                            + " blendSrc=" + group.blendSrc + " blendDst=" + group.blendDst
+                            + " color=" + (group.color == null ? "none"
+                                    : (round3(group.color[0]) + "," + round3(group.color[1]) + ","
+                                            + round3(group.color[2]) + "," + round3(group.color[3])))
+                            + " texMat=" + (group.texMatrix == null ? "none"
+                                    : (round3(group.texMatrix[0]) + "," + round3(group.texMatrix[1]) + ","
+                                            + round3(group.texMatrix[2]) + "," + round3(group.texMatrix[3]) + ","
+                                            + round3(group.texMatrix[4]) + "," + round3(group.texMatrix[5])))
                             + " " + PixelSignatures.facet$meshPositionBounds(mesh)
                             + " viewport=" + java.util.Arrays.toString(group.viewportValues)
                             + " targetSize=" + this.targetWidth + "x" + this.targetHeight
