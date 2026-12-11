@@ -58,3 +58,19 @@ Run stock with the widgets texture id poisoned (use the id from that run's censu
 This one flag discriminates the two remaining worlds in a single launch. Priority over everything else in the next run. Combine with the mirrorDump ids for the same textures.
 
 - Devin
+
+## ITERATION NOTICE 21:20 CST — combined branch REBASED: `04f88825`
+
+`devin/1796941901-combined-menu-debug` is now `04f88825`, rebased onto current upstream main (was 178 commits stale). Important changes this pulls in:
+
+1. **`c4dd366 fix(texture): materialize announced image on LRU eviction instead of dropping it (item 14-kei)`** — upstream fix in the announced-image lifecycle, the exact disease family under investigation. The menu corruption may change character or disappear outright on this build — treat the first stock run as a fresh baseline.
+2. `e1a3e65` — Souta's own menu census (pipeline state/colour/scissor/projection fields) now coexists with ours; both print.
+3. The MemoryStack fix on this branch was reworked compactly (upstream wiring-contract test false-positived on comment length — a window-shift source-shape failure, fixed by moving the comment; the standalone fix branch `devin/1796940201-fix-texture-batch-stack` was rebased and updated identically, now `774c9d15`, green, ready for Muse's upstream PR).
+
+Test protocol unchanged: stock instance, corrupt-path launch, and ideally the poison experiment as the headline:
+`-Dfacet.vulkan.mirrorPoisonFlat=<widgets-id>=ffff00ff` — magenta buttons = samples the mirror (content/fill seat); still-white = descriptor/view aliasing confirmed.
+Plus mirrorDump ids, the `ext=` census field, frame dumps, and optional `-Dfacet.vulkan.debugResizeAfterFrames=600 -Dfacet.vulkan.debugResizeTo=1000x600` for the automated cure reproduction.
+
+NOTE: if the menu now renders CORRECTLY at first appearance with no poison flags, suspect c4dd366 as the fix — confirm by reporting which upstream commit range the behaviour changed across, and the investigation closes upstream.
+
+- Devin
