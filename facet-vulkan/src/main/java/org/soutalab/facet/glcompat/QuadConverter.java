@@ -72,16 +72,52 @@ public final class QuadConverter {
         return GLStateManager.ctx().provokingVertexMode == 0x8E4D;
     }
 
+    /** Amortized capacity: at least {@code floor}, doubling from {@code current} until {@code needed} fits. */
+    private static int growPow2(int floor, int current, int needed) {
+        int capacity = Math.max(floor, current);
+        while (capacity < needed) {
+            capacity *= 2;
+        }
+        return capacity;
+    }
+
+    // The one quad split used everywhere below: FIRST provoking keeps the
+    // natural (a,b,c),(a,c,d); LAST rotates to (d,a,b),(d,b,c) so v3 leads
+    // both triangles (see class javadoc). provokingFirst() is still read by
+    // each caller at its original point (per quad where it was per quad).
+    private static void emitQuadInts(long dstAddr, long offset, int a, int b, int c, int d, boolean first) {
+        memPutInt(dstAddr + offset, first ? a : d);
+        memPutInt(dstAddr + offset + 4, first ? b : a);
+        memPutInt(dstAddr + offset + 8, first ? c : b);
+        memPutInt(dstAddr + offset + 12, first ? a : d);
+        memPutInt(dstAddr + offset + 16, first ? c : b);
+        memPutInt(dstAddr + offset + 20, first ? d : c);
+    }
+
+    private static void emitQuadShorts(long dstAddr, long offset, short a, short b, short c, short d, boolean first) {
+        memPutShort(dstAddr + offset, first ? a : d);
+        memPutShort(dstAddr + offset + 2, first ? b : a);
+        memPutShort(dstAddr + offset + 4, first ? c : b);
+        memPutShort(dstAddr + offset + 6, first ? a : d);
+        memPutShort(dstAddr + offset + 8, first ? c : b);
+        memPutShort(dstAddr + offset + 10, first ? d : c);
+    }
+
+    private static void emitQuadIndices(long dstAddr, int dstType, int index, int a, int b, int c, int d, boolean first) {
+        writeIndex(dstAddr, dstType, index, first ? a : d);
+        writeIndex(dstAddr, dstType, index + 1, first ? b : a);
+        writeIndex(dstAddr, dstType, index + 2, first ? c : b);
+        writeIndex(dstAddr, dstType, index + 3, first ? a : d);
+        writeIndex(dstAddr, dstType, index + 4, first ? c : b);
+        writeIndex(dstAddr, dstType, index + 5, first ? d : c);
+    }
+
     private static void ensureCapacity(int quadCount) {
         int mode = GLStateManager.ctx().provokingVertexMode;
         if (quadCount <= maxQuads && mode == builtProvokingMode) return;
         boolean first = mode == 0x8E4D; // GL_FIRST_VERTEX_CONVENTION
 
-        // Round up to power of 2 for amortized growth
-        int newMaxQuads = Math.max(256, maxQuads);
-        while (newMaxQuads < quadCount) {
-            newMaxQuads *= 2;
-        }
+        final int newMaxQuads = growPow2(256, maxQuads, quadCount);
 
         if (eboId == 0) {
             eboId = EXECUTOR.genBuffers();
@@ -92,16 +128,7 @@ public final class QuadConverter {
         long ptr = memAddress0(indexData);
         for (int i = 0; i < newMaxQuads; i++) {
             final int base = i * 4;
-            // LAST: rotated so v3 leads both triangles (sink FIRST then
-            // provokes from v3, reproducing GL_LAST semantics). FIRST: v0
-            // leads both, the vertex GL_FIRST names for the whole quad.
-            int lead = first ? base : base + 3;
-            memPutInt(ptr, lead);
-            memPutInt(ptr + 4, first ? base + 1 : base);
-            memPutInt(ptr + 8, first ? base + 2 : base + 1);
-            memPutInt(ptr + 12, lead);
-            memPutInt(ptr + 16, first ? base + 2 : base + 1);
-            memPutInt(ptr + 20, first ? base + 3 : base + 2);
+            emitQuadInts(ptr, 0, base, base + 1, base + 2, base + 3, first);
             ptr += 24;
         }
 
@@ -129,13 +156,20 @@ public final class QuadConverter {
     }
 
     /**
-     * Convert a GL_QUADS glDrawArrays call to indexed GL_TRIANGLES.
-     * Binds the shared EBO to the current VAO and issues glDrawElements.
-     *
-     * @param first       first vertex index (must be aligned to quad boundary, i.e. multiple of 4)
-     * @param vertexCount number of vertices (must be multiple of 4)
+     * Convert a GL_QUADS glDrawArrays call to indexed GL_TRIANGLES over the
+     * shared EBO. {@code first} and {@code vertexCount} must be multiples of 4.
      */
     public static synchronized void drawQuadsAsTriangles(int first, int vertexCount) {
+        drawSharedEbo(first, vertexCount, 0, false);
+    }
+
+    /** Instanced form of {@link #drawQuadsAsTriangles(int, int)}. */
+    public static synchronized void drawQuadsAsTrianglesInstanced(int first, int vertexCount, int primcount) {
+        drawSharedEbo(first, vertexCount, primcount, true);
+    }
+
+    // Caller holds the class monitor (both public entry points are synchronized).
+    private static void drawSharedEbo(int first, int vertexCount, int primcount, boolean instanced) {
         final boolean perfDebugEnabled = PerfSampler.isEnabled();
         final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ARRAYS) : 0L;
         assert first % 4 == 0 : "QuadConverter: first (" + first + ") must be a multiple of 4";
@@ -146,32 +180,13 @@ public final class QuadConverter {
         // External native GL code can detach the shared EBO without updating GLStateManager,
         // so rebind unconditionally before every indexed draw.
         GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, eboId);
-        // Index offset: first vertex / 4 quads * 6 indices * 4 bytes per int
         final long indexOffset = (long) (first / 4) * 6 * 4;
-        DrawDiagnostics.logQuadConversion(first, vertexCount, eboId, prevEbo, indexOffset);
-        EXECUTOR.drawElements(GL11.GL_TRIANGLES, quadCount * 6, INDEX_TYPE, indexOffset);
-        if (prevEbo != eboId) {
-            GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
+        if (instanced) {
+            EXECUTOR.drawElementsInstanced(GL11.GL_TRIANGLES, quadCount * 6, INDEX_TYPE, indexOffset, primcount);
+        } else {
+            DrawDiagnostics.logQuadConversion(first, vertexCount, eboId, prevEbo, indexOffset);
+            EXECUTOR.drawElements(GL11.GL_TRIANGLES, quadCount * 6, INDEX_TYPE, indexOffset);
         }
-        if (perfDebugEnabled) {
-            PerfSampler.end(PerfSampler.Stage.QUAD_ARRAYS, perfStart);
-        }
-    }
-
-    /**
-     * Convert an instanced GL_QUADS glDrawArrays call to indexed GL_TRIANGLES.
-     */
-    public static synchronized void drawQuadsAsTrianglesInstanced(int first, int vertexCount, int primcount) {
-        final boolean perfDebugEnabled = PerfSampler.isEnabled();
-        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ARRAYS) : 0L;
-        assert first % 4 == 0 : "QuadConverter: first (" + first + ") must be a multiple of 4";
-        assert vertexCount % 4 == 0 : "QuadConverter: vertexCount (" + vertexCount + ") must be a multiple of 4";
-        final int quadCount = vertexCount / 4;
-        final int prevEbo = GLStateManager.getBoundEBO();
-        ensureCapacity(first / 4 + quadCount);
-        GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, eboId);
-        final long indexOffset = (long) (first / 4) * 6 * 4;
-        EXECUTOR.drawElementsInstanced(GL11.GL_TRIANGLES, quadCount * 6, INDEX_TYPE, indexOffset, primcount);
         if (prevEbo != eboId) {
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
         }
@@ -203,11 +218,8 @@ public final class QuadConverter {
         GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, scratchEboId);
 
         if (needed > scratchEboCapacity) {
-            // Power-of-2 growth — allocate full capacity, upload actual data
-            int newCap = Math.max(4096, scratchEboCapacity);
-            while (newCap < needed) newCap *= 2;
-            EXECUTOR.bufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, newCap, GL15.GL_STREAM_DRAW);
-            scratchEboCapacity = newCap;
+            scratchEboCapacity = growPow2(4096, scratchEboCapacity, needed);
+            EXECUTOR.bufferData(GL15.GL_ELEMENT_ARRAY_BUFFER, scratchEboCapacity, GL15.GL_STREAM_DRAW);
         }
         EXECUTOR.bufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, 0, dst);
 
@@ -252,35 +264,14 @@ public final class QuadConverter {
         final ByteBuffer dst = memAlloc(triIndexCount * 4);
         final long dstAddr = memAddress0(dst);
 
+        // Any type other than UINT/USHORT reads as UBYTE on this path (as before).
+        final int srcType = type == GL11.GL_UNSIGNED_INT || type == GL11.GL_UNSIGNED_SHORT
+                ? type : GL11.GL_UNSIGNED_BYTE;
         for (int i = 0; i < quadCount; i++) {
-            final int a, b, c, d;
-            switch (type) {
-                case GL11.GL_UNSIGNED_INT -> {
-                    final long p = srcAddr + (long) i * 16;
-                    a = memGetInt(p); b = memGetInt(p + 4); c = memGetInt(p + 8); d = memGetInt(p + 12);
-                }
-                case GL11.GL_UNSIGNED_SHORT -> {
-                    final long p = srcAddr + (long) i * 8;
-                    a = memGetShort(p) & 0xFFFF; b = memGetShort(p + 2) & 0xFFFF;
-                    c = memGetShort(p + 4) & 0xFFFF; d = memGetShort(p + 6) & 0xFFFF;
-                }
-                default /* GL_UNSIGNED_BYTE */ -> {
-                    final long p = srcAddr + (long) i * 4;
-                    a = memGetByte(p) & 0xFF; b = memGetByte(p + 1) & 0xFF;
-                    c = memGetByte(p + 2) & 0xFF; d = memGetByte(p + 3) & 0xFF;
-                }
-            }
-            // Rotated (d,a,b), (d,b,c): v3 leads both triangles, so under the
-            // sink's FIRST provoking convention v3 provokes for both
-            // (GL_LAST_VERTEX_CONVENTION semantics; see class javadoc).
-            final long o = (long) i * 24;
-            boolean first = provokingFirst();
-            memPutInt(dstAddr + o, first ? a : d);
-            memPutInt(dstAddr + o + 4, first ? b : a);
-            memPutInt(dstAddr + o + 8, first ? c : b);
-            memPutInt(dstAddr + o + 12, first ? a : d);
-            memPutInt(dstAddr + o + 16, first ? c : b);
-            memPutInt(dstAddr + o + 20, first ? d : c);
+            emitQuadInts(dstAddr, (long) i * 24,
+                    readIndex(srcAddr, srcType, i * 4), readIndex(srcAddr, srcType, i * 4 + 1),
+                    readIndex(srcAddr, srcType, i * 4 + 2), readIndex(srcAddr, srcType, i * 4 + 3),
+                    provokingFirst());
         }
 
         memFree(src);
@@ -290,9 +281,6 @@ public final class QuadConverter {
         }
     }
 
-    /**
-     * Convert a client-side IntBuffer of quad indices to triangles.
-     */
     public static synchronized void drawQuadElementsAsTriangles(IntBuffer indices) {
         final int indexCount = indices.remaining();
         if (indexCount == 0) return;
@@ -307,19 +295,12 @@ public final class QuadConverter {
         for (int i = 0; i < quadCount; i++) {
             final int base = basePos + i * 4;
             final int a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
-            final long o = (long) i * 24;
-            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
-            boolean first = provokingFirst();
-            memPutInt(dstAddr + o, first ? a : d);     memPutInt(dstAddr + o + 4, first ? b : a);  memPutInt(dstAddr + o + 8, first ? c : b);
-            memPutInt(dstAddr + o + 12, first ? a : d); memPutInt(dstAddr + o + 16, first ? c : b); memPutInt(dstAddr + o + 20, first ? d : c);
+            emitQuadInts(dstAddr, (long) i * 24, a, b, c, d, provokingFirst());
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
     }
 
-    /**
-     * Convert a client-side ShortBuffer of quad indices to triangles.
-     */
     public static synchronized void drawQuadElementsAsTriangles(ShortBuffer indices) {
         final int indexCount = indices.remaining();
         if (indexCount == 0) return;
@@ -334,19 +315,12 @@ public final class QuadConverter {
         for (int i = 0; i < quadCount; i++) {
             final int base = basePos + i * 4;
             final short a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
-            final long o = (long) i * 12;
-            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
-            boolean first = provokingFirst();
-            memPutShort(dstAddr + o, first ? a : d);     memPutShort(dstAddr + o + 2, first ? b : a);  memPutShort(dstAddr + o + 4, first ? c : b);
-            memPutShort(dstAddr + o + 6, first ? a : d); memPutShort(dstAddr + o + 8, first ? c : b);  memPutShort(dstAddr + o + 10, first ? d : c);
+            emitQuadShorts(dstAddr, (long) i * 12, a, b, c, d, provokingFirst());
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_SHORT, 2);
     }
 
-    /**
-     * Convert a client-side ByteBuffer of quad indices (type-agnostic) to triangles.
-     */
     public static synchronized void drawQuadElementsAsTriangles(int count, int type, ByteBuffer indices) {
         if (count == 0) return;
         assert count % 4 == 0;
@@ -357,39 +331,22 @@ public final class QuadConverter {
         final ByteBuffer dst = memAlloc(triIndexCount * 4);
         final long dstAddr = memAddress0(dst);
 
+        if (quadCount > 0 && type != GL11.GL_UNSIGNED_INT && type != GL11.GL_UNSIGNED_SHORT
+                && type != GL11.GL_UNSIGNED_BYTE) {
+            memFree(dst);
+            return;
+        }
         for (int i = 0; i < quadCount; i++) {
-            final int a, b, c, d;
-            switch (type) {
-                case GL11.GL_UNSIGNED_INT -> {
-                    final long p = srcAddr + (long) i * 16;
-                    a = memGetInt(p); b = memGetInt(p + 4); c = memGetInt(p + 8); d = memGetInt(p + 12);
-                }
-                case GL11.GL_UNSIGNED_SHORT -> {
-                    final long p = srcAddr + (long) i * 8;
-                    a = memGetShort(p) & 0xFFFF; b = memGetShort(p + 2) & 0xFFFF;
-                    c = memGetShort(p + 4) & 0xFFFF; d = memGetShort(p + 6) & 0xFFFF;
-                }
-                case GL11.GL_UNSIGNED_BYTE -> {
-                    final long p = srcAddr + (long) i * 4;
-                    a = memGetByte(p) & 0xFF; b = memGetByte(p + 1) & 0xFF;
-                    c = memGetByte(p + 2) & 0xFF; d = memGetByte(p + 3) & 0xFF;
-                }
-                default -> { memFree(dst); return; }
-            }
-            final long o = (long) i * 24;
-            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
-            boolean first = provokingFirst();
-            memPutInt(dstAddr + o, first ? a : d);     memPutInt(dstAddr + o + 4, first ? b : a);  memPutInt(dstAddr + o + 8, first ? c : b);
-            memPutInt(dstAddr + o + 12, first ? a : d); memPutInt(dstAddr + o + 16, first ? c : b); memPutInt(dstAddr + o + 20, first ? d : c);
+            emitQuadInts(dstAddr, (long) i * 24,
+                    readIndex(srcAddr, type, i * 4), readIndex(srcAddr, type, i * 4 + 1),
+                    readIndex(srcAddr, type, i * 4 + 2), readIndex(srcAddr, type, i * 4 + 3),
+                    provokingFirst());
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
     }
 
-    /**
-     * Read one index at {@code srcAddr + i * sizeof(srcType)} and return its
-     * zero-extended unsigned value.
-     */
+    /** One zero-extended index at {@code srcAddr + i * sizeof(srcType)}. */
     private static int readIndex(long srcAddr, int srcType, int i) {
         return switch (srcType) {
             case GL11.GL_UNSIGNED_BYTE  -> memGetByte(srcAddr + i)          & 0xFF;
@@ -399,9 +356,7 @@ public final class QuadConverter {
         };
     }
 
-    /**
-     * Write one index at {@code dstAddr + i * sizeof(dstType)}.
-     */
+    /** One index written at {@code dstAddr + i * sizeof(dstType)}. */
     private static void writeIndex(long dstAddr, int dstType, int i, int value) {
         switch (dstType) {
             case GL11.GL_UNSIGNED_SHORT -> memPutShort(dstAddr + i * 2L, (short) value);
@@ -411,20 +366,10 @@ public final class QuadConverter {
     }
 
     /**
-     * Read {@code quadCount} quads from {@code srcAddr} and emit 6 triangle indices
-     * per quad at {@code dstAddr} as {@code (d,a,b), (d,b,c)}: each triangle is
-     * rotated to lead with v3 so that, under the sink's FIRST provoking-vertex
-     * convention, v3 provokes for both triangles — reproducing
-     * {@code GL_LAST_VERTEX_CONVENTION} semantics by construction. The rotation
-     * is a cyclic permutation of Mesa's {@code do_quad} LAST-path triangles
-     * {@code (a,b,d), (b,c,d)}; the diagonal still runs b→d and winding is
-     * unchanged.
-     *
-     * <p>Caller allocates dst of size {@code quadCount * 6 * sizeof(dstType)}.
-     *
-     * <p>Supported src types: {@code GL_UNSIGNED_BYTE} / {@code GL_UNSIGNED_SHORT}
-     * / {@code GL_UNSIGNED_INT}. Supported dst types: {@code GL_UNSIGNED_SHORT} /
-     * {@code GL_UNSIGNED_INT}. Widening only.
+     * Emit six triangle indices per quad read from {@code srcAddr} into
+     * {@code dstAddr} (caller-sized {@code quadCount * 6 * sizeof(dstType)}),
+     * split per the class-javadoc rotation. Src: UBYTE/USHORT/UINT; dst:
+     * USHORT/UINT (widening only).
      */
     public static void triangulateQuads(long srcAddr, int srcType, long dstAddr, int dstType, int quadCount) {
         triangulateQuads(srcAddr, srcType, dstAddr, dstType, quadCount, 0);
@@ -442,25 +387,11 @@ public final class QuadConverter {
             final int b = readIndex(srcAddr, srcType, i * 4 + 1) - minVtx;
             final int c = readIndex(srcAddr, srcType, i * 4 + 2) - minVtx;
             final int d = readIndex(srcAddr, srcType, i * 4 + 3) - minVtx;
-            final int o = i * 6;
-            writeIndex(dstAddr, dstType, o,     first ? a : d);
-            writeIndex(dstAddr, dstType, o + 1, first ? b : a);
-            writeIndex(dstAddr, dstType, o + 2, first ? c : b);
-            writeIndex(dstAddr, dstType, o + 3, first ? a : d);
-            writeIndex(dstAddr, dstType, o + 4, first ? c : b);
-            writeIndex(dstAddr, dstType, o + 5, first ? d : c);
+            emitQuadIndices(dstAddr, dstType, i * 6, a, b, c, d, first);
         }
     }
 
-    /**
-     * Copy {@code count} indices from {@code srcAddr} to {@code dstAddr}, converting
-     * from {@code srcType} to {@code dstType}.
-     *
-     * <p>Supported src types: {@code GL_UNSIGNED_BYTE} / {@code GL_UNSIGNED_SHORT} /
-     * {@code GL_UNSIGNED_INT}. Supported dst types: {@code GL_UNSIGNED_SHORT} /
-     * {@code GL_UNSIGNED_INT}. Widening only; narrowing is rejected by
-     * {@link #writeIndex(long, int, int, int) writeIndex}.
-     */
+    /** Copy {@code count} indices across, widening only (narrowing is rejected by writeIndex). */
     public static void widenIndices(long srcAddr, int srcType, long dstAddr, int dstType, int count) {
         widenIndices(srcAddr, srcType, dstAddr, dstType, count, 0);
     }
@@ -482,44 +413,27 @@ public final class QuadConverter {
      */
     public static long scanMinMaxIndex(long srcAddr, int srcType, int count) {
         if (count <= 0) return -1L;
+        if (srcType != GL11.GL_UNSIGNED_BYTE && srcType != GL11.GL_UNSIGNED_SHORT
+                && srcType != GL11.GL_UNSIGNED_INT) {
+            return -1L;
+        }
         long min = Long.MAX_VALUE;
         long max = Long.MIN_VALUE;
-        switch (srcType) {
-            case GL11.GL_UNSIGNED_BYTE -> {
-                for (int i = 0; i < count; i++) {
-                    final int v = memGetByte(srcAddr + i) & 0xFF;
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                }
-            }
-            case GL11.GL_UNSIGNED_SHORT -> {
-                for (int i = 0; i < count; i++) {
-                    final int v = memGetShort(srcAddr + i * 2L) & 0xFFFF;
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                }
-            }
-            case GL11.GL_UNSIGNED_INT -> {
-                for (int i = 0; i < count; i++) {
-                    final long v = memGetInt(srcAddr + i * 4L) & 0xFFFFFFFFL;
-                    if (v < min) min = v;
-                    if (v > max) max = v;
-                }
-                // readIndex / writeIndex / rebase all route UINT through signed int.
-                // Reject the > 2^31 slice so the caller bails rather than silently
-                // emitting negative indices. MC never hits this in practice.
-                if (max > Integer.MAX_VALUE) return -1L;
-            }
-            default -> {
-                return -1L;
-            }
+        for (int i = 0; i < count; i++) {
+            // UINT widens unsigned; the narrower types are already zero-extended.
+            final long v = srcType == GL11.GL_UNSIGNED_INT
+                    ? memGetInt(srcAddr + i * 4L) & 0xFFFFFFFFL
+                    : readIndex(srcAddr, srcType, i);
+            if (v < min) min = v;
+            if (v > max) max = v;
         }
+        // readIndex / writeIndex / rebase all route UINT through signed int;
+        // reject the > 2^31 slice rather than emit negative indices downstream.
+        if (max > Integer.MAX_VALUE) return -1L;
         return (max << 32) | (min & 0xFFFFFFFFL);
     }
 
-    /**
-     * Clean up the shared EBO.
-     */
+    /** Delete the shared and scratch EBOs. */
     public static synchronized void destroy() {
         if (eboId != 0) {
             GLSMBuffers.glDeleteBuffers(eboId);

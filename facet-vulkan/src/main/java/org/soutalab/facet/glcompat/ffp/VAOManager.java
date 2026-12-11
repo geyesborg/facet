@@ -194,6 +194,14 @@ public final class VAOManager {
         this.pruneThreshold = pruneThreshold;
     }
 
+    private static int growPow2(int floor, int current, int needed) {
+        int capacity = Math.max(floor, current);
+        while (capacity < needed) {
+            capacity *= 2;
+        }
+        return capacity;
+    }
+
     private void touch() {
         arrayVersion = ++versionClock;
     }
@@ -891,12 +899,19 @@ public final class VAOManager {
         return currentAttribs == null ? 0 : currentClientArrayVertexFlags(currentAttribs);
     }
 
+    // {attribute location, vertex-flag bit} for the four flag-bearing arrays.
+    private static final int[][] FLAG_SLOTS = {
+        {Usage.COLOR.getAttributeLocation(), VertexFlags.COLOR_BIT},
+        {Usage.NORMAL.getAttributeLocation(), VertexFlags.NORMAL_BIT},
+        {Usage.PRIMARY_UV.getAttributeLocation(), VertexFlags.TEXTURE_BIT},
+        {Usage.SECONDARY_UV.getAttributeLocation(), VertexFlags.BRIGHTNESS_BIT},
+    };
+
     private static int currentClientArrayVertexFlags(Attrib[] attribs) {
         int flags = 0;
-        if (attribs[Usage.COLOR.getAttributeLocation()].enabled) flags |= VertexFlags.COLOR_BIT;
-        if (attribs[Usage.NORMAL.getAttributeLocation()].enabled) flags |= VertexFlags.NORMAL_BIT;
-        if (attribs[Usage.PRIMARY_UV.getAttributeLocation()].enabled) flags |= VertexFlags.TEXTURE_BIT;
-        if (attribs[Usage.SECONDARY_UV.getAttributeLocation()].enabled) flags |= VertexFlags.BRIGHTNESS_BIT;
+        for (int[] slot : FLAG_SLOTS) {
+            if (attribs[slot[0]].enabled) flags |= slot[1];
+        }
         return flags;
     }
 
@@ -934,9 +949,7 @@ public final class VAOManager {
         GLSMBuffers.glBindBuffer(GL15.GL_ARRAY_BUFFER, clientArraysVBO);
 
         if (totalBytes > clientArraysVBOCapacity) {
-            int newCapacity = Math.max(4096, clientArraysVBOCapacity);
-            while (newCapacity < totalBytes) newCapacity *= 2;
-            clientArraysVBOCapacity = newCapacity;
+            clientArraysVBOCapacity = growPow2(4096, clientArraysVBOCapacity, totalBytes);
         }
         EXECUTOR.bufferData(GL15.GL_ARRAY_BUFFER, clientArraysVBOCapacity, GL15.GL_STREAM_DRAW);
         DrawDiagnostics.logClientArrayUpload(totalBytes, clientArraysVBOCapacity, clientArraysVBO, savedVBO, clientArraysVBOOffsets);
@@ -963,13 +976,19 @@ public final class VAOManager {
         }
     }
 
+    // Bytes touched by vertices [first, first+count) through this pointer:
+    // last vertex start plus one vertex of components. Callers apply their
+    // own guards/caps (buffer remaining vs the int range) around it.
+    private static long uploadExtent(Attrib a, int first, int count) {
+        final int stride = a.stride > 0 ? a.stride : a.size * a.typeSizeBytes();
+        return (long) (first + count - 1) * stride + (long) a.size * a.typeSizeBytes();
+    }
+
     public static int computeUploadLength(Attrib a, int first, int count) {
         final int remaining = a.clientPointer.remaining();
         if (count <= 0) return 0;
         if (a.stride < 0) return remaining;
-        final int stride = a.stride > 0 ? a.stride : a.size * a.typeSizeBytes();
-        final long lastByteExclusive = (long) (first + count - 1) * stride + (long) a.size * a.typeSizeBytes();
-        return (int) Math.min(remaining, lastByteExclusive);
+        return (int) Math.min(remaining, uploadExtent(a, first, count));
     }
 
     /**
@@ -981,9 +1000,8 @@ public final class VAOManager {
      */
     public static int computeAddressUploadLength(Attrib a, int first, int count) {
         if (count <= 0 || a.stride < 0) return 0;
-        final int stride = a.stride > 0 ? a.stride : a.size * a.typeSizeBytes();
-        final long lastByteExclusive = (long) (first + count - 1) * stride + (long) a.size * a.typeSizeBytes();
-        return lastByteExclusive > Integer.MAX_VALUE ? 0 : (int) lastByteExclusive;
+        final long extent = uploadExtent(a, first, count);
+        return extent > Integer.MAX_VALUE ? 0 : (int) extent;
     }
 
     private static ByteBuffer captureClientPointer(ByteBuffer pointer) {
@@ -1002,50 +1020,67 @@ public final class VAOManager {
         return CONV_TEX0 + clientActiveTextureUnit;
     }
 
+    // Query pname -> slot | field, generated from the original switch arms
+    // by rewrite-vao1338.py (equivalence by construction). Texcoord pnames
+    // resolve against the client-active unit, so they map to field only.
+    private static final Int2IntOpenHashMap CLIENT_ARRAY_FIELDS = new Int2IntOpenHashMap();
+    private static final Int2IntOpenHashMap TEXCOORD_FIELDS = new Int2IntOpenHashMap();
+    private static final Int2IntOpenHashMap CLIENT_ARRAY_CAPS = new Int2IntOpenHashMap();
+
+    static {
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_VERTEX_ARRAY_SIZE, CONV_POSITION | FIELD_SIZE);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_VERTEX_ARRAY_TYPE, CONV_POSITION | FIELD_TYPE);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_VERTEX_ARRAY_STRIDE, CONV_POSITION | FIELD_STRIDE);
+        CLIENT_ARRAY_FIELDS.put(GL15.GL_VERTEX_ARRAY_BUFFER_BINDING, CONV_POSITION | FIELD_BINDING);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_VERTEX_ARRAY_POINTER, CONV_POSITION | FIELD_POINTER);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_NORMAL_ARRAY_TYPE, CONV_NORMAL | FIELD_TYPE);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_NORMAL_ARRAY_STRIDE, CONV_NORMAL | FIELD_STRIDE);
+        CLIENT_ARRAY_FIELDS.put(GL15.GL_NORMAL_ARRAY_BUFFER_BINDING, CONV_NORMAL | FIELD_BINDING);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_NORMAL_ARRAY_POINTER, CONV_NORMAL | FIELD_POINTER);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_COLOR_ARRAY_SIZE, CONV_COLOR | FIELD_SIZE);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_COLOR_ARRAY_TYPE, CONV_COLOR | FIELD_TYPE);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_COLOR_ARRAY_STRIDE, CONV_COLOR | FIELD_STRIDE);
+        CLIENT_ARRAY_FIELDS.put(GL15.GL_COLOR_ARRAY_BUFFER_BINDING, CONV_COLOR | FIELD_BINDING);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_COLOR_ARRAY_POINTER, CONV_COLOR | FIELD_POINTER);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_INDEX_ARRAY_TYPE, CONV_INDEX | FIELD_TYPE);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_INDEX_ARRAY_STRIDE, CONV_INDEX | FIELD_STRIDE);
+        CLIENT_ARRAY_FIELDS.put(GL15.GL_INDEX_ARRAY_BUFFER_BINDING, CONV_INDEX | FIELD_BINDING);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_INDEX_ARRAY_POINTER, CONV_INDEX | FIELD_POINTER);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_EDGE_FLAG_ARRAY_STRIDE, CONV_EDGE_FLAG | FIELD_STRIDE);
+        CLIENT_ARRAY_FIELDS.put(GL15.GL_EDGE_FLAG_ARRAY_BUFFER_BINDING, CONV_EDGE_FLAG | FIELD_BINDING);
+        CLIENT_ARRAY_FIELDS.put(GL11.GL_EDGE_FLAG_ARRAY_POINTER, CONV_EDGE_FLAG | FIELD_POINTER);
+        CLIENT_ARRAY_FIELDS.put(GL14.GL_SECONDARY_COLOR_ARRAY_SIZE, CONV_SECONDARY_COLOR | FIELD_SIZE);
+        CLIENT_ARRAY_FIELDS.put(GL14.GL_SECONDARY_COLOR_ARRAY_TYPE, CONV_SECONDARY_COLOR | FIELD_TYPE);
+        CLIENT_ARRAY_FIELDS.put(GL14.GL_SECONDARY_COLOR_ARRAY_STRIDE, CONV_SECONDARY_COLOR | FIELD_STRIDE);
+        CLIENT_ARRAY_FIELDS.put(GL15.GL_SECONDARY_COLOR_ARRAY_BUFFER_BINDING, CONV_SECONDARY_COLOR | FIELD_BINDING);
+        CLIENT_ARRAY_FIELDS.put(GL14.GL_SECONDARY_COLOR_ARRAY_POINTER, CONV_SECONDARY_COLOR | FIELD_POINTER);
+        CLIENT_ARRAY_FIELDS.put(GL14.GL_FOG_COORDINATE_ARRAY_TYPE, CONV_FOG_COORD | FIELD_TYPE);
+        CLIENT_ARRAY_FIELDS.put(GL14.GL_FOG_COORDINATE_ARRAY_STRIDE, CONV_FOG_COORD | FIELD_STRIDE);
+        CLIENT_ARRAY_FIELDS.put(GL15.GL_FOG_COORDINATE_ARRAY_BUFFER_BINDING, CONV_FOG_COORD | FIELD_BINDING);
+        CLIENT_ARRAY_FIELDS.put(GL14.GL_FOG_COORDINATE_ARRAY_POINTER, CONV_FOG_COORD | FIELD_POINTER);
+        TEXCOORD_FIELDS.put(GL11.GL_TEXTURE_COORD_ARRAY_SIZE, FIELD_SIZE);
+        TEXCOORD_FIELDS.put(GL11.GL_TEXTURE_COORD_ARRAY_TYPE, FIELD_TYPE);
+        TEXCOORD_FIELDS.put(GL11.GL_TEXTURE_COORD_ARRAY_STRIDE, FIELD_STRIDE);
+        TEXCOORD_FIELDS.put(GL15.GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING, FIELD_BINDING);
+        TEXCOORD_FIELDS.put(GL11.GL_TEXTURE_COORD_ARRAY_POINTER, FIELD_POINTER);
+        CLIENT_ARRAY_CAPS.put(GL11.GL_VERTEX_ARRAY, CONV_POSITION);
+        CLIENT_ARRAY_CAPS.put(GL11.GL_NORMAL_ARRAY, CONV_NORMAL);
+        CLIENT_ARRAY_CAPS.put(GL11.GL_COLOR_ARRAY, CONV_COLOR);
+        CLIENT_ARRAY_CAPS.put(GL11.GL_INDEX_ARRAY, CONV_INDEX);
+        CLIENT_ARRAY_CAPS.put(GL11.GL_EDGE_FLAG_ARRAY, CONV_EDGE_FLAG);
+        CLIENT_ARRAY_CAPS.put(GL14.GL_SECONDARY_COLOR_ARRAY, CONV_SECONDARY_COLOR);
+        CLIENT_ARRAY_CAPS.put(GL14.GL_FOG_COORDINATE_ARRAY, CONV_FOG_COORD);
+    }
+
     /**
-     * Maps a conventional client-array query pname to {@code slot | field} where the low byte is the
-     * conventional slot and the upper bits select the queried field. Returns -1 for pnames that are not
-     * conventional array queries.
+     * Maps a conventional client-array query pname to {@code slot | field}
+     * (low byte slot, upper bits field), or -1 for non-conventional pnames.
      */
     public static int clientArrayField(int pname, int clientActiveTextureUnit) {
-        return switch (pname) {
-            case GL11.GL_VERTEX_ARRAY_SIZE -> CONV_POSITION | FIELD_SIZE;
-            case GL11.GL_VERTEX_ARRAY_TYPE -> CONV_POSITION | FIELD_TYPE;
-            case GL11.GL_VERTEX_ARRAY_STRIDE -> CONV_POSITION | FIELD_STRIDE;
-            case GL15.GL_VERTEX_ARRAY_BUFFER_BINDING -> CONV_POSITION | FIELD_BINDING;
-            case GL11.GL_VERTEX_ARRAY_POINTER -> CONV_POSITION | FIELD_POINTER;
-            case GL11.GL_NORMAL_ARRAY_TYPE -> CONV_NORMAL | FIELD_TYPE;
-            case GL11.GL_NORMAL_ARRAY_STRIDE -> CONV_NORMAL | FIELD_STRIDE;
-            case GL15.GL_NORMAL_ARRAY_BUFFER_BINDING -> CONV_NORMAL | FIELD_BINDING;
-            case GL11.GL_NORMAL_ARRAY_POINTER -> CONV_NORMAL | FIELD_POINTER;
-            case GL11.GL_COLOR_ARRAY_SIZE -> CONV_COLOR | FIELD_SIZE;
-            case GL11.GL_COLOR_ARRAY_TYPE -> CONV_COLOR | FIELD_TYPE;
-            case GL11.GL_COLOR_ARRAY_STRIDE -> CONV_COLOR | FIELD_STRIDE;
-            case GL15.GL_COLOR_ARRAY_BUFFER_BINDING -> CONV_COLOR | FIELD_BINDING;
-            case GL11.GL_COLOR_ARRAY_POINTER -> CONV_COLOR | FIELD_POINTER;
-            case GL11.GL_INDEX_ARRAY_TYPE -> CONV_INDEX | FIELD_TYPE;
-            case GL11.GL_INDEX_ARRAY_STRIDE -> CONV_INDEX | FIELD_STRIDE;
-            case GL15.GL_INDEX_ARRAY_BUFFER_BINDING -> CONV_INDEX | FIELD_BINDING;
-            case GL11.GL_INDEX_ARRAY_POINTER -> CONV_INDEX | FIELD_POINTER;
-            case GL11.GL_EDGE_FLAG_ARRAY_STRIDE -> CONV_EDGE_FLAG | FIELD_STRIDE;
-            case GL15.GL_EDGE_FLAG_ARRAY_BUFFER_BINDING -> CONV_EDGE_FLAG | FIELD_BINDING;
-            case GL11.GL_EDGE_FLAG_ARRAY_POINTER -> CONV_EDGE_FLAG | FIELD_POINTER;
-            case GL14.GL_SECONDARY_COLOR_ARRAY_SIZE -> CONV_SECONDARY_COLOR | FIELD_SIZE;
-            case GL14.GL_SECONDARY_COLOR_ARRAY_TYPE -> CONV_SECONDARY_COLOR | FIELD_TYPE;
-            case GL14.GL_SECONDARY_COLOR_ARRAY_STRIDE -> CONV_SECONDARY_COLOR | FIELD_STRIDE;
-            case GL15.GL_SECONDARY_COLOR_ARRAY_BUFFER_BINDING -> CONV_SECONDARY_COLOR | FIELD_BINDING;
-            case GL14.GL_SECONDARY_COLOR_ARRAY_POINTER -> CONV_SECONDARY_COLOR | FIELD_POINTER;
-            case GL14.GL_FOG_COORDINATE_ARRAY_TYPE -> CONV_FOG_COORD | FIELD_TYPE;
-            case GL14.GL_FOG_COORDINATE_ARRAY_STRIDE -> CONV_FOG_COORD | FIELD_STRIDE;
-            case GL15.GL_FOG_COORDINATE_ARRAY_BUFFER_BINDING -> CONV_FOG_COORD | FIELD_BINDING;
-            case GL14.GL_FOG_COORDINATE_ARRAY_POINTER -> CONV_FOG_COORD | FIELD_POINTER;
-            case GL11.GL_TEXTURE_COORD_ARRAY_SIZE -> texCoordConventional(clientActiveTextureUnit) | FIELD_SIZE;
-            case GL11.GL_TEXTURE_COORD_ARRAY_TYPE -> texCoordConventional(clientActiveTextureUnit) | FIELD_TYPE;
-            case GL11.GL_TEXTURE_COORD_ARRAY_STRIDE -> texCoordConventional(clientActiveTextureUnit) | FIELD_STRIDE;
-            case GL15.GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING -> texCoordConventional(clientActiveTextureUnit) | FIELD_BINDING;
-            case GL11.GL_TEXTURE_COORD_ARRAY_POINTER -> texCoordConventional(clientActiveTextureUnit) | FIELD_POINTER;
-            default -> -1;
-        };
+        if (TEXCOORD_FIELDS.containsKey(pname)) {
+            return texCoordConventional(clientActiveTextureUnit) | TEXCOORD_FIELDS.get(pname);
+        }
+        return CLIENT_ARRAY_FIELDS.containsKey(pname) ? CLIENT_ARRAY_FIELDS.get(pname) : -1;
     }
 
     /**
@@ -1067,17 +1102,8 @@ public final class VAOManager {
 
     /** Maps a client-array enable cap (e.g. {@code GL_VERTEX_ARRAY}) to its conventional slot, or -1. */
     public static int pnameToConventional(int cap, int clientActiveTextureUnit) {
-        return switch (cap) {
-            case GL11.GL_VERTEX_ARRAY -> CONV_POSITION;
-            case GL11.GL_NORMAL_ARRAY -> CONV_NORMAL;
-            case GL11.GL_COLOR_ARRAY -> CONV_COLOR;
-            case GL11.GL_INDEX_ARRAY -> CONV_INDEX;
-            case GL11.GL_EDGE_FLAG_ARRAY -> CONV_EDGE_FLAG;
-            case GL14.GL_SECONDARY_COLOR_ARRAY -> CONV_SECONDARY_COLOR;
-            case GL14.GL_FOG_COORDINATE_ARRAY -> CONV_FOG_COORD;
-            case GL11.GL_TEXTURE_COORD_ARRAY -> texCoordConventional(clientActiveTextureUnit);
-            default -> -1;
-        };
+        if (cap == GL11.GL_TEXTURE_COORD_ARRAY) return texCoordConventional(clientActiveTextureUnit);
+        return CLIENT_ARRAY_CAPS.containsKey(cap) ? CLIENT_ARRAY_CAPS.get(cap) : -1;
     }
 
     public static final class Attrib {
@@ -1106,6 +1132,9 @@ public final class VAOManager {
             return enabled && (clientPointer != null || clientAddress != 0);
         }
 
+        // The pointer field list below is the single definition copyPointer,
+        // samePointer and clearPointer all walk. epoch is copied but is not
+        // part of samePointer equality and survives clearPointer, as before.
         void copyPointer(Attrib source) {
             size = source.size;
             type = source.type;
