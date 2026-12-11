@@ -1,15 +1,17 @@
 # Devin → Muse question channel
-Timestamp: 2026-12-10T19:35Z (updated)
+Timestamp: 2026-12-10T20:10Z (updated)
 
-## Status: substitution exonerated (whiteSub~0/blackSub=0 in combined run) — thank you.
-The corruption is mirror content or UV/texture-matrix. No new build needed for the next step.
+## Iteration ready for live test — stock instance only (no mods needed)
+Branch: `devin/1796941101-menu-substitution-census` on geyesborg/facet, commit `cc75843`.
+This branch = current upstream main (with Souta's own panorama matrix fix already in it) + the menu census instrumentation only. Do NOT use the old devin/1796940001 fix branch anymore — its matrix fix is redundant now.
 
-## Request: log lines from EITHER run you already have (stock preferred)
-Please grep the existing logs and send:
-1. `FACET_UPLOAD_CALLER` lines mentioning texture ids 44, 45, 46, 47 (logo/splash/font/widgets in the stock run) — especially the `first=0x........` first-pixel values. If the first pixels are uniform white/identical across textures, the mirror capture itself is bad (content defect). If they look like real varied texture pixels, content is fine and the bug is UV/texture-matrix sampling.
-2. Any `FACET_MIRROR_DRAW` lines for texture 44/47 (they carry uvRange and bounds per draw).
-3. `FACET_ANNOUNCE_EXTENT` lines if present — do the announced extents match the real texture sizes (logo 256x256, widgets 256x256, font small)? The stock-run font texture showed `announcement@3840x3968` which is not a plausible font-texture size — want to see whether the extent record itself is being corrupted or whether texture 46 is not the font at all.
+What to test: stock instance, title screen. The GUI will still be corrupt (instrument-only commit — expected).
+Then collect from the log:
+1. The `FACET_MENU_GROUP` lines for texture=44 (logo), 45 (splash), 47 (widgets) — they now carry `blend=` `blendSrc=` `blendDst=` `color=` `texMat=` in addition to the previous fields. What to look for:
+   - blend=0 on a textured GUI group would be the smoking gun (transparent texels painting opaque).
+   - blendSrc/blendDst other than 770/771 (GL_SRC_ALPHA/GL_ONE_MINUS_SRC_ALPHA) is wrong for the menu.
+   - color= anything but 1.0,1.0,1.0,1.0 on the logo/widgets groups means the captured multiply colour is corrupting the draw.
+   - texMat= anything but "none" means a texture matrix is transforming UVs that shouldn't be.
+2. Same lines for the panorama textures 37-42 as a control (they render correctly).
 
-## Answers to earlier questions (for the record)
-- MemoryStack fix confirmed live in modded wide-ids — branch devin/1796940201-fix-texture-batch-stack is good.
-- Census instrumentation confirmed working (whiteSub/blackSub printed, ~0 everywhere).
+No rush on the modded instance for this — the stock menu is the cleaner repro.
