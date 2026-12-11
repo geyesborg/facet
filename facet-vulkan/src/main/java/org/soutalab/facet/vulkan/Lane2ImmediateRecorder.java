@@ -11037,7 +11037,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             modelView = this.glModelView.clone();
         }
         float[] color = null;
-        if (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4) {
+        if (VulkanImmediateFormats.usesCurrentColor(formatId)) {
             if (!this.hasColorMirrorValue()) {
                 // The group path falls back to a GL read for these formats; the
                 // snapshot has no GL to read at the window end, so the batch stays
@@ -12359,7 +12359,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.mergeRefusal("descriptor");
                 } else if (matrixMoved) {
                     this.mergeRefusal("matrix");
-                } else if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+                } else if (VulkanImmediateFormats.usesCurrentColor(formatId)
                         && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers()) {
                     this.mergeRefusal("colour");
                 } else if (affineRelevant && this.groupChange.facet$textureAffineMoved()) {
@@ -12399,7 +12399,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // a glColor change used to be drawn with the previous colour. Compared only for the formats that
                     // take the colour from the mirror and only when the mirror has a value, which is exactly when the
                     // capture below reads it.
-                    || ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+                    || (VulkanImmediateFormats.usesCurrentColor(formatId)
                             && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers())
                     // BH-04, the other two halves: the texture affine and the fog are per-draw state as well, and both
                     // are captured once when the group opens. A batch offered after either changed used to be appended
@@ -12433,7 +12433,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         false,
                         !this.currentGroupPreTransformed
                                 && !java.util.Arrays.equals(this.currentGroupModelView, this.glModelView),
-                        (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+                        VulkanImmediateFormats.usesCurrentColor(formatId)
                                 && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers(),
                         this.groupChange.facet$textureAffineMoved(), this.groupChange.facet$fogMoved(), lightParamsMoved));
                 // A new matrix pair means a new group: mixing them is what placed geometry off-screen.
@@ -12679,13 +12679,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // be drawn opaque". The four elements reach the shaders at offset 96 (the block's spare vec4, which
                 // nothing reads today): writing the alpha is only half the fix, the two colourless vertex shaders
                 // have to read it.
-                if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4) && this.hasColorMirrorValue()) {
+                if (VulkanImmediateFormats.usesCurrentColor(formatId) && this.hasColorMirrorValue()) {
                     // No GL query: the colour the game last set, from the same state mirror everything else uses.
                     this.textureStats.noteColorMirrorUse();
                     this.currentGroupColor = this.groupColor(this.immediateState.colorRed(),
                             this.immediateState.colorGreen(), this.immediateState.colorBlue(),
                             this.immediateState.colorAlpha());
-                } else if (formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4) {
+                } else if (VulkanImmediateFormats.usesCurrentColor(formatId)) {
                     // The colour read needs only a four-float scratch: one native buffer reused across groups rather
                     // than an alloc/free pair per group.
                     java.nio.FloatBuffer colour = this.colourScratch;
@@ -13863,7 +13863,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         // BH-04: the current colour is group state for the colourless layouts (and for 9, the same rule as the slow path).
-        if ((formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4)
+        if (VulkanImmediateFormats.usesCurrentColor(formatId)
                 && this.hasColorMirrorValue() && this.groupChange.facet$colourDiffers()) {
             return false;
         }

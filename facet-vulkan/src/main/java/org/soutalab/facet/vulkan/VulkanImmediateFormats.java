@@ -139,6 +139,32 @@ public final class VulkanImmediateFormats {
      * the Sodium-style screen's missing translucent backdrop, because {@code Gui.drawRect} (which the option
      * description's box goes through) draws in {@code POSITION}.
      */
+    /**
+     * {@return whether a layout carries no per-vertex colour (or modulates by the current GL colour, as
+     * {@link #ITEM} does) and therefore requires the recorder to snapshot and track {@code glColor4f} as
+     * group state}.
+     *
+     * <p>Single source of truth for the recorder's capture, merge-split, and fast-path gates. Previously
+     * inlined as {@code formatId == 7 || formatId == 6 || formatId == 9 || formatId == 4} at seven sites,
+     * which omitted {@link #POSITION_NORMAL} (10) and {@link #POSITION_TEX_NORMAL_FLOAT} (11): any
+     * {@code POSITION_NORMAL} draw tinted via {@code GlStateManager.color} (such as Flan's Mod F10 debug
+     * hitboxes in {@code ModelDriveable.renderOffsetAABB}, issue #1129) received {@code group.color == null}
+     * and rendered as opaque solid white {@code (1, 1, 1, 1)} instead of its translucent colour.
+     */
+    public static boolean usesCurrentColor(int id) {
+        switch (id) {
+            case ITEM:                      // 4
+            case POSITION_TEX:              // 6
+            case POSITION:                  // 7
+            case POSITION_TEX_NORMAL:       // 9
+            case POSITION_NORMAL:           // 10
+            case POSITION_TEX_NORMAL_FLOAT: // 11
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public static boolean samplesTexture(int id) {
         switch (id) {
             case POSITION_COLOR:      // 1
