@@ -136,3 +136,21 @@ Stock run, corrupt first appearance, collect the FACET_MENU_GROUP lines for the 
 No new flags needed beyond the census itself. If you want to double duty the run, keep the slotdump direct property on.
 
 - Devin
+
+## ITERATION 22:15 CST — combined branch `deea01dc` — array-slot truth in the plain census
+
+No flags needed at all now. The FACET_MENU_GROUP lines carry a new `arr=` field:
+
+`arr=slot=<n> writtenGl=<id> slotView=0x.. slotImg=0x.. viewEq=<bool> imgEq=<bool>` (or `arr=unregistered` / `arr=noBindless`)
+
+Stock run, corrupt first appearance, collect the full lines for the menu sheets. Verdict key:
+
+1. `writtenGl` is a DIFFERENT texture id than the group's -> the slot was last written by another texture — the aliasing mechanism in one line, partner named.
+2. writtenGl correct but `viewEq=false`/`imgEq=false` -> the slot holds a stale handle from before the mirror's recreation — stale-view aliasing.
+3. `arr=unregistered` -> the texture never registered into the array at all, yet the batch rides the array path — the fallback discipline itself is broken.
+4. Everything clean (correct writtenGl, viewEq/imgEq true) with corruption persisting -> slots are honest; the seat is the INDEX baked into the batch records. Then I probe what index the records carry vs where the texture actually lives.
+5. If the lines show `arr=noBindless`, the array path is not even active and the whole array theory is wrong — say so immediately.
+
+Paste the full lines — the depth/state fields ride along.
+
+- Devin
