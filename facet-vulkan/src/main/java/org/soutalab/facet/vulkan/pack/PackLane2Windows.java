@@ -122,6 +122,22 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     // window draws, so the HashMap lookup is skipped on an identity hit.
     private String lastAttrProgram;
     private List<PackVertexRepack.Attribute> lastAttrList;
+    // e266b: one-entry memo for target.pipelineHandle(programName), the
+    // per-draw HashMap probe beside the attribute memo above. Keyed by
+    // (target identity, program identity) and cleared in resetBindDiff()
+    // at every window entry, because a reused stage target's handle map
+    // is swapped between windows (shadow vs gbuffer sets are disjoint).
+    // The validity flag is separate from the value so NO_PIPELINE (0L)
+    // misses memoize too.
+    private org.soutalab.facet.core.shader.NonTerrainPackTarget lastPipelineTarget;
+    private String lastPipelineProgram;
+    private long lastPipelineHandle;
+    private boolean lastPipelineValid;
+    // e266b: reusable per-draw facts snapshot, refilled once per tryDraw
+    // (see Lane2CaptureSession.resolveInputFacts); never retained past
+    // the draw it was filled for.
+    private final Lane2CaptureSession.InputFacts drawFacts =
+            new Lane2CaptureSession.InputFacts();
     /** The bound frame's composed shadow rebase (see {@link #shadowRebase}). */
     private final float[] shadowRebaseMatrix = new float[16];
     private int shadowRebaseState = SHADOW_REBASE_PENDING;
@@ -1304,6 +1320,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private long diffVertexOffset = -1L;
 
     private void resetBindDiff() {
+        lastPipelineValid = false;
+        drawFacts.payload = null;
+        drawFacts.segment = null;
+        drawFacts.bytes = null;
+        drawFacts.constants = null;
+        lastPipelineTarget = null;
+        lastPipelineProgram = null;
         diffPipeline = 0L;
         diffWidth = -1;
         diffHeight = -1;
@@ -1322,7 +1345,17 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (programName == null) {
             return Lane2CaptureLedger.SkipReason.UNCLASSIFIED;
         }
-        long pipeline = target.pipelineHandle(programName);
+        long pipeline;
+        if (lastPipelineValid && lastPipelineTarget == target
+                && lastPipelineProgram == programName) {
+            pipeline = lastPipelineHandle;
+        } else {
+            pipeline = target.pipelineHandle(programName);
+            lastPipelineTarget = target;
+            lastPipelineProgram = programName;
+            lastPipelineHandle = pipeline;
+            lastPipelineValid = true;
+        }
         if (pipeline == org.soutalab.facet.core.shader.NonTerrainPackTarget.NO_PIPELINE) {
             return Lane2CaptureLedger.SkipReason.NO_PROGRAM;
         }
@@ -1334,7 +1367,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             lastAttrProgram = programName;
             lastAttrList = attributes;
         }
-        if (!session.inputPresent(input.id()) || attributes == null) {
+        session.resolveInputFacts(input.id(), drawFacts);
+        if (!drawFacts.present || attributes == null) {
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
         // Every path in this method reads the input through the session's
@@ -1343,13 +1377,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // the heap payload's own array otherwise. No payload is materialized
         // on either store - the repack cache probe and the fresh CPU repack
         // both take the segment form for ring-backed inputs.
-        int srcFormatId = session.inputFormatId(input.id());
-        int srcDrawMode = session.inputDrawMode(input.id());
-        int srcEntityId = session.inputEntityId(input.id());
-        PackVertexRepack.DrawConstants srcConstants = session.inputConstants(input.id());
-        int srcVertexCount = session.inputVertexCount(input.id());
-        MemorySegment srcSegment = session.inputVertexSegment(input.id());
-        byte[] srcBytes = srcSegment == null ? session.inputVertexBytes(input.id()) : null;
+        int srcFormatId = drawFacts.formatId;
+        int srcDrawMode = drawFacts.drawMode;
+        int srcEntityId = drawFacts.entityId;
+        PackVertexRepack.DrawConstants srcConstants = drawFacts.constants;
+        int srcVertexCount = drawFacts.vertexCount;
+        MemorySegment srcSegment = drawFacts.segment;
+        byte[] srcBytes = srcSegment == null ? drawFacts.bytes : null;
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
         // Repack avoidance, in order (C-12): the GPU compute repack prepared at
         // the head of the frame (device-local output), the O(1) cross-pass staged
@@ -1492,27 +1526,28 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // matrix inputs without mutating them, so the scratch staging is the
         // payload form's values, term for term. An input whose capture left a
         // matrix absent keeps the null the payload form passed.
-        int drawRenderedItemId = session.inputRenderedItemId(input.id());
-        PackVertexRepack.DrawConstants drawConstants = session.inputConstants(input.id());
+        int drawRenderedItemId = drawFacts.renderedItemId;
         float[] drawModelView = null;
-        if (session.inputModelViewPresent(input.id())) {
-            session.inputModelViewInto(input.id(), viewModelView);
+        if (drawFacts.modelViewPresent) {
+            session.inputModelViewInto(drawFacts, viewModelView);
             drawModelView = viewModelView;
         }
         float[] drawProjection = null;
-        if (session.inputProjectionPresent(input.id())) {
-            session.inputProjectionInto(input.id(), viewProjection);
+        if (drawFacts.projectionPresent) {
+            session.inputProjectionInto(drawFacts, viewProjection);
             drawProjection = viewProjection;
         }
+        // srcConstants is the same reference a second inputConstants(id)
+        // would return (both stores carry it as-is); reuse it (e266b).
         patchUniforms(drawRecordScratch, executor.frameUniformSegment(slot, slice),
-                input, shadow, drawRenderedItemId, drawConstants,
+                input, shadow, drawRenderedItemId, srcConstants,
                 drawModelView, drawProjection);
         executor.commitWindowDrawRecord(recordIndex, drawRecordScratch);
         int width = target.renderTargets().width();
         int height = target.renderTargets().height();
         if (!executor.bindWindowDrawSets(cmd, null, programName, slot, slice, env,
-                session.inputTextureView(input.id()),
-                session.inputTextureSampler(input.id()), recordIndex)) {
+                drawFacts.textureView,
+                drawFacts.textureSampler, recordIndex)) {
             return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
         }
         if (width != diffWidth || height != diffHeight) {

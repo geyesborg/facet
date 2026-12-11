@@ -25,6 +25,7 @@ import org.soutalab.facet.glcompat.GLSMEnable;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.GLSMFog;
 import org.soutalab.facet.glcompat.GLSMFramebuffer;
+import org.soutalab.facet.glcompat.GLSMLighting;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.GLSMPrograms;
 import org.soutalab.facet.glcompat.GLSMQueries;
@@ -47,6 +48,7 @@ import org.soutalab.facet.vulkan.GlComputeLimits;
 import org.soutalab.facet.vulkan.GlsmBufferState;
 import org.soutalab.facet.vulkan.GlsmClientArrayState;
 import org.soutalab.facet.vulkan.GlsmEnableState;
+import org.soutalab.facet.vulkan.GlsmIndexedRasterState;
 import org.soutalab.facet.vulkan.GlsmImmediateState;
 import org.soutalab.facet.vulkan.GlsmAttribStacks;
 import org.soutalab.facet.vulkan.GlsmNameLedger;
@@ -164,6 +166,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_TEXSUBIMAGE = 40;     // (target,level,x,y,w,h,fmt,type,pixels) -> patch into a captured level
     public static final int SEM_TEXSUBIMAGE_NAMED = 83; // (texture,level,x,y,w,h,fmt,type,pixels) -> the same patch, texture named (DSA)
     public static final int SEM_TEXIMAGE_NAMED_PIXELS = 84; // (texture,target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8 under the name (EXT DSA)
+    public static final int SEM_COLOR_MASK_I = 93;    // (index,r,g,b,a) -> indexed colour mask; index 0 is the single target (q-1169)
     public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> BC image upload
     public static final int SEM_PIXEL_STORE = 42;     // (pname,value) -> the unpack state upload conversion needs
     public static final int SEM_VERTEX_POINTER = 43;  // (size,type,stride,offset) -> how to read the bound array buffer
@@ -192,6 +195,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_ENABLE_I = 89;       // (cap,index) -> indexed enable, index kept
     public static final int SEM_DISABLE_I = 90;      // (cap,index) -> indexed disable, index kept
     public static final int SEM_IS_ENABLED_I = 91;   // (cap,index) -> recorded indexed enable bit
+    // Indexed raster state (q-1182): 92+ are past every in-flight SEM claim (#983 85-88, #984 85, #989 90).
+    public static final int SEM_VIEWPORT_INDEXED = 94;    // (index,x,y,w,h) float bits -> indexed viewport record
+    public static final int SEM_SCISSOR_INDEXED = 95;     // (index,x,y,w,h) -> indexed scissor record
+    public static final int SEM_DEPTH_RANGE_INDEXED = 96; // (index,near,far) doubles -> indexed depth range record
+    public static final int SEM_SAMPLE_MASK_I = 97;       // (index,mask) -> indexed sample mask record
+    public static final int SEM_MIN_SAMPLE_SHADING = 98;  // (value) float bits -> min sample shading record
     // 92=#989 SEM_BLEND_COLOR, 93=#984 (renumbered), 94-98=#990 indexed raster (renumbered); 99-100 here (e93).
     public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
     public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
@@ -864,6 +873,21 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_DISABLE_I:
                 setCapabilityIndexed((int) c[0], (int) c[1], false);
                 return 0L;
+            case SEM_VIEWPORT_INDEXED:
+                viewportIndexed((int) c[0], f(c[1]), f(c[2]), f(c[3]), f(c[4]));
+                return 0L;
+            case SEM_SCISSOR_INDEXED:
+                scissorIndexed((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                return 0L;
+            case SEM_DEPTH_RANGE_INDEXED:
+                depthRangeIndexed((int) c[0], d(c[1]), d(c[2]));
+                return 0L;
+            case SEM_SAMPLE_MASK_I:
+                GlsmIndexedRasterState.current().sampleMaski((int) c[0], (int) c[1]);
+                return 0L;
+            case SEM_MIN_SAMPLE_SHADING:
+                GlsmIndexedRasterState.current().minSampleShading(f(c[0]));
+                return 0L;
             case SEM_GET_INTEGERV:
                 getInts((int) c[0], c[1]);
                 return 0L;
@@ -1141,6 +1165,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 NativeRasterState.current().colorMask(((int) c[0] != 0 ? 0x1 : 0) | ((int) c[1] != 0 ? 0x2 : 0)
                         | ((int) c[2] != 0 ? 0x4 : 0) | ((int) c[3] != 0 ? 0x8 : 0));
                 return 0L;
+            case SEM_COLOR_MASK_I:
+                // q-1169: glColorMaski used to sit in the no-op table, so a mask set through the
+                // indexed setter reached neither seat and masked clears (PR #978) never saw it.
+                colorMaskIndexed((int) c[0], c[1] != 0L, c[2] != 0L, c[3] != 0L, c[4] != 0L);
+                return 0L;
             case SEM_BLEND_FUNC:
                 GLSMBlend.glBlendFunc((int) c[0], (int) c[1]);
                 NativeRasterState.current().blendFunc((int) c[0], (int) c[1], (int) c[0], (int) c[1]);
@@ -1385,6 +1414,27 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * backend's depth/alpha/lighting switches, the raster seat, the texture-unit record); every
      * capability also lands in the flat enable record the queries answer from.
      */
+    /**
+     * Records an indexed colour mask, from the dispatch or the transformer's route.
+     * <p>
+     * This renderer has one target, so index 0 is the same state the unindexed
+     * {@code glColorMask} writes: both seats (the GLSM/executor tracker the Lane3 clear
+     * and draw paths read, and the native raster seat the entry's queries read) are
+     * written, exactly as {@code SEM_COLOR_MASK} does. An index above 0 names a draw
+     * buffer this renderer does not have; it must not clobber buffer 0's mask.
+     */
+    public static void colorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (index != 0) {
+            // q-1224: a per-buffer mask is recorded for the sink pipeline's
+            // colorWriteMask; dropping it wrote every channel of that buffer.
+            org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(index, red, green, blue, alpha);
+            return;
+        }
+        org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(0, red, green, blue, alpha);
+        NativeRasterState.current().colorMask((red ? 0x1 : 0) | (green ? 0x2 : 0)
+                | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
+    }
+
     public static void setCapability(int capability, boolean enabled) {
         if (capability < 0 || capability >= 0x10000) {
             return;
@@ -1500,6 +1550,36 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return sharedEnabled(cap);
         }
         return GlsmEnableState.current().enabledIndexed(cap, index);
+    }
+
+    /**
+     * Records one indexed viewport (glViewportIndexedf, q-1182). Index 0 is the single
+     * target drawn, so it also takes the scalar viewport seat; a higher index lands
+     * only in the indexed record and must not move the scalar seat.
+     */
+    public static void viewportIndexed(int index, float x, float y, float width, float height) {
+        GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
+        if (index == 0) {
+            FramebufferViewportState.current().set(Math.round(x), Math.round(y),
+                    Math.round(width), Math.round(height));
+        }
+    }
+
+    /** Records one indexed scissor box (glScissorIndexed, q-1182); index 0 also takes the scalar seat. */
+    public static void scissorIndexed(int index, int x, int y, int width, int height) {
+        GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
+        if (index == 0) {
+            NativeRasterState.current().noteScissorCall();
+            NativeRasterState.current().scissor(x, y, width, height);
+        }
+    }
+
+    /** Records one indexed depth range (glDepthRangeIndexed, q-1182); index 0 also takes the scalar seat. */
+    public static void depthRangeIndexed(int index, double near, double far) {
+        GlsmIndexedRasterState.current().depthRangeIndexed(index, near, far);
+        if (index == 0) {
+            GLSMDepthStencilAlpha.glDepthRange(near, far);
+        }
     }
 
     /** {@return whether a capability is enabled}, answered from the same records {@link #setCapability} writes. */
@@ -3802,6 +3882,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glGetObjectParameterivARB": case "glGetObjectParameteriARB":
                 GLSMPrograms.glGetObjectParameterARB(obj, pname, MemoryUtil.memIntBuffer(out, 1));
                 return;
+            case "glGetFramebufferParameteriv":
+                MemoryUtil.memPutInt(out, GLSMFramebuffer.glGetFramebufferParameteri(obj, pname));
+                return;
+            case "glGetNamedFramebufferParameteriv":
+                MemoryUtil.memPutInt(out, GLSMFramebuffer.glGetNamedFramebufferParameteri(obj, pname));
+                return;
             case "glGetBufferParameteriv": case "glGetBufferParameterivARB":
                 MemoryUtil.memPutInt(out, bufferParameterAnswer(obj, pname));
                 return;
@@ -3957,6 +4043,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (pname == 0x0BE2 || pname == 0x0C11) { // GL_BLEND / GL_SCISSOR_TEST: the indexed caps
             return sharedEnabledIndexed(pname, index) ? 1 : 0;
         }
+        if (pname == 0x8E52) { // GL_SAMPLE_MASK_VALUE: per-index word (q-1182)
+            return GlsmIndexedRasterState.current().sampleMask(index);
+        }
         return getInteger(pname);
     }
 
@@ -4102,6 +4191,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x883D: return raster.blendEquationAlpha();
             case 0x0B45: return raster.cullFace();
             case 0x0B46: return raster.frontFace();
+            case 0x8E4F: return GLStateManager.ctx().provokingVertexMode; // GL_PROVOKING_VERTEX (q-1185)
+            case 0x891A: return GLStateManager.ctx().clampVertexColor;    // GL_CLAMP_VERTEX_COLOR
+            case 0x891B: return GLStateManager.ctx().clampFragmentColor;  // GL_CLAMP_FRAGMENT_COLOR
+            case 0x891C: return GLStateManager.ctx().clampReadColor;      // GL_CLAMP_READ_COLOR
 
             case 0x8068: // GL_TEXTURE_BINDING_1D
                 return textureBindingOrZero(0x0DE0);
@@ -4575,6 +4668,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 3, texCoord.w, asDouble);
                 return;
             }
+            case 0x0B01: // GL_CURRENT_INDEX - the tracked current colour index (glIndex* seat)
+                putFloatOrDouble(out, 0, GLStateManager.ctx().currentIndex, asDouble);
+                return;
+            case 0x8451: // GL_CURRENT_FOG_COORDINATE - the tracked fog coordinate (glFogCoord* seat)
+                putFloatOrDouble(out, 0, GLStateManager.ctx().currentFogCoordinate, asDouble);
+                return;
             // The raster family: glRasterPos is guard-refused in this converter (GLSMDraws), so the
             // raster state can never leave GL's initial values; the answers below are those initials,
             // in every component - the default's single component left the rest of the buffer stale.
@@ -5018,6 +5117,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 c -> GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT));
         routes.put("glClipControl",
                 c -> GLStateManager.glClipControl((int) c[0], (int) c[1]));
+        // q-1185: int-argument state setters whose no-op rows dropped the value.
+        // Direct routes keep them off the SEM numbering entirely (92-96 is the
+        // in-flight #989/#990/#991 collision band).
+        routes.put("glProvokingVertex",
+                c -> GLSMRasterizer.glProvokingVertex((int) c[0]));
+        routes.put("glClampColor",
+                c -> GLSMRasterizer.glClampColor((int) c[0], (int) c[1]));
         // The framebuffer attach family: the destinations are the name switch's own, verbatim.
         for (String name : new String[] {"glBindRenderbuffer", "glBindRenderbufferEXT", "glBindRenderbufferARB"}) {
             routes.put(name, c -> GLSMFramebuffer.glBindRenderbuffer((int) c[0], (int) c[1]));
@@ -5050,14 +5156,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         for (String name : new String[] {"glGenerateMipmap", "glGenerateMipmapEXT", "glGenerateMipmapARB"}) {
             routes.put(name, c -> GLSMTextures.glGenerateMipmap((int) c[0]));
         }
-        // DSA named-FBO forms: the renderbuffer sibling already routes through the name
+        // Framebuffer default parameters (ARB_framebuffer_no_attachments): both spellings
+        // were counted refusals / unregistered, so a no-attachments FBO never recorded its
+        // default shape and read back zeros / incomplete (e104).
+        routes.put("glFramebufferParameteri",
+                c -> GLSMFramebuffer.glFramebufferParameteri((int) c[0], (int) c[1], (int) c[2]));
+        routes.put("glNamedFramebufferParameteri",
+                c -> GLSMFramebuffer.glNamedFramebufferParameteri((int) c[0], (int) c[1], (int) c[2]));        // DSA named-FBO forms: the renderbuffer sibling already routes through the name
         // switch; these two had no route at all and fell into the counted refusal, so a
         // DSA caller attached nothing and allocated no storage while reading success.
         routes.put("glNamedFramebufferTexture",
                 c -> GLSMFramebuffer.glNamedFramebufferTexture((int) c[0], (int) c[1], (int) c[2], (int) c[3]));
         routes.put("glNamedRenderbufferStorage",
-                c -> GLSMFramebuffer.glNamedRenderbufferStorage((int) c[0], (int) c[1], (int) c[2], (int) c[3]));
-        return java.util.Collections.unmodifiableMap(routes);
+                c -> GLSMFramebuffer.glNamedRenderbufferStorage((int) c[0], (int) c[1], (int) c[2], (int) c[3]));        return java.util.Collections.unmodifiableMap(routes);
     }
 
     /**
@@ -5156,6 +5267,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glUniform3i":
                 GLSMPrograms.glUniform3i((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+                return 0L;
+            case "glUniformMatrix2fv": case "glUniformMatrix2fvARB":
+                if (c[3] != 0L) {
+                    GLSMPrograms.glUniformMatrix2((int) c[0], c[2] != 0L,
+                            MemoryUtil.memFloatBuffer(c[3], (int) c[1] * 4));
+                }
                 return 0L;
             case "glUniformMatrix3fv": case "glUniformMatrix3fvARB":
                 if (c[3] != 0L) {
@@ -5412,6 +5529,46 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case "glShadeModel":
                 GLSMRasterizer.glShadeModel((int) c[0]);
+                return 0L;
+            case "glLineStipple":
+                GLSMRasterizer.glLineStipple((int) c[0], (short) c[1]);
+                return 0L;
+            // Raw lighting scalar setters (e99): the GLSMLighting seats existed and the
+            // mirrored GlStateManager path wrote them, but these names sat in the no-op
+            // table with no route here and in the transformer's VOID_NOOPS, so a mod
+            // setting spot/attenuation/material/light-model state straight through GL11
+            // silently kept whichever value the last mirrored call left. Guards mirror
+            // GL's own error cases (bad light/face is dropped, never thrown into the
+            // caller): the seats index lightDataStates[light - GL_LIGHT0] unchecked and
+            // throw on an unknown material face.
+            case "glLightf":
+                if (c[0] >= 0x4000 && c[0] < 0x4008) {
+                    GLSMLighting.glLightf((int) c[0], (int) c[1], f(c[2]));
+                }
+                return 0L;
+            case "glLighti":
+                if (c[0] >= 0x4000 && c[0] < 0x4008) {
+                    GLSMLighting.glLighti((int) c[0], (int) c[1], (int) c[2]);
+                }
+                return 0L;
+            case "glLightModelf":
+                GLSMLighting.glLightModelf((int) c[0], f(c[1]));
+                return 0L;
+            case "glLightModeli":
+                GLSMLighting.glLightModeli((int) c[0], (int) c[1]);
+                return 0L;
+            case "glColorMaterial":
+                GLSMLighting.glColorMaterial((int) c[0], (int) c[1]);
+                return 0L;
+            case "glMaterialf":
+                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
+                    GLSMLighting.glMaterialf((int) c[0], (int) c[1], f(c[2]));
+                }
+                return 0L;
+            case "glMateriali":
+                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
+                    GLSMLighting.glMateriali((int) c[0], (int) c[1], (int) c[2]);
+                }
                 return 0L;
             case "glClipPlane":
                 if (c[1] != 0L) {

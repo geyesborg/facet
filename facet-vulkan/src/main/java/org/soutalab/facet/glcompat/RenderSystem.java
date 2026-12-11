@@ -675,7 +675,7 @@ public class RenderSystem {
     public static void clearTexImage(int texture, int target, int level, int format, int type) {
         GLStateManager.rejectExitCapture();
         GLStateManager.recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.BEGIN, texture, level);
-        EXECUTOR.clearTexImage(texture, level, format, type);
+        EXECUTOR.clearTexImage(texture, level, format, type, null);
         GLStateManager.recordGpuCommand(GpuCommandType.CLEAR_TEX_IMAGE, GpuCommandPhase.END, texture, level);
         GLStateManager.gpuCheckpoint(GpuCommandType.CLEAR_TEX_IMAGE);
     }
