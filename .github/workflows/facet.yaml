@@ -315,15 +315,59 @@ jobs:
   # host, and the check scripts below are pure file inspection. The full Forge build (:forge122:packageJar) stays on
   # the Ubuntu legs - the jar it ships is platform-independent, and the RetroFuturaGradle pipeline is not part of what
   # this job verifies.
-  vulkan-multi-os:
+  # Split into one job per OS (was a matrix): a skipped matrix job reports a
+  # single check under the unexpanded name, so the required
+  # vulkan (windows-latest) / vulkan (macos-latest) checks never report on
+  # docs-only PRs and the PR stays BLOCKED (measured on PR #1112). Named
+  # jobs report their own skipped status. Steps are identical on purpose.
+  vulkan-windows:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: vulkan (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+    name: vulkan (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            25
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      # The shader compiler is pinned to the same upstream release on both legs (Khronos glslang 16.6.0, the official
+      # release archives) and put on PATH. The build is deliberately NOT handed -Pglslang_validator: its own candidate
+      # resolution - the PATH lookup, including the Windows .exe probe - is what runs, so this job is also the
+      # regression test for that lookup. The Windows archive ships only glslang.exe (upstream renamed the validator
+      # binary in glslang 15), so it is staged under the historical name the build tries first; the build's final
+      # candidate would find it under its new name as well.
+      - name: Install the shader compiler (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -MaximumRetryCount 5 -RetryIntervalSec 5 -Uri 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-windows-x86_64-release.zip' -OutFile glslang.zip
+          Expand-Archive glslang.zip -DestinationPath glslang-dist
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\glslang-bin" | Out-Null
+          Copy-Item glslang-dist\bin\glslang.exe "$env:RUNNER_TEMP\glslang-bin\glslangValidator.exe"
+          echo "$env:RUNNER_TEMP\glslang-bin" >> $env:GITHUB_PATH
+      - name: Install the shader compiler (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # --fail/--retry: a transient release-CDN error otherwise saves an error page as glslang.zip and
+          # unzip fails the whole job (2026-12-11: PR #975/#978 macOS legs died exactly this way).
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o glslang.zip 'https://github.com/KhronosGroup/glslang/releases/download/16.6.0/glslang-16.6.0-macos-universal-release.zip'
+          unzip -q glslang.zip -d glslang-dist
+          chmod +x glslang-dist/bin/*
+          echo "$PWD/glslang-dist/bin" >> "$GITHUB_PATH"
+      - name: Test facet-vulkan
+        shell: bash
+        run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
+
+  vulkan-macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: vulkan (macos-latest)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
