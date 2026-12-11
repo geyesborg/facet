@@ -274,9 +274,11 @@ class SectionMesherLiquidHeightContractTest {
     }
 
     @Test
-    void waterUpFaceUnderOpenAirSamplesOwnCellLightLikeVanilla() {
-        // Vanilla BlockFluidRenderer.renderFluid:122 samples blockPosIn (the liquid cell itself)
-        // for the UP face even when the cell above is air, while DOWN samples blockPosIn.down()
+    void waterUpFaceUnderOpenAirSamplesCellAboveLight() {
+        // The UP face takes the unattenuated light of the cell above the surface:
+        // sampling the water cell's own raw sky (12, attenuated by the liquid's
+        // light opacity) rendered the surface at ~0.55x vanilla uniformly
+        // (q-facet-v040-1351 above-water control). DOWN samples blockPosIn.down()
         // and horizontal sides sample their facing neighbour.
         WorldSectionSnapshot snap = snapshot();
         set(snap, 8, 8, 8, WATER_0);
@@ -304,15 +306,15 @@ class SectionMesherLiquidHeightContractTest {
         }
         assertTrue(upIndex >= 0, "water UP face emits under open air");
         GeneralQuad top = out.generalQuad(TRANSLUCENT, upIndex);
-        assertEquals(12 * 17, top.lightWord() & 0xFF,
-                "UP face under air must sample the water cell's sky light (12), not air above (15)");
-        assertEquals(3 * 17, (top.lightWord() >> 8) & 0xFF,
-                "UP face under air must sample the water cell's block light");
+        assertEquals(15 * 17, top.lightWord() & 0xFF,
+                "UP face under air must sample the sky light above the surface (15), not the water cell's attenuated 12");
+        assertEquals(0, (top.lightWord() >> 8) & 0xFF,
+                "UP face under air must sample the block light above the surface");
         for (int c = 0; c < 4; c++) {
             int word = out.generalCornerLight(TRANSLUCENT, upIndex, c >> 1);
             int field = (word >> ((c & 1) * 16)) & 0xFFFF;
-            assertEquals(12 * 4, field & 63, "corner " + c + " sky sum is 4x own cell");
-            assertEquals(3 * 4, (field >> 6) & 63, "corner " + c + " block sum is 4x own cell");
+            assertEquals(15 * 4, field & 63, "corner " + c + " sky sum is 4x cell above");
+            assertEquals(0, (field >> 6) & 63, "corner " + c + " block sum is 4x cell above");
             assertEquals(15, (field >> 12) & 15, "corner " + c + " AO step is flat unoccluded (15)");
         }
 
@@ -328,10 +330,10 @@ class SectionMesherLiquidHeightContractTest {
     }
 
     @Test
-    void waterUpFaceInStoneBasinKeepsUnoccludedFlatOwnCellLight() {
-        // Switching UP light sampling from ni (air above) to i (water cell) must keep flat
-        // unoccluded corners so opaque walls at the water's own y-level do not cast smooth AO
-        // shadows onto the water surface (vanilla BlockFluidRenderer applies no corner AO).
+    void waterUpFaceInStoneBasinKeepsUnoccludedFlatAboveCellLight() {
+        // UP light sampling from ni (air above) must keep flat unoccluded corners
+        // so opaque walls at the water's own y-level do not cast smooth AO shadows
+        // onto the water surface (vanilla BlockFluidRenderer applies no corner AO).
         WorldSectionSnapshot snap = snapshot();
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
@@ -350,11 +352,11 @@ class SectionMesherLiquidHeightContractTest {
         MeshBuffers out = mesh(snap, new FluidStub());
         assertEquals(1, out.generalCount(TRANSLUCENT));
         GeneralQuad top = out.generalQuad(TRANSLUCENT, 0);
-        assertEquals(12 * 17, top.lightWord() & 0xFF);
+        assertEquals(15 * 17, top.lightWord() & 0xFF);
         for (int c = 0; c < 4; c++) {
             int word = out.generalCornerLight(TRANSLUCENT, 0, c >> 1);
             int field = (word >> ((c & 1) * 16)) & 0xFFFF;
-            assertEquals(12 * 4, field & 63, "corner " + c + " sky sum stays 4x water cell");
+            assertEquals(15 * 4, field & 63, "corner " + c + " sky sum stays 4x cell above");
             assertEquals(15, (field >> 12) & 15,
                     "stone walls flanking the water cell must not darken the UP face with smooth AO");
         }
