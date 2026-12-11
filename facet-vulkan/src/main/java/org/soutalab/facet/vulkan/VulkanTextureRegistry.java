@@ -2472,9 +2472,47 @@ public final class VulkanTextureRegistry {
      * surfaces carries the chain GL carries, while a mirror filled from a single surface has levels above 0 generated
      * here. {@code -1} means the caller has no level count to give (a patch, a readback, an announced image).
      */
+    /** Bounded count of {@code FACET_MIRROR_PIXELS} first-fill content lines; see the print below. */
+    private int mirrorPixelLines;
+    /** Ids whose first fill already printed a {@code FACET_MIRROR_PIXELS} line. */
+    private final it.unimi.dsi.fastutil.ints.IntOpenHashSet mirrorPixelPrinted = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+
     private void facet$noteMirrorSource(int glTextureId, String source, int width, int height,
             java.nio.ByteBuffer rgba, int levels) {
         this.mirrorFillsBySource.merge(source, Integer.valueOf(1), Integer::sum);
+        // Issue #955's menu half: the menu corruption is flat white rectangles and black fragments
+        // exactly where the textures are transparent, and every upstream fact (extents, sources,
+        // substitutions) came back clean - so the open question is the pixels themselves. The first
+        // fill of each name prints five strategic texels (corners are transparent in the menu
+        // sheets, the centre is opaque): if the logo's centre reads white-with-alpha-0 or the
+        // corners read opaque, the conversion dropped or invented the alpha channel; if they read
+        // as the real sheet, the content is exonerated and the fault is downstream of the mirror.
+        // Absolute reads only - the buffer's position belongs to the caller.
+        if (rgba != null && width > 0 && height > 0 && this.mirrorPixelPrinted.add(glTextureId)
+                && this.mirrorPixelLines < 128) {
+            this.mirrorPixelLines++;
+            long capacity = (long) width * height * 4L;
+            if (rgba.capacity() >= capacity) {
+                int[][] points = {
+                        {0, 0}, {width / 2, height / 2}, {width / 4, height / 4},
+                        {(width * 3) / 4, height / 2}, {width / 2, (height * 3) / 4}};
+                StringBuilder samples = new StringBuilder();
+                for (int[] point : points) {
+                    long at = ((long) point[1] * width + point[0]) * 4L;
+                    int r = rgba.get((int) at) & 0xFF;
+                    int g = rgba.get((int) at + 1) & 0xFF;
+                    int b = rgba.get((int) at + 2) & 0xFF;
+                    int a = rgba.get((int) at + 3) & 0xFF;
+                    if (samples.length() > 0) {
+                        samples.append(' ');
+                    }
+                    samples.append(String.format("%02x%02x%02x%02x", a, r, g, b));
+                }
+                System.out.println("[Facet] FACET_MIRROR_PIXELS id=" + glTextureId + " src=" + source
+                        + " " + width + "x" + height
+                        + " aarrggbb@(0,0,c,c/4,3c/4,lower-c)=" + samples);
+            }
+        }
         Integer id = Integer.valueOf(glTextureId);
         String previous = this.mirrorSourceById.put(glTextureId, source);
         // The signature watch is consulted before both gates: an aimed fill prints even when
