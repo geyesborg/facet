@@ -164,6 +164,25 @@ class DirectGlContractTest {
         var moved = state.withDynamic(4, 5, 640, 480, 0, 0, 640, 480, 2.0f, 0.25f, 0.75f);
         assertEquals(state.hash(), moved.hash());
         assertEquals(640, moved.viewportWidth());
+        // The per-attachment blend form is pipeline state: a deviating buffer must
+        // separate both the record and the pipeline hash from the uniform form, and
+        // withDynamic must carry it through untouched.
+        assertTrue(state.perAttachmentBlend().isEmpty());
+        var perBuffer = DirectGlVulkanSink.ExtendedFixedState.of(
+                1, 0, 1, 0, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 1, 3, 7, 0, -1, -1, 0, 0, 0,
+                7, 0, -1, -1, 0, 0, 0,
+                true, false, 0.0f, 0.0f, 0, 0, 0, 0, false, 0, 0, -1, -1, 1.0f, 0.0f, 1.0f, 1.0f,
+                List.of(new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
+                        true, 1, 0, 1, 0, 0, 0, 0xF),
+                        new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
+                                false, 6, 7, 1, 0, 0, 0, 0x5)));
+        assertNotEquals(state, perBuffer);
+        assertNotEquals(state.hash(), perBuffer.hash());
+        assertEquals(perBuffer.perAttachmentBlend(),
+                perBuffer.withDynamic(4, 5, 640, 480, 0, 0, 640, 480, 2.0f, 0.25f, 0.75f)
+                        .perAttachmentBlend());
+        assertEquals(0x5, perBuffer.perAttachmentBlend().get(1).colorWriteMask(),
+                "the per-buffer glColorMaski bits ride the attachment form (q-1224)");
     }
 
     @Test

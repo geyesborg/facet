@@ -311,6 +311,17 @@ public final class Lane2StateMirror {
         return this.texture2dEnabled;
     }
 
+    private boolean lightmapUnitEnabled = true;
+
+    /** {@code EntityRenderer.enableLightmap/disableLightmap} bracket state (item 29(b)). */
+    public void setLightmapUnitEnabled(boolean enabled) {
+        this.lightmapUnitEnabled = enabled;
+    }
+
+    public boolean lightmapUnitEnabled() {
+        return this.lightmapUnitEnabled;
+    }
+
     /** {@code GlStateManager.bindTexture}: the game's texture name, as bound. */
     public void bindTexture(int glTextureId) {
         this.register.setBoundTextureId(glTextureId);

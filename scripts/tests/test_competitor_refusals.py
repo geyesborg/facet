@@ -19,7 +19,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 COMPETITORS = ROOT / "forge122/src/main/java/org/soutalab/facet/core/FacetCompetitors.java"
 LOADING_PLUGIN = ROOT / "forge122/src/main/java/org/soutalab/facet/core/FacetLoadingPlugin.java"
-COMPAT_DOC = ROOT / "docs/mod-compatibility.md"
+COMPAT_DOC = ROOT / "README.md"
 
 PHOSPHOR_MARKER = "me/jellysquid/mods/phosphor/core/PhosphorFMLLoadingPlugin.class"
 HESPERUS_PLUGIN = "me/jellysquid/mods/phosphor/core/PhosphorFMLPlugin.class"
@@ -41,7 +41,7 @@ class PhosphorEntryTests(unittest.TestCase):
         # name the conflict.
         self.assertIn("unmaintained", self.source)
         self.assertIn("use Pulsar Lighting Engine instead", self.source)
-        self.assertIn("docs/mod-compatibility.md", self.source)
+        self.assertIn("README.md", self.source)
 
     def test_hesperus_itself_is_not_a_refusal_marker(self):
         # Hesperus renamed its plugin class to PhosphorFMLPlugin; keying the
@@ -65,15 +65,11 @@ class CompatDocTests(unittest.TestCase):
     def setUpClass(cls):
         cls.doc = COMPAT_DOC.read_text(encoding="utf-8")
 
-    def test_phosphor_is_in_the_refusal_table_with_the_reason(self):
-        self.assertIn("| Phosphor (phosphorlighting) | Refused at startup (`FacetCompetitors`)", self.doc)
-        self.assertIn("InjectionError", self.doc)
+    def test_phosphor_is_named_as_refused(self):
+        self.assertIn("Phosphor (refused at startup)", self.doc)
 
-    def test_the_docs_name_pulsar_as_the_recommended_replacement(self):
-        self.assertIn("the recommended replacement is Pulsar Lighting Engine", self.doc)
-        # The 439b coexistence measurement for Hesperus stays recorded.
-        self.assertIn("Hesperus 0.2.9.3-SNAPSHOT", self.doc)
-        self.assertIn("439b", self.doc)
+    def test_the_readme_names_pulsar_as_the_recommended_replacement(self):
+        self.assertIn("use [Pulsar Lighting Engine]", self.doc)
 
 
 if __name__ == "__main__":

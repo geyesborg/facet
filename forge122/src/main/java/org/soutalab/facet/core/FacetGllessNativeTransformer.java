@@ -52,8 +52,10 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // like the answer came from the set and would shadow the route outright if the two were ever evaluated in
             // the other order. glLightfv/glLightModelfv and the whole unconditional colour family are routed above,
             // and are therefore absent.
-            "glLightf", "glLighti", "glLightiv", "glLightModelf", "glLightModeli",
-            "glLightModeliv", "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glShadeModel",
+            // The lighting scalar setters and glShadeModel are routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES (e99) and therefore absent; the vector forms stay listed
+            // until their buffer routes land.
+            "glLightiv", "glLightModeliv", "glMaterialfv",
                         "glNormal3f", "glNormal3b", "glNormal3fv",
             // These texcoord/vertex names also have legacy-capture routes: the route is consulted before this set,
             // so an entry here never answers them (the listing is kept for the names that have no route).
@@ -63,7 +65,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // last: it stayed listed here on the old premise that a mod's GL program is a stub whose uniforms
             // nothing reads, and a shader whose compile was counted away kept its record's compiled flag down, so
             // the status query honestly answered 0 for a program the machine could have run.
-            "glVertex2i", "glLineStipple",
+            "glVertex2i", // glLineStipple is routed to GLSMRasterizer in DEFAULT_RETURN_ROUTES (e103).
             // Spellings whose only route belongs to the legacy capture, which runs above this set. The route is
             // consulted first, so the listing cannot shadow it. The unconditional routes are
             // the different case the note at the top of this set names: those names must not be listed at all.
@@ -74,22 +76,16 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // b/s/i/f/d/ub/us/ui and their 16 buffer forms) unconditionally, so the colour mirror and the font's
             // current colour no longer depend on which spelling a mod happened to call.
             "glNormal3d",
-            "glIndexi", "glIndexf", "glEdgeFlag", "glFogCoordf",
+            "glEdgeFlag", // glIndex*/glFogCoord* are routed to GLSMCurrentAttribs in DEFAULT_RETURN_ROUTES (e106).
             "glTexCoord3f", "glTexCoord4f", "glMultiTexCoord2d", "glMultiTexCoord3f",
-            "glMultiTexCoord4f", "glNormal3i", "glRasterPos2i", "glRasterPos4f",
-            "glIndexd", "glIndexs",
-            // The rest of the raster/clear state that the table lists as a no-op on purpose (the Vulkan side mirrors
-            // that state through the GlStateManager hooks, not through these raw setters).
-            "glDepthRange",             // glColorMaski and the indexed blend setters are routed to the single target's state below.
-            // glClearBufferfv/iv/fi are routed to the clear record below; the no-op set is consulted first.
-                        "glHint", "glLogicOp", "glClampColor",
-            "glReadBuffer", "glDrawBuffer",
-            "glPrimitiveRestartIndex", "glSampleMaski", "glProvokingVertex"));
-            // glDrawBuffers and the glSecondaryColor3* spellings are routed to their GLSM seats in
-            // DEFAULT_RETURN_ROUTES and therefore absent here; glAlphaFunc is likewise absent - its
-            // explicit route in emitDefaultReturn answers it, and listing it here only risked
-            // shadowing that route if the two were ever evaluated in the other order.
-
+            "glMultiTexCoord4f", "glNormal3i" // glRasterPos* is routed to the GLSMDraws guard (e106).
+            // glDepthRange/glDepthRangef (e113), glHint/glLogicOp/glReadBuffer/glDrawBuffer/
+            // glPrimitiveRestartIndex (q-1187), glSampleMaski (q-1182) and glClampColor/
+            // glProvokingVertex (q-1185) are all routed to their GLSM seats in
+            // DEFAULT_RETURN_ROUTES and therefore absent here; the no-op set is consulted
+            // first, so listing a routed name would shadow its route. glColorMaski, the
+            // indexed blend setters and glClearBufferfv/iv/fi are likewise routed below.
+            ));
     @Override
     public byte[] transform(String name, String transformedName, byte[] basicClass) {
         if (basicClass == null) {
@@ -557,6 +553,44 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
      * two-component entry point, and the buffer forms pass their type and count to one reader, so the hint surface stays
      * small and the {@code glless_hint_descriptor_check.py} literal pairs stay checkable.
      */
+    /**
+     * {@code nglVertex2fv/3fv/4fv} and the dv/iv/sv spellings (plus the unprefixed names): one vertex
+     * read from a pointer, decoded exactly as the texcoord buffer forms are - name and descriptor
+     * must agree, and the type/count pair is all the hint needs.
+     */
+    private static boolean emitLegacyVertexVectorRoute(MethodVisitor method, String name, String descriptor) {
+        String rest;
+        if (name.startsWith("nglVertex")) {
+            rest = name.substring("nglVertex".length());
+        } else if (name.startsWith("glVertex")) {
+            rest = name.substring("glVertex".length());
+        } else {
+            return false;
+        }
+        if (rest.length() != 3 || rest.charAt(2) != 'v' || !"(J)V".equals(descriptor)) {
+            return false;
+        }
+        int count = rest.charAt(0) - '0';
+        if (count < 2 || count > 4) {
+            return false;
+        }
+        int code;
+        switch (rest.charAt(1)) {
+            case 'f': code = 1; break;
+            case 'd': code = 2; break;
+            case 'i': code = 3; break;
+            case 's': code = 4; break;
+            default: return false;
+        }
+        method.visitInsn(Opcodes.ICONST_0 + code);
+        method.visitInsn(Opcodes.ICONST_0 + count);
+        method.visitVarInsn(Opcodes.LLOAD, 0);
+        method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                "glLegacyVertexV", "(IIJ)V", false);
+        method.visitInsn(Opcodes.RETURN);
+        return true;
+    }
+
     private static boolean emitLegacyTexCoordRoute(MethodVisitor method, String name, String descriptor) {
         boolean multi;
         String rest;
@@ -940,6 +974,12 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             java.util.regex.Pattern.compile("nglUniform([1-4])([fi])v(ARB)?");
     private static final java.util.regex.Pattern MOD_UNIFORM_MATRIX =
             java.util.regex.Pattern.compile("nglUniformMatrix([2-4])fv(ARB)?");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_SCALAR =
+            java.util.regex.Pattern.compile("glProgramUniform([1-4])([fi])");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_VECTOR =
+            java.util.regex.Pattern.compile("nglProgramUniform([1-4])([fi])v");
+    private static final java.util.regex.Pattern MOD_PROGRAM_UNIFORM_MATRIX =
+            java.util.regex.Pattern.compile("nglProgramUniformMatrix([2-4])(?:x([2-4]))?fv");
 
     /**
      * A mod's own program: its sources, compilation, attachment, link and uniform values reach
@@ -1039,6 +1079,67 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
+        // DSA program-addressed uniforms (e231): the first argument names the
+        // program whose block is written, bound or not; unrouted, the whole
+        // family fell into the counted fallback.
+        java.util.regex.Matcher programScalar = MOD_PROGRAM_UNIFORM_SCALAR.matcher(name);
+        if (programScalar.matches()) {
+            int n = Integer.parseInt(programScalar.group(1));
+            boolean isFloat = "f".equals(programScalar.group(2));
+            String expected = "(II" + (isFloat ? "F" : "I").repeat(n) + ")V";
+            if (!expected.equals(descriptor)) {
+                return false;
+            }
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            for (int i = 0; i < n; i++) {
+                method.visitVarInsn(isFloat ? Opcodes.FLOAD : Opcodes.ILOAD, 2 + i);
+            }
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint,
+                    "glProgramUniform" + n + (isFloat ? "f" : "i"), expected, false);
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        java.util.regex.Matcher programVector = MOD_PROGRAM_UNIFORM_VECTOR.matcher(name);
+        if (programVector.matches() && "(IIIJ)V".equals(descriptor)) {
+            int n = Integer.parseInt(programVector.group(1));
+            boolean isFloat = "f".equals(programVector.group(2));
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.LLOAD, 3);
+            method.visitIntInsn(Opcodes.BIPUSH, n);
+            if (isFloat) {
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformFloatv",
+                        "(IIIJIZII)V", false);
+            } else {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformIntv",
+                        "(IIIJI)V", false);
+            }
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
+        java.util.regex.Matcher programMatrix = MOD_PROGRAM_UNIFORM_MATRIX.matcher(name);
+        if (programMatrix.matches() && "(IIIZJ)V".equals(descriptor)) {
+            int columns = Integer.parseInt(programMatrix.group(1));
+            int rows = programMatrix.group(2) == null ? columns
+                    : Integer.parseInt(programMatrix.group(2));
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.LLOAD, 4);
+            method.visitInsn(Opcodes.ICONST_0);
+            method.visitVarInsn(Opcodes.ILOAD, 3);
+            method.visitIntInsn(Opcodes.BIPUSH, columns);
+            method.visitIntInsn(Opcodes.BIPUSH, rows);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glProgramUniformFloatv",
+                    "(IIIJIZII)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return true;
+        }
         java.util.regex.Matcher matrix = MOD_UNIFORM_MATRIX.matcher(name);
         if (matrix.matches() && "(IIZJ)V".equals(descriptor)) {
             int side = Integer.parseInt(matrix.group(1));
@@ -1068,9 +1169,133 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glBindSampler", "(II)V", "glBindSampler"},
             {"glSamplerParameteri", "(III)V", "glSamplerParameteri"},
             {"glSamplerParameterf", "(IIF)V", "glSamplerParameterf"},
+            // Vector pointer forms of the same seats (e163): capture routes existed since e97,
+            // only this raw route was missing.
+            {"glSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr"},
+            {"nglSamplerParameteriv", "(IIJ)V", "glSamplerParameterivPtr"},
+            {"glSamplerParameterIiv", "(IIJ)V", "glSamplerParameterivPtr"},
+            {"nglSamplerParameterIiv", "(IIJ)V", "glSamplerParameterivPtr"},
+            {"glSamplerParameterIuiv", "(IIJ)V", "glSamplerParameterivPtr"},
+            {"nglSamplerParameterIuiv", "(IIJ)V", "glSamplerParameterivPtr"},
+            {"glSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
+            {"nglSamplerParameterfv", "(IIJ)V", "glSamplerParameterfvPtr"},
             {"glGenerateMipmap", "(I)V", "glGenerateMipmap"},
             {"glBindTextureUnit", "(II)V", "glBindTextureUnit"},
             {"glUniformBlockBinding", "(III)V", "glUniformBlockBinding"},
+            // ARB_imaging family (e229 census): no seat and no route existed, so raw
+            // color-table/convolution/histogram/minmax calls fell into the counted fallback.
+            // Guard seats in GLSMDraws (parameter queries answer 0); buffer and ngl pointer
+            // spellings both routed, matching the LWJGL surface.
+            {"glColorTable", "(IIIIILjava/nio/ByteBuffer;)V", "glColorTable"},
+            {"nColorTable", "(IIIIIJ)V", "glColorTablePtr"},
+            {"glColorSubTable", "(IIIIILjava/nio/ByteBuffer;)V", "glColorSubTable"},
+            {"nColorSubTable", "(IIIIIJ)V", "glColorSubTablePtr"},
+            {"glCopyColorTable", "(IIIII)V", "glCopyColorTable"},
+            {"glCopyColorSubTable", "(IIIII)V", "glCopyColorSubTable"},
+            {"glGetColorTable", "(IIILjava/nio/ByteBuffer;)V", "glGetColorTable"},
+            {"nGetColorTable", "(IIIJ)V", "glGetColorTablePtr"},
+            {"glGetColorTableParameteriv", "(IILjava/nio/IntBuffer;)V", "glGetColorTableParameteriv"},
+            {"nGetColorTableParameteriv", "(IIJ)V", "glGetColorTableParameterivPtr"},
+            {"glGetColorTableParameterfv", "(IILjava/nio/FloatBuffer;)V", "glGetColorTableParameterfv"},
+            {"nGetColorTableParameterfv", "(IIJ)V", "glGetColorTableParameterfvPtr"},
+            {"glConvolutionFilter1D", "(IIIIILjava/nio/ByteBuffer;)V", "glConvolutionFilter1D"},
+            {"nConvolutionFilter1D", "(IIIIIJ)V", "glConvolutionFilter1DPtr"},
+            {"glConvolutionFilter2D", "(IIIIIILjava/nio/ByteBuffer;)V", "glConvolutionFilter2D"},
+            {"nConvolutionFilter2D", "(IIIIIIJ)V", "glConvolutionFilter2DPtr"},
+            {"glConvolutionParameterf", "(IIF)V", "glConvolutionParameterf"},
+            {"glConvolutionParameteri", "(III)V", "glConvolutionParameteri"},
+            {"glConvolutionParameterfv", "(IILjava/nio/FloatBuffer;)V", "glConvolutionParameterfv"},
+            {"nConvolutionParameterfv", "(IIJ)V", "glConvolutionParameterfvPtr"},
+            {"glConvolutionParameteriv", "(IILjava/nio/IntBuffer;)V", "glConvolutionParameteriv"},
+            {"nConvolutionParameteriv", "(IIJ)V", "glConvolutionParameterivPtr"},
+            {"glCopyConvolutionFilter1D", "(IIIII)V", "glCopyConvolutionFilter1D"},
+            {"glCopyConvolutionFilter2D", "(IIIIII)V", "glCopyConvolutionFilter2D"},
+            {"glGetConvolutionFilter", "(IIILjava/nio/ByteBuffer;)V", "glGetConvolutionFilter"},
+            {"nGetConvolutionFilter", "(IIIJ)V", "glGetConvolutionFilterPtr"},
+            {"glGetConvolutionParameterfv", "(IILjava/nio/FloatBuffer;)V", "glGetConvolutionParameterfv"},
+            {"nGetConvolutionParameterfv", "(IIJ)V", "glGetConvolutionParameterfvPtr"},
+            {"glGetConvolutionParameteriv", "(IILjava/nio/IntBuffer;)V", "glGetConvolutionParameteriv"},
+            {"nGetConvolutionParameteriv", "(IIJ)V", "glGetConvolutionParameterivPtr"},
+            {"glSeparableFilter2D", "(IIIIIILjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V", "glSeparableFilter2D"},
+            {"nSeparableFilter2D", "(IIIIIIJJ)V", "glSeparableFilter2DPtr"},
+            {"glGetSeparableFilter", "(IIILjava/nio/ByteBuffer;Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)V", "glGetSeparableFilter"},
+            {"nGetSeparableFilter", "(IIIJJJ)V", "glGetSeparableFilterPtr"},
+            {"glHistogram", "(IIIZ)V", "glHistogram"},
+            {"glResetHistogram", "(I)V", "glResetHistogram"},
+            {"glGetHistogram", "(IZIILjava/nio/ByteBuffer;)V", "glGetHistogram"},
+            {"nGetHistogram", "(IZIIJ)V", "glGetHistogramPtr"},
+            {"glGetHistogramParameterfv", "(IILjava/nio/FloatBuffer;)V", "glGetHistogramParameterfv"},
+            {"nGetHistogramParameterfv", "(IIJ)V", "glGetHistogramParameterfvPtr"},
+            {"glGetHistogramParameteriv", "(IILjava/nio/IntBuffer;)V", "glGetHistogramParameteriv"},
+            {"nGetHistogramParameteriv", "(IIJ)V", "glGetHistogramParameterivPtr"},
+            {"glMinmax", "(IIZ)V", "glMinmax"},
+            {"glResetMinmax", "(I)V", "glResetMinmax"},
+            {"glGetMinmax", "(IZIILjava/nio/ByteBuffer;)V", "glGetMinmax"},
+            {"nGetMinmax", "(IZIIJ)V", "glGetMinmaxPtr"},
+            {"glGetMinmaxParameterfv", "(IILjava/nio/FloatBuffer;)V", "glGetMinmaxParameterfv"},
+            {"nGetMinmaxParameterfv", "(IIJ)V", "glGetMinmaxParameterfvPtr"},
+            {"glGetMinmaxParameteriv", "(IILjava/nio/IntBuffer;)V", "glGetMinmaxParameteriv"},
+            {"nGetMinmaxParameteriv", "(IIJ)V", "glGetMinmaxParameterivPtr"},
+            // Evaluator + texture-residency family (e194 census): no seat and no route
+            // existed, so raw GL11 calls fell into the counted fallback. Evaluators get
+            // guard seats (geometry would otherwise vanish silently); prioritisation
+            // is advisory and residency is always true, so those seats are exact.
+            {"glMap1d", "(IDDIILjava/nio/DoubleBuffer;)V", "glMap1d"},
+            {"nglMap1d", "(IDDIIJ)V", "glMap1dPtr"},
+            {"glMap1f", "(IFFIILjava/nio/FloatBuffer;)V", "glMap1f"},
+            {"nglMap1f", "(IFFIIJ)V", "glMap1fPtr"},
+            {"glMap2d", "(IDDIIDDIILjava/nio/DoubleBuffer;)V", "glMap2d"},
+            {"nglMap2d", "(IDDIIDDIIJ)V", "glMap2dPtr"},
+            {"glMap2f", "(IFFIIFFIILjava/nio/FloatBuffer;)V", "glMap2f"},
+            {"nglMap2f", "(IFFIIFFIIJ)V", "glMap2fPtr"},
+            {"glMapGrid1d", "(IDD)V", "glMapGrid1d"},
+            {"glMapGrid1f", "(IFF)V", "glMapGrid1f"},
+            {"glMapGrid2d", "(IDDIDD)V", "glMapGrid2d"},
+            {"glMapGrid2f", "(IFFIFF)V", "glMapGrid2f"},
+            {"glEvalCoord1d", "(D)V", "glEvalCoord1d"},
+            {"glEvalCoord1f", "(F)V", "glEvalCoord1f"},
+            {"glEvalCoord1dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord1dv"},
+            {"nglEvalCoord1dv", "(J)V", "glEvalCoord1dvPtr"},
+            {"glEvalCoord1fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord1fv"},
+            {"nglEvalCoord1fv", "(J)V", "glEvalCoord1fvPtr"},
+            {"glEvalCoord2d", "(DD)V", "glEvalCoord2d"},
+            {"glEvalCoord2f", "(FF)V", "glEvalCoord2f"},
+            {"glEvalCoord2dv", "(Ljava/nio/DoubleBuffer;)V", "glEvalCoord2dv"},
+            {"nglEvalCoord2dv", "(J)V", "glEvalCoord2dvPtr"},
+            {"glEvalCoord2fv", "(Ljava/nio/FloatBuffer;)V", "glEvalCoord2fv"},
+            {"nglEvalCoord2fv", "(J)V", "glEvalCoord2fvPtr"},
+            {"glEvalMesh1", "(III)V", "glEvalMesh1"},
+            {"glEvalMesh2", "(IIIII)V", "glEvalMesh2"},
+            {"glEvalPoint1", "(I)V", "glEvalPoint1"},
+            {"glEvalPoint2", "(II)V", "glEvalPoint2"},
+            {"glPrioritizeTextures", "(Ljava/nio/IntBuffer;Ljava/nio/FloatBuffer;)V", "glPrioritizeTextures"},
+            {"nglPrioritizeTextures", "(IJJ)V", "glPrioritizeTexturesPtr"},
+            {"glAreTexturesResident", "(Ljava/nio/IntBuffer;Ljava/nio/ByteBuffer;)Z", "glAreTexturesResident"},
+            {"nglAreTexturesResident", "(IJJ)Z", "glAreTexturesResidentPtr"},
+            // Raw KHR_debug / GL43 debug family (e185 census): GLSMDraws seats existed
+            // (explicit executor no-ops) but no raw route, so labelling / debug-group /
+            // message calls through GL43/KHRDebug/ARBDebugOutput were counted as unmapped.
+            {"glObjectLabel", "(IILjava/lang/CharSequence;)V", "glObjectLabel"},
+            {"glObjectLabel", "(IILjava/nio/ByteBuffer;)V", "glObjectLabel"},
+            {"nglObjectLabel", "(IIIJ)V", "glObjectLabelPtr"},
+            {"glPushDebugGroup", "(IILjava/lang/CharSequence;)V", "glPushDebugGroup"},
+            {"glPushDebugGroup", "(IILjava/nio/ByteBuffer;)V", "glPushDebugGroup"},
+            {"nglPushDebugGroup", "(IIIJ)V", "glPushDebugGroupPtr"},
+            {"glPopDebugGroup", "()V", "glPopDebugGroup"},
+            {"glDebugMessageInsert", "(IIIILjava/lang/CharSequence;)V", "glDebugMessageInsert"},
+            {"glDebugMessageInsert", "(IIIILjava/nio/ByteBuffer;)V", "glDebugMessageInsert"},
+            {"nglDebugMessageInsert", "(IIIIIJ)V", "glDebugMessageInsertPtr"},
+            {"glDebugMessageInsertARB", "(IIIILjava/lang/CharSequence;)V", "glDebugMessageInsert"},
+            {"glDebugMessageInsertARB", "(IIIILjava/nio/ByteBuffer;)V", "glDebugMessageInsert"},
+            {"nglDebugMessageInsertARB", "(IIIIIJ)V", "glDebugMessageInsertPtr"},
+            {"glDebugMessageControl", "(IIILjava/nio/IntBuffer;Z)V", "glDebugMessageControl"},
+            {"glDebugMessageControl", "(IIIIZ)V", "glDebugMessageControl"},
+            {"glDebugMessageControl", "(III[IZ)V", "glDebugMessageControl"},
+            {"nglDebugMessageControl", "(IIIIJZ)V", "glDebugMessageControlPtr"},
+            {"glDebugMessageControlARB", "(IIILjava/nio/IntBuffer;Z)V", "glDebugMessageControl"},
+            {"glDebugMessageControlARB", "(IIIIZ)V", "glDebugMessageControl"},
+            {"glDebugMessageControlARB", "(III[IZ)V", "glDebugMessageControl"},
+            {"nglDebugMessageControlARB", "(IIIIJZ)V", "glDebugMessageControlPtr"},
             // Raw MRT draw-buffer selection and secondary colour: both GLSM seats and capture
             // routes already existed, but these names sat in VOID_NOOPS, so a mod setting them
             // straight through GL20/GL14 silently kept the last mirrored value (e92 census).
@@ -1080,6 +1305,130 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glSecondaryColor3d", "(DDD)V", "glSecondaryColor3d"},
             {"glSecondaryColor3b", "(BBB)V", "glSecondaryColor3b"},
             {"glSecondaryColor3ub", "(BBB)V", "glSecondaryColor3ub"},
+            // The remaining secondary-colour widths and every buffer spelling (e139, q-1215
+            // remainder after #996 landed the f/d/b/ub scalar forms): these fell into the counted
+            // fallback, so a mod setting the colour-sum input through them kept the last mirrored
+            // value. The buffer forms are what LWJGL's Buffer overloads call (ngl*), with the
+            // plain gl* pointer spelling routed to the same reader.
+            {"glSecondaryColor3s", "(SSS)V", "glSecondaryColor3s"},
+            {"glSecondaryColor3us", "(SSS)V", "glSecondaryColor3us"},
+            {"glSecondaryColor3i", "(III)V", "glSecondaryColor3i"},
+            {"glSecondaryColor3ui", "(III)V", "glSecondaryColor3ui"},
+            {"nglSecondaryColor3bv", "(J)V", "glSecondaryColor3bv"},
+            {"glSecondaryColor3bv", "(J)V", "glSecondaryColor3bv"},
+            {"nglSecondaryColor3sv", "(J)V", "glSecondaryColor3sv"},
+            {"glSecondaryColor3sv", "(J)V", "glSecondaryColor3sv"},
+            {"nglSecondaryColor3iv", "(J)V", "glSecondaryColor3iv"},
+            {"glSecondaryColor3iv", "(J)V", "glSecondaryColor3iv"},
+            {"nglSecondaryColor3fv", "(J)V", "glSecondaryColor3fv"},
+            {"glSecondaryColor3fv", "(J)V", "glSecondaryColor3fv"},
+            {"nglSecondaryColor3dv", "(J)V", "glSecondaryColor3dv"},
+            {"glSecondaryColor3dv", "(J)V", "glSecondaryColor3dv"},
+            {"nglSecondaryColor3ubv", "(J)V", "glSecondaryColor3ubv"},
+            {"glSecondaryColor3ubv", "(J)V", "glSecondaryColor3ubv"},
+            {"nglSecondaryColor3usv", "(J)V", "glSecondaryColor3usv"},
+            {"glSecondaryColor3usv", "(J)V", "glSecondaryColor3usv"},
+            {"nglSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
+            {"glSecondaryColor3uiv", "(J)V", "glSecondaryColor3uiv"},
+            // Raw state setters whose GLSM seats and capture routes already exist; only this raw
+            // route was missing, so a mod setting them straight through GL11/GL31 kept whichever
+            // value the last mirrored call left (q-1187 census).
+            {"glDrawBuffer", "(I)V", "glDrawBuffer"},
+            {"glReadBuffer", "(I)V", "glReadBuffer"},
+            {"glLogicOp", "(I)V", "glLogicOp"},
+            {"glHint", "(II)V", "glHint"},
+            {"glPrimitiveRestartIndex", "(I)V", "glPrimitiveRestartIndex"},
+            // Raw lighting scalar setters + shade model (e99): GLSM seats and capture routes
+            // exist; only this raw route was missing, so a mod setting them straight through
+            // GL11 kept whichever value the last mirrored call left.
+            {"glLightf", "(IIF)V", "glLightf"},
+            {"glLighti", "(III)V", "glLighti"},
+            {"glLightModelf", "(IF)V", "glLightModelf"},
+            {"glLightModeli", "(II)V", "glLightModeli"},
+            {"glColorMaterial", "(II)V", "glColorMaterial"},
+            {"glMaterialf", "(IIF)V", "glMaterialf"},
+            {"glMateriali", "(III)V", "glMateriali"},
+            {"glShadeModel", "(I)V", "glShadeModel"},
+            {"glLineStipple", "(IS)V", "glLineStipple"},
+            // Framebuffer default parameters: the GLSM ledger seat exists (e104), but the
+            // raw names had no route, so a mod setting a no-attachments FBO's default shape
+            // straight through GL43/GL45 silently kept zeros and an incomplete status.
+            {"nglFramebufferParameteri", "(III)V", "glFramebufferParameteri"},
+            {"glFramebufferParameteri", "(III)V", "glFramebufferParameteri"},
+            {"nglNamedFramebufferParameteri", "(III)V", "glNamedFramebufferParameteri"},
+            {"glNamedFramebufferParameteri", "(III)V", "glNamedFramebufferParameteri"},
+            // Raw generic vertex attributes, vector and integer spellings (e222, q-1226;
+            // scalar float spellings are #1019): seat in GLSMCurrentAttribs, raw route absent.
+            {"nglVertexAttrib1sv", "(IJ)V", "glVertexAttrib1sv"},
+            {"glVertexAttrib1sv", "(IJ)V", "glVertexAttrib1sv"},
+            {"nglVertexAttrib1fv", "(IJ)V", "glVertexAttrib1fv"},
+            {"glVertexAttrib1fv", "(IJ)V", "glVertexAttrib1fv"},
+            {"nglVertexAttrib1dv", "(IJ)V", "glVertexAttrib1dv"},
+            {"glVertexAttrib1dv", "(IJ)V", "glVertexAttrib1dv"},
+            {"nglVertexAttrib2sv", "(IJ)V", "glVertexAttrib2sv"},
+            {"glVertexAttrib2sv", "(IJ)V", "glVertexAttrib2sv"},
+            {"nglVertexAttrib2fv", "(IJ)V", "glVertexAttrib2fv"},
+            {"glVertexAttrib2fv", "(IJ)V", "glVertexAttrib2fv"},
+            {"nglVertexAttrib2dv", "(IJ)V", "glVertexAttrib2dv"},
+            {"glVertexAttrib2dv", "(IJ)V", "glVertexAttrib2dv"},
+            {"nglVertexAttrib3sv", "(IJ)V", "glVertexAttrib3sv"},
+            {"glVertexAttrib3sv", "(IJ)V", "glVertexAttrib3sv"},
+            {"nglVertexAttrib3fv", "(IJ)V", "glVertexAttrib3fv"},
+            {"glVertexAttrib3fv", "(IJ)V", "glVertexAttrib3fv"},
+            {"nglVertexAttrib3dv", "(IJ)V", "glVertexAttrib3dv"},
+            {"glVertexAttrib3dv", "(IJ)V", "glVertexAttrib3dv"},
+            {"nglVertexAttrib4sv", "(IJ)V", "glVertexAttrib4sv"},
+            {"glVertexAttrib4sv", "(IJ)V", "glVertexAttrib4sv"},
+            {"nglVertexAttrib4fv", "(IJ)V", "glVertexAttrib4fv"},
+            {"glVertexAttrib4fv", "(IJ)V", "glVertexAttrib4fv"},
+            {"nglVertexAttrib4dv", "(IJ)V", "glVertexAttrib4dv"},
+            {"glVertexAttrib4dv", "(IJ)V", "glVertexAttrib4dv"},
+            {"nglVertexAttrib4bv", "(IJ)V", "glVertexAttrib4bv"},
+            {"glVertexAttrib4bv", "(IJ)V", "glVertexAttrib4bv"},
+            {"nglVertexAttrib4iv", "(IJ)V", "glVertexAttrib4iv"},
+            {"glVertexAttrib4iv", "(IJ)V", "glVertexAttrib4iv"},
+            {"nglVertexAttrib4ubv", "(IJ)V", "glVertexAttrib4ubv"},
+            {"glVertexAttrib4ubv", "(IJ)V", "glVertexAttrib4ubv"},
+            {"nglVertexAttrib4usv", "(IJ)V", "glVertexAttrib4usv"},
+            {"glVertexAttrib4usv", "(IJ)V", "glVertexAttrib4usv"},
+            {"nglVertexAttrib4uiv", "(IJ)V", "glVertexAttrib4uiv"},
+            {"glVertexAttrib4uiv", "(IJ)V", "glVertexAttrib4uiv"},
+            {"nglVertexAttrib4Nbv", "(IJ)V", "glVertexAttrib4Nbv"},
+            {"glVertexAttrib4Nbv", "(IJ)V", "glVertexAttrib4Nbv"},
+            {"nglVertexAttrib4Nsv", "(IJ)V", "glVertexAttrib4Nsv"},
+            {"glVertexAttrib4Nsv", "(IJ)V", "glVertexAttrib4Nsv"},
+            {"nglVertexAttrib4Niv", "(IJ)V", "glVertexAttrib4Niv"},
+            {"glVertexAttrib4Niv", "(IJ)V", "glVertexAttrib4Niv"},
+            {"nglVertexAttrib4Nubv", "(IJ)V", "glVertexAttrib4Nubv"},
+            {"glVertexAttrib4Nubv", "(IJ)V", "glVertexAttrib4Nubv"},
+            {"nglVertexAttrib4Nusv", "(IJ)V", "glVertexAttrib4Nusv"},
+            {"glVertexAttrib4Nusv", "(IJ)V", "glVertexAttrib4Nusv"},
+            {"nglVertexAttrib4Nuiv", "(IJ)V", "glVertexAttrib4Nuiv"},
+            {"glVertexAttrib4Nuiv", "(IJ)V", "glVertexAttrib4Nuiv"},
+            {"nglVertexAttribI1iv", "(IJ)V", "glVertexAttribI1iv"},
+            {"glVertexAttribI1iv", "(IJ)V", "glVertexAttribI1iv"},
+            {"nglVertexAttribI2iv", "(IJ)V", "glVertexAttribI2iv"},
+            {"glVertexAttribI2iv", "(IJ)V", "glVertexAttribI2iv"},
+            {"nglVertexAttribI3iv", "(IJ)V", "glVertexAttribI3iv"},
+            {"glVertexAttribI3iv", "(IJ)V", "glVertexAttribI3iv"},
+            {"nglVertexAttribI4iv", "(IJ)V", "glVertexAttribI4iv"},
+            {"glVertexAttribI4iv", "(IJ)V", "glVertexAttribI4iv"},
+            {"nglVertexAttribI1uiv", "(IJ)V", "glVertexAttribI1uiv"},
+            {"glVertexAttribI1uiv", "(IJ)V", "glVertexAttribI1uiv"},
+            {"nglVertexAttribI2uiv", "(IJ)V", "glVertexAttribI2uiv"},
+            {"glVertexAttribI2uiv", "(IJ)V", "glVertexAttribI2uiv"},
+            {"nglVertexAttribI3uiv", "(IJ)V", "glVertexAttribI3uiv"},
+            {"glVertexAttribI3uiv", "(IJ)V", "glVertexAttribI3uiv"},
+            {"nglVertexAttribI4uiv", "(IJ)V", "glVertexAttribI4uiv"},
+            {"glVertexAttribI4uiv", "(IJ)V", "glVertexAttribI4uiv"},
+            {"glVertexAttribI1i", "(II)V", "glVertexAttribI1i"},
+            {"glVertexAttribI2i", "(III)V", "glVertexAttribI2i"},
+            {"glVertexAttribI3i", "(IIII)V", "glVertexAttribI3i"},
+            {"glVertexAttribI4i", "(IIIII)V", "glVertexAttribI4i"},
+            {"glVertexAttribI1ui", "(II)V", "glVertexAttribI1ui"},
+            {"glVertexAttribI2ui", "(III)V", "glVertexAttribI2ui"},
+            {"glVertexAttribI3ui", "(IIII)V", "glVertexAttribI3ui"},
+            {"glVertexAttribI4ui", "(IIIII)V", "glVertexAttribI4ui"},
             // The light map's coordinate pair reaches the renderer through LightmapCoordsMixin
             // (OpenGlHelper.setLightmapTextureCoords), not through this call, so the default answer is a bare return:
             // it was still crossing a native trampoline to do nothing - measured at 3.3e6 calls in one session, the
@@ -1124,6 +1473,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"glStencilMask", "(I)V", "glStencilMask"},
             {"glStencilMaskSeparate", "(II)V", "glStencilMaskSeparate"},
             {"glViewport", "(IIII)V", "glViewport"},
+            {"glDepthRange", "(DD)V", "glDepthRange"},
+            {"glDepthRangef", "(FF)V", "glDepthRangef"},
             // The texture-env family, both directions. RenderLivingBase.setBrightness writes the hurt overlay through
             // GlStateManager.glTexEnv*, lwjglx delegates those to these natives, and the generic rewrite below would drop
             // them - measured on legs plain-hurt3/plain-hurt4: a hurt zombie rendered untinted while the stub recorded
@@ -1134,8 +1485,178 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},
+            // The tex-gen / clip-plane query remainder (e190 census): the GLSMTexEnvGen and
+            // GLSMRasterizer seats existed but no raw route reached them, so a mod reading its
+            // own tex-gen mode/planes or clip plane straight through GL11 fell into the counted
+            // fallback and read whatever its buffer already held. Fixed-width writes (mode is one
+            // value, planes are four), so the pointer forms are safe to answer from the seats.
+            {"glGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+            {"nglGetTexGeniv", "(IIJ)V", "glGetTexGenInt"},
+            {"glGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+            {"nglGetTexGenfv", "(IIJ)V", "glGetTexGenFloats"},
+            {"glGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+            {"nglGetTexGendv", "(IIJ)V", "glGetTexGenDoubles"},
+            {"glGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
+            {"nglGetClipPlane", "(IJ)V", "glGetClipPlanePtr"},
+            // Pixel/accumulation remainder and compiled-vertex-array lock: no seat and no route
+            // existed, so raw GL11 calls fell into the counted fallback and vanished silently,
+            // unlike glAccum/glPixelTransfer whose guard seats at least warn once (e173 census).
+            {"glClearAccum", "(FFFF)V", "glClearAccum"},
+            {"glPixelZoom", "(FF)V", "glPixelZoom"},
+            {"glPixelMapfv", "(IIJ)V", "glPixelMapfv"},
+            {"nglPixelMapfv", "(IIJ)V", "glPixelMapfv"},
+            {"glPixelMapuiv", "(IIJ)V", "glPixelMapuiv"},
+            {"nglPixelMapuiv", "(IIJ)V", "glPixelMapuiv"},
+            {"glPixelMapusv", "(IIJ)V", "glPixelMapusv"},
+            {"nglPixelMapusv", "(IIJ)V", "glPixelMapusv"},
+            {"glCopyPixels", "(IIIII)V", "glCopyPixels"},
+            {"glDrawPixels", "(IIIIJ)V", "glDrawPixels"},
+            {"nglDrawPixels", "(IIIIJ)V", "glDrawPixels"},
+            {"glBitmap", "(IIFFFFJ)V", "glBitmap"},
+            {"nglBitmap", "(IIFFFFJ)V", "glBitmap"},
+            {"glLockArraysEXT", "(II)V", "glLockArraysEXT"},
+            {"glUnlockArraysEXT", "()V", "glUnlockArraysEXT"},
+            // Indexed array/vector spellings (q-1209): scalar indexed seats landed with
+            // q-1182, but the v/Arrayv forms had no route and vanished into the fallback.
+            {"glViewportIndexedv", "(ILjava/nio/FloatBuffer;)V", "glViewportIndexedv"},
+            {"nglViewportIndexedv", "(IJ)V", "glViewportIndexedvPtr"},
+            {"glViewportArrayv", "(ILjava/nio/FloatBuffer;)V", "glViewportArrayv"},
+            {"nglViewportArrayv", "(IIJ)V", "glViewportArrayvPtr"},
+            {"glScissorIndexedv", "(ILjava/nio/IntBuffer;)V", "glScissorIndexedv"},
+            {"nglScissorIndexedv", "(IJ)V", "glScissorIndexedvPtr"},
+            {"glScissorArrayv", "(ILjava/nio/IntBuffer;)V", "glScissorArrayv"},
+            {"nglScissorArrayv", "(IIJ)V", "glScissorArrayvPtr"},
+            {"glDepthRangeArrayv", "(ILjava/nio/DoubleBuffer;)V", "glDepthRangeArrayv"},
+            {"nglDepthRangeArrayv", "(IIJ)V", "glDepthRangeArrayvPtr"},
             {"glIsList", "(I)Z", "glIsList"},
             {"nglIsList", "(I)Z", "glIsList"},
+            // Current-attribute setters with no vertex-format consumer: routed to their GLSM seats so
+            // GL_CURRENT_INDEX / GL_CURRENT_FOG_COORDINATE answer what the mod set (e106). glRasterPos*
+            // goes to the same guard refusal the mirrored path gives instead of vanishing.
+            {"glIndexd", "(D)V", "glIndexd"},
+            {"glIndexf", "(F)V", "glIndexf"},
+            {"glIndexi", "(I)V", "glIndexi"},
+            {"glIndexs", "(S)V", "glIndexs"},
+            {"glIndexub", "(B)V", "glIndexub"},
+            {"glFogCoordf", "(F)V", "glFogCoordf"},
+            {"glFogCoordd", "(D)V", "glFogCoordd"},
+            {"nglFogCoordfv", "(J)V", "glFogCoordfv"},
+            {"nglFogCoorddv", "(J)V", "glFogCoorddv"},
+            {"nglIndexfv", "(J)V", "glIndexfv"},
+            {"nglIndexdv", "(J)V", "glIndexdv"},
+            {"nglIndexiv", "(J)V", "glIndexiv"},
+            {"nglIndexsv", "(J)V", "glIndexsv"},
+            {"nglIndexubv", "(J)V", "glIndexubv"},
+            {"glRasterPos2f", "(FF)V", "glRasterPos2f"},
+            {"glRasterPos2d", "(DD)V", "glRasterPos2d"},
+            {"glRasterPos2i", "(II)V", "glRasterPos2i"},
+            {"glRasterPos3f", "(FFF)V", "glRasterPos3f"},
+            {"glRasterPos3d", "(DDD)V", "glRasterPos3d"},
+            {"glRasterPos3i", "(III)V", "glRasterPos3i"},
+            {"glRasterPos4f", "(FFFF)V", "glRasterPos4f"},
+            {"glRasterPos4d", "(DDDD)V", "glRasterPos4d"},
+            {"glRasterPos4i", "(IIII)V", "glRasterPos4i"},
+            // glWindowPos* scalar+buffer forms, conditional rendering and the shader-compiler
+            // release hint (e228 census): no seat and no route, so raw calls vanished into the
+            // counted fallback. Routed to the GLSMDraws guard/no-op seats.
+            {"glWindowPos2d", "(DD)V", "glWindowPos2d"},
+            {"glWindowPos2f", "(FF)V", "glWindowPos2f"},
+            {"glWindowPos2i", "(II)V", "glWindowPos2i"},
+            {"glWindowPos2s", "(SS)V", "glWindowPos2s"},
+            {"glWindowPos3d", "(DDD)V", "glWindowPos3d"},
+            {"glWindowPos3f", "(FFF)V", "glWindowPos3f"},
+            {"glWindowPos3i", "(III)V", "glWindowPos3i"},
+            {"glWindowPos3s", "(SSS)V", "glWindowPos3s"},
+            {"nglWindowPos2dv", "(J)V", "glWindowPos2dv"},
+            {"nglWindowPos2fv", "(J)V", "glWindowPos2fv"},
+            {"nglWindowPos2iv", "(J)V", "glWindowPos2iv"},
+            {"nglWindowPos2sv", "(J)V", "glWindowPos2sv"},
+            {"nglWindowPos3dv", "(J)V", "glWindowPos3dv"},
+            {"nglWindowPos3fv", "(J)V", "glWindowPos3fv"},
+            {"nglWindowPos3iv", "(J)V", "glWindowPos3iv"},
+            {"nglWindowPos3sv", "(J)V", "glWindowPos3sv"},
+            {"glBeginConditionalRender", "(II)V", "glBeginConditionalRender"},
+            {"glEndConditionalRender", "()V", "glEndConditionalRender"},
+            {"glReleaseShaderCompiler", "()V", "glReleaseShaderCompiler"},
+            // Texture-view/multisample/APPLE-range/LPointer remainder (e232 census): no seat
+            // and no route, so raw calls vanished into the counted fallback. Routed to the
+            // GLSMDraws guard seats and the written-answer getter seats in the hint.
+            {"glTextureView", "(IIIIIIII)V", "glTextureView"},
+            {"glTexImage2DMultisample", "(IIIIIZ)V", "glTexImage2DMultisample"},
+            {"nglGetTexLevelParameterfv", "(IIIJ)V", "glGetTexLevelParameterfv"},
+            {"nglGetTextureLevelParameterfv", "(IIIJ)V", "glGetTextureLevelParameterfv"},
+            {"nglVertexArrayRangeAPPLE", "(IJ)V", "glVertexArrayRangeAPPLE"},
+            {"nglVertexArrayRangeEXT", "(IJ)V", "glVertexArrayRangeEXT"},
+            {"nglFlushVertexArrayRangeAPPLE", "(IJ)V", "glFlushVertexArrayRangeAPPLE"},
+            {"nglFlushVertexArrayRangeEXT", "(IJ)V", "glFlushVertexArrayRangeEXT"},
+            {"glClientStorageAPPLE", "(I)V", "glClientStorageAPPLE"},
+            {"glDrawElementArrayAPPLE", "(III)V", "glDrawElementArrayAPPLE"},
+            {"glDrawRangeElementArrayAPPLE", "(IIIII)V", "glDrawRangeElementArrayAPPLE"},
+            {"nglMultiDrawElementArrayAPPLE", "(IJJI)V", "glMultiDrawElementArrayAPPLE"},
+            {"nglMultiDrawRangeElementArrayAPPLE", "(IIJJJI)V", "glMultiDrawRangeElementArrayAPPLE"},
+            {"nglVertexAttribLPointer", "(IIIZIJ)V", "glVertexAttribLPointer"},
+            {"nglGetVertexAttribLdv", "(IIJ)V", "glGetVertexAttribLdv"},
+            // Transform-feedback / program-pipeline verbs (e205 census): gen/create/delete/is
+            // had generic routes, but the verbs themselves had no seat and no route, so a raw
+            // call vanished into the counted fallback. Routed to the GLSMDraws guard seats
+            // (bind calls record the bound name); capture/pipeline execution is refused by name.
+            {"glBindTransformFeedback", "(II)V", "glBindTransformFeedback"},
+            {"glBeginTransformFeedback", "(I)V", "glBeginTransformFeedback"},
+            {"glEndTransformFeedback", "()V", "glEndTransformFeedback"},
+            {"glPauseTransformFeedback", "()V", "glPauseTransformFeedback"},
+            {"glResumeTransformFeedback", "()V", "glResumeTransformFeedback"},
+            {"glDrawTransformFeedback", "(II)V", "glDrawTransformFeedback"},
+            {"glDrawTransformFeedbackStream", "(III)V", "glDrawTransformFeedbackStream"},
+            {"glDrawTransformFeedbackInstanced", "(III)V", "glDrawTransformFeedbackInstanced"},
+            {"glDrawTransformFeedbackStreamInstanced", "(IIII)V", "glDrawTransformFeedbackStreamInstanced"},
+            {"glBindProgramPipeline", "(I)V", "glBindProgramPipeline"},
+            {"glUseProgramStages", "(III)V", "glUseProgramStages"},
+            {"glActiveShaderProgram", "(II)V", "glActiveShaderProgram"},
+            {"glValidateProgramPipeline", "(I)V", "glValidateProgramPipeline"},
+            // glArrayElement emits one vertex from the enabled client arrays into the open
+            // immediate block (e200); unrouted it was a counted fallback and the vertex vanished.
+            {"glArrayElement", "(I)V", "glArrayElement"},
+            // Transform-feedback varying declaration (q-1267): routed to the guard seat;
+            // capture is unavailable, so the declaration is refused by name.
+            {"glTransformFeedbackVaryings", "(I[Ljava/lang/CharSequence;I)V", "glTransformFeedbackVaryings"},
+            {"nglTransformFeedbackVaryings", "(IIJI)V", "glTransformFeedbackVaryingsNative"},
+            // Program-setup remainder (e230): location binding forwards to the existing
+            // GLSMPrograms seats; indexed output/SSBO/subroutine/non-square-matrix verbs
+            // forward to guard seats; introspection queries write empty answers. All
+            // were counted fallbacks, so the calls vanished while reading as success.
+            {"glBindAttribLocation", "(IILjava/lang/CharSequence;)V", "glBindAttribLocation"},
+            {"nglBindAttribLocation", "(IIJ)V", "glBindAttribLocationNative"},
+            {"glBindFragDataLocation", "(IILjava/lang/CharSequence;)V", "glBindFragDataLocation"},
+            {"nglBindFragDataLocation", "(IIJ)V", "glBindFragDataLocationNative"},
+            {"glBindFragDataLocationIndexed", "(IIILjava/lang/CharSequence;)V", "glBindFragDataLocationIndexed"},
+            {"nglBindFragDataLocationIndexed", "(IIIJ)V", "glBindFragDataLocationIndexedNative"},
+            {"glShaderStorageBlockBinding", "(III)V", "glShaderStorageBlockBinding"},
+            {"glUniformSubroutinesiv", "(ILjava/nio/IntBuffer;)V", "glUniformSubroutinesiv"},
+            {"nglUniformSubroutinesiv", "(IIJ)V", "glUniformSubroutinesivNative"},
+            {"glUniformMatrix2x3fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix2x3fv"},
+            {"nglUniformMatrix2x3fv", "(IIZJ)V", "glUniformMatrix2x3fvNative"},
+            {"glUniformMatrix2x4fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix2x4fv"},
+            {"nglUniformMatrix2x4fv", "(IIZJ)V", "glUniformMatrix2x4fvNative"},
+            {"glUniformMatrix3x2fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix3x2fv"},
+            {"nglUniformMatrix3x2fv", "(IIZJ)V", "glUniformMatrix3x2fvNative"},
+            {"glUniformMatrix3x4fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix3x4fv"},
+            {"nglUniformMatrix3x4fv", "(IIZJ)V", "glUniformMatrix3x4fvNative"},
+            {"glUniformMatrix4x2fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix4x2fv"},
+            {"nglUniformMatrix4x2fv", "(IIZJ)V", "glUniformMatrix4x2fvNative"},
+            {"glUniformMatrix4x3fv", "(IZLjava/nio/FloatBuffer;)V", "glUniformMatrix4x3fv"},
+            {"nglUniformMatrix4x3fv", "(IIZJ)V", "glUniformMatrix4x3fvNative"},
+            {"glGetUniformIndices", "(I[Ljava/lang/CharSequence;Ljava/nio/IntBuffer;)V", "glGetUniformIndices"},
+            {"nglGetUniformIndices", "(IIJJ)V", "glGetUniformIndicesNative"},
+            {"glGetActiveAtomicCounterBufferiv", "(IIILjava/nio/IntBuffer;)V", "glGetActiveAtomicCounterBufferiv"},
+            {"nglGetActiveAtomicCounterBufferiv", "(IIIJ)V", "glGetActiveAtomicCounterBufferivNative"},
+            {"glGetActiveSubroutineUniformiv", "(IIIILjava/nio/IntBuffer;)V", "glGetActiveSubroutineUniformiv"},
+            {"nglGetActiveSubroutineUniformiv", "(IIIIJ)V", "glGetActiveSubroutineUniformivNative"},
+            {"glGetProgramStageiv", "(IIILjava/nio/IntBuffer;)V", "glGetProgramStageiv"},
+            {"nglGetProgramStageiv", "(IIIJ)V", "glGetProgramStageivNative"},
+            {"glGetActiveSubroutineUniformName", "(IIIILjava/nio/IntBuffer;Ljava/nio/ByteBuffer;)V", "glGetActiveSubroutineUniformName"},
+            {"nglGetActiveSubroutineUniformName", "(IIIIJJ)V", "glGetActiveSubroutineUniformNameNative"},
+            {"glGetActiveSubroutineName", "(IIIILjava/nio/IntBuffer;Ljava/nio/ByteBuffer;)V", "glGetActiveSubroutineName"},
+            {"nglGetActiveSubroutineName", "(IIIIJJ)V", "glGetActiveSubroutineNameNative"},
     };
 
 
@@ -1304,6 +1825,17 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
         }
         if ("glVertex3s".equals(name) && "(SSS)V".equals(descriptor)) {
             emitLegacyIntRoute(method, "glLegacyVertex3s", "(III)V");
+            return;
+        }
+        if ("glVertex4s".equals(name) && "(SSSS)V".equals(descriptor)) {
+            emitLegacyIntRoute(method, "glLegacyVertex4s", "(IIII)V");
+            return;
+        }
+        // The vertex buffer forms, the counterpart of the texcoord buffer forms routed below: LWJGL's
+        // FloatBuffer/DoubleBuffer overloads are Java wrappers around these natives, so a mod that
+        // submits its legacy vertices from an array calls exactly these names, and an unrouted one
+        // loses the vertex itself rather than only its current state.
+        if (emitLegacyVertexVectorRoute(method, name, descriptor)) {
             return;
         }
         if ("glTexCoord2i".equals(name) && "(II)V".equals(descriptor)) {
@@ -1684,12 +2216,16 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
-            if ("(IIJ)V".equals(descriptor) && name.endsWith("glGetNamedFramebufferParameteriv")) {
+            if ("(IIJ)V".equals(descriptor) && (name.endsWith("glGetNamedFramebufferParameteriv")
+                    || name.endsWith("glGetFramebufferParameteriv"))) {
+                // Answered from the default-parameter ledger (e104), not zeroed: the named
+                // form used to get a hard zero here even after glNamedFramebufferParameteri.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitVarInsn(Opcodes.LLOAD, 2);
-                method.visitInsn(Opcodes.ICONST_1);
-                method.visitInsn(Opcodes.ICONST_0);
+                method.visitInsn(name.contains("Named") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                        "glZeroOut", "(JIZ)V", false);
+                        "glGetFramebufferParameter", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
@@ -1972,6 +2508,44 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            // Transform-feedback / program-pipeline getters (q-1267): no capture and no
+            // separable-program execution exist, so the written answers are the empty
+            // ones (no active varying, not active/paused, no active program, empty
+            // log) rather than untouched caller buffers.
+            if ("(IIIJJJJ)V".equals(descriptor) && name.endsWith("glGetTransformFeedbackVarying")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.ILOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 3);
+                method.visitVarInsn(Opcodes.LLOAD, 5);
+                method.visitVarInsn(Opcodes.LLOAD, 7);
+                method.visitVarInsn(Opcodes.LLOAD, 9);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetActiveObject", "(IIIJJJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJ)V".equals(descriptor)
+                    && (name.endsWith("glGetTransformFeedbackiv")
+                            || name.endsWith("glGetProgramPipelineiv"))) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetTransformFeedbackPipelineiv", "(IIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJJ)V".equals(descriptor) && name.endsWith("glGetProgramPipelineInfoLog")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitVarInsn(Opcodes.LLOAD, 4);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetProgramPipelineInfoLog", "(IIJJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(II)V".equals(descriptor)
                     && ((name.endsWith("glBlendEquationi") && !name.endsWith("glBlendEquationSeparatei"))
                             || name.endsWith("glBlendEquationIndexedEXT"))) {
@@ -1979,6 +2553,17 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.ILOAD, 1);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glBlendEquationIndexed", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(III)V".equals(descriptor)
+                    && ((name.endsWith("glBlendFunci") && !name.endsWith("glBlendFuncSeparatei"))
+                            || name.endsWith("glBlendFuncIndexedEXT"))) {
+                for (int slot = 0; slot < 3; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBlendFuncIndexed", "(III)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
@@ -2417,10 +3002,66 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            if ("(I)V".equals(descriptor) && name.endsWith("glProvokingVertex")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glProvokingVertex", "(I)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && name.endsWith("glClampColor")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glClampColor", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(F)V".equals(descriptor) && name.endsWith("glLineWidth")) {
                 method.visitVarInsn(Opcodes.FLOAD, 0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glLineWidth", "(F)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // Indexed raster state (q-1182): these had no route and no seat, so the
+            // calls vanished; index 0 takes the scalar seat at the hint door.
+            if ("(IFFFF)V".equals(descriptor) && name.endsWith("glViewportIndexedf")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                for (int slot = 1; slot < 5; slot++) method.visitVarInsn(Opcodes.FLOAD, slot);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glViewportIndexed", "(IFFFF)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIIII)V".equals(descriptor) && name.endsWith("glScissorIndexed")) {
+                for (int slot = 0; slot < 5; slot++) method.visitVarInsn(Opcodes.ILOAD, slot);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glScissorIndexed", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IDD)V".equals(descriptor) && name.endsWith("glDepthRangeIndexed")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.DLOAD, 1);
+                method.visitVarInsn(Opcodes.DLOAD, 3);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glDepthRangeIndexed", "(IDD)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && name.endsWith("glSampleMaski")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glSampleMaski", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(F)V".equals(descriptor) && name.endsWith("glMinSampleShading")) {
+                method.visitVarInsn(Opcodes.FLOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glMinSampleShading", "(F)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
@@ -2807,6 +3448,21 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(name.endsWith("glGetDoublei_v") ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glZeroOut", "(JIZ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIJ)V".equals(descriptor)
+                    && (name.endsWith("glGetProgramUniformfv")
+                            || name.endsWith("glGetProgramUniformiv"))) {
+                // DSA readback (e231): the named program's own block answers,
+                // not a zeroed first slot.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitVarInsn(Opcodes.LLOAD, 2);
+                method.visitInsn(name.endsWith("glGetProgramUniformfv")
+                        ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetProgramUniformPtr", "(IIJZ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
@@ -3284,6 +3940,52 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 }
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glFramebufferTexture2D", "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            // The rest of the framebuffer attachment/blit family (e174 census): only the 2D
+            // spelling above was routed, so layered/1D/3D attachments, renderbuffer attachments
+            // and blits between a mod's own framebuffers fell into the counted fallback.
+            if ("glFramebufferTexture".equals(name) || "nglFramebufferTexture".equals(name)
+                    || "glFramebufferRenderbuffer".equals(name) || "nglFramebufferRenderbuffer".equals(name)) {
+                // (IIII)V - target, attachment, texture/renderbuffertarget, level/renderbuffer.
+                for (int slot = 0; slot < 4; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        name.startsWith("ngl") ? name.substring(1) : name, "(IIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("glFramebufferTexture1D".equals(name) || "nglFramebufferTexture1D".equals(name)
+                    || "glFramebufferTextureLayer".equals(name) || "nglFramebufferTextureLayer".equals(name)
+                    || "glFramebufferTextureFace".equals(name) || "nglFramebufferTextureFace".equals(name)) {
+                // (IIIII)V - target, attachment, textarget/texture, texture/level, level/layer/face.
+                for (int slot = 0; slot < 5; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        name.startsWith("ngl") ? name.substring(1) : name, "(IIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("glFramebufferTexture3D".equals(name) || "nglFramebufferTexture3D".equals(name)) {
+                // (IIIIII)V - target, attachment, textarget, texture, level, zoffset.
+                for (int slot = 0; slot < 6; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glFramebufferTexture3D", "(IIIIII)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("glBlitFramebuffer".equals(name) || "nglBlitFramebuffer".equals(name)) {
+                // (IIIIIIIIII)V - src/dst rects, mask, filter.
+                for (int slot = 0; slot < 10; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glBlitFramebuffer", "(IIIIIIIIII)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

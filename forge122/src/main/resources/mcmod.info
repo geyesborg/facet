@@ -2,7 +2,7 @@
   {
     "modid": "facet",
     "name": "Facet",
-    "description": "Native Vulkan renderer for Minecraft 1.12.2 / CleanroomMC. Creates the game window with no OpenGL context, draws terrain, entities, items, particles, sky, clouds and GUI into Vulkan images, presents via a Vulkan swapchain, and serves direct-GL mods through a GL-less compatibility layer (including runtime GLSL-to-SPIR-V compilation for mod programs). Verified on AMD RX 6400 (RADV) and Intel UHD 630 (ANV) on Linux/Mesa only; NVIDIA, other GPUs, Windows and macOS are unverified. See README.md and docs/modpacks.md in the repository for requirements, verified modpacks and known limits.",
+    "description": "Native Vulkan renderer for Minecraft 1.12.2 / CleanroomMC. Creates the game window with no OpenGL context, draws terrain, entities, items, particles, sky, clouds and GUI into Vulkan images, presents via a Vulkan swapchain, and serves direct-GL mods through a GL-less compatibility layer (including runtime GLSL-to-SPIR-V compilation for mod programs). Verified on AMD RX 6400 (RADV) and Intel UHD 630 (ANV) on Linux/Mesa only; NVIDIA, other GPUs, Windows and macOS are unverified. See README.md in the repository for requirements and known limits.",
     "version": "${version}",
     "mcversion": "1.12.2",
     "url": "https://github.com/souta-lab/facet",

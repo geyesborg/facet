@@ -489,6 +489,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private final int[] fogTupleScratch = new int[11];
     private int[] c4PartitionScratch = new int[0];
+    // tds staging scratch (e261): indirect records / sorted indices are built
+    // in heap arrays and land in the mapped segments with one
+    // MemorySegment.copy per run, instead of 5-6 bounds/alignment-checked
+    // FFM setAtIndex writes per command/quad. Grow-on-demand, retained.
+    private int[] tdsIndirectScratch = new int[0];
+    private short[] tdsSortedScratch = new short[0];
+    private int coalescedCmdCount;
+    private long coalescedVertexSum;
     private byte[] c4BucketScratch = new byte[0];
     private final long[] uploadedVisMaskEpoch = new long[FRAME_SLOTS];
     private final int[] uploadedVisMaskWords = new int[FRAME_SLOTS];
@@ -1807,6 +1815,31 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * the sink issues draws only and never re-binds (binding ownership stays with whichever
      * side owns the flow's {@code bindTerrainProgram}).
      */
+    /**
+     * q-facet-v040-1243: end (exclusive) of the C4 bucket run containing
+     * {@code index}, given the partition boundaries between the four buckets
+     * (axis-near | axis-distant | general-near | general-distant). Empty
+     * buckets collapse: the first boundary past {@code index} is the run end,
+     * or {@code limit} inside the last bucket.
+     */
+    static int c4RunEnd(int index, int boundary1, int boundary2, int boundary3, int limit) {
+        if (index < boundary1) {
+            return boundary1;
+        }
+        if (index < boundary2) {
+            return boundary2;
+        }
+        if (index < boundary3) {
+            return boundary3;
+        }
+        return limit;
+    }
+
+    /** q-facet-v040-1243: distant verdict of the C4 bucket containing {@code index}. */
+    static boolean c4RunDistant(int index, int boundary1, int boundary2, int boundary3) {
+        return (index >= boundary1 && index < boundary2) || index >= boundary3;
+    }
+
     private void sinkDraw(VulkanCommandStream stream, TerrainPassKind kind,
                           int[] packed, int offset, int commandCount) {
         boolean sinkBrackets = org.soutalab.facet.vulkan.FramePassTimings.enabled()
@@ -1878,6 +1911,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // Wave 3I: bucket MAIN_CUTOUT commands into 4 contiguous runs
         // (axis-near, axis-distant, general-near, general-distant) so C4 distant-opaque
         // never splits into dozens of alternating pipeline binds / indirect draws.
+        // q-facet-v040-1243: the partition already classified every command, so
+        // its bucket boundaries are the run boundaries. Keeping them lets the
+        // run scan below skip re-deriving the distant verdict per command
+        // (descriptor lookup + distance math the bucket pass just paid).
+        int c4Boundary1 = -1;
+        int c4Boundary2 = -1;
+        int c4Boundary3 = -1;
         if (c4Descs != null && commandCount > 1) {
             int needed = commandCount * 4;
             if (c4PartitionScratch.length < needed) {
@@ -1920,12 +1960,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             index = 0;
             limit = commandCount;
             nextGeneral = packed[3] != 0;
+            c4Boundary1 = p1;
+            c4Boundary2 = p2;
+            c4Boundary3 = p3;
         }
         while (index < limit) {
             boolean general = nextGeneral;
             boolean distantCutout = false;
             int end = index + 1;
-            if (c4Descs != null) {
+            if (c4Boundary1 >= 0) {
+                // Partitioned shape: buckets are (axis-near, axis-distant,
+                // general-near, general-distant), so the run containing index
+                // ends at the next non-empty bucket boundary and its distant
+                // verdict is the bucket's. This reproduces the scan below
+                // exactly - same runs, same order, same verdicts - without
+                // touching a descriptor per command.
+                end = c4RunEnd(index, c4Boundary1, c4Boundary2, c4Boundary3, limit);
+                distantCutout = c4RunDistant(index, c4Boundary1, c4Boundary2, c4Boundary3);
+                if (end < limit) {
+                    nextGeneral = packed[end * 4 + 3] != 0;
+                }
+            } else if (c4Descs != null) {
                 int s0 = packed[index * 4 + 2];
                 if (s0 >= 0 && s0 < c4Descs.size()) {
                     org.soutalab.facet.core.geometry.SectionDesc d0 = c4Descs.get(s0);
@@ -1935,7 +1990,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     distantCutout = (dx * dx + dy * dy + dz * dz) >= c4DistSqThreshold;
                 }
             }
-            while (end < limit) {
+            while (c4Boundary1 < 0 && end < limit) {
                 boolean endGeneral = packed[end * 4 + 3] != 0;
                 if (endGeneral != general) {
                     nextGeneral = endGeneral;
@@ -2010,12 +2065,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     usedSortedIndices = true;
                 } else {
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
-                    long[] coalescedResult = facet$stageCoalescedTranslucent(
+                    boolean coalesced = facet$stageCoalescedTranslucent(
                             slot, general, packed, index, end, base, segment, sortedSeg);
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
-                    if (coalescedResult != null) {
-                        count = (int) coalescedResult[0];
-                        vertexSum += coalescedResult[1];
+                    if (coalesced) {
+                        count = coalescedCmdCount;
+                        vertexSum += coalescedVertexSum;
                         consumedCommands = end - index;
                         usedSortedIndices = true;
                         if (tEpoch > 0L) {
@@ -2023,7 +2078,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             stagedTranslucentGeneral[slot] = general;
                             stagedTranslucentEnd[slot] = end;
                             stagedTranslucentCmdCount[slot] = count;
-                            stagedTranslucentVertexSum[slot] = coalescedResult[1];
+                            stagedTranslucentVertexSum[slot] = coalescedVertexSum;
                             stagedTranslucentIdxCursor[slot] = sortedIndexCursor[slot];
                             stagedTranslucentSortedAddr[slot] = sortedAddr;
                             stagedTranslucentIndirectAddr[slot] = mappedAddr;
@@ -2053,21 +2108,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         indirectSegmentAddresses[slot] = mappedAddr;
                     }
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
-                    long dstBase = (long) base * 5L;
+                    int words = count * 5;
+                    if (tdsIndirectScratch.length < words) {
+                        tdsIndirectScratch = new int[Math.max(words, tdsIndirectScratch.length * 2)];
+                    }
+                    int[] stage = tdsIndirectScratch;
                     for (int i = 0; i < count; i++) {
                         int command = (index + i) * 4;
-                        long dst = dstBase + i * 5L;
                         int indexCount = packed[command];
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst, indexCount);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, 0);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, packed[command + 1] * 4);
-                        segment.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, packed[command + 2]);
+                        fillIndirectRecord(stage, i * 5, indexCount, 0,
+                                packed[command + 1] * 4, packed[command + 2]);
                         if (fuseScan) {
                             largestIndexCount = Math.max(largestIndexCount, indexCount);
                             vertexSum += indexCount;
                         }
                     }
+                    MemorySegment.copy(stage, 0, segment, ValueLayout.JAVA_INT,
+                            (long) base * COMMAND_STRIDE, words);
                     if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
                     if (sampleCaptureArmed) {
                         anyIndirect = true;
@@ -2150,10 +2207,37 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkEpilogue");
     }
 
-    private long[] facet$stageCoalescedTranslucent(
+    /** One VkDrawIndexedIndirectCommand record (5 words) into a heap scratch. */
+    static void fillIndirectRecord(int[] dst, int off, int indexCount, int firstIndex,
+                                   int vertexOffset, int firstInstance) {
+        dst[off] = indexCount;
+        dst[off + 1] = 1;
+        dst[off + 2] = firstIndex;
+        dst[off + 3] = vertexOffset;
+        dst[off + 4] = firstInstance;
+    }
+
+    /** One sorted quad (6 indices); winding flips between general/axis streams. */
+    static void fillSortedQuad(short[] dst, int off, int v, boolean general) {
+        dst[off] = (short) v;
+        dst[off + 1] = (short) (v + 1);
+        dst[off + 2] = (short) (v + 2);
+        if (general) {
+            dst[off + 3] = (short) v;
+            dst[off + 4] = (short) (v + 2);
+            dst[off + 5] = (short) (v + 3);
+        } else {
+            dst[off + 3] = (short) (v + 2);
+            dst[off + 4] = (short) (v + 1);
+            dst[off + 5] = (short) (v + 3);
+        }
+    }
+
+    private boolean facet$stageCoalescedTranslucent(
             int slot, boolean general, int[] packed, int index, int end, int indirectBase,
             MemorySegment indirectSeg, MemorySegment sortedSeg) {
         int idxCursor = sortedIndexCursor[slot];
+        int startIdxCursor = idxCursor;
         int cmdCursor = indirectBase;
         long vSum = 0L;
         int k = index;
@@ -2177,42 +2261,44 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             int totalIndices = totalQuads * 6;
             if (span > 16_383 || idxCursor + totalIndices > SORTED_INDEX_MAX_INDICES
                     || cmdCursor >= MAX_INDIRECT_COMMANDS) {
-                return null;
+                // Nothing has been copied into the mapped segments yet, so
+                // the caller's fallback staging starts from a clean slate
+                // (previously partial setAtIndex writes were overwritten).
+                return false;
+            }
+            int scratchIdx = idxCursor - startIdxCursor;
+            if (tdsSortedScratch.length < scratchIdx + totalIndices) {
+                tdsSortedScratch = new short[Math.max(scratchIdx + totalIndices,
+                        tdsSortedScratch.length * 2)];
+            }
+            int cmdWords = (cmdCursor - indirectBase + 1) * 5;
+            if (tdsIndirectScratch.length < cmdWords) {
+                tdsIndirectScratch = new int[Math.max(cmdWords, tdsIndirectScratch.length * 2)];
             }
             int firstIndex = idxCursor;
             for (int c = k; c < gEnd; c++) {
                 int qCount = packed[c * 4] / 6;
                 int relBase = packed[c * 4 + 1] - minQuad;
                 for (int q = 0; q < qCount; q++) {
-                    int v = (relBase + q) * 4;
-                    long off = idxCursor;
-                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off, (short) v);
-                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 1L, (short) (v + 1));
-                    sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 2L, (short) (v + 2));
-                    if (general) {
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 3L, (short) v);
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 4L, (short) (v + 2));
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 5L, (short) (v + 3));
-                    } else {
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 3L, (short) (v + 2));
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 4L, (short) (v + 1));
-                        sortedSeg.setAtIndex(ValueLayout.JAVA_SHORT, off + 5L, (short) (v + 3));
-                    }
+                    fillSortedQuad(tdsSortedScratch, idxCursor - startIdxCursor,
+                            (relBase + q) * 4, general);
                     idxCursor += 6;
                 }
             }
-            long dst = (long) cmdCursor * 5L;
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst, totalIndices);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, firstIndex);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, minQuad * 4);
-            indirectSeg.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, sectionSlot);
+            fillIndirectRecord(tdsIndirectScratch, (cmdCursor - indirectBase) * 5,
+                    totalIndices, firstIndex, minQuad * 4, sectionSlot);
             cmdCursor++;
             vSum += totalIndices;
             k = gEnd;
         }
+        MemorySegment.copy(tdsSortedScratch, 0, sortedSeg, ValueLayout.JAVA_SHORT,
+                (long) startIdxCursor * Short.BYTES, idxCursor - startIdxCursor);
+        MemorySegment.copy(tdsIndirectScratch, 0, indirectSeg, ValueLayout.JAVA_INT,
+                (long) indirectBase * COMMAND_STRIDE, (cmdCursor - indirectBase) * 5);
         sortedIndexCursor[slot] = idxCursor;
-        return new long[]{cmdCursor - indirectBase, vSum};
+        coalescedCmdCount = cmdCursor - indirectBase;
+        coalescedVertexSum = vSum;
+        return true;
     }
 
     /**

@@ -1,6 +1,9 @@
 package org.soutalab.facet.glcompat.backend;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -49,5 +52,83 @@ final class DirectGlIndexedBlendContractTest {
         // A buffer nobody wrote follows buffer 0, as GL's initial per-buffer state does.
         assertArrayEquals(tracker.blendFuncForBuffer(0), tracker.blendFuncForBuffer(3));
         assertArrayEquals(tracker.blendEquationForBuffer(0), tracker.blendEquationForBuffer(3));
+    }
+
+    private static final int GL_BLEND = 0x0BE2;
+
+    @Test
+    void uniformStateCarriesNoPerAttachmentForm() {
+        DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
+        tracker.enable(GL_BLEND);
+        tracker.blendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+        assertTrue(tracker.perAttachmentBlend().isEmpty());
+    }
+
+    @Test
+    void perBufferDeviationReachesTheSinkFormResolvedPerSlot() {
+        DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
+        tracker.enable(GL_BLEND);
+        tracker.blendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+        tracker.blendFuncSeparatei(2, ONE, ZERO, SRC_ALPHA, ONE_MINUS_SRC_ALPHA);
+        tracker.blendEquationSeparatei(2, MAX, FUNC_SUBTRACT);
+        tracker.disablei(GL_BLEND, 1);
+        var attachments = tracker.perAttachmentBlend();
+        assertEquals(8, attachments.size());
+        // Buffer 0 keeps the uniform state; buffer 1 only lost its enable.
+        assertTrue(attachments.get(0).blendEnable());
+        assertEquals(DirectGlStateTracker.blendFactor(SRC_ALPHA), attachments.get(0).srcRgb());
+        assertFalse(attachments.get(1).blendEnable());
+        assertEquals(DirectGlStateTracker.blendFactor(SRC_ALPHA), attachments.get(1).srcRgb());
+        // Buffer 2 carries its own factors and equations, translated.
+        assertTrue(attachments.get(2).blendEnable());
+        assertEquals(DirectGlStateTracker.blendFactor(ONE), attachments.get(2).srcRgb());
+        assertEquals(DirectGlStateTracker.blendFactor(SRC_ALPHA), attachments.get(2).srcAlpha());
+        assertEquals(DirectGlStateTracker.blendOp(MAX), attachments.get(2).equationRgb());
+        assertEquals(DirectGlStateTracker.blendOp(FUNC_SUBTRACT), attachments.get(2).equationAlpha());
+        // A slot nobody wrote resolves like buffer 0, enable included.
+        assertTrue(attachments.get(3).blendEnable());
+        assertEquals(attachments.get(0).srcRgb(), attachments.get(3).srcRgb());
+    }
+
+    @Test
+    void perBufferColorMaskReachesTheSinkFormAndBroadcastEndsIt() {
+        // q-1224: glColorMaski beyond buffer 0 was recorded nowhere the pipeline
+        // read, so that attachment wrote every channel regardless of the mask.
+        DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
+        tracker.colorMask(true, false, false, true);
+        tracker.colorMaski(2, false, true, false, false);
+        assertEquals(0b1001, tracker.colorMaskForBuffer(0));
+        assertEquals(0b0010, tracker.colorMaskForBuffer(2));
+        assertEquals(0b1001, tracker.colorMaskForBuffer(3),
+                "a buffer nobody wrote follows buffer 0");
+        var attachments = tracker.perAttachmentBlend();
+        assertEquals(8, attachments.size(), "a mask deviation alone raises the form");
+        assertEquals(0b1001, attachments.get(0).colorWriteMask());
+        assertEquals(0b0010, attachments.get(2).colorWriteMask());
+        // An indexed buffer-0 write is not a broadcast: buffer 2's mask survives it.
+        tracker.colorMaski(0, true, true, true, true);
+        assertEquals(0b0010, tracker.colorMaskForBuffer(2));
+        // The unindexed form sets every draw buffer, ending the deviation.
+        tracker.colorMask(false, false, false, true);
+        assertEquals(0b1000, tracker.colorMaskForBuffer(2));
+        assertTrue(tracker.perAttachmentBlend().isEmpty());
+    }
+
+    @Test
+    void unindexedSettersBroadcastAndEndPerBufferDeviations() {
+        DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
+        tracker.blendFuncSeparatei(2, ONE, ZERO, ONE, ZERO);
+        tracker.blendEquationSeparatei(2, MAX, MAX);
+        // An indexed buffer-0 write is not a broadcast: buffer 2's sets survive it.
+        tracker.blendFuncSeparatei(0, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+        tracker.blendEquationSeparatei(0, FUNC_SUBTRACT, FUNC_SUBTRACT);
+        assertArrayEquals(new int[]{ONE, ZERO, ONE, ZERO}, tracker.blendFuncForBuffer(2));
+        assertArrayEquals(new int[]{MAX, MAX}, tracker.blendEquationForBuffer(2));
+        // The unindexed forms set every draw buffer, ending the deviations.
+        tracker.blendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+        tracker.blendEquation(FUNC_ADD);
+        assertArrayEquals(tracker.blendFuncForBuffer(0), tracker.blendFuncForBuffer(2));
+        assertArrayEquals(new int[]{FUNC_ADD, FUNC_ADD}, tracker.blendEquationForBuffer(2));
+        assertTrue(tracker.perAttachmentBlend().isEmpty());
     }
 }
