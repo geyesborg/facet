@@ -74,6 +74,51 @@ public final class CaptureUploadContext implements TextureUploadContext {
         return new int[] { bound, lastBound, resolved < 0 ? 0 : resolved };
     }
 
+    private static final AtomicInteger DISPATCH_CENSUS_LINES = new AtomicInteger(8192);
+
+    /**
+     * The dispatch census for #1608 (q-1651), seated one layer above the filing census: the GL stub
+     * dispatch ({@code FacetGllessHint.glTexSubImage2D} / {@code glTexImage2D}, which raw LWJGL calls are
+     * rewritten into) prints every patch-sized (<=64x64) and whole-512x512 upload with the name the
+     * capture entry will resolve, BEFORE the capture store is called. A watched tile whose updates never
+     * appear here was never issued by the mod at all; one that appears here but not in FACET_FILING_RESOLVE
+     * fell between dispatch and filing. Gated to patch/whole sizes so an armed leg cannot flood: the
+     * population that discriminates (i) is exactly the 16x16 dirty-chunk patches and the 512x512
+     * establishment writes. Armed by the same probe as the filing census.
+     */
+    public void facet$dispatchCensus(String seat, String op, int target, int level, int x, int y,
+            int width, int height) {
+        if (!FILING_CENSUS || !facet$dispatchGate(width, height)
+                || DISPATCH_CENSUS_LINES.getAndDecrement() <= 0) {
+            return;
+        }
+        int[] resolution = filingResolution(target);
+        System.out.println("[Facet] FACET_DISPATCH seat=" + seat + " op=" + op + " target=0x"
+                + Integer.toHexString(target) + " level=" + level + " at=" + x + "," + y
+                + " size=" + width + "x" + height + " bound=" + resolution[0]
+                + " lastBound=" + resolution[1] + " resolved=" + resolution[2]);
+    }
+
+    /**
+     * The GLSM-seat twin of {@link #facet$dispatchCensus}: uploads that arrive through
+     * {@code GlStateManager}/{@code GLSMTextures} never pass the Hint dispatch, and their binding state
+     * is the GLSM one, so the caller passes the name it resolved itself.
+     */
+    public static void facet$dispatchCensusBound(String seat, String op, int target, int level, int x,
+            int y, int width, int height, int bound) {
+        if (!FILING_CENSUS || !facet$dispatchGate(width, height)
+                || DISPATCH_CENSUS_LINES.getAndDecrement() <= 0) {
+            return;
+        }
+        System.out.println("[Facet] FACET_DISPATCH seat=" + seat + " op=" + op + " target=0x"
+                + Integer.toHexString(target) + " level=" + level + " at=" + x + "," + y
+                + " size=" + width + "x" + height + " bound=" + bound + " resolved=" + bound);
+    }
+
+    private static boolean facet$dispatchGate(int width, int height) {
+        return (width <= 64 && height <= 64) || (width == 512 && height == 512);
+    }
+
     /** Bounded: a run reports the first few large re-specifications and deletions. */
     private static final AtomicInteger RESPECIFIED_LINES = new AtomicInteger(8);
     private static final AtomicInteger DELETED_LINES = new AtomicInteger(8);
