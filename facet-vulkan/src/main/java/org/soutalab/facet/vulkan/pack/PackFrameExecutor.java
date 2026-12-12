@@ -1834,11 +1834,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                         prepare.viewport(), null, prepare.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
-                if (pipelineStatsPool != 0L) {
+                // One statistics query per slot, reset once at the frame head, but two
+                // gbuffer passes per frame (opaque + translucent): beginning the same
+                // query for the second pass is VUID-vkCmdBeginQuery-None-00807 (query
+                // not reset between uses, issue #1606). The first pass records the
+                // statistics; the second runs unmeasured.
+                boolean recordGbufStats = pipelineStatsPool != 0L && !statsGbufRecorded[slot];
+                if (recordGbufStats) {
                     vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
                 }
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
-                if (pipelineStatsPool != 0L) {
+                if (recordGbufStats) {
                     vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1);
                     statsGbufRecorded[slot] = true;
                 }
