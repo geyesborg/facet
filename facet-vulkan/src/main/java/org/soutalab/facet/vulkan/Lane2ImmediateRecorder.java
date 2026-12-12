@@ -7437,6 +7437,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** How many extent-matching textures one dump frame writes at most. */
     static final int JM_TILE_EXTENT_DUMP_MAX = 64;
 
+    /**
+     * The first frame id at which the tile dump may fire (q-facet-v040-1642, #1608):
+     * the parsed {@code facet.jm.tileDumpMinFrame=<n>} probe value, or 0 when unset.
+     * The extent-mode dump otherwise spends its frame budget on the first frames that
+     * hold a mirror - the menu frames, before the in-world patch lands - so the mirror
+     * state at the screenshot tick is never captured. Delaying the dump past the
+     * in-world frames lets the same budget read the mirror the presented frame shows.
+     */
+    static final long JM_TILE_DUMP_MIN_FRAME = jmTileDumpMinFrame();
+
+    /** Reads the {@code facet.jm.tileDumpMinFrame} probe. */
+    static long jmTileDumpMinFrame() {
+        Integer value = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDumpMinFrame");
+        return value != null && value > 0 ? value.longValue() : 0L;
+    }
+
+    /** Whether a frame id has reached the delayed-dump threshold. */
+    static boolean jmTileDumpFrameReached(long frameId, long minFrame) {
+        return frameId >= minFrame;
+    }
+
     /** Reads the {@code facet.jm.tileDumpExtent} probe and parses it via {@link #jmParseTileDumpExtent}. */
     static int[] jmTileDumpExtent() {
         return jmParseTileDumpExtent(
@@ -10386,6 +10407,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // has a mirror: the tiles are re-uploaded as the minimap renders, so the first
         // frames that hold them carry the content the (A)/(B)/(C) bisection reads.
         if (JM_TILE_DUMP && FRAME_DUMP_DIR != null && this.jmTileDumpFrames < JM_TILE_DUMP_LIMIT
+                && jmTileDumpFrameReached(this.frame.frameId, JM_TILE_DUMP_MIN_FRAME)
                 && this.owner != null
                 && (org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null
                         ? this.frame.frameId > 380L
