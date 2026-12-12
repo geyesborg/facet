@@ -311,6 +311,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
 
+    @Override
+    public void facet$setDynamicLightService(DynamicLightService service) {
+        this.dynamicLightService = service;
+    }
+
     /**
      * Hands a loaded world to the window-time instance (S2-b): the dynamic light service the Lane 1
      * terrain path gathers its per-frame sources through. The device, the command resources, the frame
@@ -319,7 +324,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
      * names world frames, and the window-time instance has already presented menu frames.
      */
     public void facet$adoptWorld(DynamicLightService dynamicLightService) {
-        this.dynamicLightService = dynamicLightService;
+        facet$setDynamicLightService(dynamicLightService);
         if (this.lane1 != null) {
             this.lane1.clearWorld();
         }

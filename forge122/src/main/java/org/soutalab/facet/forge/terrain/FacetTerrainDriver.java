@@ -12,6 +12,7 @@ import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
 import org.soutalab.facet.forge.ShadowFrustumCamera;
+import org.soutalab.facet.forge.light.MinecraftDynamicLightService;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
 import org.soutalab.facet.vulkan.LightmapIdSource;
@@ -914,6 +915,7 @@ public final class FacetTerrainDriver {
         }
         printWorldSetCensus();
         FacetBackend backend = FacetBackends.current();
+        updateDynamicLightService(backend, world != null);
         if (backend != null) {
             for (long k : resident) {
                 backend.facet$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
@@ -963,6 +965,19 @@ public final class FacetTerrainDriver {
         eventSweepTicks = 0;
         pendingLodIngest.clear();
         tileEntityPopulationByColumn.clear();
+    }
+
+    /**
+     * The world-boundary half of dynamic-light wiring: install the Minecraft-backed gather for a
+     * loaded world, remove it again when no world is loaded, and drop the CPU mirror's snapshot in
+     * either direction. One push per world change keeps the per-frame path to the gather itself;
+     * foreign or reduced backends simply take the interface's no-op default.
+     */
+    private static void updateDynamicLightService(FacetBackend backend, boolean worldActive) {
+        MinecraftDynamicLightService.clearWorldSnapshot();
+        if (backend != null) {
+            backend.facet$setDynamicLightService(worldActive ? MinecraftDynamicLightService.INSTANCE : null);
+        }
     }
 
     /** Retires the build scheduler when the configured mesh thread count has moved. */
