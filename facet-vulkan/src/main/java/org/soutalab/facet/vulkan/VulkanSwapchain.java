@@ -3700,10 +3700,19 @@ public final class VulkanSwapchain {
                 && views[imageIndex] != VK_NULL_HANDLE;
     }
 
-    /** {@return the alpha-only masked draw for the composed present, created on first use}. */
+    /**
+     * {@return the alpha-only masked draw for the composed present, created on first use}.
+     * <p>
+     * Its pipeline is recorded into the pre-recorded blit buffers, which are re-submitted
+     * for the swapchain generation's whole life, so it must not ride the retire queue: an
+     * idle drain destroying it left the next blit submit naming a destroyed (and by then
+     * possibly reused) pipeline handle - the device-lost hang of issue #1606, which only
+     * frames alternating direct and composed presents reproduced. It is destroyed in
+     * {@link #delete(boolean)} instead, after the blit set is discarded.
+     */
     private MaskedClearDraw presentAlphaFillDraw() {
         if (this.presentAlphaFillDraw == null) {
-            this.presentAlphaFillDraw = new MaskedClearDraw(this.context);
+            this.presentAlphaFillDraw = new MaskedClearDraw(this.context, false);
         }
         return this.presentAlphaFillDraw;
     }
@@ -4119,6 +4128,13 @@ public final class VulkanSwapchain {
         }
         if (drained) {
             discardPreRecorded();
+            // The alpha fill's pipeline outlives idle drains by design (see
+            // presentAlphaFillDraw); with the blit buffers that name it discarded and the
+            // queue drained, this is the one point destroying it is safe.
+            if (this.presentAlphaFillDraw != null) {
+                this.presentAlphaFillDraw.destroyIdle();
+                this.presentAlphaFillDraw = null;
+            }
         }
     }
 
