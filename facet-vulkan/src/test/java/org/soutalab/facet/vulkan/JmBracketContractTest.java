@@ -112,6 +112,16 @@ class JmBracketContractTest {
         assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent("wide"));
     }
 
+    /** The delayed dump (q-facet-v040-1642): frames before the threshold do not fire, frames at/after it do. */
+    @Test
+    void tileDumpMinFrameGatesEarlyFrames() {
+        assertFalse(Lane2ImmediateRecorder.jmTileDumpFrameReached(5L, 390L));
+        assertFalse(Lane2ImmediateRecorder.jmTileDumpFrameReached(389L, 390L));
+        assertTrue(Lane2ImmediateRecorder.jmTileDumpFrameReached(390L, 390L));
+        assertTrue(Lane2ImmediateRecorder.jmTileDumpFrameReached(402L, 390L));
+        assertTrue(Lane2ImmediateRecorder.jmTileDumpFrameReached(5L, 0L));
+    }
+
     /** An unpublished effective state is not judged: null and short inputs answer false. */
     @Test
     void noMismatchWhenEffectiveUnpublished() {
