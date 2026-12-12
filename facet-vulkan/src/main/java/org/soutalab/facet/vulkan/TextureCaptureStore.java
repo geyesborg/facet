@@ -1059,7 +1059,6 @@ public final class TextureCaptureStore {
             int resolved = stub.uploadTargetName(target);
             facet$filingResolve(stub, "texSubImage", target, resolved, level, xOffset, yOffset, width, height);
             this.texSubImageForName(stub, resolved, level, xOffset, yOffset, width, height, format, type, pixels);
-            facet$filingFiled(resolved, level);
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("animStub");
         }
@@ -1087,6 +1086,7 @@ public final class TextureCaptureStore {
             return;
         }
         this.fileTexturePatch(stub, name, level, x, y, width, height, patch);
+        facet$filingFiled(name, level);
     }
 
     /**
