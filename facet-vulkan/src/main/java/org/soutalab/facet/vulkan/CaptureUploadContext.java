@@ -37,6 +37,7 @@ public final class CaptureUploadContext implements TextureUploadContext {
     private static final AtomicInteger FILING_CENSUS_LINES = new AtomicInteger(2048);
     private static final AtomicInteger FILING_SKIP_LINES = new AtomicInteger(2048);
     private static final AtomicInteger FILING_REFRESH_LINES = new AtomicInteger(2048);
+    private static final AtomicInteger FILING_FALLBACK_LINES = new AtomicInteger(4096);
 
     /** {@return whether one more filing-census resolve/filed line may be printed} */
     static boolean filingCensusLine() {
@@ -51,6 +52,11 @@ public final class CaptureUploadContext implements TextureUploadContext {
     /** {@return whether one more filing-census refresh line may be printed} */
     static boolean filingRefreshLine() {
         return FILING_CENSUS && FILING_REFRESH_LINES.getAndDecrement() > 0;
+    }
+
+    /** {@return whether one more filing-census fallback line may be printed} */
+    static boolean filingFallbackLine() {
+        return FILING_CENSUS && FILING_FALLBACK_LINES.getAndDecrement() > 0;
     }
 
     /**

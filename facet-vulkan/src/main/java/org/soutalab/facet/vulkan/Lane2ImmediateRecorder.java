@@ -5669,6 +5669,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         this.dynamicTexturePixelCache.remove(glTextureId);
         this.textureRegistry.announceImage(glTextureId, image);
+        // Filing census v2 (#1608): the announcement's own extent is the texture's announced identity,
+        // which the announced-skip gate reads instead of the capture store's recorded extent.
+        VulkanTextureRegistry.captureStore().facet$noteAnnouncedExtent(glTextureId, image.getWidth(), image.getHeight());
         this.textureStats.noteAnnouncedUpload();
     }
 

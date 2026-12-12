@@ -756,10 +756,12 @@ public final class TextureCaptureStore {
         // transformer's route only carries the 2D form, whose slots are the ones this method's parameters name.
         stub.recordExtent(target, level, internal, width, extentHeight);
         int targetName = stub.uploadTargetName(target);
+        // The filing census reads the resolution before the proxy / no-name return below, so a write that
+        // falls through both binding slots (resolved 0) is still on the census's record (#1608 census v2).
+        facet$filingResolve(stub, "texImage", target, targetName, level, 0, 0, width, extentHeight);
         if (isProxyTarget(target) || targetName == 0) {
             return;
         }
-        facet$filingResolve(stub, "texImage", target, targetName, level, 0, 0, width, extentHeight);
         this.fileTexImage(stub, targetName, level, width, height, extentHeight, depth, format, type, pixels);
         facet$filingFiled(targetName, level);
     }
@@ -774,9 +776,25 @@ public final class TextureCaptureStore {
     }
 
     /**
+     * {@return whether a name resolution fell through the per-unit binding slot} - the fallback the
+     * #1608 census v2 logs unconditionally. Proxy targets resolve to {@code -target} and are not
+     * fallbacks: they bind to nothing by definition and carry no pixels.
+     */
+    static boolean facet$isFallbackResolution(int bound, int resolved) {
+        return bound < 0 && resolved >= 0;
+    }
+
+    /**
      * The filing census's resolve line (#1608, {@code facet.jm.filingCensus}): for an upload that touches a
      * 512x512-extent texture - by resolved name, by either binding slot, or by its own size - print how the
      * name was resolved, so a write filed under a fallback name shows the slot it fell through.
+     * <p>
+     * Census v2 adds the fallback line ahead of that gate: any resolution whose per-unit slot was empty
+     * prints {@code FACET_FILING_FALLBACK} with no extent or size condition at all. The v1 gate could not
+     * see the failure mode it was built for - a write filed under whatever texture happened to be bound
+     * last, at a patch size that is not itself 512x512, touches no 512 record anywhere - so the fallback
+     * population is logged whole (under its own line budget) and the watched texture's writes are found
+     * in it by name on the reading side.
      */
     private void facet$filingResolve(TextureUploadContext stub, String op, int target, int resolved, int level,
             int x, int y, int width, int height) {
@@ -784,6 +802,15 @@ public final class TextureCaptureStore {
             return;
         }
         int[] resolution = ((CaptureUploadContext) stub).filingResolution(target);
+        if (facet$isFallbackResolution(resolution[0], resolution[2])) {
+            if (CaptureUploadContext.filingFallbackLine()) {
+                System.out.println("[Facet] FACET_FILING_FALLBACK op=" + op + " target=0x"
+                        + Integer.toHexString(target) + " level=" + level + " at=" + x + "," + y
+                        + " size=" + width + "x" + height + " bound=" + resolution[0]
+                        + " lastBound=" + resolution[1] + " resolved=" + resolution[2]);
+            }
+            return;
+        }
         boolean watched = facet$extent512(resolved) || facet$extent512(resolution[0]) || facet$extent512(resolution[1])
                 || (width == 512 && height == 512);
         if (!watched || !CaptureUploadContext.filingCensusLine()) {
@@ -793,6 +820,36 @@ public final class TextureCaptureStore {
                 + " level=" + level + " at=" + x + "," + y + " size=" + width + "x" + height
                 + " bound=" + resolution[0] + " lastBound=" + resolution[1] + " resolved=" + resolution[2]
                 + " fallback=" + (resolution[0] < 0 && resolution[2] != 0));
+    }
+
+    /**
+     * The extents whole-image announcements arrived with, keyed by GL texture name (packed
+     * {@code width << 32 | height}); census v2 only, noted at the {@code announceTextureUpload} seat.
+     * The announced-skip gate reads identity from here - what the texture was announced as - instead of
+     * from the capture store's recorded level-0 extent: an atlas's recorded extent passes through
+     * 512x512 while it is being stitched, which let every animated-sprite skip of the menu screen
+     * through the v1 gate and exhausted the skip budget before the watched texture was announced.
+     */
+    private final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap facet$announcedExtents =
+            new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
+
+    /**
+     * Records the extent a whole-image announcement arrived with. Noting is unconditional (one packed
+     * entry per announced texture); only the census's skip gate reads the record.
+     */
+    public void facet$noteAnnouncedExtent(int name, int width, int height) {
+        if (name > 0) {
+            this.facet$announcedExtents.put(name, ((long) width << 32) | (height & 0xFFFFFFFFL));
+        }
+    }
+
+    /** {@return whether the name's announced extent - its announcement identity - is 512x512} */
+    boolean facet$announced512(int name) {
+        if (name <= 0 || !this.facet$announcedExtents.containsKey(name)) {
+            return false;
+        }
+        long packed = this.facet$announcedExtents.get(name);
+        return (int) (packed >> 32) == 512 && (int) packed == 512;
     }
 
     /** The filing census's filed line: the resolved name's level serial after a filing attempt. */
@@ -1043,10 +1100,12 @@ public final class TextureCaptureStore {
                 if (CaptureUploadContext.FILING_CENSUS) {
                     // The announced skip is name-less by construction; the census names the texture the patch
                     // would have resolved to, so a skip that eats a real write is visible against its filings.
-                    // Gated to 512x512-extent names: ungated, the animated-sprite announcements of a menu
-                    // screen exhaust the line budget before the watched texture is ever announced.
+                    // Gated by announced identity (census v2): the resolved name must be a texture that was
+                    // itself announced at 512x512. The v1 gate read the capture store's recorded extent,
+                    // which an atlas passes through while being stitched, and the resulting flood of atlas
+                    // sprite skips exhausted the budget before the watched texture was ever announced.
                     int wouldResolve = stub.uploadTargetName(target);
-                    if (facet$extent512(wouldResolve) && CaptureUploadContext.filingSkipLine()) {
+                    if (facet$announced512(wouldResolve) && CaptureUploadContext.filingSkipLine()) {
                         System.out.println("[Facet] FACET_FILING_ANNOUNCE_SKIP level=" + level + " at=" + xOffset
                                 + "," + yOffset + " size=" + width + "x" + height + " wouldResolve=" + wouldResolve);
                     }
