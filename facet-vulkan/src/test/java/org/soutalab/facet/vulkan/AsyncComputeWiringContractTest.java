@@ -151,7 +151,8 @@ class AsyncComputeWiringContractTest {
         String lane = read(LANE1);
         assertTrue(lane.contains("boolean split = !packSource && async != null && image.levels > 1;"));
         assertTrue(lane.contains("recordHiZLevels(commandBuffer, stack, image, slot, 0, 1)"));
-        assertTrue(lane.contains("image.built = true;\n        hiZValid = !hiZGuarded;\n        return null;"));
+        assertTrue(lane.contains("image.built = true;\n        hiZValid = !hiZGuarded;\n        if (!packSource) {"));
+        assertTrue(lane.contains("hiZInlineBuilds++;\n        }\n        return null;"));
         assertTrue(lane.contains("if (source.computeValue != 0L)"));
         assertTrue(lane.contains(".sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)"));
     }
