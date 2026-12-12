@@ -7369,7 +7369,53 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Whether the JM tile-texture dump instrument is armed for this run. */
     static final boolean JM_TILE_DUMP =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.tileDump")
-                    || org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null;
+                    || org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null
+                    || JM_TILE_DUMP_EXTENT != null;
+    /**
+     * The extent-selected dump mode (q-facet-v040-1638, #1608): the parsed
+     * {@code facet.jm.tileDumpExtent=<w>x<h>} probe value, or null when unset or
+     * malformed. GL texture names are assigned per run, so a name list cannot
+     * reliably name the JourneyMap tile textures - the run-1 name was a different
+     * texture in run 2. In extent mode the dump instead scans the name space
+     * through the non-creating extent lookup and dumps every mirror whose
+     * level-0 extent matches, so the tile is identified by what it is, not by
+     * the name this run happened to give it.
+     */
+    static final int[] JM_TILE_DUMP_EXTENT = jmTileDumpExtent();
+    /** Highest GL texture name the extent-mode scan probes (names are small sequential ints). */
+    static final int JM_TILE_SCAN_MAX_NAME = 8192;
+    /** How many extent-matching textures one dump frame writes at most. */
+    static final int JM_TILE_EXTENT_DUMP_MAX = 64;
+
+    /** Reads the {@code facet.jm.tileDumpExtent} probe and parses it via {@link #jmParseTileDumpExtent}. */
+    static int[] jmTileDumpExtent() {
+        return jmParseTileDumpExtent(
+                org.soutalab.facet.core.FacetDebugFlags.probeString("facet.jm.tileDumpExtent"));
+    }
+
+    /** Parses a {@code <w>x<h>} extent value into {width, height}, or null when malformed. */
+    static int[] jmParseTileDumpExtent(String value) {
+        if (value == null) {
+            return null;
+        }
+        int split = value.indexOf('x');
+        if (split <= 0 || split == value.length() - 1) {
+            return null;
+        }
+        try {
+            int width = Integer.parseInt(value.substring(0, split).trim());
+            int height = Integer.parseInt(value.substring(split + 1).trim());
+            return width > 0 && height > 0 ? new int[] {width, height} : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    /** {@return whether an extent is the one the extent-mode dump selects}. */
+    static boolean jmExtentMatches(int[] extent) {
+        return extent != null && JM_TILE_DUMP_EXTENT != null
+                && extent[0] == JM_TILE_DUMP_EXTENT[0] && extent[1] == JM_TILE_DUMP_EXTENT[1];
+    }
     /** Window sequence and depth image of the most recent window a bracket group drew into. */
     long jmBracketDrawWinSeq = -1L;
     long jmBracketDrawDepthImage;
@@ -7490,6 +7536,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.owner == null) {
             return false;
         }
+        if (JM_TILE_DUMP_EXTENT != null) {
+            for (int textureName = 1; textureName <= JM_TILE_SCAN_MAX_NAME; textureName++) {
+                if (jmExtentMatches(this.owner.facet$textureExtent(textureName))) {
+                    return true;
+                }
+            }
+            return false;
+        }
         for (int textureName : JM_TILE_TEXTURE_NAMES) {
             if (this.owner.facet$textureExtent(textureName) != null) {
                 return true;
@@ -7500,6 +7554,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     void facet$jmDumpTiles() {
         this.jmTileDumpFrames++;
+        if (JM_TILE_DUMP_EXTENT != null) {
+            int dumped = 0;
+            for (int textureName = 1; textureName <= JM_TILE_SCAN_MAX_NAME
+                    && dumped < JM_TILE_EXTENT_DUMP_MAX; textureName++) {
+                int[] extent = this.owner.facet$textureExtent(textureName);
+                if (!jmExtentMatches(extent)) {
+                    continue;
+                }
+                java.nio.file.Path tilePath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
+                        "jm-tile-tex" + textureName + "-frame-" + this.frame.frameId + ".png");
+                boolean written = this.owner.facet$dumpTexturePng(textureName, tilePath);
+                if (written) {
+                    this.jmTileDumps++;
+                    dumped++;
+                }
+                System.out.println("[Facet] FACET_JM_TILE frame=" + this.frame.frameId
+                        + " tex=" + textureName
+                        + " extent=" + extent[0] + "x" + extent[1]
+                        + " png=" + written + " file=" + tilePath.getFileName());
+            }
+            System.out.println("[Facet] FACET_JM_TILE_EXTENT frame=" + this.frame.frameId
+                    + " extent=" + JM_TILE_DUMP_EXTENT[0] + "x" + JM_TILE_DUMP_EXTENT[1]
+                    + " dumped=" + dumped);
+            return;
+        }
         for (int textureName : JM_TILE_TEXTURE_NAMES) {
             int[] extent = this.owner.facet$textureExtent(textureName);
             java.nio.file.Path tilePath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
