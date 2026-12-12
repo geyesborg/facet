@@ -1012,6 +1012,61 @@ final class PresentSwapchain {
                         + " skyDraws=" + funnel.skyDrawsThisFrame
                         + " " + PixelSignatures.facet$skyBandSignature(presentFramePixels, funnel.targetWidth, funnel.targetHeight));
             }
+            // The C-03 main-target dump (q-facet-v040-1617): the frame target's own image at
+            // this same seat, written as a PNG plus a pure-colour census line. The presented
+            // dump of the same frame is the fixture's screenshot; shapes present here but
+            // absent there place the loss in the present/composition, shapes absent here
+            // place it in the draws themselves or a clear after them.
+            if (Lane2ImmediateRecorder.C03_MAIN_TARGET_DUMP_DIR != null
+                    && funnel.frameTarget != null && funnel.frameTarget.colorImage() != 0L
+                    && funnel.c03MainTargetDumps < Lane2ImmediateRecorder.C03_MAIN_TARGET_DUMP_COUNT) {
+                int presentNumber = seatOwner.framePresentedFromVulkan + 1;
+                int start = Lane2ImmediateRecorder.C03_MAIN_TARGET_DUMP_START;
+                int every = Math.max(1, Lane2ImmediateRecorder.C03_MAIN_TARGET_DUMP_EVERY);
+                if (presentNumber >= start && (presentNumber - start) % every == 0) {
+                    int[] targetPixels = seatOwner.facet$readImageRectangle(funnel.frameTarget.colorImage(), 0, 0,
+                            funnel.targetWidth, funnel.targetHeight, funnel.frameTarget.colorImageLayout());
+                    funnel.c03MainTargetDumps++;
+                    long pureRed = 0L, pureGreen = 0L, pureCyan = 0L, pureYellow = 0L, pureWhite = 0L, pureMagenta = 0L;
+                    if (targetPixels != null) {
+                        for (int pixel : targetPixels) {
+                            int rgb = pixel & 0xFFFFFF;
+                            if (rgb == 0xFF0000) { pureRed++; }
+                            else if (rgb == 0x00FF00) { pureGreen++; }
+                            else if (rgb == 0x00FFFF) { pureCyan++; }
+                            else if (rgb == 0xFFFF00) { pureYellow++; }
+                            else if (rgb == 0xFFFFFF) { pureWhite++; }
+                            else if (rgb == 0xFF00FF) { pureMagenta++; }
+                        }
+                    }
+                    String fileName = "maintarget-present-" + presentNumber + ".png";
+                    boolean written = false;
+                    if (targetPixels != null && funnel.targetWidth > 0 && funnel.targetHeight > 0) {
+                        try {
+                            java.awt.image.BufferedImage out = new java.awt.image.BufferedImage(
+                                    funnel.targetWidth, funnel.targetHeight,
+                                    java.awt.image.BufferedImage.TYPE_INT_ARGB);
+                            int[] argb = new int[targetPixels.length];
+                            for (int i = 0; i < targetPixels.length; i++) {
+                                argb[i] = 0xFF000000 | (targetPixels[i] & 0xFFFFFF);
+                            }
+                            out.setRGB(0, 0, funnel.targetWidth, funnel.targetHeight, argb, 0, funnel.targetWidth);
+                            java.nio.file.Path path = java.nio.file.Paths.get(
+                                    Lane2ImmediateRecorder.C03_MAIN_TARGET_DUMP_DIR, fileName);
+                            java.nio.file.Files.createDirectories(path.getParent());
+                            written = javax.imageio.ImageIO.write(out, "png", path.toFile());
+                        } catch (java.io.IOException | RuntimeException | LinkageError error) {
+                            written = false;
+                        }
+                    }
+                    System.out.println("[Facet] FACET_C03_MAIN_TARGET_DUMP present=" + presentNumber
+                            + " frame=" + frame.frameId
+                            + " pixels=" + (targetPixels == null ? -1 : targetPixels.length)
+                            + " pureRed=" + pureRed + " pureGreen=" + pureGreen + " pureCyan=" + pureCyan
+                            + " pureYellow=" + pureYellow + " pureWhite=" + pureWhite + " pureMagenta=" + pureMagenta
+                            + " written=" + written + " file=" + fileName);
+                }
+            }
             // Record the image identity before releasing the borrow. A borrowed
             // handle is diagnostic only after present. F2 captures before this point.
             long presentedCandidateImage = funnel.frameTarget.borrowedPresentImage() != null
