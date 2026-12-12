@@ -49,6 +49,47 @@ final class GroupLighting {
         return fresh;
     }
 
+    /** The identity rotation, in {@link ModelReplayInputCache#copyRotation}'s nine-float order. */
+    private static final float[] IDENTITY_ROTATION = {1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f};
+
+    private float[] lastHandLightParams;
+    private long lastHandLightGen = -1L;
+
+    /**
+     * The lit payload for a draw whose normals already live in eye space - the first-person hand bracket
+     * (#1545 stage 2). Vanilla sets the two standard item lights inside the hand bracket, under the hand
+     * modelview, and draws the held item under that same modelview, so the fixed-function result there is a
+     * function of the hand transform alone. The group path's modelview for a hand-bracket ITEM group instead
+     * carries the world camera rotation: the payload leg (q-facet-v040-1634, agera HD 620, CI run
+     * 49024869732) observed the held group's direction pair rotating rigidly with camera yaw - the pair's
+     * dot product preserved, the two directions swapped at yaw 180/270, the mirror symmetry of the standard
+     * item light pair - while the group's lightmap pair and the hand seed stayed yaw-invariant. Building the
+     * payload from that modelview therefore shades the held item by the background's direction. In the hand
+     * bracket the stored eye-space directions are already the pair vanilla shades with, so the payload is
+     * built with the identity rotation: the directions pass through, only normalised, with the same ambient
+     * and diffuse terms as the general path.
+     */
+    float[] facet$lightParamsEyeSpace(int[] state) {
+        if (state == null || state.length < 9 || state[8] == 0) {
+            return null;
+        }
+        long generation = b.immediateState.lightGeneration();
+        if (this.lastHandLightParams != null && generation == this.lastHandLightGen) {
+            return this.lastHandLightParams;
+        }
+        float[] computed = facet$lightParamsFromRotation(state, IDENTITY_ROTATION, this.lightParamsScratch);
+        if (computed == null) {
+            return null;
+        }
+        this.lastHandLightGen = generation;
+        if (this.lastHandLightParams != null && java.util.Arrays.equals(this.lastHandLightParams, computed)) {
+            return this.lastHandLightParams;
+        }
+        float[] fresh = computed.clone();
+        this.lastHandLightParams = fresh;
+        return fresh;
+    }
+
     private static boolean sameRotation(float[] mv, float[] cached) {
         return mv[0] == cached[0] && mv[1] == cached[1] && mv[2] == cached[2]
                 && mv[4] == cached[3] && mv[5] == cached[4] && mv[6] == cached[5]

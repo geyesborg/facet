@@ -11250,7 +11250,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.fog.snapshot(), null, color, null,
                         facet$resolveUnit1Tint(formatId),
                         org.soutalab.facet.vulkan.VulkanImmediateFormats.carriesNormal(formatId)
-                                ? this.lighting.facet$lightParams(state, modelView) : null,
+                                ? (formatId == org.soutalab.facet.vulkan.VulkanImmediateFormats.ITEM
+                                        && org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
+                                        ? this.lighting.facet$lightParamsEyeSpace(state)
+                                        : this.lighting.facet$lightParams(state, modelView)) : null,
                         this.immediateState.lightGeneration(),
                         this.owner.facet$lightmapForGroup(),
                         liveScissor == null ? null : facet$shareScissor(liveScissor),
@@ -12835,8 +12838,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // unless the batch's own state carries the lighting bit, and pipeline creation selects the lit
                 // form on that same bit, so a group carries the payload exactly when its pipeline reads the lit
                 // record layout, and never otherwise.
+                // #1545 stage 2: inside the renderHand bracket an ITEM group's payload is built eye-space
+                // (GroupLighting.facet$lightParamsEyeSpace) - the modelview captured here carries the world
+                // camera rotation, which the payload leg q-facet-v040-1634 showed rotating the held item's
+                // light pair with camera yaw while vanilla's hand lighting is yaw-invariant.
                 this.currentGroupLightParams = VulkanImmediateFormats.carriesNormal(formatId)
-                        ? this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView) : null;
+                        ? (formatId == VulkanImmediateFormats.ITEM
+                                && org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
+                                ? this.lighting.facet$lightParamsEyeSpace(this.currentGroupState)
+                                : this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView)) : null;
                 // The lighting generation captured with the payload: the enable bit is already in the state key, but a
                 // light whose direction or colour changed without a toggle must close the group as well, or the batches
                 // after the change are drawn with the payload of the batch before it (BH-05's remaining half).
