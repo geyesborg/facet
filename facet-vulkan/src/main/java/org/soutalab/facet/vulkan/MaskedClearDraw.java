@@ -90,7 +90,13 @@ import static org.lwjgl.vulkan.VK13.vkCmdEndRendering;
  * Lifetimes: pipelines are created lazily per (pass or format, attachment count, channel
  * mask, active slot) and destroyed through {@link VulkanRetireQueue}, which the backend
  * drains only after a successful wait; {@link #destroyIdle} clears the caches, so a draw
- * after a drain simply recreates what it needs.
+ * after a drain simply recreates what it needs. The exception is an instance whose draws
+ * are recorded into command buffers that are re-submitted indefinitely (the present
+ * blit's alpha fill): destroying its pipeline at an idle drain would leave those buffers
+ * naming a destroyed pipeline - and, once the handle is reused, an unrelated one - at
+ * their next submit (issue #1606). Such an instance is created with
+ * {@code retireOnIdle} false and its owner destroys it explicitly, after the buffers
+ * that name it are gone.
  */
 final class MaskedClearDraw {
 
@@ -104,6 +110,7 @@ final class MaskedClearDraw {
     private long vertexModule;
     private long fragmentModule;
     private boolean retireRegistered;
+    private final boolean retireOnIdle;
 
     private record DynamicKey(int colorFormat, int attachmentCount, int depthFormat, int channelMask, int activeSlot) {
     }
@@ -116,8 +123,13 @@ final class MaskedClearDraw {
     private long maskedDraws;
 
     MaskedClearDraw(VulkanContext context) {
+        this(context, true);
+    }
+
+    MaskedClearDraw(VulkanContext context, boolean retireOnIdle) {
         this.context = context;
         this.device = context.device();
+        this.retireOnIdle = retireOnIdle;
     }
 
     // ------------------------------------------------------------ pure decisions
@@ -422,7 +434,7 @@ final class MaskedClearDraw {
             this.vertexModule = shaderModule(SpirvShaders.loadBytes(SpirvShaders.CLEAR_MASK_VERTEX));
             this.fragmentModule = shaderModule(SpirvShaders.loadBytes(SpirvShaders.CLEAR_MASK_FRAGMENT));
         }
-        if (!this.retireRegistered) {
+        if (this.retireOnIdle && !this.retireRegistered) {
             this.retireRegistered = true;
             VulkanRetireQueue.retire(this.device.address(), this::destroyIdle);
         }

@@ -1834,11 +1834,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                         prepare.viewport(), null, prepare.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
-                if (pipelineStatsPool != 0L) {
+                // One statistics query per slot, reset once at the frame head, but two
+                // gbuffer passes per frame (opaque + translucent): beginning the same
+                // query for the second pass is VUID-vkCmdBeginQuery-None-00807 (query
+                // not reset between uses, issue #1606). The first pass records the
+                // statistics; the second runs unmeasured.
+                boolean recordGbufStats = pipelineStatsPool != 0L && !statsGbufRecorded[slot];
+                if (recordGbufStats) {
                     vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
                 }
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
-                if (pipelineStatsPool != 0L) {
+                if (recordGbufStats) {
                     vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1);
                     statsGbufRecorded[slot] = true;
                 }
@@ -2853,8 +2859,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private NonTerrainPackTarget stageTarget(String stageName, ActiveRenderTargets targets, int slot) {
         boolean isShadow = "shadow".equals(stageName);
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
-        long shapeKey = shapeKeyOf(targets.width(), targets.height(),
-                targets.colorAttachments().size(), depthFormat);
+        long shapeKey = stageHandleKeyOf(targets.width(), targets.height(),
+                targets.colorAttachments(), depthFormat, stateSpecEnabled, currentFrameBucket);
         var cache = isShadow ? shadowStageHandleCache : gbuffersStageHandleCache;
         Map<String, Long> handles = cache.get(shapeKey);
         if (handles == null) {
@@ -2888,6 +2894,26 @@ public final class PackFrameExecutor implements AutoCloseable {
     static long shapeKeyOf(int width, int height, int colorCount, int depthFormat) {
         return ((long) (width & 0xFFFFF) << 44) | ((long) (height & 0xFFFFF) << 24)
                 | ((long) (colorCount & 0xFF) << 16) | (depthFormat & 0xFFFFL);
+    }
+
+    /**
+     * The cache identity of one stage's non-terrain handle map. It must distinguish
+     * everything {@link #nonTerrainPipeline} distinguishes, because the map's values
+     * are that method's pipelines: the colour formats as the scope's views carry
+     * them (VK_FORMAT_UNDEFINED at a null-view slot) and the frame's state bucket,
+     * on top of the extent/count/depth shape. Keying on the shape alone handed a
+     * scope with an inactive (null-view) colour slot the pipelines built for a
+     * scope where that slot was real - a pipeline declaring a real format at a
+     * null attachment, VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912
+     * (issue #1606: the opaque/translucent/hand gbuffer scopes share extent,
+     * colour count and depth format but differ in their active colour sets).
+     */
+    static long stageHandleKeyOf(int width, int height,
+            List<ActiveRenderTargets.RenderTargetView> colors, int depthFormat,
+            boolean bucketEnabled, int bucket) {
+        return shapeKeyOf(width, height, colors.size(), depthFormat)
+                ^ fullscreenFormatKeyOf(colors, depthFormat)
+                ^ stateBucketKeyMix(bucketEnabled, bucket);
     }
 
     // -------------------------------------------------- state-bucket variants (q-0487)

@@ -61,6 +61,33 @@ class PackPerFrameAllocationContractTest {
                 "a depth-less shape never collides with a depth shape");
     }
 
+    @Test
+    @DisplayName("stage handle key: a null-view colour slot never shares pipelines with a real one (#1606)")
+    void stageHandleKeySeparatesNullViewSlots() {
+        var real = java.util.List.of(view(122), view(37), view(37));
+        var inactiveThird = java.util.List.of(view(122), view(37), view(0));
+        long base = PackFrameExecutor.stageHandleKeyOf(1280, 720, real, 126, false, 0);
+        assertEquals(base, PackFrameExecutor.stageHandleKeyOf(1280, 720, real, 126, false, 0),
+                "the same scope gives the same key");
+        assertNotEquals(base,
+                PackFrameExecutor.stageHandleKeyOf(1280, 720, inactiveThird, 126, false, 0),
+                "same extent/count/depth but a null-view slot is a different pipeline set "
+                        + "(VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912)");
+        assertNotEquals(base,
+                PackFrameExecutor.stageHandleKeyOf(1280, 720, real, 126, true, 1),
+                "the state bucket is part of the pipeline identity");
+        assertEquals(base,
+                PackFrameExecutor.stageHandleKeyOf(1280, 720, real, 126, false, 1),
+                "with state specialization off the bucket does not split the cache");
+    }
+
+    private static org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView view(int format) {
+        return new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                format == 0 ? 0L : 1L, format,
+                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE);
+    }
+
     // ------------------------------------------------------------ frame lists
 
     @Test

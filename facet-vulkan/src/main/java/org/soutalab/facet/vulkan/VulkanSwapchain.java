@@ -932,18 +932,27 @@ public final class VulkanSwapchain {
             // reported VUID-vkCmdDraw-None-09600 ("expects ... TRANSFER_SRC_OPTIMAL--instead, current layout is
             // VK_IMAGE_LAYOUT_PRESENT_SRC_KHR") for every readback this instrumentation made. The two barriers below are
             // what the copy needs: presentable -> transfer source, and back again so the next present is legal.
+            // The source scope must cover every writer that can have produced the presented image, not only
+            // the blit: the direct present (a shader pack's final pass, the HUD) and the composed present's
+            // alpha fill write it as a colour attachment, and their transition to PRESENT_SRC ends at
+            // BOTTOM_OF_PIPE with no destination access, so nothing else orders those writes before this
+            // copy. A transfer-only source scope let the copy's layout transition race colour-attachment
+            // writes still in flight on the same queue (found while bisecting issue #1606; the
+            // hang itself was the alpha fill's pipeline lifetime, below).
             org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer toTransfer =
                     org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
             toTransfer.get(0).sType$Default()
                     .oldLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR).newLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
                     .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                    .image(image).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .image(image).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT
+                            | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT);
             toTransfer.get(0).subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).baseMipLevel(0).levelCount(1)
                     .baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null,
-                    toTransfer);
+            vkCmdPipelineBarrier(commands,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, toTransfer);
             vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, copy);
             org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer backToPresent =
                     org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
@@ -3668,7 +3677,8 @@ public final class VulkanSwapchain {
         if (!PRESENT_MARKER && presentedAlphaFillWanted(this.views, imageIndex)) {
             recordSwapchainLayoutBarrier(stack, commands, this.images[imageIndex],
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
             presentAlphaFillDraw().recordDynamic(commands, stack, new long[] {this.views[imageIndex]},
                     this.format, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 8,
@@ -3700,10 +3710,19 @@ public final class VulkanSwapchain {
                 && views[imageIndex] != VK_NULL_HANDLE;
     }
 
-    /** {@return the alpha-only masked draw for the composed present, created on first use}. */
+    /**
+     * {@return the alpha-only masked draw for the composed present, created on first use}.
+     * <p>
+     * Its pipeline is recorded into the pre-recorded blit buffers, which are re-submitted
+     * for the swapchain generation's whole life, so it must not ride the retire queue: an
+     * idle drain destroying it left the next blit submit naming a destroyed (and by then
+     * possibly reused) pipeline handle - the device-lost hang of issue #1606, which only
+     * frames alternating direct and composed presents reproduced. It is destroyed in
+     * {@link #delete(boolean)} instead, after the blit set is discarded.
+     */
     private MaskedClearDraw presentAlphaFillDraw() {
         if (this.presentAlphaFillDraw == null) {
-            this.presentAlphaFillDraw = new MaskedClearDraw(this.context);
+            this.presentAlphaFillDraw = new MaskedClearDraw(this.context, false);
         }
         return this.presentAlphaFillDraw;
     }
@@ -4119,6 +4138,13 @@ public final class VulkanSwapchain {
         }
         if (drained) {
             discardPreRecorded();
+            // The alpha fill's pipeline outlives idle drains by design (see
+            // presentAlphaFillDraw); with the blit buffers that name it discarded and the
+            // queue drained, this is the one point destroying it is safe.
+            if (this.presentAlphaFillDraw != null) {
+                this.presentAlphaFillDraw.destroyIdle();
+                this.presentAlphaFillDraw = null;
+            }
         }
     }
 
