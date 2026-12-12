@@ -12798,6 +12798,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " unitEnabled=" + this.lightmapUnitEnabled
                             + " coords=" + (this.currentGroupLightmapCoords == null ? "null"
                                     : java.util.Arrays.toString(this.currentGroupLightmapCoords))
+                            + " params=" + (this.currentGroupLightParams == null ? "null"
+                                    : java.util.Arrays.toString(this.currentGroupLightParams))
+                            + " fog=" + (this.currentGroupFog == null ? "null"
+                                    : java.util.Arrays.toString(this.currentGroupFog))
+                            + " unit1Tint=" + (this.currentGroupUnit1Tint == null ? "null"
+                                    : java.util.Arrays.toString(this.currentGroupUnit1Tint))
                             + " texture=" + boundTexture);
                 }
                 // Translucency is a state rather than a layout, so the per-format counters cannot see it. This pair can, and it
