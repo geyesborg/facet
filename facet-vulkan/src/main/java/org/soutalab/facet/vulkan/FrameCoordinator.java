@@ -3275,6 +3275,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 this.reports.record("reference render: the Vulkan backend is not installed, so the frame is OpenGL");
             } else {
                 org.soutalab.facet.vulkan.FacetBackends.install(this.owner);
+                org.soutalab.facet.vulkan.PanoramaSinkRegistry.noteLiveContext(this.context);
             }
 
         }
