@@ -2,7 +2,9 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -87,6 +89,27 @@ class JmBracketContractTest {
         // Recorded writing, effectively not writing: the mask leaves nothing behind.
         assertTrue(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(1, 1, 519),
                 new int[] {1, 0, 7}));
+    }
+
+    /** The extent-mode selector (q-facet-v040-1638): a well-formed {@code <w>x<h>} parses. */
+    @Test
+    void tileDumpExtentParsesWellFormed() {
+        assertArrayEquals(new int[] {512, 512},
+                Lane2ImmediateRecorder.jmParseTileDumpExtent("512x512"));
+        assertArrayEquals(new int[] {256, 128},
+                Lane2ImmediateRecorder.jmParseTileDumpExtent("256x128"));
+    }
+
+    /** Malformed extent values select nothing instead of guessing a size. */
+    @Test
+    void tileDumpExtentRejectsMalformed() {
+        assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent(null));
+        assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent("512"));
+        assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent("x512"));
+        assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent("512x"));
+        assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent("0x512"));
+        assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent("512x-1"));
+        assertNull(Lane2ImmediateRecorder.jmParseTileDumpExtent("wide"));
     }
 
     /** An unpublished effective state is not judged: null and short inputs answer false. */
