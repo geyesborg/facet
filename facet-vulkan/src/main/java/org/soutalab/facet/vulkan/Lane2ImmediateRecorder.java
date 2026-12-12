@@ -11249,11 +11249,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         org.soutalab.facet.vulkan.ClipControlState.current().depthMode(),
                         this.fog.snapshot(), null, color, null,
                         facet$resolveUnit1Tint(formatId),
-                        org.soutalab.facet.vulkan.VulkanImmediateFormats.carriesNormal(formatId)
-                                ? (formatId == org.soutalab.facet.vulkan.VulkanImmediateFormats.ITEM
-                                        && org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
-                                        ? this.lighting.facet$lightParamsEyeSpace(state)
-                                        : this.lighting.facet$lightParams(state, modelView)) : null,
+                        facet$snapshotLightParams(formatId, state, modelView),
                         this.immediateState.lightGeneration(),
                         this.owner.facet$lightmapForGroup(),
                         liveScissor == null ? null : facet$shareScissor(liveScissor),
@@ -11764,6 +11760,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             line.append(site[i].getClassName()).append('.').append(site[i].getMethodName()).append(' ');
         }
         System.out.println(line);
+    }
+
+    /**
+     * The fast-path snapshot's light-payload selection (#1545 stage 2 included), split out of the snapshot
+     * seat to keep {@link #submitImmediateBatchBody} and its neighbours under HotSpot's HugeMethodLimit.
+     */
+    private float[] facet$snapshotLightParams(int formatId, int[] state, float[] modelView) {
+        return VulkanImmediateFormats.carriesNormal(formatId)
+                ? (formatId == VulkanImmediateFormats.ITEM
+                        && FramePassTimings.handSectionActive()
+                        ? this.lighting.facet$lightParamsEyeSpace(state)
+                        : this.lighting.facet$lightParams(state, modelView)) : null;
+    }
+
+    /**
+     * The group-open seat's light-payload selection (#1545 stage 2 included), split out of
+     * {@link #submitImmediateBatchBody}: the inline form pushed that method to 8003 bytes of bytecode,
+     * 3 bytes over HotSpot's 8000-byte HugeMethodLimit (CI run 49031575523).
+     */
+    private float[] facet$groupOpenLightParams(int formatId) {
+        return VulkanImmediateFormats.carriesNormal(formatId)
+                ? (formatId == VulkanImmediateFormats.ITEM
+                        && FramePassTimings.handSectionActive()
+                        ? this.lighting.facet$lightParamsEyeSpace(this.currentGroupState)
+                        : this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView)) : null;
     }
 
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
@@ -12842,11 +12863,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // (GroupLighting.facet$lightParamsEyeSpace) - the modelview captured here carries the world
                 // camera rotation, which the payload leg q-facet-v040-1634 showed rotating the held item's
                 // light pair with camera yaw while vanilla's hand lighting is yaw-invariant.
-                this.currentGroupLightParams = VulkanImmediateFormats.carriesNormal(formatId)
-                        ? (formatId == VulkanImmediateFormats.ITEM
-                                && org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
-                                ? this.lighting.facet$lightParamsEyeSpace(this.currentGroupState)
-                                : this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView)) : null;
+                this.currentGroupLightParams = facet$groupOpenLightParams(formatId);
                 // The lighting generation captured with the payload: the enable bit is already in the state key, but a
                 // light whose direction or colour changed without a toggle must close the group as well, or the batches
                 // after the change are drawn with the payload of the batch before it (BH-05's remaining half).
