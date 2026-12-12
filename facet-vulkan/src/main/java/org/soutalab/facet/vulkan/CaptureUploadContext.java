@@ -88,8 +88,13 @@ public final class CaptureUploadContext implements TextureUploadContext {
      */
     public void facet$dispatchCensus(String seat, String op, int target, int level, int x, int y,
             int width, int height) {
-        if (!FILING_CENSUS || !facet$dispatchGate(width, height)
-                || DISPATCH_CENSUS_LINES.getAndDecrement() <= 0) {
+        if (!FILING_CENSUS || !facet$dispatchGate(width, height)) {
+            return;
+        }
+        if (width == 512 && height == 512) {
+            BIND_CENSUS_WATCHED.add(filingResolution(target)[2]);
+        }
+        if (DISPATCH_CENSUS_LINES.getAndDecrement() <= 0) {
             return;
         }
         int[] resolution = filingResolution(target);
@@ -106,8 +111,13 @@ public final class CaptureUploadContext implements TextureUploadContext {
      */
     public static void facet$dispatchCensusBound(String seat, String op, int target, int level, int x,
             int y, int width, int height, int bound) {
-        if (!FILING_CENSUS || !facet$dispatchGate(width, height)
-                || DISPATCH_CENSUS_LINES.getAndDecrement() <= 0) {
+        if (!FILING_CENSUS || !facet$dispatchGate(width, height)) {
+            return;
+        }
+        if (width == 512 && height == 512) {
+            BIND_CENSUS_WATCHED.add(bound);
+        }
+        if (DISPATCH_CENSUS_LINES.getAndDecrement() <= 0) {
             return;
         }
         System.out.println("[Facet] FACET_DISPATCH seat=" + seat + " op=" + op + " target=0x"
@@ -117,6 +127,32 @@ public final class CaptureUploadContext implements TextureUploadContext {
 
     private static boolean facet$dispatchGate(int width, int height) {
         return (width <= 64 && height <= 64) || (width == 512 && height == 512);
+    }
+
+    /** Names established by a whole-512x512 dispatch, watched by the bind census below. */
+    private static final java.util.Set<Integer> BIND_CENSUS_WATCHED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private static final AtomicInteger BIND_CENSUS_LINES = new AtomicInteger(8192);
+
+    /**
+     * The bind census for #1608 (q-1654), seated at the bind dispatch itself: q-1651 proved the
+     * established tile's patches never reach the upload dispatch, so the next question is whether
+     * the mod ever even binds the established name in a patch context. Every bind of a name that a
+     * whole-512x512 dispatch established (the population the announcement creates) prints here,
+     * from both the raw-LWJGL Hint seat and the GlStateManager seat. Sibling tiles established the
+     * same way are the positive control: their names must appear, bound before each patch upload.
+     * A watched name that is never bound after establishment was dropped by the mod's own tile
+     * management; one that is bound but followed by no patch dispatch points inside the mod's
+     * upload condition. Armed by the same probe as the filing census.
+     */
+    public static void facet$bindCensus(String seat, int target, int texture) {
+        if (!FILING_CENSUS || texture <= 0 || !BIND_CENSUS_WATCHED.contains(texture)
+                || BIND_CENSUS_LINES.getAndDecrement() <= 0) {
+            return;
+        }
+        System.out.println("[Facet] FACET_BIND seat=" + seat + " target=0x"
+                + Integer.toHexString(target) + " texture=" + texture);
     }
 
     /** Bounded: a run reports the first few large re-specifications and deletions. */
