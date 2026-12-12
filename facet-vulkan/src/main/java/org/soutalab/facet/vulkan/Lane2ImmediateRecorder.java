@@ -15075,9 +15075,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Writes through TextureUtil arrive announced as well; for those the mirror's own serial check makes the call a
      * no-op once it has caught up. The atlas and the light map are refreshed by their own paths and never come here.
      */
+    /** {@return whether the #1608 filing census watches this texture (recorded level-0 extent 512x512)} */
+    private static boolean facet$filingWatched(int texture) {
+        if (!CaptureUploadContext.FILING_CENSUS) {
+            return false;
+        }
+        TextureCaptureStore store = VulkanTextureRegistry.captureStore();
+        return store.textureLevelParameter(texture, 0, 0x1000) == 512
+                && store.textureLevelParameter(texture, 0, 0x1001) == 512;
+    }
+
+    /** One filing-census refresh line (#1608): why a watched texture's refresh fired or did not. */
+    private static void facet$filingRefresh(int texture, String reason, long epoch, long serial, long applied) {
+        if (CaptureUploadContext.filingRefreshLine()) {
+            System.out.println("[Facet] FACET_FILING_REFRESH tex=" + texture + " reason=" + reason
+                    + " epoch=" + epoch + " serial=" + serial + " applied=" + applied);
+        }
+    }
+
     void facet$refreshRawWrites(int texture, org.soutalab.facet.vulkan.VulkanGlTexture mirror) {
         long epoch = VulkanTextureRegistry.captureStore().textureWriteEpoch();
+        boolean watched = facet$filingWatched(texture);
         if (epoch == Long.MIN_VALUE) {
+            if (watched) {
+                facet$filingRefresh(texture, "epoch-min", epoch, Long.MIN_VALUE, -1L);
+            }
             return;
         }
         if (mirror == null || mirror.image() == 0L || mirror.view() == 0L || mirror.sampler() == 0L
@@ -15087,11 +15109,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // tracked/untracked split below: a texture whose GL name is past the tracked bound (a mod that allocates
             // many textures - GregTech's bloom does, once per frame) used to reach the upload from the untracked branch,
             // which threw requireOwned's IllegalStateException and paid the ordering flush before it, per batch.
+            if (watched) {
+                facet$filingRefresh(texture, "mirror-unusable", epoch, Long.MIN_VALUE, -1L);
+            }
             return;
         }
         if (texture >= RAW_WRITE_TRACKED_IDS) {
             // GL names are small and dense; a name past this bound is not worth an array that size. The mirror's
             // own serial check keeps the untracked call cheap when nothing changed.
+            if (watched) {
+                facet$filingRefresh(texture, "untracked-apply", epoch,
+                        VulkanTextureRegistry.captureStore().textureUploadSerial(texture, 0), -1L);
+            }
             facet$applyRawWrites(texture, mirror);
             return;
         }
@@ -15101,6 +15130,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.rawWriteSerialApplied = java.util.Arrays.copyOf(this.rawWriteSerialApplied, grown);
         }
         if (this.rawWriteEpochChecked[texture] == epoch) {
+            if (watched) {
+                facet$filingRefresh(texture, "epoch-unchanged", epoch, Long.MIN_VALUE,
+                        this.rawWriteSerialApplied[texture]);
+            }
             return;
         }
         // Checked at this epoch whatever the outcome: a failing upload is retried when the next write lands anywhere,
@@ -15108,6 +15141,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.rawWriteEpochChecked[texture] = epoch;
         long serial = VulkanTextureRegistry.captureStore().textureUploadSerial(texture, 0);
         if (serial == Long.MIN_VALUE || serial == this.rawWriteSerialApplied[texture]) {
+            if (watched) {
+                facet$filingRefresh(texture,
+                        serial == Long.MIN_VALUE ? "serial-none" : "serial-unchanged", epoch, serial,
+                        this.rawWriteSerialApplied[texture]);
+            }
             return;
         }
         // The wrapper was checked at the top of this method: every path here has an owner of the image it may write.
@@ -15115,6 +15153,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // Only after the upload succeeded: marking first made a failed upload look applied, and the write would
             // never be retried.
             this.rawWriteSerialApplied[texture] = serial;
+            if (watched) {
+                facet$filingRefresh(texture, "applied", epoch, serial, serial);
+            }
+        } else if (watched) {
+            facet$filingRefresh(texture, "apply-failed", epoch, serial, this.rawWriteSerialApplied[texture]);
         }
     }
 

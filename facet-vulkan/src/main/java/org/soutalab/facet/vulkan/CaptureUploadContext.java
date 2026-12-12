@@ -26,6 +26,48 @@ public final class CaptureUploadContext implements TextureUploadContext {
 
     private static final boolean TARGET_FORMAT_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.targetFormatCensus");
 
+    /**
+     * Opt-in filing census for #1608 ({@code -Dfacet.debug.probes=facet.jm.filingCensus}): the producers in
+     * {@link TextureCaptureStore} and {@code facet$refreshRawWrites} log, for 512x512-extent textures only, how an
+     * upload's name was resolved, the level's upload serial after the filing, and why a refresh did or did not
+     * fire. Bounded so an armed leg cannot flood the log the limiter protects.
+     */
+    static final boolean FILING_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.filingCensus");
+
+    private static final AtomicInteger FILING_CENSUS_LINES = new AtomicInteger(2048);
+    private static final AtomicInteger FILING_SKIP_LINES = new AtomicInteger(2048);
+    private static final AtomicInteger FILING_REFRESH_LINES = new AtomicInteger(2048);
+
+    /** {@return whether one more filing-census resolve/filed line may be printed} */
+    static boolean filingCensusLine() {
+        return FILING_CENSUS && FILING_CENSUS_LINES.getAndDecrement() > 0;
+    }
+
+    /** {@return whether one more filing-census announced-skip line may be printed} */
+    static boolean filingSkipLine() {
+        return FILING_CENSUS && FILING_SKIP_LINES.getAndDecrement() > 0;
+    }
+
+    /** {@return whether one more filing-census refresh line may be printed} */
+    static boolean filingRefreshLine() {
+        return FILING_CENSUS && FILING_REFRESH_LINES.getAndDecrement() > 0;
+    }
+
+    /**
+     * The resolution {@link #uploadTargetName} performs, taken apart for the filing census:
+     * {@code {perUnitBound, lastBound, resolved}}. Proxy targets resolve to {@code -target} with both binding
+     * slots at -1, matching the early return in {@link #uploadTargetName}.
+     */
+    int[] filingResolution(int target) {
+        if (target == 0x8063 || target == 0x8064 || target == 0x8070 || target == 0x851B) {
+            return new int[] { -1, -1, -target };
+        }
+        int bound = NativeTextureBindings.current().boundTexture(target);
+        int lastBound = NativeTextureBindings.current().lastBoundTexture();
+        int resolved = bound < 0 ? lastBound : bound;
+        return new int[] { bound, lastBound, resolved < 0 ? 0 : resolved };
+    }
+
     /** Bounded: a run reports the first few large re-specifications and deletions. */
     private static final AtomicInteger RESPECIFIED_LINES = new AtomicInteger(8);
     private static final AtomicInteger DELETED_LINES = new AtomicInteger(8);
