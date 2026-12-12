@@ -2,6 +2,8 @@ package org.soutalab.facet.core.nativecomp;
 
 import java.util.Objects;
 
+import org.soutalab.facet.core.DebugProps;
+
 /**
  * Guard gate for the hybrid native title-screen panorama (#1609 step 1, successor of #1561).
  *
@@ -187,6 +189,6 @@ public final class PanoramaNativeGate {
 
     /** Reads the opt-out property; default is enabled (guards still gate every frame). */
     public static boolean nativeEnabledFromProperty() {
-        return Boolean.parseBoolean(System.getProperty("facet.native.panorama", "true"));
+        return DebugProps.bool("facet.native.panorama", true);
     }
 }
