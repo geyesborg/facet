@@ -11329,8 +11329,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         org.soutalab.facet.vulkan.ClipControlState.current().depthMode(),
                         this.fog.snapshot(), null, color, null,
                         facet$resolveUnit1Tint(formatId),
-                        org.soutalab.facet.vulkan.VulkanImmediateFormats.carriesNormal(formatId)
-                                ? this.lighting.facet$lightParams(state, modelView) : null,
+                        facet$snapshotLightParams(formatId, state, modelView),
                         this.immediateState.lightGeneration(),
                         this.owner.facet$lightmapForGroup(),
                         liveScissor == null ? null : facet$shareScissor(liveScissor),
@@ -11843,6 +11842,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         System.out.println(line);
     }
 
+    /**
+     * The fast-path snapshot's light-payload selection (#1545 stage 2 included), split out of the snapshot
+     * seat to keep {@link #submitImmediateBatchBody} and its neighbours under HotSpot's HugeMethodLimit.
+     */
+    private float[] facet$snapshotLightParams(int formatId, int[] state, float[] modelView) {
+        return VulkanImmediateFormats.carriesNormal(formatId)
+                ? (formatId == VulkanImmediateFormats.ITEM
+                        && FramePassTimings.handSectionActive()
+                        ? this.lighting.facet$lightParamsEyeSpace(state)
+                        : this.lighting.facet$lightParams(state, modelView)) : null;
+    }
+
+    /**
+     * The line-narrowing report, split out of {@link #submitImmediateBatchBody}: the #1545 stage-2
+     * payload selection at the group-open seat pushed that method to 8003 bytes of bytecode, 3 bytes
+     * over HotSpot's 8000-byte HugeMethodLimit (CI run 49031575523), and the group-open seat's shape
+     * is pinned by Bh29NormalLitContractTest, so the bytes come out of this cold report instead.
+     */
+    private void facet$noteLineNarrowed(float askedWidth, float drawnLineWidth, int drawMode, int formatId) {
+        this.immediateStatistics.noteLineBatchesNarrowed();
+        if (this.immediateStatistics.lineBatchesNarrowed() <= 4) {
+            System.out.println("[Facet] FACET_LINE_NARROWED requested=" + askedWidth
+                    + " drawn=" + drawnLineWidth + " (device range [" + this.facet$minLineWidth()
+                    + ", " + this.facet$maxLineWidth() + "], wideLines "
+                    + (this.context.wideLinesEnabled() ? "enabled" : "not enabled")
+                    + ") mode=" + drawMode + " format=" + formatId
+                    + " - drawn rather than refused, because a refusal draws nothing under GL-less");
+        }
+    }
+
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode, NativeGeometryBuffer retained) {
         if (!this.pendingRawWrites.isEmpty() && !this.immediateWindowBusy) {
@@ -11911,15 +11940,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             drawnLineWidth = facet$effectiveLineWidth(askedWidth, this.context.wideLinesEnabled(),
                     this.facet$minLineWidth(), this.facet$maxLineWidth());
             if (Math.abs(askedWidth - drawnLineWidth) > 0.01F) {
-                this.immediateStatistics.noteLineBatchesNarrowed();
-                if (this.immediateStatistics.lineBatchesNarrowed() <= 4) {
-                    System.out.println("[Facet] FACET_LINE_NARROWED requested=" + askedWidth
-                            + " drawn=" + drawnLineWidth + " (device range [" + this.facet$minLineWidth()
-                            + ", " + this.facet$maxLineWidth() + "], wideLines "
-                            + (this.context.wideLinesEnabled() ? "enabled" : "not enabled")
-                            + ") mode=" + drawMode + " format=" + formatId
-                            + " - drawn rather than refused, because a refusal draws nothing under GL-less");
-                }
+                facet$noteLineNarrowed(askedWidth, drawnLineWidth, drawMode, formatId);
             }
             reason = null;
         }
@@ -12915,8 +12936,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // unless the batch's own state carries the lighting bit, and pipeline creation selects the lit
                 // form on that same bit, so a group carries the payload exactly when its pipeline reads the lit
                 // record layout, and never otherwise.
+                // #1545 stage 2: inside the renderHand bracket an ITEM group's payload is built eye-space
+                // (GroupLighting.facet$lightParamsEyeSpace) - the modelview captured here carries the world
+                // camera rotation, which the payload leg q-facet-v040-1634 showed rotating the held item's
+                // light pair with camera yaw while vanilla's hand lighting is yaw-invariant.
                 this.currentGroupLightParams = VulkanImmediateFormats.carriesNormal(formatId)
-                        ? this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView) : null;
+                        ? (formatId == VulkanImmediateFormats.ITEM
+                                && org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
+                                ? this.lighting.facet$lightParamsEyeSpace(this.currentGroupState)
+                                : this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView)) : null;
                 // The lighting generation captured with the payload: the enable bit is already in the state key, but a
                 // light whose direction or colour changed without a toggle must close the group as well, or the batches
                 // after the change are drawn with the payload of the batch before it (BH-05's remaining half).
