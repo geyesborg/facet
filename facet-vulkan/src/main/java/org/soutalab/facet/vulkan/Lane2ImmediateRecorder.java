@@ -11775,16 +11775,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /**
-     * The group-open seat's light-payload selection (#1545 stage 2 included), split out of
-     * {@link #submitImmediateBatchBody}: the inline form pushed that method to 8003 bytes of bytecode,
-     * 3 bytes over HotSpot's 8000-byte HugeMethodLimit (CI run 49031575523).
+     * The line-narrowing report, split out of {@link #submitImmediateBatchBody}: the #1545 stage-2
+     * payload selection at the group-open seat pushed that method to 8003 bytes of bytecode, 3 bytes
+     * over HotSpot's 8000-byte HugeMethodLimit (CI run 49031575523), and the group-open seat's shape
+     * is pinned by Bh29NormalLitContractTest, so the bytes come out of this cold report instead.
      */
-    private float[] facet$groupOpenLightParams(int formatId) {
-        return VulkanImmediateFormats.carriesNormal(formatId)
-                ? (formatId == VulkanImmediateFormats.ITEM
-                        && FramePassTimings.handSectionActive()
-                        ? this.lighting.facet$lightParamsEyeSpace(this.currentGroupState)
-                        : this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView)) : null;
+    private void facet$noteLineNarrowed(float askedWidth, float drawnLineWidth, int drawMode, int formatId) {
+        this.immediateStatistics.noteLineBatchesNarrowed();
+        if (this.immediateStatistics.lineBatchesNarrowed() <= 4) {
+            System.out.println("[Facet] FACET_LINE_NARROWED requested=" + askedWidth
+                    + " drawn=" + drawnLineWidth + " (device range [" + this.facet$minLineWidth()
+                    + ", " + this.facet$maxLineWidth() + "], wideLines "
+                    + (this.context.wideLinesEnabled() ? "enabled" : "not enabled")
+                    + ") mode=" + drawMode + " format=" + formatId
+                    + " - drawn rather than refused, because a refusal draws nothing under GL-less");
+        }
     }
 
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
@@ -11855,15 +11860,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             drawnLineWidth = facet$effectiveLineWidth(askedWidth, this.context.wideLinesEnabled(),
                     this.facet$minLineWidth(), this.facet$maxLineWidth());
             if (Math.abs(askedWidth - drawnLineWidth) > 0.01F) {
-                this.immediateStatistics.noteLineBatchesNarrowed();
-                if (this.immediateStatistics.lineBatchesNarrowed() <= 4) {
-                    System.out.println("[Facet] FACET_LINE_NARROWED requested=" + askedWidth
-                            + " drawn=" + drawnLineWidth + " (device range [" + this.facet$minLineWidth()
-                            + ", " + this.facet$maxLineWidth() + "], wideLines "
-                            + (this.context.wideLinesEnabled() ? "enabled" : "not enabled")
-                            + ") mode=" + drawMode + " format=" + formatId
-                            + " - drawn rather than refused, because a refusal draws nothing under GL-less");
-                }
+                facet$noteLineNarrowed(askedWidth, drawnLineWidth, drawMode, formatId);
             }
             reason = null;
         }
@@ -12863,7 +12860,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // (GroupLighting.facet$lightParamsEyeSpace) - the modelview captured here carries the world
                 // camera rotation, which the payload leg q-facet-v040-1634 showed rotating the held item's
                 // light pair with camera yaw while vanilla's hand lighting is yaw-invariant.
-                this.currentGroupLightParams = facet$groupOpenLightParams(formatId);
+                this.currentGroupLightParams = VulkanImmediateFormats.carriesNormal(formatId)
+                        ? (formatId == VulkanImmediateFormats.ITEM
+                                && org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
+                                ? this.lighting.facet$lightParamsEyeSpace(this.currentGroupState)
+                                : this.lighting.facet$lightParams(this.currentGroupState, this.currentGroupModelView)) : null;
                 // The lighting generation captured with the payload: the enable bit is already in the state key, but a
                 // light whose direction or colour changed without a toggle must close the group as well, or the batches
                 // after the change are drawn with the payload of the batch before it (BH-05's remaining half).
