@@ -1,0 +1,211 @@
+package org.soutalab.facet.forge.nativecomp;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiMainMenu;
+import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.resources.IReloadableResourceManager;
+import net.minecraft.util.ResourceLocation;
+import org.soutalab.facet.core.nativecomp.NativePanoramaPlan;
+import org.soutalab.facet.core.nativecomp.PanoramaCallSite;
+import org.soutalab.facet.core.nativecomp.PanoramaNativeGate;
+import org.soutalab.facet.core.nativecomp.PanoramaNativeGate.FrameFacts;
+import org.soutalab.facet.core.nativecomp.PanoramaNativeGate.Result;
+import org.soutalab.facet.vulkan.nativecomp.NativePanoramaRecorder;
+import org.soutalab.facet.vulkan.nativecomp.PanoramaCommandSink;
+
+import java.io.InputStream;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Live call-site wiring for the native panorama (#1609 step 2).
+ *
+ * <p>Called at the head of the exact vanilla main menu's {@code drawScreen}
+ * (see {@code GuiMainMenuPanoramaMixin}). Each frame it collects the gate's
+ * facts from the live game through {@link PanoramaCallSite}:
+ *
+ * <ul>
+ *   <li>exact-screen identity — a {@code ==} class comparison against
+ *       {@code GuiMainMenu.class}; subclasses and replacements (CustomMainMenu,
+ *       FancyMenu, modpack menus) decline and keep capture, unchanged;</li>
+ *   <li>foreign-patch — conservative: a known custom-menu class loaded, or the
+ *       vanilla panorama entry method not resolvable on the vanilla class,
+ *       counts as foreign;</li>
+ *   <li>resources — the six faces are probed through the normal resource
+ *       manager, so resource packs keep working; a resource reload bumps the
+ *       generation (registered as a reload listener), which invalidates the
+ *       gate exactly as it invalidates texture mirrors;</li>
+ *   <li>frame-reader guarantee — true only while a production
+ *       {@link PanoramaCommandSink} is bound. No sink is bound yet, so today
+ *       every frame declines and the menu renders through capture exactly as
+ *       before: this wiring changes no rendered frame until the device sink
+ *       and the {@code renderSkybox} takeover seat land together.</li>
+ * </ul>
+ *
+ * <p>On {@code RENDER} (reachable only with a sink bound) the canonical plan
+ * is executed through {@link NativePanoramaRecorder}; on any decline or skip
+ * the method simply returns and vanilla's capture path proceeds untouched.
+ * All probing is failure-conservative: any exception declines the frame.
+ */
+public final class PanoramaNativeWiring {
+
+    private static final PanoramaNativeGate GATE = new PanoramaNativeGate();
+    private static final AtomicLong RESOURCE_GENERATION = new AtomicLong(1L);
+    private static volatile PanoramaCommandSink boundSink;
+    private static volatile boolean reloadListenerRegistered;
+    private static volatile Boolean foreignMenuLoadedCache;
+    private static volatile Boolean panoramaEntryResolvedCache;
+    private static volatile Field panoramaTimerField;
+
+    private PanoramaNativeWiring() {
+    }
+
+    /** Binds the production Vulkan sink. Until this is called, the gate always declines. */
+    public static void bindSink(PanoramaCommandSink sink) {
+        boundSink = sink;
+    }
+
+    /** Evaluates one main-menu frame; executes the plan only on RENDER with a sink bound. */
+    public static Result onMainMenuDraw(GuiScreen screen) {
+        try {
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc == null) {
+                return null;
+            }
+            ensureReloadListener(mc);
+            PanoramaCommandSink sink = boundSink;
+            FrameFacts facts = PanoramaCallSite.facts(
+                    screen,
+                    GuiMainMenu.class,
+                    panoramaEntryResolved(),
+                    foreignMenuLoaded(),
+                    PanoramaNativeGate.nativeEnabledFromProperty(),
+                    facesLoaded(mc),
+                    RESOURCE_GENERATION.get(),
+                    sink != null,
+                    panoramaTimer(screen));
+            Result result = GATE.evaluate(facts);
+            if (result.decision() == PanoramaNativeGate.Decision.RENDER && sink != null) {
+                new NativePanoramaRecorder().execute(NativePanoramaPlan.canonical(), sink);
+            }
+            return result;
+        } catch (Throwable t) {
+            // Failure-conservative: any probing or recording failure leaves the
+            // frame to the capture path, which is always the fallback (#1609).
+            return null;
+        }
+    }
+
+    private static void ensureReloadListener(Minecraft mc) {
+        if (reloadListenerRegistered) {
+            return;
+        }
+        synchronized (PanoramaNativeWiring.class) {
+            if (reloadListenerRegistered) {
+                return;
+            }
+            if (mc.getResourceManager() instanceof IReloadableResourceManager) {
+                ((IReloadableResourceManager) mc.getResourceManager())
+                        .registerReloadListener(manager -> RESOURCE_GENERATION.incrementAndGet());
+            }
+            reloadListenerRegistered = true;
+        }
+    }
+
+    /** Counts the six vanilla faces visible through the normal resource system. */
+    private static int facesLoaded(Minecraft mc) {
+        int loaded = 0;
+        for (String path : PanoramaNativeGate.FACE_RESOURCES) {
+            try (InputStream in = mc.getResourceManager()
+                    .getResource(new ResourceLocation(path)).getInputStream()) {
+                if (in != null) {
+                    loaded++;
+                }
+            } catch (Throwable t) {
+                break;
+            }
+        }
+        return loaded;
+    }
+
+    /** True when a known custom-menu implementation class is loaded. Cached: class loading is one-way. */
+    private static boolean foreignMenuLoaded() {
+        Boolean cached = foreignMenuLoadedCache;
+        if (cached != null) {
+            return cached;
+        }
+        boolean found = false;
+        for (String name : PanoramaCallSite.KNOWN_CUSTOM_MENU_CLASSES) {
+            try {
+                Class.forName(name, false, PanoramaNativeWiring.class.getClassLoader());
+                found = true;
+                break;
+            } catch (Throwable ignored) {
+                // Not loaded: keep probing the remaining known classes.
+            }
+        }
+        foreignMenuLoadedCache = found;
+        return found;
+    }
+
+    /**
+     * True when the vanilla panorama entry ({@code renderSkybox}) resolves on
+     * the exact vanilla class under either its MCP or SRG name. An unresolvable
+     * entry means the class shape was transformed or replaced: foreign.
+     */
+    private static boolean panoramaEntryResolved() {
+        Boolean cached = panoramaEntryResolvedCache;
+        if (cached != null) {
+            return cached;
+        }
+        boolean resolved = false;
+        for (String name : new String[]{"renderSkybox", "func_73971_a"}) {
+            try {
+                Method m = GuiMainMenu.class.getDeclaredMethod(name, int.class, int.class, float.class);
+                resolved = m.getDeclaringClass() == GuiMainMenu.class;
+                if (resolved) {
+                    break;
+                }
+            } catch (Throwable ignored) {
+                // Try the next name spelling.
+            }
+        }
+        panoramaEntryResolvedCache = resolved;
+        return resolved;
+    }
+
+    /**
+     * Reads {@code panoramaTimer} reflectively (MCP or SRG field name). If the
+     * field cannot be read, a monotonically increasing counter is returned
+     * instead: an unreadable timer never reports the same value twice in a
+     * row, so the gate simply never takes the skip path — it re-renders,
+     * which is the safe direction.
+     */
+    private static int panoramaTimer(GuiScreen screen) {
+        try {
+            Field field = panoramaTimerField;
+            if (field == null) {
+                for (String name : new String[]{"panoramaTimer", "field_73976_d"}) {
+                    try {
+                        field = GuiMainMenu.class.getDeclaredField(name);
+                        field.setAccessible(true);
+                        break;
+                    } catch (Throwable ignored) {
+                        // Try the next name spelling.
+                    }
+                }
+                if (field == null) {
+                    return FALLBACK_TIMER.incrementAndGet();
+                }
+                panoramaTimerField = field;
+            }
+            return Float.floatToRawIntBits(field.getFloat(screen));
+        } catch (Throwable t) {
+            return FALLBACK_TIMER.incrementAndGet();
+        }
+    }
+
+    private static final java.util.concurrent.atomic.AtomicInteger FALLBACK_TIMER =
+            new java.util.concurrent.atomic.AtomicInteger();
+}
