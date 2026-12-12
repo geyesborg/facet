@@ -3572,6 +3572,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap unit1SinglePixelTextures =
             new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
 
+    /**
+     * The name-lease generation each {@link #unit1SinglePixelTextures} entry was filed under
+     * (hardening audit q-facet-v040-1637, following PR #1531): the pixel map is keyed by the bare
+     * GL name and its removals ride the delete routes that reach this recorder, so a deletion on a
+     * route that never reaches it (a registry-side forget alone) would leave the previous owner's
+     * pixel standing for a recycled name. The stamp is the read door's defence: {@code
+     * facet$resolveUnit1Tint} drops an entry whose stamp no longer matches the name's current
+     * lease generation instead of tinting the new owner's draws with the old owner's colour.
+     */
+    final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap unit1SinglePixelLeaseGenerations =
+            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+
     {
         // L-7 (#1561): the absent-key default is opaque white, whose decode is null - the same answer
         // facet$resolveUnit1Tint gives for a missing entry - so a single get() there cannot confuse
@@ -3645,6 +3657,46 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     new CachedDynamicPixels(width, height, liveEntryVersion,
                             java.util.Arrays.copyOf(pixels, pixelCount)));
         }
+    }
+
+    /** Files a 1x1 pixel under the name's current lease generation (see {@link #unit1SinglePixelLeaseGenerations}). */
+    static void recordUnit1SinglePixel(
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap pixels,
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap leaseGenerations,
+            int glTextureId, int argb, int leaseGeneration) {
+        pixels.put(glTextureId, argb);
+        leaseGenerations.put(glTextureId, leaseGeneration);
+    }
+
+    /** Drops a name's 1x1 pixel and its lease stamp together. */
+    static void forgetUnit1SinglePixel(
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap pixels,
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap leaseGenerations,
+            int glTextureId) {
+        pixels.remove(glTextureId);
+        leaseGenerations.remove(glTextureId);
+    }
+
+    /**
+     * {@return the 1x1 pixel filed for {@code glTextureId} under its current lease, or
+     * {@code 0xFFFFFFFF} (the pixel map's absent-key default, which the caller must have set as
+     * the field does) when there is none}. An entry filed under an earlier lease of the name is
+     * dropped and reported absent: the name's new owner never announced this pixel, so it must
+     * not tint the new owner's draws.
+     */
+    static int unit1SinglePixel(
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap pixels,
+            it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap leaseGenerations,
+            int glTextureId, int currentLeaseGeneration) {
+        int argb = pixels.get(glTextureId);
+        if (argb == 0xFFFFFFFF) {
+            return argb;
+        }
+        if (leaseGenerations.get(glTextureId) != currentLeaseGeneration) {
+            forgetUnit1SinglePixel(pixels, leaseGenerations, glTextureId);
+            return 0xFFFFFFFF;
+        }
+        return argb;
     }
 
     /** Unit-1 1x1 tint captured when the open group was created, or null when unit 1 is inactive / not 1x1. */
@@ -5474,9 +5526,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             LightmapMirrorCensus.noteAnnounce(pixels);
         }
         if (width == 1 && height == 1) {
-            this.unit1SinglePixelTextures.put(glTextureId, pixels[0]);
+            recordUnit1SinglePixel(this.unit1SinglePixelTextures, this.unit1SinglePixelLeaseGenerations,
+                    glTextureId, pixels[0], GlsmNameLedger.current().leaseGeneration(glTextureId));
         } else {
-            this.unit1SinglePixelTextures.remove(glTextureId);
+            forgetUnit1SinglePixel(this.unit1SinglePixelTextures, this.unit1SinglePixelLeaseGenerations,
+                    glTextureId);
         }
         // The panorama's owner fix. The vanilla splash screen's white 256x256 canvas was uploaded for GL id 8 by
         // `Minecraft.drawSplashScreen <- SplashProgress.drawVanillaScreen`, and when that texture is deleted the
@@ -5991,7 +6045,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // Remembered so a later upload for a deleted id can be told from a re-creation (see announceDynamicTexture).
         this.forgottenByDelete.add(glTextureId);
-        this.unit1SinglePixelTextures.remove(glTextureId);
+        forgetUnit1SinglePixel(this.unit1SinglePixelTextures, this.unit1SinglePixelLeaseGenerations,
+                glTextureId);
         if (this.owner.atlasTexture != null && glTextureId == this.atlasSourceGlId) {
             this.owner.atlasTexture = null;
             this.atlasSourceGlId = 0;
@@ -22475,7 +22530,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // L-7 (#1561): one probe instead of containsKey + get. The map's default return value is
         // 0xFFFFFFFF (set at the field), which decodes to null - exactly the answer for a texture
         // with no 1x1 entry - so the single get cannot confuse an absent key with a stored pixel.
-        int argb = this.unit1SinglePixelTextures.get(unit1Tex);
+        // The probe also carries the lease check (q-facet-v040-1637): an entry filed under an
+        // earlier lease of this name is dropped inside the probe and reads as absent.
+        int argb = unit1SinglePixel(this.unit1SinglePixelTextures, this.unit1SinglePixelLeaseGenerations,
+                unit1Tex, GlsmNameLedger.current().leaseGeneration(unit1Tex));
         if (argb == 0xFFFFFFFF) {
             return null;
         }
