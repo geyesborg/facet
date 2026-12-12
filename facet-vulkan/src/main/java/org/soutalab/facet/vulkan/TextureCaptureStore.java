@@ -759,7 +759,49 @@ public final class TextureCaptureStore {
         if (isProxyTarget(target) || targetName == 0) {
             return;
         }
+        facet$filingResolve(stub, "texImage", target, targetName, level, 0, 0, width, extentHeight);
         this.fileTexImage(stub, targetName, level, width, height, extentHeight, depth, format, type, pixels);
+        facet$filingFiled(targetName, level);
+    }
+
+    /** {@return whether the name's recorded level-0 extent is the 512x512 the #1608 filing census watches} */
+    private boolean facet$extent512(int name) {
+        if (name <= 0) {
+            return false;
+        }
+        int[] extent = this.texLevels().get(texLevelKey(name, 0));
+        return extent != null && extent[0] == 512 && extent[1] == 512;
+    }
+
+    /**
+     * The filing census's resolve line (#1608, {@code facet.jm.filingCensus}): for an upload that touches a
+     * 512x512-extent texture - by resolved name, by either binding slot, or by its own size - print how the
+     * name was resolved, so a write filed under a fallback name shows the slot it fell through.
+     */
+    private void facet$filingResolve(TextureUploadContext stub, String op, int target, int resolved, int level,
+            int x, int y, int width, int height) {
+        if (!CaptureUploadContext.FILING_CENSUS || !(stub instanceof CaptureUploadContext)) {
+            return;
+        }
+        int[] resolution = ((CaptureUploadContext) stub).filingResolution(target);
+        boolean watched = facet$extent512(resolved) || facet$extent512(resolution[0]) || facet$extent512(resolution[1])
+                || (width == 512 && height == 512);
+        if (!watched || !CaptureUploadContext.filingCensusLine()) {
+            return;
+        }
+        System.out.println("[Facet] FACET_FILING_RESOLVE op=" + op + " target=0x" + Integer.toHexString(target)
+                + " level=" + level + " at=" + x + "," + y + " size=" + width + "x" + height
+                + " bound=" + resolution[0] + " lastBound=" + resolution[1] + " resolved=" + resolution[2]
+                + " fallback=" + (resolution[0] < 0 && resolution[2] != 0));
+    }
+
+    /** The filing census's filed line: the resolved name's level serial after a filing attempt. */
+    private void facet$filingFiled(int name, int level) {
+        if (!CaptureUploadContext.FILING_CENSUS || !facet$extent512(name) || !CaptureUploadContext.filingCensusLine()) {
+            return;
+        }
+        System.out.println("[Facet] FACET_FILING_FILED name=" + name + " level=" + level
+                + " serial=" + textureUploadSerial(name, level) + " epoch=" + textureWriteEpoch());
     }
 
     /**
@@ -781,7 +823,9 @@ public final class TextureCaptureStore {
             return;
         }
         stub.recordExtentForName(texture, level, internal, width, height);
+        facet$filingResolve(stub, "texImageForName", target, texture, level, 0, 0, width, height);
         this.fileTexImage(stub, texture, level, width, height, height, 1, format, type, pixels);
+        facet$filingFiled(texture, level);
     }
 
     /** Files one whole image's converted pixels under {@code targetName}'s level: the shared tail of both spellings. */
@@ -996,6 +1040,13 @@ public final class TextureCaptureStore {
             if (announced) {
                 facet$announcedRemainingMask = mask & ~bit;
                 facet$announcedCaptureSkips++;
+                if (CaptureUploadContext.FILING_CENSUS && CaptureUploadContext.filingCensusLine()) {
+                    // The announced skip is name-less by construction; the census names the texture the patch
+                    // would have resolved to, so a skip that eats a real write is visible against its filings.
+                    System.out.println("[Facet] FACET_FILING_ANNOUNCE_SKIP level=" + level + " at=" + xOffset + ","
+                            + yOffset + " size=" + width + "x" + height + " wouldResolve="
+                            + stub.uploadTargetName(target));
+                }
                 return;
             }
             facet$announcedRemainingMask = 0;
@@ -1005,7 +1056,10 @@ public final class TextureCaptureStore {
         // already converted - `animStub` beside `animMirror` says which of the two owns the cost.
         org.soutalab.facet.vulkan.FramePassTimings.begin("animStub");
         try {
-            this.texSubImageForName(stub, stub.uploadTargetName(target), level, xOffset, yOffset, width, height, format, type, pixels);
+            int resolved = stub.uploadTargetName(target);
+            facet$filingResolve(stub, "texSubImage", target, resolved, level, xOffset, yOffset, width, height);
+            this.texSubImageForName(stub, resolved, level, xOffset, yOffset, width, height, format, type, pixels);
+            facet$filingFiled(resolved, level);
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("animStub");
         }
