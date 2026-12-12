@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The name-resolution breakdown behind the #1608 filing census ({@code facet.jm.filingCensus}).
@@ -33,5 +35,33 @@ class FilingCensusContractTest {
         // The per-unit slot is the ledger's own answer for the target, not a cached copy.
         assertEquals(NativeTextureBindings.current().boundTexture(0x0DE1), resolution[0]);
         assertEquals(NativeTextureBindings.current().lastBoundTexture(), resolution[1]);
+    }
+
+    /**
+     * Census v2's fallback predicate: an empty per-unit slot is a fallback whatever name the write
+     * landed on - including 0, the complete fall the v1 extent gate could not see - while a proxy
+     * target's negative resolution is not a fallback and a bound resolution is not either.
+     */
+    @Test
+    void fallbackPredicateCoversTheCompleteFallButNotProxies() {
+        assertTrue(TextureCaptureStore.facet$isFallbackResolution(-1, 338));
+        assertTrue(TextureCaptureStore.facet$isFallbackResolution(-1, 0));
+        assertFalse(TextureCaptureStore.facet$isFallbackResolution(-1, -0x8064));
+        assertFalse(TextureCaptureStore.facet$isFallbackResolution(338, 338));
+    }
+
+    /**
+     * Census v2's skip gate reads announced identity: a name announced at 512x512 passes, a name
+     * announced at any other extent (the 1024x512 atlas whose recorded extent passes through 512x512
+     * while being stitched) does not, and neither does a name that was never announced.
+     */
+    @Test
+    void announcedIdentityGateUsesTheAnnouncedExtent() {
+        TextureCaptureStore store = VulkanTextureRegistry.captureStore();
+        store.facet$noteAnnouncedExtent(910001, 512, 512);
+        store.facet$noteAnnouncedExtent(910002, 1024, 512);
+        assertTrue(store.facet$announced512(910001));
+        assertFalse(store.facet$announced512(910002));
+        assertFalse(store.facet$announced512(910003));
     }
 }
