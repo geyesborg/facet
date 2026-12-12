@@ -435,8 +435,13 @@ public abstract class RenderItemMixin {
         scratch.finishDrawing();
         int[] data = facet$bytes(scratch);
         uploader.draw(scratch);
-        OpenGlHelper.lastBrightnessX = lastBl;
-        OpenGlHelper.lastBrightnessY = lastSl;
+        // #1545: restore through setLightmapTextureCoords, not a direct field write. A direct write
+        // updates only the vanilla static pair, so the max pair supplied above stays resident in the
+        // backend funnel pair and the GLSM mirror (the LightmapCoordsMixin dual forward is the only
+        // synchronisation between the three stores), and a later hand group is stamped from that live
+        // residue via CopyReadSide.facet$lightmapForGroup(). Routing the restore through the same call
+        // as facet$replay's finally returns all three stores to the entry pair.
+        OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastBl, lastSl);
         run.clear();
         return new Segment(data, shade, bl, sl, updateShading, updateLighting);
     }

@@ -124,6 +124,46 @@ class HandBrightnessPinContractTest {
     }
 
 
+    // ---- #1545: the emitSegment restore must not bypass the dual forward ----
+
+    private static String renderItemMixin() throws IOException {
+        return source("org/soutalab/facet/forge/mixin/core/RenderItemMixin.java");
+    }
+
+    /** The emitSegment body: from its signature to the next private method in the file. */
+    private static String emitSegmentBody(String mixin) {
+        int seat = mixin.indexOf("private Segment facet$emitSegment(");
+        assertTrue(seat >= 0, "facet$emitSegment was not found");
+        int end = mixin.indexOf("\n    private ", seat + 1);
+        return mixin.substring(seat, end > seat ? end : mixin.length());
+    }
+
+    @Test
+    void emitSegmentRestoreGoesThroughTheDualForward() throws IOException {
+        String body = emitSegmentBody(renderItemMixin());
+        assertFalse(body.contains("OpenGlHelper.lastBrightnessX ="),
+                "#1545: a direct field write restores only the vanilla static pair and leaves the "
+                        + "max pair resident in the funnel pair and the GLSM mirror");
+        assertFalse(body.contains("OpenGlHelper.lastBrightnessY ="),
+                "#1545: a direct field write restores only the vanilla static pair and leaves the "
+                        + "max pair resident in the funnel pair and the GLSM mirror");
+        int draw = body.indexOf("uploader.draw(scratch);");
+        int restore = body.indexOf(
+                "OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, lastBl, lastSl);");
+        assertTrue(draw >= 0 && restore > draw,
+                "#1545: after the draw, the entry pair (lastBl/lastSl) must be restored through "
+                        + "setLightmapTextureCoords so LightmapCoordsMixin's head hook dual-forwards "
+                        + "it to the backend funnel pair and the GLSM mirror");
+    }
+
+    @Test
+    void emitSegmentStillSuppliesTheMaxPairForItsOwnSegment() throws IOException {
+        String body = emitSegmentBody(renderItemMixin());
+        assertTrue(body.contains("Math.max(bl, lastBl)") && body.contains("Math.max(sl, lastSl)"),
+                "the fix is the restore symmetrisation only: the segment's own supply keeps the "
+                        + "existing max semantics, unchanged by this change");
+    }
+
     // ---- execution: the mirror seat the pin supplies ------------------------
 
     @Test
