@@ -1040,12 +1040,16 @@ public final class TextureCaptureStore {
             if (announced) {
                 facet$announcedRemainingMask = mask & ~bit;
                 facet$announcedCaptureSkips++;
-                if (CaptureUploadContext.FILING_CENSUS && CaptureUploadContext.filingCensusLine()) {
+                if (CaptureUploadContext.FILING_CENSUS) {
                     // The announced skip is name-less by construction; the census names the texture the patch
                     // would have resolved to, so a skip that eats a real write is visible against its filings.
-                    System.out.println("[Facet] FACET_FILING_ANNOUNCE_SKIP level=" + level + " at=" + xOffset + ","
-                            + yOffset + " size=" + width + "x" + height + " wouldResolve="
-                            + stub.uploadTargetName(target));
+                    // Gated to 512x512-extent names: ungated, the animated-sprite announcements of a menu
+                    // screen exhaust the line budget before the watched texture is ever announced.
+                    int wouldResolve = stub.uploadTargetName(target);
+                    if (facet$extent512(wouldResolve) && CaptureUploadContext.filingSkipLine()) {
+                        System.out.println("[Facet] FACET_FILING_ANNOUNCE_SKIP level=" + level + " at=" + xOffset
+                                + "," + yOffset + " size=" + width + "x" + height + " wouldResolve=" + wouldResolve);
+                    }
                 }
                 return;
             }

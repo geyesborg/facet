@@ -35,10 +35,22 @@ public final class CaptureUploadContext implements TextureUploadContext {
     static final boolean FILING_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.filingCensus");
 
     private static final AtomicInteger FILING_CENSUS_LINES = new AtomicInteger(2048);
+    private static final AtomicInteger FILING_SKIP_LINES = new AtomicInteger(2048);
+    private static final AtomicInteger FILING_REFRESH_LINES = new AtomicInteger(2048);
 
-    /** {@return whether one more filing-census line may be printed} */
+    /** {@return whether one more filing-census resolve/filed line may be printed} */
     static boolean filingCensusLine() {
         return FILING_CENSUS && FILING_CENSUS_LINES.getAndDecrement() > 0;
+    }
+
+    /** {@return whether one more filing-census announced-skip line may be printed} */
+    static boolean filingSkipLine() {
+        return FILING_CENSUS && FILING_SKIP_LINES.getAndDecrement() > 0;
+    }
+
+    /** {@return whether one more filing-census refresh line may be printed} */
+    static boolean filingRefreshLine() {
+        return FILING_CENSUS && FILING_REFRESH_LINES.getAndDecrement() > 0;
     }
 
     /**

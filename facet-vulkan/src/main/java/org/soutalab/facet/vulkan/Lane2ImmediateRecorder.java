@@ -15059,7 +15059,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** One filing-census refresh line (#1608): why a watched texture's refresh fired or did not. */
     private static void facet$filingRefresh(int texture, String reason, long epoch, long serial, long applied) {
-        if (CaptureUploadContext.filingCensusLine()) {
+        if (CaptureUploadContext.filingRefreshLine()) {
             System.out.println("[Facet] FACET_FILING_REFRESH tex=" + texture + " reason=" + reason
                     + " epoch=" + epoch + " serial=" + serial + " applied=" + applied);
         }
