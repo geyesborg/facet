@@ -178,6 +178,16 @@ public interface FacetBackend {
     }
 
     /**
+     * Hands the terrain path the dynamic-light service it gathers once per frame while a
+     * world is loaded. This is a world-boundary push, not per-frame work: the service itself
+     * reads the current client world and answers empty when none exists, and {@code null}
+     * (or {@link DynamicLightService#EMPTY}) means the backend gathers nothing. The default
+     * keeps no seat, so a backend without dynamic lights is unaffected.
+     */
+    default void facet$setDynamicLightService(DynamicLightService service) {
+    }
+
+    /**
      * Hands the frame's mod-supplied coloured light sources to the terrain path
      * (Colored Lux integration, q-facet-v041-0062): lights another mod has already
      * gathered for this frame, republished through that mod's own public API and

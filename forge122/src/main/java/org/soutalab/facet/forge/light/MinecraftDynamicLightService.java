@@ -118,6 +118,15 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
                 + " snapshotMismatch=" + snapshotWorldMismatches + " snapshotEmpty=" + snapshotEmpty;
     }
 
+    /**
+     * Drops the snapshot at a world boundary. The snapshot's world identity already keeps stale
+     * sources from raising another world's lighting, but the identity itself is a strong reference;
+     * clearing it here keeps an unloaded client world from being pinned until the next gather.
+     */
+    public static void clearWorldSnapshot() {
+        INSTANCE.clearSnapshot();
+    }
+
     private void clearSnapshot() {
         this.snapshotCount = 0;
         this.snapshotWorld = null;
