@@ -21,7 +21,9 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 102 registered keys -> ceil(102 / 16) * 16 + 16 = 128.
+     * Current basis: 103 registered keys -> ceil(103 / 16) * 16 + 16 = 128.
+     * (The 103rd key is {@code facet.native.panorama}, #1609 step 1: the opt-out for
+     * the hybrid native panorama guard gate, read directly in PanoramaNativeGate.)
      * (The 102nd key is {@code facet.vulkan.vsync}, #1396: it was read only through
      * {@link #probeString}, which searches the {@code facet.debug.probes} token list and
      * never the direct property, so a standalone {@code -Dfacet.vulkan.vsync=false} was
@@ -75,6 +77,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.swapchainImages",
             "facet.vulkan.vsync",
             "facet.vulkan.paceToRefresh",
+            "facet.native.panorama",
             "facet.vulkan.paceDivisor",
             "facet.vulkan.paceDivisorFifo",
             "facet.vulkan.presentTransferOnly",
