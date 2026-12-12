@@ -660,6 +660,28 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     int skyFrameProbeLines;
 
+    /**
+     * C-03 main-target dump (q-facet-v040-1617): the directory the present seat writes the
+     * Lane 3 main target's own image into, or null when disarmed. The C-03 verdict
+     * (facet-c03verdict-1213) left the seat downstream of the main draws: the draws record,
+     * submit and present with every census green, yet no probe shape reaches the presented
+     * image. Dumping the frame target itself at the present seat separates (a) the target
+     * never held the shapes (the replay draws paint nothing, or a later clear overwrites
+     * them) from (b) the target held them and the present/composition dropped them.
+     */
+    static final String C03_MAIN_TARGET_DUMP_DIR = System.getProperty("facet.debug.c03MainTargetDump");
+
+    static final int C03_MAIN_TARGET_DUMP_START =
+            Integer.getInteger("facet.debug.c03MainTargetDumpStart", 10).intValue();
+
+    static final int C03_MAIN_TARGET_DUMP_EVERY =
+            Integer.getInteger("facet.debug.c03MainTargetDumpEvery", 5).intValue();
+
+    static final int C03_MAIN_TARGET_DUMP_COUNT =
+            Integer.getInteger("facet.debug.c03MainTargetDumpCount", 8).intValue();
+
+    int c03MainTargetDumps;
+
     /** Sky draws issued in the frame that is running; the probe prints it for the frame that just ended. */
     int skyDrawsThisFrame;
 
