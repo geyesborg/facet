@@ -7366,11 +7366,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 ? new int[] {override}
                 : new int[] {286, 287, 288, 289};
     }
-    /** Whether the JM tile-texture dump instrument is armed for this run. */
-    static final boolean JM_TILE_DUMP =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.tileDump")
-                    || org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null
-                    || JM_TILE_DUMP_EXTENT != null;
     /**
      * The extent-selected dump mode (q-facet-v040-1638, #1608): the parsed
      * {@code facet.jm.tileDumpExtent=<w>x<h>} probe value, or null when unset or
@@ -7410,6 +7405,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return null;
         }
     }
+
+    /** Whether the JM tile-texture dump instrument is armed for this run. */
+    static final boolean JM_TILE_DUMP =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.tileDump")
+                    || org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDump") != null
+                    || JM_TILE_DUMP_EXTENT != null;
 
     /** {@return whether an extent is the one the extent-mode dump selects}. */
     static boolean jmExtentMatches(int[] extent) {
