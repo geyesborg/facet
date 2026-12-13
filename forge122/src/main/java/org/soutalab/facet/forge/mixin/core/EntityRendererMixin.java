@@ -239,10 +239,24 @@ public abstract class EntityRendererMixin {
         org.soutalab.facet.vulkan.FramePassTimings.end("wpWorldBorder");
     }
 
+    private float facet$handSavedLightmapX;
+    private float facet$handSavedLightmapY;
+    private boolean facet$handSavedLightmapUnitEnabled;
+    private boolean facet$handSavedStateValid;
+
     @Inject(method = "func_78476_b", at = @At("HEAD"), require = 0)
     private void facet$handPassTimedBegin(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("hand");
+        try {
+            this.facet$handSavedLightmapX = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessX;
+            this.facet$handSavedLightmapY = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessY;
+            FacetBackend backend = FacetBackends.current();
+            this.facet$handSavedLightmapUnitEnabled = backend != null && backend.isLightmapUnitEnabled();
+            this.facet$handSavedStateValid = true;
+        } catch (Throwable ignored) {
+            this.facet$handSavedStateValid = false;
+        }
         facet$seedHandLightmapFromPlayer();
     }
 
@@ -307,7 +321,48 @@ public abstract class EntityRendererMixin {
     @Inject(method = "func_78476_b", at = @At("RETURN"), require = 0)
     private void facet$handPassTimedEnd(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        // #1541/#1545: Restore the pre-hand lightmap state saved at HEAD so first-person mod
+        // renderers (e.g. GVCR2 guns) cannot leak lightmap coords or the unit enable into the
+        // subsequent HUD / hotbar pass or next frame; the canonical GL resets follow in
+        // facet$restoreHandExitState().
+        if (this.facet$handSavedStateValid) {
+            this.facet$handSavedStateValid = false;
+            try {
+                net.minecraft.client.renderer.OpenGlHelper.setLightmapTextureCoords(
+                        net.minecraft.client.renderer.OpenGlHelper.lightmapTexUnit,
+                        this.facet$handSavedLightmapX,
+                        this.facet$handSavedLightmapY);
+                FacetBackend backend = FacetBackends.current();
+                if (backend != null) {
+                    backend.setLightmapUnitEnabled(this.facet$handSavedLightmapUnitEnabled);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        facet$restoreHandExitState();
         org.soutalab.facet.vulkan.FramePassTimings.end("hand");
+    }
+
+    /**
+     * Restores canonical post-hand GL state at {@code renderHand} return (#1541): custom first-person
+     * weapon renderers (e.g. GVCR2 direct-GL guns) can leave active texture unit, colour, masks, depth
+     * function, or culling dirty across their Lane 3 excursion; restoring here prevents that residue
+     * from leaking into the GUI or the next frame's world pass.
+     */
+    private static void facet$restoreHandExitState() {
+        try {
+            net.minecraft.client.renderer.GlStateManager.setActiveTexture(
+                    net.minecraft.client.renderer.OpenGlHelper.defaultTexUnit);
+            net.minecraft.client.renderer.GlStateManager.enableTexture2D();
+            net.minecraft.client.renderer.GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+            net.minecraft.client.renderer.GlStateManager.colorMask(true, true, true, true);
+            net.minecraft.client.renderer.GlStateManager.depthMask(true);
+            net.minecraft.client.renderer.GlStateManager.depthFunc(org.lwjgl.opengl.GL11.GL_LEQUAL);
+            net.minecraft.client.renderer.GlStateManager.enableDepth();
+            net.minecraft.client.renderer.GlStateManager.enableCull();
+        } catch (RuntimeException | LinkageError ignored) {
+            // A state guard must never break the frame.
+        }
     }
 
     /**
@@ -405,6 +460,31 @@ public abstract class EntityRendererMixin {
                 } finally {
                     org.soutalab.facet.vulkan.FramePassTimings.end("wpAdapter");
                 }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * #1542: Snapshot vanilla world depth into the Hi-Z pyramid right before
+     * {@code if (this.renderHand) { GlStateManager.clear(256); this.renderHand(...); }}
+     * in {@code EntityRenderer.renderWorldPass} ({@code func_175068_a}).
+     */
+    @Inject(
+            method = "func_175068_a",
+            at = @At(
+                    value = "FIELD",
+                    target = "Lnet/minecraft/client/renderer/EntityRenderer;field_175074_C:Z",
+                    shift = org.spongepowered.asm.mixin.injection.At.Shift.BEFORE
+            ),
+            require = 0
+    )
+    private void facet$preHandWorldHiZ(int pass, float partialTicks, long finishTimeNano,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        try {
+            FacetBackend backend = FacetBackends.current();
+            if (backend != null) {
+                backend.recordPreHandWorldHiZ();
             }
         } catch (Throwable ignored) {
         }

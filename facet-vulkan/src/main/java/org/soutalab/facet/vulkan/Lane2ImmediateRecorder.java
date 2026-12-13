@@ -10214,6 +10214,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.worldPassSeen = true;
     }
 
+    /**
+     * #1542: Snapshot vanilla world depth into the Hi-Z pyramid BEFORE
+     * {@code EntityRenderer.renderWorldPass} clears depth ({@code GlStateManager.clear(256)})
+     * and draws {@code renderHand}. Without this boundary, {@link #endWorldPass()} builds Hi-Z
+     * after the hand clear has wiped world depth to 1.0 and {@code renderHand} has written
+     * close-up hand geometry into the depth buffer.
+     */
+    public void recordPreHandWorldHiZ() {
+        if (!this.worldPassActive || this.frame == null
+                || this.frame.vanillaHiZBuiltThisFrame
+                || this.frame.isPackExecutorFrame()) {
+            return;
+        }
+        if (this.fontBatch.facet$hasPendingWork()) {
+            facet$flushPendingFontBatch("pre-hand-hiz");
+        }
+        if (org.soutalab.facet.vulkan.lane2.VanillaLane2FastPath.ENABLED
+                && this.vanillaFastPath.size() > 0) {
+            this.vanillaFastPath.markWorldEnd();
+            facet$executeVanillaFastPath(false);
+        }
+        if (!this.immediateGroups.isEmpty()) {
+            this.flushPendingBeforeGlDraw();
+        }
+        if (this.frame.commandBuffer != null) {
+            DirectGlFrameBridge.closeConverterRendering(this.frame.commandBuffer);
+        }
+        this.frame.facet$recordWorldPassHiZBuild();
+    }
+
     public void endWorldPass() {
         // Pass boundary for the font batching (task-59): a held glyph run belongs to the pass it was started in, so it
         // goes out here rather than being appended to whatever the next pass submits.
@@ -12493,7 +12523,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     && this.currentGroupStateKey == stateKey
                     && this.currentGroupTextureImage != null
                     && liveTextureImage == this.currentGroupTextureImage
-                    && ((formatId != 1 && formatId != 3 && formatId != 5)
+                    && ((formatId != 1 && formatId != 3 && formatId != VulkanImmediateFormats.ITEM && formatId != 5)
                             || this.lightmapTexture == this.currentGroupLightmapImage)
                     && facet$groupMaterialMatches(formatId)
                     // No write to *this group's* texture since its mirror was taken, which is where raw GL writes are
@@ -12740,6 +12770,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     || this.groupChange.facet$fogMoved()
                     || !java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     || lightParamsMoved
+                    || facet$openGroupLightmapMoved()
                     // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
                     // batch offered to a group that already holds a batch starts a new group, so a group's
                     // vertex list is always a single primitive stream and the draw side's whole-list
@@ -14203,6 +14234,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     boolean facet$materialMatrixKnown;
 
+    /**
+     * #1130: Whether the open group samples the lightmap and the live lightmap coordinate pair
+     * moved since the group opened. Kept out of {@code submitImmediateBatchBody} so that method
+     * stays under the HotSpot huge-method limit.
+     */
+    boolean facet$openGroupLightmapMoved() {
+        return this.groupChange.facet$lightmapCoordsMoved(
+                (this.currentGroupState != null && this.currentGroupState.length > 8
+                        && this.currentGroupState[8] != 0)
+                || (this.currentGroupStateKey & ITEM_LIGHTMAP_KEY_BIT) != 0);
+    }
+
     boolean facet$groupMaterialMatches(int formatId) {
         this.facet$materialMatrixKnown = false;
         // The pass identity: a batch for another render target or viewport is not this group's (audit S10).
@@ -14238,8 +14281,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         // BH-05: a moved light payload splits only a lit group - the enable is in the state key already.
-        if (this.currentGroupState.length > 8 && this.currentGroupState[8] != 0
+        boolean currentGroupLit = this.currentGroupState.length > 8 && this.currentGroupState[8] != 0;
+        if (currentGroupLit
                 && this.immediateState.lightGeneration() != this.currentGroupLightGeneration) {
+            return false;
+        }
+        // #1130: a changed lightmap coordinate pair splits lit groups and lightmap-only ITEM groups
+        // so full-bright glow parts and world-lit body parts in the same texture/state do not merge.
+        if (this.groupChange.facet$lightmapCoordsMoved(
+                currentGroupLit || (this.currentGroupStateKey & ITEM_LIGHTMAP_KEY_BIT) != 0)) {
             return false;
         }
         if (!java.util.Arrays.equals(this.currentGroupProjection, this.glProjection)) {
@@ -14261,7 +14311,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.facet$materialMatrixKnown = true;
         return modelViewMatches;
     }
-
 
     /** {@code -Dfacet.debug.noAffineBake}, read once: the pre-transform check asks it per offer. */
     static final boolean NO_AFFINE_BAKE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.noAffineBake");
