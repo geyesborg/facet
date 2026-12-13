@@ -31,6 +31,7 @@ import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.common.property.ExtendedBlockState;
 import net.minecraftforge.common.property.IExtendedBlockState;
 import net.minecraftforge.registries.IRegistryDelegate;
+import org.soutalab.facet.core.geometry.FaceVariants;
 import org.soutalab.facet.forge.mixin.terrain.BlockColorsAccessor;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -136,6 +137,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] faceCell;          // [state * 6 + dir]
     private final int[] faceTintIndices;      // [state * 6 + dir]
     private final byte[] faceAlpha;        // [state * 6 + dir] baked vertex-colour alpha of the axis face
+    private final byte[] faceVariantClass; // [state * 6 + dir] FaceVariants class of the axis face
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
     private final int[][] tintIndices;      // per state, precomputed at build (D11-b P1-2)
     private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
@@ -258,6 +260,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.faceCell = tables.faceCell;
         this.faceTintIndices = tables.faceTintIndices;
         this.faceAlpha = tables.faceAlpha;
+        this.faceVariantClass = tables.faceVariantClass;
         this.faceGeneral = tables.faceGeneral;
         this.tintIndices = tables.tintIndices;
         this.neighborBrightness = tables.neighborBrightness;
@@ -695,6 +698,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             tables.faceCell[faceBase + dir] = 0;
             tables.faceTintIndices[faceBase + dir] = -1;
             tables.faceAlpha[faceBase + dir] = (byte) 0xFF;
+            tables.faceVariantClass[faceBase + dir] = 0;
             tables.faceGeneral[faceBase + dir] = false;
         }
         tables.tintIndices[id] = null;
@@ -1737,6 +1741,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
                     t.faceTintIndices[id * 6 + dir] = quad.getTintIndex();
                     t.faceAlpha[id * 6 + dir] = (byte) bakedAlphaByte(quad);
+                    t.faceVariantClass[id * 6 + dir] = (byte) variantClassOf(model, state, dir);
                 } else {
                     // Routing invariant (ruling section 5.3): a face whose UVs are a partial
                     // rectangle or rotated/flipped - or which has several quads - must not be
@@ -1942,6 +1947,63 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * to the general pool (the correspondence cannot be verified).
      */
     static boolean hasCanonicalFullSpriteUv(BakedQuad quad, int dir) {
+        return hasFullSpriteUv(quad, dir, 0);
+    }
+
+    /** Seeds tried per face; far above the four variants a class describes. */
+    private static final int VARIANT_PROBES = 32;
+
+    /**
+     * The {@link FaceVariants} class of one axis face. Vanilla picks a weighted variant as
+     * {@code abs((int) seed >> 16) % totalWeight}, so the seeds {@code k << 16} walk through the
+     * variants in order. A class applies only when that walk repeats every four steps and the
+     * variants differ in nothing but the orientation of the same full sprite. Any other face keeps
+     * its first variant.
+     */
+    static int variantClassOf(IBakedModel model, IBlockState state, int dir) {
+        if (!(model instanceof WeightedBakedModel)) {
+            return FaceVariants.NONE;
+        }
+        EnumFacing facing = EnumFacing.VALUES[dir];
+        int[] orientations = new int[FaceVariants.VARIANTS];
+        BakedQuad first = null;
+        for (int k = 0; k < VARIANT_PROBES; k++) {
+            List<BakedQuad> quads = safeQuads(model, state, facing, (long) k << 16);
+            if (quads.size() != 1) {
+                return FaceVariants.NONE;
+            }
+            BakedQuad quad = quads.get(0);
+            if (first == null) {
+                first = quad;
+            } else if (quad.getSprite() != first.getSprite() || quad.getTintIndex() != first.getTintIndex()
+                    || bakedAlphaByte(quad) != bakedAlphaByte(first)) {
+                return FaceVariants.NONE;
+            }
+            int orientation = fullSpriteOrientation(quad, dir);
+            if (orientation < 0) {
+                return FaceVariants.NONE;
+            }
+            if (k < FaceVariants.VARIANTS) {
+                orientations[k] = orientation;
+            } else if (orientations[k % FaceVariants.VARIANTS] != orientation) {
+                return FaceVariants.NONE;
+            }
+        }
+        return FaceVariants.classify(TerrainDirs.AXIS[dir] == 1, orientations);
+    }
+
+    /** How a full-sprite face is turned or mirrored against its canonical form, or -1. */
+    private static int fullSpriteOrientation(BakedQuad quad, int dir) {
+        for (int orientation = 0; orientation < 8; orientation++) {
+            if (hasFullSpriteUv(quad, dir, orientation)) {
+                return orientation;
+            }
+        }
+        return -1;
+    }
+
+    /** {@link #hasCanonicalFullSpriteUv} for the canonical assignment under an orientation. */
+    private static boolean hasFullSpriteUv(BakedQuad quad, int dir, int orientation) {
         TextureAtlasSprite sprite = quad.getSprite();
         if (sprite == null) {
             return false;
@@ -1964,6 +2026,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int vAxis = TerrainDirs.vAxis(dir);
         float plane = TerrainDirs.NEGATIVE[dir] ? 0.0f : 1.0f;
         boolean[][] seen = new boolean[2][2];
+        float[] expected = new float[2];
         for (int c = 0; c < 4; c++) {
             if (Math.abs(pos[c * 3 + axis] - plane) > CANONICAL_POSITION_EPSILON) {
                 return false;
@@ -1976,12 +2039,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 return false;
             }
             seen[a][b] = true;
-            float expectedU = CANONICAL_FLIP_U[dir] ? 1 - a : a;
-            float expectedV = CANONICAL_FLIP_V[dir] ? 1 - b : b;
+            FaceVariants.orient(orientation, CANONICAL_FLIP_U[dir] ? 1 - a : a,
+                    CANONICAL_FLIP_V[dir] ? 1 - b : b, expected);
             float localU = (uv[c * 2] - sprite.getMinU()) / du;
             float localV = (uv[c * 2 + 1] - sprite.getMinV()) / dv;
-            if (Math.abs(localU - expectedU) > CANONICAL_EPSILON
-                    || Math.abs(localV - expectedV) > CANONICAL_EPSILON) {
+            if (Math.abs(localU - expected[0]) > CANONICAL_EPSILON
+                    || Math.abs(localV - expected[1]) > CANONICAL_EPSILON) {
                 return false;
             }
         }
@@ -2733,6 +2796,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     @Override
     public int faceAlpha(int state, int dir) {
         return state >= 0 && state < stateCount ? faceAlpha[state * 6 + dir] & 0xFF : 255;
+    }
+
+    @Override
+    public int faceVariantClass(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceVariantClass[state * 6 + dir] : 0;
     }
 
     @Override
@@ -3551,6 +3619,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int[] faceCell;
         int[] faceTintIndices;
         byte[] faceAlpha;
+        byte[] faceVariantClass;
         boolean[] faceGeneral;
         int[][] tintIndices;
         boolean[] neighborBrightness;
@@ -3597,6 +3666,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             java.util.Arrays.fill(faceTintIndices, -1);
             faceAlpha = new byte[size * 6];
             java.util.Arrays.fill(faceAlpha, (byte) 0xFF);
+            faceVariantClass = new byte[size * 6];
             faceGeneral = new boolean[size * 6];
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];

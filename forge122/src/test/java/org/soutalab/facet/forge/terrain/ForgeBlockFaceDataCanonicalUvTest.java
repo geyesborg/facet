@@ -1,13 +1,21 @@
 package org.soutalab.facet.forge.terrain;
 
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.client.renderer.block.model.WeightedBakedModel;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.util.EnumFacing;
+import net.minecraft.block.state.IBlockState;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.geometry.FaceVariants;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -230,5 +238,89 @@ class ForgeBlockFaceDataCanonicalUvTest {
         BakedQuad noUv = new BakedQuad(data, -1, EnumFacing.SOUTH, sprite, true, noUvFormat);
         assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(noUv, TerrainDirs.SOUTH),
                 "a quad whose UVs cannot be read must escape to the general pool");
+    }
+
+    /** A cube whose every face shows the full sprite under one orientation. */
+    private static IBakedModel cube(TextureAtlasSprite sprite, int sideOrientation, int horizontalOrientation) {
+        return new IBakedModel() {
+            @Override
+            public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+                if (side == null) {
+                    return List.of();
+                }
+                int dir = side.getIndex();
+                int orientation = TerrainDirs.AXIS[dir] == 1 ? horizontalOrientation : sideOrientation;
+                float[][] locals = new float[4][2];
+                for (int c = 0; c < 4; c++) {
+                    FaceVariants.orient(orientation, FULL_LOCALS[c][0], FULL_LOCALS[c][1], locals[c]);
+                }
+                return List.of(quad(sprite, dir, locals));
+            }
+
+            @Override
+            public boolean isAmbientOcclusion() {
+                return true;
+            }
+
+            @Override
+            public boolean isGui3d() {
+                return true;
+            }
+
+            @Override
+            public boolean isBuiltInRenderer() {
+                return false;
+            }
+
+            @Override
+            public TextureAtlasSprite getParticleTexture() {
+                return sprite;
+            }
+
+            @Override
+            public ItemOverrideList getOverrides() {
+                return ItemOverrideList.NONE;
+            }
+        };
+    }
+
+    private static int classOf(IBakedModel model, int dir) {
+        IBlockState state = new Block(Material.ROCK) {}.getDefaultState();
+        return ForgeBlockFaceData.variantClassOf(model, state, dir);
+    }
+
+    @Test
+    void stoneStyleVariantsAreMirroredOnEveryFace() {
+        TextureAtlasSprite sprite = sprite();
+        WeightedBakedModel stone = new WeightedBakedModel.Builder()
+                .add(cube(sprite, 0, 0), 1).add(cube(sprite, 1, 1), 1)
+                .add(cube(sprite, 0, 3), 1).add(cube(sprite, 1, 2), 1).build();
+        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+            assertEquals(FaceVariants.MIRRORED, classOf(stone, dir), "dir " + dir);
+        }
+    }
+
+    @Test
+    void dirtStyleVariantsTurnTheHorizontalFacesOnly() {
+        TextureAtlasSprite sprite = sprite();
+        WeightedBakedModel dirt = new WeightedBakedModel.Builder()
+                .add(cube(sprite, 0, 0), 1).add(cube(sprite, 0, 5), 1)
+                .add(cube(sprite, 0, 3), 1).add(cube(sprite, 0, 6), 1).build();
+        assertEquals(FaceVariants.TURNED, classOf(dirt, TerrainDirs.UP));
+        assertEquals(FaceVariants.NONE, classOf(dirt, TerrainDirs.SOUTH));
+    }
+
+    @Test
+    void variantsTheRecordCannotExpressKeepTheFirstVariant() {
+        TextureAtlasSprite sprite = sprite();
+        WeightedBakedModel uneven = new WeightedBakedModel.Builder()
+                .add(cube(sprite, 0, 0), 2).add(cube(sprite, 1, 1), 1)
+                .add(cube(sprite, 0, 3), 1).add(cube(sprite, 1, 2), 1).build();
+        assertEquals(FaceVariants.NONE, classOf(uneven, TerrainDirs.SOUTH));
+        WeightedBakedModel otherSprite = new WeightedBakedModel.Builder()
+                .add(cube(sprite, 0, 0), 1).add(cube(largeSprite(), 1, 1), 1)
+                .add(cube(sprite, 0, 3), 1).add(cube(sprite, 1, 2), 1).build();
+        assertEquals(FaceVariants.NONE, classOf(otherSprite, TerrainDirs.SOUTH));
+        assertEquals(FaceVariants.NONE, classOf(cube(sprite, 0, 0), TerrainDirs.SOUTH));
     }
 }

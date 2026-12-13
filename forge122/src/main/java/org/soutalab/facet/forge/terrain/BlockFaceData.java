@@ -102,6 +102,14 @@ public interface BlockFaceData {
     }
 
     /**
+     * The {@link org.soutalab.facet.core.geometry.FaceVariants} class of this face: which list of
+     * position-picked orientations its sprite follows, or 0 when the face always looks the same.
+     */
+    default int faceVariantClass(int state, int dir) {
+        return 0;
+    }
+
+    /**
      * Whether this full-cube state's face on side {@code dir} escapes the axis path into the
      * general pool: the face's baked quads carry partial-rectangle or rotated/flipped UVs (or
      * the face has more than one quad), which the packed axis form cannot express. The mesher

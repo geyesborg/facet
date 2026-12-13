@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.terrain;
 
 import org.soutalab.facet.core.geometry.GeneralQuad;
+import org.soutalab.facet.core.geometry.FaceVariants;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 
 /**
@@ -750,6 +751,7 @@ public final class SectionMesher {
                     texture = tile.texture();
                     cellKey = tile.cell();
                 }
+                int variantClass = cellKey == data.faceCell(state, dir) ? data.faceVariantClass(state, dir) : 0;
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
                 // Per-corner smooth light/AO is checked via exact integer affine continuity in
                 // gridKeyC; both built-in and pack terrain shaders sample d.lightBase rather than
@@ -760,6 +762,9 @@ public final class SectionMesher {
                 if (options.requirements().mcEntity()) {
                     keyA |= (long) (data.mcEntityId(state) & 0xFFFF) << 45;
                 }
+                // Faces of one sprite merge only when they follow the same variant class; the
+                // orientation itself is per cell in the shader and does not split the merge.
+                keyA |= (long) variantClass << 61;
                 gridKeyA[g] = keyA;
                 // The cell key rides in keyB above the tint RGB and the baked alpha
                 // above the cell key: faces that merge must agree on all three exactly
@@ -845,8 +850,23 @@ public final class SectionMesher {
         int tintG = tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0;
         int tintB = tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0;
         int faceAlpha = data.faceAlpha(state, dir);
-        int w0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis, negativeFacing, cellU, cellV, faceAlpha);
+        // A connected-texture tile replaces the sprite and is drawn upright.
+        int variantClass = cellKey == data.faceCell(state, dir) ? data.faceVariantClass(state, dir) : 0;
+        int w0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis,
+                negativeFacing, cellU, cellV, faceAlpha);
         int w1 = PackedAxisQuad.packWord1(extentU, extentV, texture);
+        if (variantClass != FaceVariants.NONE) {
+            if (extentU == 1 && extentV == 1) {
+                // One block: pick here, so no vertex has to repeat the position hash.
+                int orientation = FaceVariants.orientation(variantClass, axis == 1, FaceVariants.pick(
+                        snapshot.sectionX() * 16 + cellX, snapshot.sectionY() * 16 + cellY,
+                        snapshot.sectionZ() * 16 + cellZ));
+                w0 = PackedAxisQuad.withOrientationFlips(w0, orientation);
+                w1 = PackedAxisQuad.withOrientationSwap(w1, orientation);
+            } else {
+                w1 = PackedAxisQuad.withVariantClass(w1, variantClass);
+            }
+        }
         int w2 = PackedAxisQuad.packWord2(cellU, cellV, skyLight, blockLight, shade);
         int w3 = PackedAxisQuad.packWord3(tintR, tintG, tintB, flags, faceAlpha);
         short aux = options.requirements().mcEntity() ? data.mcEntityId(state) : 0;
