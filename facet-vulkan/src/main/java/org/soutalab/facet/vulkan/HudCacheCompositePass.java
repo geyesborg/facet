@@ -79,6 +79,7 @@ final class HudCacheCompositePass {
     private long sampler;
     private long scaledSampler;
     private boolean scaledCompositeLogged;
+    private final long[] cachedDescriptorImages = new long[DESCRIPTOR_CACHE_CAPACITY];
     private final long[] cachedDescriptorViews = new long[DESCRIPTOR_CACHE_CAPACITY];
     private final long[] cachedDescriptorSamplers = new long[DESCRIPTOR_CACHE_CAPACITY];
     private final long[] cachedDescriptorSets = new long[DESCRIPTOR_CACHE_CAPACITY];
@@ -160,7 +161,7 @@ final class HudCacheCompositePass {
         }
 
         long activeSampler = scaledSource ? this.scaledSampler : this.sampler;
-        long descriptorSet = cachedOrAllocateDescriptorSet(stack, srcView, activeSampler);
+        long descriptorSet = cachedOrAllocateDescriptorSet(stack, srcImage, srcView, activeSampler);
 
         VkRenderingAttachmentInfo.Buffer colorAttachment = VkRenderingAttachmentInfo.calloc(1, stack);
         colorAttachment.get(0).sType$Default()
@@ -263,7 +264,28 @@ final class HudCacheCompositePass {
         }
     }
 
-    private long cachedOrAllocateDescriptorSet(MemoryStack stack, long srcView, long activeSampler) {
+    /**
+     * Returns the persistent descriptor set sampling {@code srcImage} through {@code srcView}.
+     * <p>
+     * The cache key is the (image, view, sampler) triple, never the view alone (#1608): a
+     * descriptor set stores the numeric view handle, and Vulkan may recycle a destroyed view's
+     * handle for a different image. The HUD cache faces are released and re-created in place
+     * (target release/reallocate, panorama source churn), so a view-only key can hand back a
+     * set whose handle now names another image - the composite then samples that image instead
+     * of the front face while every host-side readback of both faces stays clean, which is the
+     * exact shape of the 40-frame-periodic white disc measured on the q-facet-v040-1754 leg
+     * (white only in the post stage, on refresh/flip frames where face ownership churns).
+     * Keying on the image as well makes a recycled handle a cache miss, and the fresh set is
+     * written against the view's current image.
+     */
+    /** {@return whether a cached descriptor entry names exactly this (image, view, sampler)}. */
+    static boolean descriptorKeyMatches(long cachedImage, long cachedView, long cachedSampler,
+                                        long image, long view, long sampler) {
+        return cachedImage == image && cachedView == view && cachedSampler == sampler;
+    }
+
+    private long cachedOrAllocateDescriptorSet(MemoryStack stack, long srcImage, long srcView,
+                                               long activeSampler) {
         long retireGen = this.context.imageViewRetireGeneration();
         if (this.cachedRetireGeneration != retireGen) {
             for (int i = 0; i < this.cachedDescriptorCount; i++) {
@@ -273,7 +295,8 @@ final class HudCacheCompositePass {
             this.cachedRetireGeneration = retireGen;
         }
         for (int i = 0; i < this.cachedDescriptorCount; i++) {
-            if (this.cachedDescriptorViews[i] == srcView && this.cachedDescriptorSamplers[i] == activeSampler) {
+            if (descriptorKeyMatches(this.cachedDescriptorImages[i], this.cachedDescriptorViews[i],
+                    this.cachedDescriptorSamplers[i], srcImage, srcView, activeSampler)) {
                 return this.cachedDescriptorSets[i];
             }
         }
@@ -281,6 +304,7 @@ final class HudCacheCompositePass {
                 stack, srcView, activeSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         if (this.cachedDescriptorCount < DESCRIPTOR_CACHE_CAPACITY) {
             int slot = this.cachedDescriptorCount++;
+            this.cachedDescriptorImages[slot] = srcImage;
             this.cachedDescriptorViews[slot] = srcView;
             this.cachedDescriptorSamplers[slot] = activeSampler;
             this.cachedDescriptorSets[slot] = set;
@@ -288,6 +312,7 @@ final class HudCacheCompositePass {
             int slot = this.cachedDescriptorEvictCursor;
             this.cachedDescriptorEvictCursor = (slot + 1) % DESCRIPTOR_CACHE_CAPACITY;
             this.pipeline.retireDescriptorSet(this.cachedDescriptorSets[slot]);
+            this.cachedDescriptorImages[slot] = srcImage;
             this.cachedDescriptorViews[slot] = srcView;
             this.cachedDescriptorSamplers[slot] = activeSampler;
             this.cachedDescriptorSets[slot] = set;
@@ -298,6 +323,7 @@ final class HudCacheCompositePass {
     private void clearDescriptorCache() {
         this.cachedDescriptorCount = 0;
         this.cachedDescriptorEvictCursor = 0;
+        java.util.Arrays.fill(this.cachedDescriptorImages, 0L);
         java.util.Arrays.fill(this.cachedDescriptorViews, 0L);
         java.util.Arrays.fill(this.cachedDescriptorSamplers, 0L);
         java.util.Arrays.fill(this.cachedDescriptorSets, 0L);
