@@ -21,7 +21,9 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 103 registered keys -> ceil(103 / 16) * 16 + 16 = 128.
+     * Current basis: 111 registered keys -> ceil(111 / 16) * 16 + 16 = 128.
+     * (111th key: {@code facet.debug.panoramaStageReadback}, #1178 / q-facet-v040-1672:
+     * opt-in per-stage RGBA readback in PanoramaVulkanSink for faces/blur/composite.)
      * (The 103rd key is {@code facet.native.panorama}, #1609 step 1: the opt-out for
      * the hybrid native panorama guard gate, read directly in PanoramaNativeGate.)
      * (The 102nd key is {@code facet.vulkan.vsync}, #1396: it was read only through
@@ -137,6 +139,7 @@ public final class FacetDebugFlags {
             "facet.debug.packAttachmentReadbackPoints",
             "facet.debug.packAttachmentReadbackRegions",
             "facet.debug.packAttachmentReadbackTargets",
+            "facet.debug.panoramaStageReadback",
             "facet.debug.perfSampler",
             "facet.debug.periodicLogs",
             "facet.debug.quadCensusSections",
