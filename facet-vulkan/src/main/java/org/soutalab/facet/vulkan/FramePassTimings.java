@@ -1568,6 +1568,29 @@ public final class FramePassTimings {
     }
 
     /**
+     * {@return the most recently filed frame's own value for one bracket, in nanoseconds}, or -1
+     * when the pass timings measured no frame yet or the name is not a bracket.
+     * <p>
+     * The per-frame counterpart of {@link #windowMeansNanos()}: the means serve the other-split,
+     * which adds brackets, but {@link FrameTailTimings} correlates single frames, and a mean
+     * cannot say whether <em>this</em> tail frame was the one that paid for the shadow stage.
+     * The frame returned is the last one {@link #endFrame()} filed; the budget frame that reads
+     * it at its own filing is offset from it by the half frame the other-split documents, which
+     * the consumer's own comment carries.
+     */
+    public static long lastFrameBracketNanos(String name) {
+        if (written == 0) {
+            return -1L;
+        }
+        int index = indexOf(name);
+        if (index < 0) {
+            return -1L;
+        }
+        int slot = (written - 1) % CAPACITY;
+        return index < TOP_LEVEL.length ? topLevel[index][slot] : inside[index - TOP_LEVEL.length][slot];
+    }
+
+    /**
      * {@return how many frames the ring window currently holds}, for {@link FrameBudgetTimings}' other-split:
      * the two instruments' windows are compared, so each side must say how many frames its numbers cover.
      */

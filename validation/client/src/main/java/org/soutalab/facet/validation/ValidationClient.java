@@ -4733,6 +4733,7 @@ public final class ValidationClient {
         if (this.facet$tickStartedNanos != 0L) {
             long took = System.nanoTime() - this.facet$tickStartedNanos;
             this.facet$tickStartedNanos = 0L;
+            facet$publishFixtureTick(worldTicks, took);
             this.facet$tickCount++;
             this.facet$tickTotalNanos += took;
             if (took > this.facet$tickWorstNanos) this.facet$tickWorstNanos = took;
@@ -6876,6 +6877,38 @@ public final class ValidationClient {
      * renderer's own {@code GameLoopTiming} does not exist in the reference jar, and a slow tick that this renderer
      * causes is part of the frame interval the KPI compares.
      */
+    /** The reflective handle to {@code FrameTailTimings.noteFixtureTick}, resolved once. */
+    private static java.lang.reflect.Method facet$frameTailTickMethod;
+    private static boolean facet$frameTailTickResolved;
+
+    /**
+     * Publishes this fixture's own tick span to the renderer's tail correlation instrument
+     * ({@code FACET_FRAME_TAIL}), so its rows can carry the fixture's measurement of the
+     * tick beside the renderer's own tick parts instead of leaving the two to be reconciled
+     * by hand from separate reports (facet-tailseat-1213: the warmTickSlowest cross-reference
+     * was that manual step). This module cannot name the facet-vulkan class at compile time,
+     * so the call is reflective; any failure - the class absent, the method moved - simply
+     * leaves the instrument's fixture columns unmeasured, and the fixture's own statistics
+     * above are unaffected either way. Publishing is not measuring: the span and the tick
+     * number are the values the fixture already computed for its own summary.
+     */
+    private static void facet$publishFixtureTick(long tickIndex, long tookNanos) {
+        try {
+            if (!facet$frameTailTickResolved) {
+                facet$frameTailTickResolved = true;
+                Class<?> tail = Class.forName("org.soutalab.facet.vulkan.FrameTailTimings");
+                facet$frameTailTickMethod = tail.getMethod("noteFixtureTick", long.class, long.class);
+            }
+            if (facet$frameTailTickMethod != null) {
+                facet$frameTailTickMethod.invoke(null, tickIndex, tookNanos);
+            }
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // The instrument is a diagnostic seat, not fixture behaviour: lose the publish,
+            // never the tick.
+            facet$frameTailTickMethod = null;
+        }
+    }
+
     private String facet$fixtureTickSummary() {
         int count = this.facet$tickSampleCount;
         if (count <= 0) {

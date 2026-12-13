@@ -1562,6 +1562,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                     currentResizeGen, terrainDriver,
                     shadowCasterFingerprint, attachments.hasTerrainShadowSnapshot());
             shadowAction = shadowDecision.action();
+            // FACET_FRAME_TAIL correlation seat: publish this frame's shadow decision so the
+            // frame filing path can put it on the same line as the frame's fence wait. One
+            // volatile store; the values are already computed for the frame's own control flow.
+            org.soutalab.facet.vulkan.FrameTailTimings.noteShadowDecision(
+                    switch (shadowAction) {
+                        case FULL_RENDER -> org.soutalab.facet.vulkan.FrameTailTimings.SHADOW_REBUILT;
+                        case FULL_REUSE -> org.soutalab.facet.vulkan.FrameTailTimings.SHADOW_REUSED;
+                        case DYNAMIC_OVERLAY_UPDATE ->
+                                org.soutalab.facet.vulkan.FrameTailTimings.SHADOW_PARTIAL;
+                    });
             // q-0185 instrument gap: print shadow cache diagnostics on a fixed cadence
             // (first shadow frame, then every 300th).
             if (++shadowDecisionFrames % 300L == 1L) {
@@ -6837,6 +6847,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (pack.terrainPrograms().hasShadowPass()) {
                 shadowReuse.noteShadowGpuTimeNanos(sums.getOrDefault("shadow", 0L));
             }
+            // FACET_FRAME_TAIL correlation seat: publish this harvested frame's GPU stage
+            // split. The fullscreen stages have no single stage name - the fullscreen chain
+            // is the deferred, composite and final stages - so their sum is the fullscreen
+            // part. A stage absent from the harvest stays -1 (unmeasured); the shadow entry
+            // above already carries a real 0 for reuse frames by the time this runs.
+            long gpuFullscreen = -1L;
+            for (String stage : new String[] {"deferred", "composite", "final"}) {
+                Long stageNanos = sums.get(stage);
+                if (stageNanos != null) {
+                    gpuFullscreen = (gpuFullscreen < 0L ? 0L : gpuFullscreen) + stageNanos.longValue();
+                }
+            }
+            org.soutalab.facet.vulkan.FrameTailTimings.notePackGpuTimings(
+                    sums.getOrDefault("shadow", -1L),
+                    sums.getOrDefault("gbuffers", -1L),
+                    gpuFullscreen);
             stageTimingsNanos.putAll(sums);
             pendingSpanCounts[slot] = 0;
         }
