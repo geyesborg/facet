@@ -105,10 +105,16 @@ final class GroupChange {
         }
         float[] live = b.owner.facet$lightmapForCapture();
         float[] captured = b.currentGroupLightmapCoords;
+        boolean moved;
         if (live == null || captured == null) {
-            return live != captured;
+            moved = live != captured;
+        } else {
+            moved = captured[0] != live[0] || captured[1] != live[1];
         }
-        return captured[0] != live[0] || captured[1] != live[1];
+        if (moved) {
+            b.lightmapCoordSplits++;
+        }
+        return moved;
     }
 
     static final boolean FORCE_IDENTITY_TEXMAT = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.forceIdentityTexmat");

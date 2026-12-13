@@ -1494,6 +1494,23 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x0B50: { // GL_LIGHTING
                 org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
                 if (backend != null) backend.setLightingEnabled(enabled);
+                org.soutalab.facet.glcompat.GLStateManager.getLightingState().setEnabled(enabled);
+                break;
+            }
+            case 0x4000: // GL_LIGHT0
+            case 0x4001: { // GL_LIGHT1
+                int lightIndex = capability - 0x4000;
+                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                if (backend != null) backend.setLightEnabled(lightIndex, enabled);
+                org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStates =
+                        org.soutalab.facet.glcompat.GLStateManager.getLightStates();
+                if (lightIndex < lightStates.length) {
+                    lightStates[lightIndex].setEnabled(enabled);
+                }
+                break;
+            }
+            case 0x0B57: { // GL_COLOR_MATERIAL
+                org.soutalab.facet.glcompat.GLStateManager.getColorMaterial().setEnabled(enabled);
                 break;
             }
             // GL_BLEND is written to the Lane 2 mirror as well as the native record: the

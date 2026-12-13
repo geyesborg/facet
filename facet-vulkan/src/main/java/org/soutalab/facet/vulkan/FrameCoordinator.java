@@ -2925,6 +2925,8 @@ public void setLastFrameReachedQueue(boolean reached) {
      * consumer, even though a build was recorded (q-facet-v040-1611).
      */
     long worldEndHiZInlineBuilds;
+    long worldEndHiZAsyncBuilds;
+    long preHandHiZCalls;
 
     /**
      * The host seat for the fixed template's S3 stage (FrameCoordinator calls this at its
@@ -3039,6 +3041,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         long hiZInlineBuildsBefore = this.owner.lane1.hiZInlineBuildCount();
         boolean spanRecorded = facet$recordHiZSpan();
         if (spanRecorded) {
+            this.worldEndHiZAsyncBuilds++;
             this.vanillaHiZBuiltThisFrame = true;
         } else {
             // q-facet-v040-1611: a null span result is ambiguous — on the
@@ -3963,13 +3966,6 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
         this.slotDeferredTokens[slot] = 0;
         this.scheduler.noteCompleted(slot, this.scheduler.slotSubmitSequence(slot));
-        // Stage 2's reset gate, seated at the confirmation itself: the slot's linear-ring slices are the
-        // GPU's no longer, whichever route observed the completion. The wait-only wiring this replaces
-        // left poll-confirmed slots unrecycled - the poll is the dominant confirmation route and never
-        // enters the wait - so their ring cursor accumulated across reuses until the slot pinned at
-        // capacity and every record of a window was refused (the stage-4 legs' droppedDraws). The reset
-        // stays hold-aware: a consumer still holding slices of this slot defers it to its last release.
-        this.context.facet$resetFrameLinearSlot(slot);
         // Queue order: this submission's completion implies every earlier one finished too, and the
         // scheduler's noteCompleted records exactly that.
         if (this.slotCommandStates[slot].state() == VulkanCommandBufferState.State.PENDING) {
@@ -3980,6 +3976,12 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
         VulkanContext.noteCompletionConfirmed(lostDevice);
         facet$onSubmissionConfirmed();
+        // Stage 2's reset gate, seated AFTER facet$onSubmissionConfirmed() (#1541/#1542/#1130):
+        // releaseRetiredImmediateGroups() inside facet$onSubmissionConfirmed() releases the retired
+        // ring holds for this slot first so the slot reset below reclaims the cursor
+        // immediately instead of deferring while retired holds are still live (which caused slot 0
+        // to grow monotonically to 32 MiB and throw FrameRingExhaustedException on even frames).
+        this.context.facet$resetFrameLinearSlot(slot);
     }
 
 
@@ -4188,6 +4190,13 @@ public void setLastFrameReachedQueue(boolean reached) {
         this.lastStage = null;
         this.vanillaHiZBuiltThisFrame = false;
         this.worldEndHiZSkippedThisFrame = false;
+        // #1542: Never let an unconsumed deferred depth-only main clear (e.g. from the previous
+        // frame's HUD setupOverlayRendering()) cross a frame boundary and wipe Lane 1 terrain depth
+        // ahead of the first Lane 3 vehicle draw in the new frame.
+        if (this.funnel != null && this.funnel.deferredMainPreClear != null) {
+            this.funnel.deferredMainPreClear = null;
+            this.funnel.deferredDepthClearsDroppedAtFrameBegin++;
+        }
     }
 
     /** Whether a stack-frame class is one of the three seats the monolith split into (E7): the

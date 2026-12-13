@@ -85,6 +85,74 @@ class Issue1541ClusterContractTest {
 
 
 
+    @Test
+    void frameCoordinatorResetsFrameLinearSlotAfterSubmissionConfirmed() throws IOException {
+        String src = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java");
+        int start = src.indexOf("void facet$noteSlotConfirmed(");
+        assertTrue(start >= 0, "facet$noteSlotConfirmed must exist");
+        String window = src.substring(start, Math.min(src.length(), start + 2200));
+        int onConfirmed = window.indexOf("facet$onSubmissionConfirmed();");
+        int resetSlot = window.indexOf("this.context.facet$resetFrameLinearSlot(slot);");
+        assertTrue(onConfirmed >= 0 && resetSlot > onConfirmed,
+                "facet$resetFrameLinearSlot(slot) must run AFTER facet$onSubmissionConfirmed() so retired ring holds are released first");
+    }
+
+    @Test
+    void lane2ImmediateRecorderGatesRingAllocationsOnOpenFrameBuffer() throws IOException {
+        String src = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
+        int meshStart = src.indexOf("VulkanDynamicMesh facet$newImmediateMesh()");
+        assertTrue(meshStart >= 0, "facet$newImmediateMesh must exist");
+        String meshWindow = src.substring(meshStart, Math.min(src.length(), meshStart + 800));
+        assertTrue(meshWindow.contains("this.targetRegistry.currentIsMain() && this.frame.frameBufferOpen"),
+                "facet$newImmediateMesh must gate FrameLinearRing allocation on this.frame.frameBufferOpen");
+
+        int fontStart = src.indexOf("private FontBatch.MappedRun facet$allocateFontSlice(");
+        assertTrue(fontStart >= 0, "facet$allocateFontSlice must exist");
+        String fontWindow = src.substring(fontStart, Math.min(src.length(), fontStart + 500));
+        assertTrue(fontWindow.contains("!this.frame.frameBufferOpen"),
+                "facet$allocateFontSlice must gate FrameLinearRing allocation on this.frame.frameBufferOpen");
+    }
+
+    @Test
+    void directGlStateTrackerBumpsLightingGenerationAndSeedsCurrentColor() throws IOException {
+        String tracker = read("facet-vulkan/src/main/java/org/soutalab/facet/glcompat/backend/DirectGlStateTracker.java");
+        assertTrue(tracker.contains("GLStateManager.bumpLightingGeneration();"),
+                "syncLightingFromImmediate must bump GLStateManager.lightingGeneration when lighting state changes");
+        assertTrue(tracker.contains("GLStateManager.seedCurrentColor("),
+                "syncFromRegister must seed GLSM current color from Lane2ImmediateState");
+
+        int lightGenBefore = org.soutalab.facet.glcompat.GLSMLighting.getLightingGeneration();
+        org.soutalab.facet.glcompat.GLStateManager.bumpLightingGeneration();
+        assertTrue(org.soutalab.facet.glcompat.GLSMLighting.getLightingGeneration() > lightGenBefore,
+                "bumpLightingGeneration must increment lightingGeneration");
+
+        int colorGenBefore = org.soutalab.facet.glcompat.GLStateManager.getColorGeneration();
+        org.soutalab.facet.glcompat.GLStateManager.seedCurrentColor(0.25f, 0.5f, 0.75f, 0.3f);
+        assertTrue(org.soutalab.facet.glcompat.GLStateManager.getColorGeneration() > colorGenBefore,
+                "seedCurrentColor must bump colorGeneration when color changes");
+        var color = org.soutalab.facet.glcompat.GLStateManager.getColor();
+        assertTrue(Math.abs(color.getRed() - 0.25f) < 1e-4f
+                && Math.abs(color.getGreen() - 0.5f) < 1e-4f
+                && Math.abs(color.getBlue() - 0.75f) < 1e-4f
+                && Math.abs(color.getAlpha() - 0.3f) < 1e-4f,
+                "seedCurrentColor must store RGBA into GLSM current color");
+        // Restore default white so subsequent tests see clean state.
+        org.soutalab.facet.glcompat.GLStateManager.seedCurrentColor(1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    @Test
+    void facetTerrainDriverExemptsRidingAndLargeEntitiesBeforeResidencyCheck() throws IOException {
+        String driver = read("forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        int start = driver.indexOf("public boolean isEntityVisible(");
+        assertTrue(start >= 0, "isEntityVisible must exist");
+        String body = driver.substring(start, Math.min(driver.length(), start + 2200));
+        int ridingExempt = body.indexOf("entity.isRiding()");
+        int largeExempt = body.indexOf("entity.width >= 1.5f");
+        int residencyCheck = body.indexOf("resident.contains(k)");
+        assertTrue(ridingExempt >= 0 && largeExempt > ridingExempt && residencyCheck > largeExempt,
+                "#1542: riding and large-entity exemptions must run before single-point section residency check");
+    }
+
     private static void setField(Object target, String name, Object value) throws Exception {
         var field = target.getClass().getDeclaredField(name);
         field.setAccessible(true);

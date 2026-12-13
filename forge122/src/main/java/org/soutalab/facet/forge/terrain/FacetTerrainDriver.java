@@ -1154,6 +1154,23 @@ public final class FacetTerrainDriver {
      * stage frustum-culls terrain itself; an entity culled on a stale visibility set would pop).
      */
     public boolean isEntityVisible(net.minecraft.entity.Entity entity) {
+        // Everything Culling (Step 2/3, ledger R-173) + #1542: exempt players, riding/ridden,
+        // glowing, ignoreFrustumCheck, and large/multi-block entities (GVCR2 aircraft/tanks,
+        // Flan's vehicles) BEFORE the single-point section residency check so an aircraft or
+        // vehicle whose origin sits in an empty/non-resident section never pops out.
+        if (entity instanceof net.minecraft.entity.player.EntityPlayer
+                || entity.isBeingRidden()
+                || entity.isRiding()
+                || entity.isGlowing()
+                || entity.ignoreFrustumCheck) {
+            return true;
+        }
+        net.minecraft.util.math.AxisAlignedBB box = entity.getRenderBoundingBox();
+        if (entity.width >= 1.5f || entity.height >= 2.2f
+                || (box != null && ((box.maxX - box.minX) >= 1.5 || (box.maxZ - box.minZ) >= 1.5
+                || (box.maxY - box.minY) >= 2.2))) {
+            return true;
+        }
         int sx = net.minecraft.util.math.MathHelper.floor(entity.posX) >> 4;
         int sy = net.minecraft.util.math.MathHelper.floor(entity.posY) >> 4;
         int sz = net.minecraft.util.math.MathHelper.floor(entity.posZ) >> 4;
@@ -1162,21 +1179,8 @@ public final class FacetTerrainDriver {
                 || !present.contains(k))) {
             return false;
         }
-        // Everything Culling (Step 2/3, ledger R-173): exempt players, riding/ridden, glowing,
-        // and ignoreFrustumCheck entities; conservatively keep when backend or AABB is absent.
-        if (entity instanceof net.minecraft.entity.player.EntityPlayer
-                || entity.isBeingRidden()
-                || entity.isRiding()
-                || entity.isGlowing()
-                || entity.ignoreFrustumCheck) {
-            return true;
-        }
         FacetBackend backend = FacetBackends.current();
-        if (backend == null) {
-            return true;
-        }
-        net.minecraft.util.math.AxisAlignedBB box = entity.getRenderBoundingBox();
-        if (box == null) {
+        if (backend == null || box == null) {
             return true;
         }
         // Coarse section-level skip only when the entity AABB stays within this single section.

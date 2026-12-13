@@ -386,6 +386,12 @@ final class BackendDiagnostics {
                 + " worldEndHiZFrameEndSuppressions=" + frame.worldEndHiZFrameEndSuppressions
                 + " worldEndHiZNullBuilds=" + frame.worldEndHiZNullBuilds
                 + " worldEndHiZInlineBuilds=" + frame.worldEndHiZInlineBuilds
+                + " worldEndHiZAsyncBuilds=" + frame.worldEndHiZAsyncBuilds
+                + " preHandHiZCalls=" + frame.preHandHiZCalls
+                + " deferredDepthClearsDropped=" + funnel.deferredDepthClearsDroppedAtFrameBegin
+                        + "/" + funnel.deferredDepthClearsDroppedBeforeLane1
+                + " lightmapCoordSplits=" + funnel.lightmapCoordSplits
+                + " lane3LightingSyncs=" + org.soutalab.facet.glcompat.backend.DirectGlStateTracker.lightingSyncCount()
                 + " timestampClosedAttempts=" + funnel.timestampClosedAttempts
                 + " tsClosedLast=" + (funnel.tsClosedLastSite == null ? "none"
                         : funnel.tsClosedLastFrame + ":" + funnel.tsClosedLastSlot + ":"

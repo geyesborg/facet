@@ -43,9 +43,14 @@ import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.*;
  * Extracted from DirectGlRuntime (split stage 4); the draw assembly and the framebuffer
  * domain read the tracked values through the shell's reference to this tracker.
  */
-final class DirectGlStateTracker {
+public final class DirectGlStateTracker {
 
     private final DirectGlRuntime shell;
+    private static long lightingSyncCount;
+
+    public static long lightingSyncCount() {
+        return lightingSyncCount;
+    }
 
     // Excursion-exit matrix scratch for syncToRegister: every consumer of these
     // arrays copies out of them (the register's MemorySegment copy, the mirror's
@@ -340,11 +345,74 @@ final class DirectGlStateTracker {
             this.frontFaceMode = raster.frontFace();
             this.polygonOffsetFactor = raster.polygonOffsetFactor();
             this.polygonOffsetUnits = raster.polygonOffsetUnits();
+            // #1541 / #1130: Seed GLSM fixed-function lighting from Lane 2's immediate state.
+            // In SINGLE_TABLE mode, GlStateManagerMixin writes enableLighting/enableLight/glLight/
+            // glLightModel/enableColorMaterial only to RenderStateTable and cancels the GL call,
+            // so GLSM never sees RenderHelper.enableStandardItemLighting() or RenderExhaust's
+            // disableLighting(). Without this seed, Lane 3 FFP guns shade dark/flicker black and
+            // aircraft glow parts stay lit instead of unlit.
+            syncLightingFromImmediate(immediate);
+            GLStateManager.seedCurrentColor(
+                    immediate.colorRed(), immediate.colorGreen(),
+                    immediate.colorBlue(), immediate.colorAlpha());
         } else {
             float[] matrix = new float[16];
             register.currentMatrix(matrix);
             GLSMMatrices.setModelViewMatrix(new Matrix4f().set(matrix));
         }
+    }
+
+    /**
+     * Seeds GLSM fixed-function lighting state from Lane 2's {@link Lane2ImmediateState} at
+     * excursion entry (#1541 / #1130), value-guarded so unchanged lighting causes zero stack churn.
+     */
+    private static void syncLightingFromImmediate(Lane2ImmediateState immediate) {
+        boolean changed = false;
+        boolean lightingEnabled = immediate.lightingEnabled();
+        if (GLStateManager.getLightingState().isEnabled() != lightingEnabled) {
+            GLStateManager.getLightingState().setEnabled(lightingEnabled);
+            changed = true;
+        }
+        if (lightingEnabled && !GLStateManager.getColorMaterial().isEnabled()) {
+            GLStateManager.getColorMaterial().setEnabled(true);
+            changed = true;
+        }
+        org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStates = GLStateManager.getLightStates();
+        org.soutalab.facet.glcompat.stacks.LightStateStack[] lightData = GLStateManager.getLightDataStates();
+        float[] dirs = immediate.lightDirections();
+        float[] diffuse = immediate.lightDiffuse();
+        for (int i = 0; i < 2 && i < lightStates.length && i < lightData.length; i++) {
+            boolean wantLight = immediate.lightEnabled(i);
+            if (lightStates[i].isEnabled() != wantLight) {
+                lightStates[i].setEnabled(wantLight);
+                changed = true;
+            }
+            int base = i * 3;
+            org.soutalab.facet.glcompat.stacks.LightStateStack ls = lightData[i];
+            float dx = dirs[base], dy = dirs[base + 1], dz = dirs[base + 2];
+            float dr = diffuse[base], dg = diffuse[base + 1], db = diffuse[base + 2];
+            if (ls.position.x != dx || ls.position.y != dy || ls.position.z != dz || ls.position.w != 0.0f
+                    || ls.diffuse.x != dr || ls.diffuse.y != dg || ls.diffuse.z != db || ls.diffuse.w != 1.0f
+                    || ls.ambient.x != 0.0f || ls.ambient.y != 0.0f || ls.ambient.z != 0.0f || ls.ambient.w != 1.0f) {
+                ls.beforeModify();
+                ls.position.set(dx, dy, dz, 0.0f);
+                ls.diffuse.set(dr, dg, db, 1.0f);
+                ls.ambient.set(0.0f, 0.0f, 0.0f, 1.0f);
+                changed = true;
+            }
+        }
+        float[] ambient = immediate.lightAmbient();
+        org.soutalab.facet.glcompat.stacks.LightModelStateStack lms = GLStateManager.getLightModel();
+        if (lms.ambient.x != ambient[0] || lms.ambient.y != ambient[1]
+                || lms.ambient.z != ambient[2] || lms.ambient.w != 1.0f) {
+            lms.beforeModify();
+            lms.ambient.set(ambient[0], ambient[1], ambient[2], 1.0f);
+            changed = true;
+        }
+        if (changed) {
+            GLStateManager.bumpLightingGeneration();
+        }
+        lightingSyncCount++;
     }
 
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
@@ -406,6 +474,14 @@ final class DirectGlStateTracker {
             // in the household ledger, like the blend and cull outcomes above.
             raster.frontFace(this.frontFaceMode);
             raster.polygonOffset(this.polygonOffsetFactor, this.polygonOffsetUnits);
+            // #1541 / #1130: Write back lighting enable toggles left by a Lane 3 excursion so
+            // subsequent Lane 2 draws see the exact lighting state the mod left behind.
+            Lane2ImmediateState immediateOut = mirror.immediate();
+            immediateOut.lightingEnabled(GLStateManager.getLightingState().isEnabled());
+            org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStatesOut = GLStateManager.getLightStates();
+            for (int i = 0; i < 2 && i < lightStatesOut.length; i++) {
+                immediateOut.lightEnabled(i, lightStatesOut[i].isEnabled());
+            }
         }
         register.setKey(stateKey());
         // The register contract is the guest's program, not the converter's current one:

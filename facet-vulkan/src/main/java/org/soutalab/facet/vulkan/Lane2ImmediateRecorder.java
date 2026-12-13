@@ -7232,6 +7232,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** The depth-only main clear deferred onto the next main group (item 29 (a)), or null. */
     QueuedClear deferredMainPreClear;
+    long deferredDepthClearsDroppedAtFrameBegin;
+    long deferredDepthClearsDroppedBeforeLane1;
+    long lightmapCoordSplits;
 
     /**
      * Defers a depth-only main clear the queue could not carry onto the next main group, as
@@ -10370,6 +10373,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * close-up hand geometry into the depth buffer.
      */
     public void recordPreHandWorldHiZ() {
+        if (this.frame != null) {
+            this.frame.preHandHiZCalls++;
+        }
         if (!this.worldPassActive || this.frame == null
                 || this.frame.vanillaHiZBuiltThisFrame
                 || this.frame.isPackExecutorFrame()) {
@@ -10877,7 +10883,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private FontBatch.Run mappedFontRun;
 
     private FontBatch.MappedRun facet$allocateFontSlice(int capacity, int stride) {
-        if (this.frame.frameArena == null) {
+        if (this.frame.frameArena == null || !this.frame.frameBufferOpen) {
             return null;
         }
         try {
@@ -19796,7 +19802,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.frame.frameArena == null) {
             this.frame.frameArena = new VulkanFrameArena(this.context);
         }
-        if (this.targetRegistry.currentIsMain()) {
+        if (this.targetRegistry.currentIsMain() && this.frame.frameBufferOpen) {
             try {
                 VulkanDynamicMesh ringMesh = this.frame.frameArena.openRingMesh(
                         this.context.facet$frameLinearRing(), this.frame.frameSlot);
