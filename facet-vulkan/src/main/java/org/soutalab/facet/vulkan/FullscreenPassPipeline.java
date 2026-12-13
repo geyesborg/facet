@@ -157,10 +157,7 @@ final class FullscreenPassPipeline {
         check(vkAllocateDescriptorSets(device, alloc, handle), "descriptor allocation");
         long set = handle.get(0);
         // The descriptor is immutable until the recording that can reference it has completed.
-        long ownerPool = pool;
-        context.facet$retireCleanup("fullscreen pass descriptor", () -> {
-            if (!retired) vkFreeDescriptorSets(device, ownerPool, set);
-        });
+        retireDescriptorSet(set);
         var writes = VkWriteDescriptorSet.calloc(samplerCount + (uniformBuffer ? 1 : 0), stack);
         var infos = VkDescriptorImageInfo.calloc(samplerCount, stack);
         for (int i = 0; i < samplerCount; i++) {
@@ -178,6 +175,46 @@ final class FullscreenPassPipeline {
         }
         vkUpdateDescriptorSets(device, writes, null);
         return set;
+    }
+
+    /**
+     * Allocates and writes a single-sampler descriptor set that stays live until explicitly
+     * retired via {@link #retireDescriptorSet(long)} or until {@link #destroyIdle()} destroys
+     * the descriptor pool. Used by steady-state fullscreen composites (e.g. HUD cache) whose
+     * source image view and sampler do not change across frames.
+     */
+    long persistentDescriptorSet(MemoryStack stack, long imageView, long samplerHandle, int imageLayout) {
+        if (setLayout == 0 || samplerCount != 1 || uniformBuffer) return 0;
+        LongBuffer handle = stack.mallocLong(1);
+        if (pool == 0) {
+            var sizes = VkDescriptorPoolSize.calloc(1, stack);
+            sizes.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(SETS * samplerCount);
+            var info = VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
+                    .flags(VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT).maxSets(SETS).pPoolSizes(sizes);
+            check(vkCreateDescriptorPool(device, info, null, handle), "descriptor pool");
+            pool = handle.get(0);
+        }
+        var alloc = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
+                .descriptorPool(pool).pSetLayouts(stack.longs(setLayout));
+        check(vkAllocateDescriptorSets(device, alloc, handle), "descriptor allocation");
+        long set = handle.get(0);
+        var info = VkDescriptorImageInfo.calloc(1, stack);
+        info.get(0).imageView(imageView).sampler(samplerHandle).imageLayout(imageLayout);
+        var write = VkWriteDescriptorSet.calloc(1, stack);
+        write.get(0).sType$Default().dstSet(set).dstBinding(0).descriptorCount(1)
+                .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                .pImageInfo(info);
+        vkUpdateDescriptorSets(device, write, null);
+        return set;
+    }
+
+    /** Schedules a previously allocated descriptor set to be freed after in-flight submissions complete. */
+    void retireDescriptorSet(long set) {
+        if (set == 0L || pool == 0L) return;
+        long ownerPool = pool;
+        context.facet$retireCleanup("fullscreen pass descriptor", () -> {
+            if (!retired) vkFreeDescriptorSets(device, ownerPool, set);
+        });
     }
 
     void draw(VkCommandBuffer cmd, MemoryStack stack, VulkanDynamicMesh mesh, ByteBuffer push, long set) {
