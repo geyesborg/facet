@@ -393,12 +393,26 @@ public final class FrameTailTimings {
         return evaluate(row, BUDGET);
     }
 
+    /**
+     * {@return whether this frame is ticked (warm)}: at least one tick has completed under
+     * this instrument's own counter. The classification reads the row's {@code prevTickIndex}
+     * - this instrument's own {@code lastTickIndex}, filed by {@link #noteFrame} - and never
+     * the row's {@code tickIndex}, which the caller takes from
+     * {@link TickTimings#currentTickIndex()}: that counter does not advance while
+     * {@code TickTimings} itself is disabled, so classifying on it filed every warm frame of
+     * a frameTail-only run as pre-tick and spent the whole output on the first
+     * {@link #MAX_PRE_TICK_LINES} cold frames (issue #1654, facet-1711leg2-1213).
+     */
+    static boolean ticked(Row row) {
+        return row.prevTickIndex > 0L;
+    }
+
     /** Applies the threshold and the line budget to one frame and formats its line. */
     static String evaluate(Row row, LineBudget budget) {
         if (!overThreshold(row.wallNanos)) {
             return null;
         }
-        if (!budget.claim(row.tickIndex > 0L)) {
+        if (!budget.claim(ticked(row))) {
             return null;
         }
         installSummaryHook();

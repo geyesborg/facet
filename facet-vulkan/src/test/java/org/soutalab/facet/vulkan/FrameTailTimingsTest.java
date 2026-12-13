@@ -194,6 +194,44 @@ class FrameTailTimingsTest {
     }
 
     @Test
+    void warmRowsPrintEvenWhenTheTickTimingsIndexNeverAdvances() {
+        // The 1711 leg's shape: TickTimings disabled, so the caller-supplied tickIndex
+        // stays 0 forever, while this instrument's own tick hook has completed 63 ticks.
+        // Classification must read the instrument's own lastTickIndex (the row's
+        // prevTickIndex), or every warm row is filed pre-tick and suppressed after 8 lines.
+        FrameTailTimings.Row row = rebuiltFrame();
+        row.tickIndex = 0L;
+        row.prevTickIndex = 63L;
+        assertTrue(FrameTailTimings.ticked(row));
+        org.junit.jupiter.api.Assertions.assertNotNull(
+                FrameTailTimings.evaluate(row, new FrameTailTimings.LineBudget()));
+    }
+
+    @Test
+    void aForeignTickIndexAloneDoesNotMakeAFrameTicked() {
+        // The converse: a TickTimings index above zero must not promote a frame no tick
+        // has completed under this instrument's own counter into the warm budget.
+        FrameTailTimings.LineBudget budget = new FrameTailTimings.LineBudget();
+        for (int i = 0; i < FrameTailTimings.MAX_PRE_TICK_LINES; i++) {
+            FrameTailTimings.Row row = rebuiltFrame();
+            row.tickIndex = 999L;
+            row.prevTickIndex = -1L;
+            assertFalse(FrameTailTimings.ticked(row));
+            org.junit.jupiter.api.Assertions.assertNotNull(FrameTailTimings.evaluate(row, budget));
+        }
+        FrameTailTimings.Row row = rebuiltFrame();
+        row.tickIndex = 999L;
+        row.prevTickIndex = -1L;
+        assertNull(FrameTailTimings.evaluate(row, budget),
+                "pre-tick budget exhausted: the row must be suppressed despite tickIndex > 0");
+        FrameTailTimings.Row warm = rebuiltFrame();
+        warm.tickIndex = 0L;
+        warm.prevTickIndex = 1L;
+        org.junit.jupiter.api.Assertions.assertNotNull(FrameTailTimings.evaluate(warm, budget),
+                "the warm budget must be untouched by pre-tick rows");
+    }
+
+    @Test
     void anUnknownBracketNameIsUnmeasured() {
         // Deterministic in any JVM state: a name that is not a bracket can never have a value.
         assertEquals(-1L, FramePassTimings.lastFrameBracketNanos("noSuchBracket"));
