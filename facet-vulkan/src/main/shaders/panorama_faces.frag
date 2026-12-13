@@ -4,7 +4,8 @@
 //
 // Vanilla draws the six 256x256 faces as a cube around the camera: projection
 // gluPerspective(120 deg, aspect 1), modelview per pass =
-// translate(jitter) * Rx(pitch) * Ry(yaw) * Rx(180 deg) * Rface(face), where
+// Rx(180 deg) * Rz(90 deg) * translate(jitter) * Rx(pitch) * Ry(yaw)
+// * Rface(face), where
 // pitch = sin(timer/400)*25+20 deg, yaw = -timer*0.1 deg, and Rface rotates the
 // base quad (plane z=+1, tex u=(x+1)/2, v=(1-y)/2) by Ry(90/180/-90 deg) for
 // faces 1-3 and Rx(+90/-90 deg) for faces 4-5. The 64 passes differ only by a
@@ -13,8 +14,11 @@
 // iterations that follow operate on a kernel far wider than that jitter, so
 // this pass evaluates the projection once, jitter-free, per output texel:
 //
-//   eye ray through the pixel -> undo Rx(pitch)*Ry(yaw)*Rx(180 deg) ->
+//   eye ray through the pixel -> undo the rotation chain above ->
 //   per face, undo Rface and perspective-divide onto the z=+1 quad.
+// (Chain and the quad's tex assignment verified against the decompiled
+// GuiMainMenu.drawPanorama: base rotations at GuiMainMenu.java:400-401,
+// face rotations :425-447, tex (0,0)/(1,0)/(1,1)/(0,1) at :452-455.)
 //
 // push.data.xy = (pitch, yaw) in radians; push.data.zw unused.
 layout(set = 0, binding = 0) uniform sampler2DArray u_Faces;
@@ -48,11 +52,13 @@ void main() {
     vec2 ndc = vec2(v_Uv.x * 2.0 - 1.0, 1.0 - v_Uv.y * 2.0);
     // Eye-space ray: ndc = f * (x, y) / -z with f = 1/tan(120 deg / 2).
     vec3 dir = vec3(ndc * 1.73205080757, -1.0);
-    // Undo the modelview rotation chain (rightmost first):
-    // inverse(Rx(pitch) * Ry(yaw) * Rx(180 deg)).
+    // Undo the modelview rotation chain:
+    // inverse(Rx(180) * Rz(90) * Rx(pitch) * Ry(yaw))
+    //   = Ry(-yaw) * Rx(-pitch) * Rz(-90) * Rx(-180), applied rightmost first.
+    dir = vec3(dir.x, -dir.y, -dir.z); // Rx(-180 deg) == Rx(180 deg)
+    dir = vec3(dir.y, -dir.x, dir.z);  // Rz(-90 deg)
     dir = rotX(dir, -push.data.x);
     dir = rotY(dir, -push.data.y);
-    dir = vec3(dir.x, -dir.y, -dir.z); // Rx(180 deg), self-inverse
 
     vec3 color = vec3(0.0);
     for (int face = 0; face < 6; face++) {
