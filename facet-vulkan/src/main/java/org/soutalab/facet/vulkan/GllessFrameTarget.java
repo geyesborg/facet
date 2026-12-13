@@ -1071,7 +1071,16 @@ public final class GllessFrameTarget implements FrameImageTarget {
         // window of this frame must be recorded before this acquire's barriers, because the acquire's
         // premise is the released layout/owner state. Placing the discharge here covers every acquire call
         // site (the Lane 2 window seats and the coordinator's pack seat) with one ordering guarantee.
-        dischargeDeferredRelease(commandBuffer);
+        // When both the deferred release and this acquire attach the frame image in steady-state render
+        // layouts (self-transitions, !firstAcquire), the acquire barrier below
+        // immediately records a CONSUMER_STAGES -> RENDER_STAGES memory barrier whose srcStage and
+        // srcAccessMask are a strict superset of the deferred release's barrier; absorbing the obligation
+        // eliminates a redundant back-to-back vkCmdPipelineBarrier with zero commands between them.
+        if (canAbsorbDeferredReleaseIntoAcquire(frameImageAttached)) {
+            this.deferredReleaseOwed = false;
+        } else {
+            dischargeDeferredRelease(commandBuffer);
+        }
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;
@@ -1221,6 +1230,16 @@ public final class GllessFrameTarget implements FrameImageTarget {
     /** {@return whether a deferred release is still owed}. */
     public boolean hasDeferredReleaseOwed() {
         return this.deferredReleaseOwed;
+    }
+
+    boolean canAbsorbDeferredReleaseIntoAcquire(boolean frameImageAttached) {
+        return this.deferredReleaseOwed
+                && this.deferredReleaseFrameImageAttached
+                && frameImageAttached
+                && !this.firstAcquire
+                && layoutsAreSelfTransitions(
+                        this.colorImageLayout, COLOR_RENDER_LAYOUT,
+                        this.depthImageLayout, DEPTH_RENDER_LAYOUT);
     }
 
     /**

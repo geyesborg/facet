@@ -8996,8 +8996,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     private void facet$compositeHudCacheFront(org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget, int frontFace) {
         if (!this.immediateWindowBusy) {
-            this.fontBatch.facet$flushPendingFontBatch("hud-cache-composite");
-            flushPendingBeforeGlDraw();
+            if (this.fontBatch != null && this.fontBatch.facet$hasPendingWork()) {
+                this.fontBatch.facet$flushPendingFontBatch("hud-cache-composite");
+            }
+            if (!this.immediateGroups.isEmpty() || this.currentImmediateMesh != null
+                    || this.currentGeometryLease != null) {
+                flushPendingBeforeGlDraw();
+            }
         }
         if (this.frame.gpuStalled || this.immediateWindowBusy || this.frameTarget == null
                 || hudTarget == null || !hudTarget.allocated()) {
@@ -9016,6 +9021,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
                 ? (GllessFrameTarget) this.frameTarget : null;
+        if (this.frame.commandState.recording() && this.frame.frameBufferOpen) {
+            this.immediateWindowBusy = true;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                if (gllessTarget != null) {
+                    gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                }
+                if (this.hudCacheCompositePass == null) {
+                    this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
+                }
+                boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+                boolean composited = this.hudCacheCompositePass.record(
+                        this.frame.commandBuffer, stack, hudTarget, frontFace,
+                        this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
+                        this.targetWidth, this.targetHeight, dstDisplayOrder);
+                if (composited) {
+                    org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteCompositeRowOrder(dstDisplayOrder);
+                    facet$resetDynamicStateTrackers();
+                }
+                if (gllessTarget != null) {
+                    gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordReleaseBarriers(this.frame.commandBuffer);
+                }
+            } finally {
+                this.immediateWindowBusy = false;
+            }
+            return;
+        }
         this.immediateWindowBusy = true;
         boolean opened = false;
         try {
@@ -25274,9 +25309,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                     : Integer.toHexString(System.identityHashCode(group.prepared.pipeline)));
                 }
                 if (group.target == target && group.modelRun == null) {
-                    // A captured segment in front of this group executes before the model run it precedes.
-                    facet$flushBatchSegment();
-                    this.facet$flushPendingModelRun();
+                    if (this.pendingModelActive) {
+                        // A captured segment in front of this group executes before the model run it precedes.
+                        facet$flushBatchSegment();
+                        this.facet$flushPendingModelRun();
+                    }
                     // Anything that is not a model run binds its own pipeline and set; the model bind cache may only be
                     // trusted while the immediately preceding draw was a model run.
                     this.modelBindValid = false;
@@ -26126,14 +26163,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + "/b" + (group.state != null && group.state.length > 0 ? group.state[0] : -1)
                             + (group.target == this.targetRegistry.mainIdentity() ? "" : "/off"));
                 }
-                if (batchCaptured) {
-                    // The segment executes before this group's queued clears record: a clear that rode the
-                    // group erases what was drawn before it, and the captured draw is this group's own.
-                    facet$flushBatchSegment();
-                }
                 // The game's own glClears that arrived after this group was queued: recorded inside this same pass,
                 // after the draws they erase and before the groups that follow them.
                 if (group.postClears != null) {
+                    if (batchCaptured) {
+                        // The segment executes before this group's queued clears record: a clear that rode the
+                        // group erases what was drawn before it, and the captured draw is this group's own.
+                        facet$flushBatchSegment();
+                    }
                     facet$recordQueuedClearsInPass(group.postClears, group.target);
                     this.frame.gpuMark("pass-clear");
                 }

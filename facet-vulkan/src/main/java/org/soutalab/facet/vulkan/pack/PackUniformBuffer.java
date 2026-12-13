@@ -26,6 +26,8 @@ final class PackUniformBuffer implements AutoCloseable {
     private final long sliceStride;
     private final long slotStride;
     private final MemorySegment[] stageSegments;
+    /** L1-cached CPU shadow per (slot, slice) to avoid scattered writes and WC readbacks on mapped GPU UBOs. */
+    private final MemorySegment[] cpuStageSegments;
 
     PackUniformBuffer(org.lwjgl.vulkan.VkPhysicalDevice physicalDevice,
                       org.lwjgl.vulkan.VkDevice device,
@@ -39,11 +41,14 @@ final class PackUniformBuffer implements AutoCloseable {
         this.buffer = new PackGpuBuffer(physicalDevice, device,
                 slotStride * slots, PackGpuBuffer.USAGE_UNIFORM);
         this.stageSegments = new MemorySegment[slots * SLICE_COUNT];
+        this.cpuStageSegments = new MemorySegment[slots * SLICE_COUNT];
         for (int s = 0; s < slots; s++) {
             long slotBase = slotStride * s;
             for (int sl = 0; sl < SLICE_COUNT; sl++) {
-                this.stageSegments[s * SLICE_COUNT + sl] =
+                int idx = s * SLICE_COUNT + sl;
+                this.stageSegments[idx] =
                         buffer.slice(slotBase + sliceStride * sl, blockSizeBytes);
+                this.cpuStageSegments[idx] = java.lang.foreign.Arena.ofAuto().allocate(blockSizeBytes, 16);
             }
         }
     }
@@ -71,9 +76,15 @@ final class PackUniformBuffer implements AutoCloseable {
         return stageOffsetOf(slot, slice, slots, sliceStride);
     }
 
-    /** The writable UBO view of one stage slice of one frame slot, sized to the plan block. */
+    /** L1-cached CPU shadow view for one stage slice of one frame slot; commit via {@link #commitStageSlice}. */
     MemorySegment stageSegment(int slot, PackStageSlice slice) {
-        return stageSegments[Math.floorMod(slot, slots) * SLICE_COUNT + slice.ordinal()];
+        return cpuStageSegments[Math.floorMod(slot, slots) * SLICE_COUNT + slice.ordinal()];
+    }
+
+    /** Commits one CPU shadow slice to mapped GPU UBO memory in a single sequential burst. */
+    void commitStageSlice(int slot, PackStageSlice slice) {
+        int idx = Math.floorMod(slot, slots) * SLICE_COUNT + slice.ordinal();
+        MemorySegment.copy(cpuStageSegments[idx], 0L, stageSegments[idx], 0L, blockSizeBytes);
     }
 
     long slotOffset(int slot) {

@@ -1619,11 +1619,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             // V040-FINAL-PLAN §2.2 P0: pack all built-in, custom, harvested, and weather
             // uniforms once per frame into the GBUFFER slice, then copy and patch only the
             // stage-relative matrix/vector fields for SHADOW and FULLSCREEN slices.
-            java.lang.foreign.MemorySegment gbufferSegment =
+            java.lang.foreign.MemorySegment gbufferCpuSegment =
                     uniforms.stageSegment(slot, PackStageSlice.GBUFFER);
-            pack.terrainPrograms().updateFrameUniforms(gbufferSegment, ctx, PackStageSlice.GBUFFER);
-            PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), gbufferSegment,
+            pack.terrainPrograms().updateFrameUniforms(gbufferCpuSegment, ctx, PackStageSlice.GBUFFER);
+            PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), gbufferCpuSegment,
                     env.weather());
+            uniforms.commitStageSlice(slot, PackStageSlice.GBUFFER);
             for (PackStageSlice slice : SLICES) {
                 if (slice == PackStageSlice.GBUFFER) {
                     continue;
@@ -1634,8 +1635,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (slice == PackStageSlice.FULLSCREEN && !needsFullscreenUniformSlice) {
                     continue;
                 }
-                java.lang.foreign.MemorySegment sliceSegment = uniforms.stageSegment(slot, slice);
-                pack.terrainPrograms().patchStageUniforms(sliceSegment, gbufferSegment, ctx, slice);
+                java.lang.foreign.MemorySegment sliceCpuSegment = uniforms.stageSegment(slot, slice);
+                pack.terrainPrograms().patchStageUniforms(sliceCpuSegment, gbufferCpuSegment, ctx, slice);
+                uniforms.commitStageSlice(slot, slice);
             }
         } finally {
             if (rebaseShadowMatricesThisFrame) {

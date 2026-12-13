@@ -72,11 +72,18 @@ final class HudCacheCompositePass {
             VulkanColorBlendState.allChannels());
 
     private final VulkanContext context;
+    private static final int DESCRIPTOR_CACHE_CAPACITY = 4;
+
     private FullscreenPassPipeline pipeline;
     private int pipelineFormat;
     private long sampler;
     private long scaledSampler;
     private boolean scaledCompositeLogged;
+    private final long[] cachedDescriptorViews = new long[DESCRIPTOR_CACHE_CAPACITY];
+    private final long[] cachedDescriptorSamplers = new long[DESCRIPTOR_CACHE_CAPACITY];
+    private final long[] cachedDescriptorSets = new long[DESCRIPTOR_CACHE_CAPACITY];
+    private int cachedDescriptorCount;
+    private int cachedDescriptorEvictCursor;
 
     HudCacheCompositePass(VulkanContext context) {
         this.context = context;
@@ -151,12 +158,8 @@ final class HudCacheCompositePass {
             }
         }
 
-        FullscreenPassPipeline.Image[] images = new FullscreenPassPipeline.Image[] {
-                new FullscreenPassPipeline.Image(srcView,
-                        scaledSource ? this.scaledSampler : this.sampler,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-        };
-        long descriptorSet = this.pipeline.descriptorSet(stack, images, 0L, 0L, 0);
+        long activeSampler = scaledSource ? this.scaledSampler : this.sampler;
+        long descriptorSet = cachedOrAllocateDescriptorSet(stack, srcView, activeSampler);
 
         VkRenderingAttachmentInfo.Buffer colorAttachment = VkRenderingAttachmentInfo.calloc(1, stack);
         colorAttachment.get(0).sType$Default()
@@ -244,6 +247,7 @@ final class HudCacheCompositePass {
             if (this.pipeline != null) {
                 this.pipeline.delete();
                 this.pipeline = null;
+                clearDescriptorCache();
             }
             byte[] vert = SpirvShaders.loadBytes("post_blit.vert");
             byte[] frag = SpirvShaders.loadBytes("post_blit.frag");
@@ -258,7 +262,40 @@ final class HudCacheCompositePass {
         }
     }
 
+    private long cachedOrAllocateDescriptorSet(MemoryStack stack, long srcView, long activeSampler) {
+        for (int i = 0; i < this.cachedDescriptorCount; i++) {
+            if (this.cachedDescriptorViews[i] == srcView && this.cachedDescriptorSamplers[i] == activeSampler) {
+                return this.cachedDescriptorSets[i];
+            }
+        }
+        long set = this.pipeline.persistentDescriptorSet(
+                stack, srcView, activeSampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (this.cachedDescriptorCount < DESCRIPTOR_CACHE_CAPACITY) {
+            int slot = this.cachedDescriptorCount++;
+            this.cachedDescriptorViews[slot] = srcView;
+            this.cachedDescriptorSamplers[slot] = activeSampler;
+            this.cachedDescriptorSets[slot] = set;
+        } else {
+            int slot = this.cachedDescriptorEvictCursor;
+            this.cachedDescriptorEvictCursor = (slot + 1) % DESCRIPTOR_CACHE_CAPACITY;
+            this.pipeline.retireDescriptorSet(this.cachedDescriptorSets[slot]);
+            this.cachedDescriptorViews[slot] = srcView;
+            this.cachedDescriptorSamplers[slot] = activeSampler;
+            this.cachedDescriptorSets[slot] = set;
+        }
+        return set;
+    }
+
+    private void clearDescriptorCache() {
+        this.cachedDescriptorCount = 0;
+        this.cachedDescriptorEvictCursor = 0;
+        java.util.Arrays.fill(this.cachedDescriptorViews, 0L);
+        java.util.Arrays.fill(this.cachedDescriptorSamplers, 0L);
+        java.util.Arrays.fill(this.cachedDescriptorSets, 0L);
+    }
+
     void destroyIdle() {
+        clearDescriptorCache();
         if (this.pipeline != null) {
             this.pipeline.destroyIdle();
             this.pipeline = null;
