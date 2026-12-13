@@ -46,6 +46,11 @@ class FrameTailTimingsTest {
         row.tailSlotNanos = 300_000L;
         row.tailPresentNanos = 700_000L;
         row.tailAcquireNanos = 100_000L;
+        row.outsideClientCpuNanos = 4_000_000L;
+        row.outsideServerCpuNanos = 1_500_000L;
+        row.outsideOtherCpuNanos = 2_500_000L;
+        row.outsideTopOtherCpuNanos = 2_000_000L;
+        row.outsideTopThreadName = "Chunk Batcher 0";
         row.serverCpuNanos = 9_000_000L;
         row.prevTickServerCpuNanos = 85_000_000L;
         row.residualNanos = 10_000_000L;
@@ -92,6 +97,8 @@ class FrameTailTimingsTest {
         assertTrue(line.contains("fencePrevMs=5.0"), line);
         assertTrue(line.contains("loopMs[outside=12.0 tail=3.0]"), line);
         assertTrue(line.contains("outsidePartsMs[pacing=1.0 events=2.0 display=0.5 loopRest=8.5]"), line);
+        assertTrue(line.contains("loopRestCpuMs[client=4.0 server=1.5 others=2.5 topOther=2.0"
+                + " topThread=Chunk_Batcher_0 wait=8.0]"), line);
         assertTrue(line.contains("residualMs=10.0"), line);
         assertTrue(line.contains(
                 "tailPartsMs[record=4.0 batch=1.5 submit=2.5 slot=0.3 present=0.7 acquire=0.1]"), line);
@@ -213,6 +220,62 @@ class FrameTailTimingsTest {
         assertEquals(-1L, FrameTailTimings.serverCpuDelta(5_000_000L, -1L));
         assertEquals(3_000_000L, FrameTailTimings.serverCpuDelta(5_000_000L, 8_000_000L));
         assertEquals(0L, FrameTailTimings.serverCpuDelta(8_000_000L, 5_000_000L));
+    }
+
+    @Test
+    void theThreadCpuDiffSplitsClientServerAndOthers() {
+        // ids: 1 = client, 2 = server, 3/4 = others, 5 = born inside the interval,
+        // 6 = died inside it (present only in the start snapshot, lost to the diff).
+        FrameTailTimings.ThreadCpuSnapshot start = new FrameTailTimings.ThreadCpuSnapshot(
+                new long[] {1L, 2L, 3L, 4L, 6L},
+                new long[] {100L, 200L, 300L, 400L, 500L},
+                new String[] {"main", "Server thread", "Worker A", "Worker B", "Dying"});
+        FrameTailTimings.ThreadCpuSnapshot end = new FrameTailTimings.ThreadCpuSnapshot(
+                new long[] {1L, 2L, 3L, 4L, 5L},
+                new long[] {150L, 260L, 330L, 700L, 90L},
+                new String[] {"main", "Server thread", "Worker A", "Worker B", "Newborn"});
+        long[] split = FrameTailTimings.diffThreadCpu(start, end, 1L);
+        assertEquals(50L, split[0], "client delta");
+        assertEquals(60L, split[1], "server delta");
+        // others: Worker A 30 + Worker B 300 + Newborn's whole 90 (born inside).
+        assertEquals(420L, split[2], "others sum");
+        assertEquals(300L, split[3], "top other is Worker B");
+        assertEquals("Worker B", FrameTailTimings.snapshotThreadName(end, split[4]));
+    }
+
+    @Test
+    void theThreadCpuDiffIsUnmeasuredWithoutBothSnapshots() {
+        FrameTailTimings.ThreadCpuSnapshot snap = new FrameTailTimings.ThreadCpuSnapshot(
+                new long[] {1L}, new long[] {100L}, new String[] {"main"});
+        long[] split = FrameTailTimings.diffThreadCpu(null, snap, 1L);
+        assertEquals(-1L, split[0]);
+        assertEquals(-1L, split[1]);
+        assertEquals(-1L, split[2]);
+        assertEquals(-1L, split[3]);
+        assertEquals(-1L, split[4]);
+        assertEquals(-1L, FrameTailTimings.diffThreadCpu(snap, null, 1L)[0]);
+    }
+
+    @Test
+    void theOutsideWaitIsTheIntervalMinusTheClientsOwnCpu() {
+        assertEquals(8_000_000L, FrameTailTimings.outsideWaitNanos(12_000_000L, 4_000_000L));
+        assertEquals(0L, FrameTailTimings.outsideWaitNanos(4_000_000L, 9_000_000L));
+        assertEquals(-1L, FrameTailTimings.outsideWaitNanos(-1L, 4_000_000L));
+        assertEquals(-1L, FrameTailTimings.outsideWaitNanos(12_000_000L, -1L));
+    }
+
+    @Test
+    void unmeasuredThreadCpuFilesMinusOneAndNoThreadName() {
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillOutsideThreadCpu(row, new long[] {-1L, -1L, -1L, -1L}, null);
+        assertEquals(-1L, row.outsideClientCpuNanos);
+        assertEquals(-1L, row.outsideTopOtherCpuNanos);
+        assertNull(row.outsideTopThreadName);
+        FrameTailTimings.fillOutsideThreadCpu(row, null, null);
+        assertEquals(-1L, row.outsideClientCpuNanos);
+        String line = FrameTailTimings.formatLine(row);
+        assertTrue(line.contains("loopRestCpuMs[client=-1.0 server=-1.0 others=-1.0"
+                + " topOther=-1.0 topThread=- wait=-1.0]"), line);
     }
 
     @Test

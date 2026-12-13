@@ -534,6 +534,23 @@ public final class FrameBudgetTimings {
     private static final long[] loopOutsideEventsRing = new long[CAPACITY];
     private static final long[] loopOutsideDisplayRing = new long[CAPACITY];
     private static final long[] loopOutsideRestRing = new long[CAPACITY];
+    /**
+     * The outside sample's per-thread CPU split, filed beside it for
+     * {@link FrameTailTimings}' {@code loopRestCpuMs} (q-facet-v040-1727): the CPU each
+     * side burned between the present mark that opened the interval and the boundary
+     * that closes it - client thread, integrated server thread, all other threads
+     * summed, and the largest single other thread with its name. The snapshots are
+     * taken only while {@link FrameTailTimings} is armed, so an unarmed run pays
+     * nothing and files -1.
+     */
+    private static final long[] loopOutsideClientCpuRing = new long[CAPACITY];
+    private static final long[] loopOutsideServerCpuRing = new long[CAPACITY];
+    private static final long[] loopOutsideOtherCpuRing = new long[CAPACITY];
+    private static final long[] loopOutsideTopCpuRing = new long[CAPACITY];
+    private static final String[] loopOutsideTopNameRing = new String[CAPACITY];
+    /** All-thread CPU snapshot taken at the present mark opening the current outside interval. */
+    private static FrameTailTimings.ThreadCpuSnapshot outsideCpuStart;
+    private static long outsideCpuClientId = -1L;
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -587,6 +604,31 @@ public final class FrameBudgetTimings {
     }
 
     /**
+     * {@return the most recently filed outside sample's per-thread CPU split}, in this
+     * order: client, server, others, topOther - or all -1 when no outside sample has
+     * been filed yet, or the sample's snapshots were not taken (the tail instrument
+     * unarmed at its present mark, or the thread CPU clock unsupported). Read by
+     * {@link FrameTailTimings} at a frame's filing, beside {@link #lastOutsideParts()}:
+     * the sample is the same one those parts describe.
+     */
+    static long[] lastOutsideThreadCpu() {
+        if (loopOutsideSamples <= 0) {
+            return new long[] {-1L, -1L, -1L, -1L};
+        }
+        int slot = (loopOutsideSamples - 1) % CAPACITY;
+        return new long[] {loopOutsideClientCpuRing[slot], loopOutsideServerCpuRing[slot],
+                loopOutsideOtherCpuRing[slot], loopOutsideTopCpuRing[slot]};
+    }
+
+    /** {@return the name of the thread behind the last outside sample's topOther CPU}, or null. */
+    static String lastOutsideTopThreadName() {
+        if (loopOutsideSamples <= 0) {
+            return null;
+        }
+        return loopOutsideTopNameRing[(loopOutsideSamples - 1) % CAPACITY];
+    }
+
+    /**
      * Pairs a frame boundary with the present that preceded it: the interval between them is one outside
      * sample. A present with no boundary after it (a menu frame) is not lost - it stays the anchor until a
      * boundary arrives, because the time it spans is outside the renderer's frame either way. Only the most
@@ -603,6 +645,16 @@ public final class FrameBudgetTimings {
                 loopOutsideDisplayRing[slot] = outsideDisplayPending;
                 loopOutsideRestRing[slot] = outsideRest(outside, outsidePacingPending,
                         outsideEventsPending, outsideDisplayPending);
+                FrameTailTimings.ThreadCpuSnapshot cpuEnd = outsideCpuStart == null ? null
+                        : FrameTailTimings.snapshotAllThreadCpu();
+                long[] threadCpu = FrameTailTimings.diffThreadCpu(outsideCpuStart, cpuEnd,
+                        outsideCpuClientId);
+                loopOutsideClientCpuRing[slot] = threadCpu[0];
+                loopOutsideServerCpuRing[slot] = threadCpu[1];
+                loopOutsideOtherCpuRing[slot] = threadCpu[2];
+                loopOutsideTopCpuRing[slot] = threadCpu[3];
+                loopOutsideTopNameRing[slot] = FrameTailTimings.snapshotThreadName(cpuEnd, threadCpu[4]);
+                outsideCpuStart = null;
                 loopOutsideSamples++;
                 outsidePacingPending = 0L;
                 outsideEventsPending = 0L;
@@ -633,6 +685,12 @@ public final class FrameBudgetTimings {
             loopBoundaryNanos = 0L;
         }
         loopLastPresentNanos = now;
+        // The outside interval this present opens gets its opening all-thread CPU
+        // snapshot here, at its first nanosecond, so the boundary that closes it can
+        // diff exactly the interval (q-facet-v040-1727). Armed-only: the walk over
+        // every thread is a diagnostic price, never a shipping one.
+        outsideCpuStart = FrameTailTimings.armed() ? FrameTailTimings.snapshotAllThreadCpu() : null;
+        outsideCpuClientId = Thread.currentThread().threadId();
     }
 
     /** {@return the outside span, or -1 when the pair cannot be measured} (no present, or a clock step back). */
