@@ -734,97 +734,192 @@ public final class ForgeSectionScanner {
 
         for (int y = 0; y < WorldSectionSnapshot.SIZE; y++) {
             int wy = baseY + y;
-            boolean yOutOfWorld = wy < 0 || wy > 255;
-            int sy = yOutOfWorld ? 0 : (wy >> 4) - sectionY + 1;
+            if (wy < 0 || wy > 255) {
+                int yBase = WorldSectionSnapshot.index(0, y, 0);
+                int yEnd = yBase + WorldSectionSnapshot.SIZE * WorldSectionSnapshot.SIZE;
+                for (int idx = yBase; idx < yEnd; idx++) {
+                    snapshot.setCell(idx, 0, 0, 15, WorldSectionSnapshot.NO_TINT);
+                    snapshot.setNeighborBrightness(idx, false);
+                }
+                continue;
+            }
+            int sy = (wy >> 4) - sectionY + 1;
             int ly = wy & 15;
             int lyShift = ly << 8;
             for (int z = 0; z < WorldSectionSnapshot.SIZE; z++) {
                 int wz = baseZ + z;
-                int cz = yOutOfWorld ? 0 : (wz >> 4) - sectionZ + 1;
+                int cz = (wz >> 4) - sectionZ + 1;
                 int lz = wz & 15;
                 int lzShift = lyShift | (lz << 4);
-                for (int x = 0; x < WorldSectionSnapshot.SIZE; x++) {
-                    int wx = baseX + x;
-                    int index = WorldSectionSnapshot.index(x, y, z);
-                    if (yOutOfWorld) {
-                        snapshot.setCell(index, 0, 0, 15, WorldSectionSnapshot.NO_TINT);
-                        snapshot.setNeighborBrightness(index, false);
-                        continue;
-                    }
-                    int cx = (wx >> 4) - sectionX + 1;
-                    int lx = wx & 15;
-                    if (!raw.storagePresent[cx][cz][sy]) {
-                        int sky = raw.chunkPresent[cx][cz] && wy >= raw.heightAt(cx, cz, lx, lz) ? 15 : 0;
+                int rowBase = WorldSectionSnapshot.index(0, y, z);
+
+                // Left apron cell (x = 0, cx = 0, lx = 15)
+                unpackSingleCell(raw, snapshot, table, scratch, pos, access,
+                        rowBase, baseX, wy, wz, 0, cz, sy, 15, lz, lzShift);
+
+                // Center 16 cells (x = 1..16, cx = 1, lx = 0..15): hoist all 9 per-section
+                // 3D array lookups and bit-unpack constants out of the X loop.
+                if (!raw.storagePresent[1][cz][sy]) {
+                    boolean chunkPresent = raw.chunkPresent[1][cz];
+                    for (int lx = 0; lx < 16; lx++) {
+                        int index = rowBase + 1 + lx;
+                        int sky = chunkPresent && wy >= raw.heightAt(1, cz, lx, lz) ? 15 : 0;
                         snapshot.setCell(index, 0, 0, sky, WorldSectionSnapshot.NO_TINT);
                         snapshot.setNeighborBrightness(index, false);
-                        continue;
                     }
-                    byte[] blockData = raw.blockLight[cx][cz][sy];
-                    int blockLight = blockData == null ? 0 : lightNibble(blockData, lx, ly, lz);
-                    byte[] skyData = raw.skyLight[cx][cz][sy];
-                    int skyLight = skyData == null ? 0 : lightNibble(skyData, lx, ly, lz);
-                    if (!raw.storageNonEmpty[cx][cz][sy]) {
-                        snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
-                        snapshot.setNeighborBrightness(index, false);
-                        continue;
-                    }
-                    int bits = raw.bitsPerEntry[cx][cz][sy];
-                    int pIdx = RawSectionNeighborhood.getBitAt(
-                            raw.backingLongs[cx][cz][sy], bits, (1L << bits) - 1L, lzShift | lx);
-                    int id = raw.paletteDenseIds[cx][cz][sy][pIdx];
-                    if (id == 0 && !raw.paletteDynamic[cx][cz][sy][pIdx]) {
-                        snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
-                        snapshot.setNeighborBrightness(index, false);
-                        continue;
-                    }
-                    IBlockState state = raw.paletteStates[cx][cz][sy][pIdx];
-                    if (raw.paletteDynamic[cx][cz][sy][pIdx] && state != null) {
-                        pos.setPos(wx, wy, wz);
-                        IBlockState actual = resolveActualState(state, access, pos);
-                        if (actual != state) {
-                            int actualId = table.idOfState(actual);
-                            if (actualId >= 0) {
-                                state = actual;
-                                id = actualId;
-                            }
-                        }
-                    }
-                    if (id == 0) {
-                        snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
-                        snapshot.setNeighborBrightness(index, false);
-                        continue;
-                    }
-                    int tint = WorldSectionSnapshot.NO_TINT;
-                    if (table.isLiquid(id)) {
-                        pos.setPos(wx, wy, wz);
-                        if (table.stateUsesColumnTintCache(id)) {
-                            long column = ((long) (wx & 0xFFFF) << 16) | (wz & 0xFFFFL);
-                            tint = scratch.resolveColumnCached(column, id, 0, access, state);
-                        } else {
-                            tint = resolveTint(access, pos, state, 0);
+                } else {
+                    byte[] blockData = raw.blockLight[1][cz][sy];
+                    byte[] skyData = raw.skyLight[1][cz][sy];
+                    if (!raw.storageNonEmpty[1][cz][sy]) {
+                        for (int lx = 0; lx < 16; lx++) {
+                            int nibbleIdx = lzShift | lx;
+                            int blockLight = blockData == null ? 0 : lightNibbleAt(blockData, nibbleIdx);
+                            int skyLight = skyData == null ? 0 : lightNibbleAt(skyData, nibbleIdx);
+                            int index = rowBase + 1 + lx;
+                            snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
+                            snapshot.setNeighborBrightness(index, false);
                         }
                     } else {
-                        int[] tintIndices = table.stateTintIndices(id);
-                        if (tintIndices != null && state != null) {
-                            pos.setPos(wx, wy, wz);
-                            long column = ((long) (wx & 0xFFFF) << 16) | (wz & 0xFFFFL);
-                            for (int tintIndex : tintIndices) {
-                                int resolved = scratch.resolveColumnCached(column, id, tintIndex, access, state);
-                                if (tintIndex == 0) {
-                                    tint = resolved;
-                                } else if (resolved != WorldSectionSnapshot.NO_TINT) {
-                                    snapshot.setExtraTint(index, tintIndex, resolved);
+                        int bits = raw.bitsPerEntry[1][cz][sy];
+                        long entryMask = (1L << bits) - 1L;
+                        long[] backingLongs = raw.backingLongs[1][cz][sy];
+                        int[] paletteDenseIds = raw.paletteDenseIds[1][cz][sy];
+                        boolean[] paletteDynamic = raw.paletteDynamic[1][cz][sy];
+                        IBlockState[] paletteStates = raw.paletteStates[1][cz][sy];
+                        int wxBase = baseX + 1;
+                        for (int lx = 0; lx < 16; lx++) {
+                            int index = rowBase + 1 + lx;
+                            int nibbleIdx = lzShift | lx;
+                            int blockLight = blockData == null ? 0 : lightNibbleAt(blockData, nibbleIdx);
+                            int skyLight = skyData == null ? 0 : lightNibbleAt(skyData, nibbleIdx);
+                            int pIdx = RawSectionNeighborhood.getBitAt(backingLongs, bits, entryMask, nibbleIdx);
+                            int id = paletteDenseIds[pIdx];
+                            boolean isDyn = paletteDynamic[pIdx];
+                            if (id == 0 && !isDyn) {
+                                snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
+                                snapshot.setNeighborBrightness(index, false);
+                                continue;
+                            }
+                            int wx = wxBase + lx;
+                            IBlockState state = paletteStates[pIdx];
+                            if (isDyn && state != null) {
+                                pos.setPos(wx, wy, wz);
+                                IBlockState actual = resolveActualState(state, access, pos);
+                                if (actual != state) {
+                                    int actualId = table.idOfState(actual);
+                                    if (actualId >= 0) {
+                                        state = actual;
+                                        id = actualId;
+                                    }
                                 }
                             }
+                            if (id == 0) {
+                                snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
+                                snapshot.setNeighborBrightness(index, false);
+                                continue;
+                            }
+                            finishUnpackedCell(snapshot, table, scratch, pos, access,
+                                    index, wx, wy, wz, id, state, blockLight, skyLight);
                         }
                     }
-                    snapshot.setCell(index, id, blockLight, skyLight, tint);
-                    snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
                 }
+
+                // Right apron cell (x = 17, cx = 2, lx = 0)
+                unpackSingleCell(raw, snapshot, table, scratch, pos, access,
+                        rowBase + 17, baseX + 17, wy, wz, 2, cz, sy, 0, lz, lzShift);
             }
         }
         tintNanosTotal.addAndGet(scratch.tintStats.tintNanos);
         tintCellsTotal.addAndGet(scratch.tintStats.tintCells);
+    }
+
+    private static void unpackSingleCell(RawSectionNeighborhood raw, WorldSectionSnapshot snapshot,
+                                         ForgeBlockFaceData table, WorkerUnpackScratch scratch,
+                                         BlockPos.MutableBlockPos pos, IBlockAccess access,
+                                         int index, int wx, int wy, int wz,
+                                         int cx, int cz, int sy, int lx, int lz, int lzShift) {
+        if (!raw.storagePresent[cx][cz][sy]) {
+            int sky = raw.chunkPresent[cx][cz] && wy >= raw.heightAt(cx, cz, lx, lz) ? 15 : 0;
+            snapshot.setCell(index, 0, 0, sky, WorldSectionSnapshot.NO_TINT);
+            snapshot.setNeighborBrightness(index, false);
+            return;
+        }
+        int nibbleIdx = lzShift | lx;
+        byte[] blockData = raw.blockLight[cx][cz][sy];
+        int blockLight = blockData == null ? 0 : lightNibbleAt(blockData, nibbleIdx);
+        byte[] skyData = raw.skyLight[cx][cz][sy];
+        int skyLight = skyData == null ? 0 : lightNibbleAt(skyData, nibbleIdx);
+        if (!raw.storageNonEmpty[cx][cz][sy]) {
+            snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
+            snapshot.setNeighborBrightness(index, false);
+            return;
+        }
+        int bits = raw.bitsPerEntry[cx][cz][sy];
+        int pIdx = RawSectionNeighborhood.getBitAt(
+                raw.backingLongs[cx][cz][sy], bits, (1L << bits) - 1L, nibbleIdx);
+        int id = raw.paletteDenseIds[cx][cz][sy][pIdx];
+        boolean isDyn = raw.paletteDynamic[cx][cz][sy][pIdx];
+        if (id == 0 && !isDyn) {
+            snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
+            snapshot.setNeighborBrightness(index, false);
+            return;
+        }
+        IBlockState state = raw.paletteStates[cx][cz][sy][pIdx];
+        if (isDyn && state != null) {
+            pos.setPos(wx, wy, wz);
+            IBlockState actual = resolveActualState(state, access, pos);
+            if (actual != state) {
+                int actualId = table.idOfState(actual);
+                if (actualId >= 0) {
+                    state = actual;
+                    id = actualId;
+                }
+            }
+        }
+        if (id == 0) {
+            snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
+            snapshot.setNeighborBrightness(index, false);
+            return;
+        }
+        finishUnpackedCell(snapshot, table, scratch, pos, access,
+                index, wx, wy, wz, id, state, blockLight, skyLight);
+    }
+
+    private static void finishUnpackedCell(WorldSectionSnapshot snapshot, ForgeBlockFaceData table,
+                                           WorkerUnpackScratch scratch, BlockPos.MutableBlockPos pos,
+                                           IBlockAccess access, int index, int wx, int wy, int wz,
+                                           int id, IBlockState state, int blockLight, int skyLight) {
+        int tint = WorldSectionSnapshot.NO_TINT;
+        if (table.isLiquid(id)) {
+            pos.setPos(wx, wy, wz);
+            if (table.stateUsesColumnTintCache(id)) {
+                long column = ((long) (wx & 0xFFFF) << 16) | (wz & 0xFFFFL);
+                tint = scratch.resolveColumnCached(column, id, 0, access, state);
+            } else {
+                tint = resolveTint(access, pos, state, 0);
+            }
+        } else {
+            int[] tintIndices = table.stateTintIndices(id);
+            if (tintIndices != null && state != null) {
+                pos.setPos(wx, wy, wz);
+                long column = ((long) (wx & 0xFFFF) << 16) | (wz & 0xFFFFL);
+                for (int tintIndex : tintIndices) {
+                    int resolved = scratch.resolveColumnCached(column, id, tintIndex, access, state);
+                    if (tintIndex == 0) {
+                        tint = resolved;
+                    } else if (resolved != WorldSectionSnapshot.NO_TINT) {
+                        snapshot.setExtraTint(index, tintIndex, resolved);
+                    }
+                }
+            }
+        }
+        snapshot.setCell(index, id, blockLight, skyLight, tint);
+        snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
+    }
+
+    private static int lightNibbleAt(byte[] data, int index) {
+        int b = data[index >> 1];
+        return (index & 1) == 0 ? b & 15 : (b >> 4) & 15;
     }
 
     public static void fill(WorldSectionSnapshot snapshot, IBlockAccess world,

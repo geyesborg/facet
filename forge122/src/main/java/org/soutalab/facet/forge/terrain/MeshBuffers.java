@@ -72,6 +72,8 @@ public final class MeshBuffers {
     private final int[] preparedFaceCounts = new int[12];
     private boolean faceBucketsPrepared;
     // Worker-local scratch for prepareFaceBuckets() (zero GC once pooled buffers are warm).
+    private final int[] bucketCounts = new int[6];
+    private final int[] bucketOffsets = new int[6];
     private byte[] bucketFaces = new byte[0];
     private int[] bucketDstOf = new int[0];
     private int[] bucketTmpAxis = new int[0];
@@ -185,6 +187,24 @@ public final class MeshBuffers {
     public void addAxisQuad(int layer, PackedAxisQuad quad, short aux,
                             int cornerLight0, int cornerLight1, float midU, float midV,
                             int[] midBlock) {
+        appendAxisQuadWords(layer, quad.word0(), quad.word1(), quad.word2(), quad.word3(),
+                aux, cornerLight0, cornerLight1, midU, midV, midBlock);
+        noteTextureIndex(quad.textureIndex());
+    }
+
+    /** Adds an axis quad directly from its four packed words without allocating {@link PackedAxisQuad}. */
+    public void addAxisQuadWords(int layer, int word0, int word1, int word2, int word3,
+                                 int textureIndex, short aux,
+                                 int cornerLight0, int cornerLight1, float midU, float midV,
+                                 int[] midBlock) {
+        appendAxisQuadWords(layer, word0, word1, word2, word3,
+                aux, cornerLight0, cornerLight1, midU, midV, midBlock);
+        noteTextureIndex(textureIndex);
+    }
+
+    private void appendAxisQuadWords(int layer, int word0, int word1, int word2, int word3,
+                                     short aux, int cornerLight0, int cornerLight1,
+                                     float midU, float midV, int[] midBlock) {
         int count = axisCounts[layer];
         int needed = (count + 1) * 4;
         if (needed > axisWords[layer].length) {
@@ -195,17 +215,25 @@ public final class MeshBuffers {
             axisMidBlock[layer] = Arrays.copyOf(axisMidBlock[layer], axisMidBlock[layer].length * 2);
         }
         int base = count * 4;
-        axisWords[layer][base] = quad.word0();
-        axisWords[layer][base + 1] = quad.word1();
-        axisWords[layer][base + 2] = quad.word2();
-        axisWords[layer][base + 3] = quad.word3();
+        int[] words = axisWords[layer];
+        words[base] = word0;
+        words[base + 1] = word1;
+        words[base + 2] = word2;
+        words[base + 3] = word3;
         axisAux[layer][count] = aux;
-        axisLight[layer][count * 2] = cornerLight0;
-        axisLight[layer][count * 2 + 1] = cornerLight1;
-        axisMid[layer][count * 2] = midU;
-        axisMid[layer][count * 2 + 1] = midV;
+        int lightBase = count * 2;
+        int[] light = axisLight[layer];
+        light[lightBase] = cornerLight0;
+        light[lightBase + 1] = cornerLight1;
+        float[] mid = axisMid[layer];
+        mid[lightBase] = midU;
+        mid[lightBase + 1] = midV;
         if (midBlockEnabled) {
-            System.arraycopy(midBlock, 0, axisMidBlock[layer], count * 4, 4);
+            int[] mb = axisMidBlock[layer];
+            mb[base] = midBlock[0];
+            mb[base + 1] = midBlock[1];
+            mb[base + 2] = midBlock[2];
+            mb[base + 3] = midBlock[3];
         }
         axisCounts[layer] = count + 1;
         if (layer == TerrainSectionStore.LAYER_TRANSLUCENT) {
@@ -215,7 +243,6 @@ public final class MeshBuffers {
         } else {
             faceBucketsPrepared = false;
         }
-        noteTextureIndex(quad.textureIndex());
     }
 
     /**
@@ -358,28 +385,32 @@ public final class MeshBuffers {
                 continue;
             }
             int[] words = axisWords[layer];
-            int[] counts = new int[6];
+            int[] counts = bucketCounts;
+            Arrays.fill(counts, 0);
             if (bucketFaces.length < count) {
                 bucketFaces = new byte[count];
                 bucketDstOf = new int[count];
             }
             byte[] faces = bucketFaces;
-            int distinct = 0;
+            boolean alreadySorted = true;
+            int prevFace = 0;
             for (int i = 0; i < count; i++) {
                 int word0 = words[i * 4];
                 int axis = (word0 >>> 18) & 3;
                 int neg = (word0 >>> 20) & 1;
                 int face = Math.min(5, axis * 2 + neg);
                 faces[i] = (byte) face;
-                if (counts[face]++ == 0) {
-                    distinct++;
+                counts[face]++;
+                if (face < prevFace) {
+                    alreadySorted = false;
                 }
+                prevFace = face;
             }
             System.arraycopy(counts, 0, preparedFaceCounts, layer * 6, 6);
-            if (distinct <= 1) {
+            if (alreadySorted) {
                 continue;
             }
-            int[] offsets = new int[6];
+            int[] offsets = bucketOffsets;
             int sum = 0;
             for (int f = 0; f < 6; f++) {
                 offsets[f] = sum;

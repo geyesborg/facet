@@ -11,9 +11,9 @@ import org.soutalab.facet.vulkan.VulkanContext;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
-import java.util.HashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+
 import java.util.List;
-import java.util.Map;
 
 /**
  * The Lane 1 section store (design V040-FINAL-PLAN section 2.1): every resident section's axis
@@ -252,7 +252,7 @@ public final class TerrainSectionStore {
     private final SlabAllocator axisRegion;
     private final SlabAllocator generalRegion;
     private final SlabAllocator auxRegion;
-    private final Map<Long, Resident> sections = new HashMap<>();
+    private final Long2ObjectOpenHashMap<Resident> sections = new Long2ObjectOpenHashMap<>();
     private TerrainVertexRequirements requirements = TerrainVertexRequirements.NONE;
     /** Upload refusals split by the region that could not fit (D11-a instrument). */
     private long refusedAxis;

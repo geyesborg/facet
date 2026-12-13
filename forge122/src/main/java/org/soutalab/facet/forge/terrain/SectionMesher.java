@@ -50,6 +50,12 @@ public final class SectionMesher {
     private static final boolean PACK_AXIS_PASS_PROMOTE_DISABLED =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.noPackAxisPassPromote");
     private static final int WORDS = (WorldSectionSnapshot.VOLUME + 63) / 64;
+    /** Direction walk order matching {@code MeshBuffers.prepareFaceBuckets()} ({@code axis * 2 + neg} = 0..5). */
+    private static final int[] FACE_BUCKET_DIRS = {
+            TerrainDirs.EAST, TerrainDirs.WEST,
+            TerrainDirs.UP, TerrainDirs.DOWN,
+            TerrainDirs.SOUTH, TerrainDirs.NORTH
+    };
     /** The rendered surface height of a resting full fluid cell (vanilla water/lava). */
     private static final float FLUID_SURFACE = 0.875f;
     /** Top-surface inset matching vanilla {@code BlockFluidRenderer} (avoids Z-fighting under ceilings). */
@@ -400,7 +406,11 @@ public final class SectionMesher {
             return;
         }
         int[] states = snapshot.states();
-        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+        // Walk directions in MeshBuffers.prepareFaceBuckets() order (axis*2 + neg = 0..5:
+        // EAST, WEST, UP, DOWN, SOUTH, NORTH) so SOLID/CUTOUT axis arrays arrive already
+        // bucket-sorted and prepareFaceBuckets() skips the 5-array scatter copy.
+        for (int faceBucket = 0; faceBucket < TerrainDirs.COUNT; faceBucket++) {
+            int dir = FACE_BUCKET_DIRS[faceBucket];
             int opp = TerrainDirs.opposite(dir);
             shiftBoard(occl[opp], WorldSectionSnapshot.offset(dir), shifted);
             for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
@@ -825,19 +835,20 @@ public final class SectionMesher {
             texture = tile.texture();
             cellKey = tile.cell();
         }
-        PackedAxisQuad quad = PackedAxisQuad.of(
-                cornerX, cornerY, cornerZ,
-                axis, TerrainDirs.NEGATIVE[dir],
-                extentU, extentV,
-                texture,
-                PackedAxisQuad.cellU(cellKey), PackedAxisQuad.cellV(cellKey),
-                snapshot.faceSkyLight(snapIndex, dir), snapshot.faceBlockLight(snapIndex, dir),
-                TerrainDirs.SHADE[dir],
-                tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 16) & 0xFF : 0,
-                tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0,
-                tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0,
-                flags,
-                data.faceAlpha(state, dir));
+        boolean negativeFacing = TerrainDirs.NEGATIVE[dir];
+        int cellU = PackedAxisQuad.cellU(cellKey);
+        int cellV = PackedAxisQuad.cellV(cellKey);
+        int skyLight = snapshot.faceSkyLight(snapIndex, dir);
+        int blockLight = snapshot.faceBlockLight(snapIndex, dir);
+        int shade = TerrainDirs.SHADE[dir];
+        int tintR = tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 16) & 0xFF : 0;
+        int tintG = tint != WorldSectionSnapshot.NO_TINT ? (tint >>> 8) & 0xFF : 0;
+        int tintB = tint != WorldSectionSnapshot.NO_TINT ? tint & 0xFF : 0;
+        int faceAlpha = data.faceAlpha(state, dir);
+        int w0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis, negativeFacing, cellU, cellV, faceAlpha);
+        int w1 = PackedAxisQuad.packWord1(extentU, extentV, texture);
+        int w2 = PackedAxisQuad.packWord2(cellU, cellV, skyLight, blockLight, shade);
+        int w3 = PackedAxisQuad.packWord3(tintR, tintG, tintB, flags, faceAlpha);
         short aux = options.requirements().mcEntity() ? data.mcEntityId(state) : 0;
         // mc_midTexCoord (Q8): an axis face is a canonical full-sprite face (anything else
         // escapes to the general pool), so the centre of the original face's UVs is the
@@ -861,24 +872,30 @@ public final class SectionMesher {
                         || (!PACK_AXIS_PASS_PROMOTE_DISABLED
                                 && tile == null
                                 && !data.isLeaves(state)
-                                && data.faceAlpha(state, dir) == 255));
+                                && faceAlpha == 255));
         int emitLayer = promoteAxisCutout ? TerrainLayer.SOLID.ordinal() : layer;
-        out.addAxisQuad(emitLayer, quad, aux,
-                (int) light, (int) (light >>> 32), midU, midV, midBlockFields);
+        int lightLo = (int) light;
+        int lightHi = (int) (light >>> 32);
+        out.addAxisQuadWords(emitLayer, w0, w1, w2, w3, texture, aux,
+                lightLo, lightHi, midU, midV, midBlockFields);
         // Built-in terrain draws CUTOUT after SOLID with an equal-depth test.
         if (overlay != null) {
             int overlayCell = overlay.cell();
-            PackedAxisQuad decal = PackedAxisQuad.of(cornerX, cornerY, cornerZ, axis,
-                    TerrainDirs.NEGATIVE[dir], extentU, extentV, overlay.texture(),
-                    PackedAxisQuad.cellU(overlayCell), PackedAxisQuad.cellV(overlayCell),
-                    quad.skyLight(), quad.blockLight(), quad.shade(), 0, 0, 0, 0, 255);
+            int overlayCellU = PackedAxisQuad.cellU(overlayCell);
+            int overlayCellV = PackedAxisQuad.cellV(overlayCell);
+            int overlayTex = overlay.texture();
+            int dw0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis, negativeFacing,
+                    overlayCellU, overlayCellV, 255);
+            int dw1 = PackedAxisQuad.packWord1(extentU, extentV, overlayTex);
+            int dw2 = PackedAxisQuad.packWord2(overlayCellU, overlayCellV, skyLight, blockLight, shade);
+            int dw3 = PackedAxisQuad.packWord3(0, 0, 0, 0, 255);
             if (options.requirements().midTexCoord()) {
-                data.spriteRect(overlay.texture(), spriteRect);
+                data.spriteRect(overlayTex, spriteRect);
                 midU = spriteRect[0] + spriteRect[2] * 0.5f;
                 midV = spriteRect[1] + spriteRect[3] * 0.5f;
             }
-            out.addAxisQuad(TerrainLayer.CUTOUT.ordinal(), decal, aux,
-                    (int) light, (int) (light >>> 32), midU, midV, midBlockFields);
+            out.addAxisQuadWords(TerrainLayer.CUTOUT.ordinal(), dw0, dw1, dw2, dw3, overlayTex, aux,
+                    lightLo, lightHi, midU, midV, midBlockFields);
         }
     }
 
@@ -1078,16 +1095,101 @@ public final class SectionMesher {
             }
             return fields;
         }
+        int fIndex = WorldSectionSnapshot.index(
+                x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir], z + TerrainDirs.DZ[dir]);
+        int stepA = WorldSectionSnapshot.offset(a0);
+        int stepB = WorldSectionSnapshot.offset(b0);
+
+        // Sample center F once and the 4 tangent edge cells once each (instead of 4x center
+        // and 2x per edge across 4 cornerLightField calls), preserving exact float addition order.
+        int center = sampleLight(snapshot, fIndex, emission);
+        int centerSky = center & 0xFF;
+        int centerBlock = center >> 8;
+        float aoF = data.aoLightValue(snapshot.stateAt(fIndex));
+
+        int eaPosIdx = fIndex + stepA;
+        int eaPosState = snapshot.stateAt(eaPosIdx);
+        boolean transAPos = data.isTranslucent(eaPosState);
+        int eaPos = sampleLight(snapshot, eaPosIdx, emission);
+        if (eaPos == 0) eaPos = center;
+        float aoAPos = data.aoLightValue(eaPosState);
+
+        int eaNegIdx = fIndex - stepA;
+        int eaNegState = snapshot.stateAt(eaNegIdx);
+        boolean transANeg = data.isTranslucent(eaNegState);
+        int eaNeg = sampleLight(snapshot, eaNegIdx, emission);
+        if (eaNeg == 0) eaNeg = center;
+        float aoANeg = data.aoLightValue(eaNegState);
+
+        int ebPosIdx = fIndex + stepB;
+        int ebPosState = snapshot.stateAt(ebPosIdx);
+        boolean transBPos = data.isTranslucent(ebPosState);
+        int ebPos = sampleLight(snapshot, ebPosIdx, emission);
+        if (ebPos == 0) ebPos = center;
+        float aoBPos = data.aoLightValue(ebPosState);
+
+        int ebNegIdx = fIndex - stepB;
+        int ebNegState = snapshot.stateAt(ebNegIdx);
+        boolean transBNeg = data.isTranslucent(ebNegState);
+        int ebNeg = sampleLight(snapshot, ebNegIdx, emission);
+        if (ebNeg == 0) ebNeg = center;
+        float aoBNeg = data.aoLightValue(ebNegState);
+
+        boolean aIsU = (axisA == uAxis);
+        boolean bIsU = (axisB == uAxis);
         long fields = 0L;
         for (int cv = 0; cv <= 1; cv++) {
+            int signV = cv == 1 ? 1 : -1;
             for (int cu = 0; cu <= 1; cu++) {
                 int signU = cu == 1 ? 1 : -1;
-                int signV = cv == 1 ? 1 : -1;
-                int signA = (axisA == uAxis ? signU : signV) * compA;
-                int signB = (axisB == uAxis ? signU : signV) * compB;
-                int field = cornerLightField(snapshot, data,
-                        x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir],
-                        z + TerrainDirs.DZ[dir], dir, signA, signB, emission);
+                int signA = (aIsU ? signU : signV) * compA;
+                int signB = (bIsU ? signU : signV) * compB;
+                int ea;
+                float aoEa;
+                boolean transA;
+                int offA;
+                if (signA > 0) {
+                    ea = eaPos;
+                    aoEa = aoAPos;
+                    transA = transAPos;
+                    offA = stepA;
+                } else {
+                    ea = eaNeg;
+                    aoEa = aoANeg;
+                    transA = transANeg;
+                    offA = -stepA;
+                }
+                int eb;
+                float aoEb;
+                boolean transB;
+                int offB;
+                if (signB > 0) {
+                    eb = ebPos;
+                    aoEb = aoBPos;
+                    transB = transBPos;
+                    offB = stepB;
+                } else {
+                    eb = ebNeg;
+                    aoEb = aoBNeg;
+                    transB = transBNeg;
+                    offB = -stepB;
+                }
+                int dg;
+                float aoDg;
+                if (transA || transB) {
+                    int diagIdx = fIndex + offA + offB;
+                    dg = sampleLight(snapshot, diagIdx, emission);
+                    if (dg == 0) dg = center;
+                    aoDg = data.aoLightValue(snapshot.stateAt(diagIdx));
+                } else {
+                    dg = ea;
+                    aoDg = aoEa;
+                }
+                int skySum = centerSky + (ea & 0xFF) + (eb & 0xFF) + (dg & 0xFF);
+                int blockSum = centerBlock + (ea >> 8) + (eb >> 8) + (dg >> 8);
+                float aoSum = aoF + aoEa + aoEb + aoDg;
+                int ao = Math.max(0, Math.min(15, Math.round(aoSum * 0.25f * 15.0f)));
+                int field = skySum | (blockSum << 6) | (ao << 12);
                 fields |= (field & 0xFFFFL) << (16 * (cu + 2 * cv));
             }
         }

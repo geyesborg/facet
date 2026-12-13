@@ -102,13 +102,33 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
                     + " FLAG_TINT_PRESENT; bits 1..7 of the stored flags byte carry the"
                     + " baked alpha's low seven bits");
         }
-        int w0 = minX | (minY << 6) | (minZ << 12) | (axis << 18) | ((negativeFacing ? 1 : 0) << 20)
-                | ((alpha >>> 7) << 29);
-        w0 |= ((cellU >>> 8) << 21) | ((cellV >>> 8) << 25);
-        int w1 = (extentU - 1) | ((extentV - 1) << 6) | (textureIndex << 12);
-        int w2 = (cellU & 0xFF) | ((cellV & 0xFF) << 8) | (skyLight << 16) | (blockLight << 20) | (shade << 24);
-        int w3 = tintR | (tintG << 8) | (tintB << 16) | (flags << 24) | ((alpha & 0x7F) << 25);
-        return new PackedAxisQuad(w0, w1, w2, w3);
+        return new PackedAxisQuad(
+                packWord0(minX, minY, minZ, axis, negativeFacing, cellU, cellV, alpha),
+                packWord1(extentU, extentV, textureIndex),
+                packWord2(cellU, cellV, skyLight, blockLight, shade),
+                packWord3(tintR, tintG, tintB, flags, alpha));
+    }
+
+    /** Packs word 0 without allocating a {@link PackedAxisQuad}; caller guarantees valid ranges. */
+    public static int packWord0(int minX, int minY, int minZ, int axis, boolean negativeFacing,
+                                int cellU, int cellV, int alpha) {
+        return minX | (minY << 6) | (minZ << 12) | (axis << 18) | ((negativeFacing ? 1 : 0) << 20)
+                | ((cellU >>> 8) << 21) | ((cellV >>> 8) << 25) | ((alpha >>> 7) << 29);
+    }
+
+    /** Packs word 1 without allocating a {@link PackedAxisQuad}; caller guarantees valid ranges. */
+    public static int packWord1(int extentU, int extentV, int textureIndex) {
+        return (extentU - 1) | ((extentV - 1) << 6) | (textureIndex << 12);
+    }
+
+    /** Packs word 2 without allocating a {@link PackedAxisQuad}; caller guarantees valid ranges. */
+    public static int packWord2(int cellU, int cellV, int skyLight, int blockLight, int shade) {
+        return (cellU & 0xFF) | ((cellV & 0xFF) << 8) | (skyLight << 16) | (blockLight << 20) | (shade << 24);
+    }
+
+    /** Packs word 3 without allocating a {@link PackedAxisQuad}; caller guarantees valid ranges. */
+    public static int packWord3(int tintR, int tintG, int tintB, int flags, int alpha) {
+        return tintR | (tintG << 8) | (tintB << 16) | (flags << 24) | ((alpha & 0x7F) << 25);
     }
 
     private static void requireRange(String field, int value, int min, int max) {
