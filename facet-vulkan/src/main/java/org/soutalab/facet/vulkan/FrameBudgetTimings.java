@@ -733,6 +733,16 @@ public final class FrameBudgetTimings {
                 System.out.println(tailLine);
             }
         }
+        if (FrameTailTimings.armed()) {
+            // The correlation row files against this frame's split, like the slow line above;
+            // its pack-side parts are read from the instruments that own them (see
+            // FrameTailTimings' class comment for the phase each part carries).
+            String tailRow = FrameTailTimings.noteFrame(written, TickTimings.currentTickIndex(),
+                    frameNanos, sample);
+            if (tailRow != null) {
+                System.out.println(tailRow);
+            }
+        }
         clearFrameCounters();
         if (written % REPORT_EVERY_FRAMES == 0) {
             printWindow();
