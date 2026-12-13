@@ -27,6 +27,11 @@ import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT;
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_LOAD_OP_LOAD;
+import static org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
+import static org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+import static org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA;
+import static org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ZERO;
+import static org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_STORE_OP_STORE;
 import static org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 import static org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
@@ -127,6 +132,23 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     private static final VulkanColorBlendState NO_BLEND = VulkanColorBlendState.of(
             false, 0, 0, 0, 0, 0, 0, VulkanColorBlendState.allChannels());
 
+    /**
+     * The faces pass blend: exactly the state vanilla's {@code GuiMainMenu.drawPanorama}
+     * accumulates its jittered cube passes under,
+     * {@code tryBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO)} (the same
+     * tuple {@code GLSMBlend.defaultBlendFunc()} restores). The fragment shader emits
+     * the draw's jitter weight as alpha (draw 0: 1.0, draw 1: 0.5), so with this state
+     * draw 1 accumulates over draw 0 instead of replacing it. The alpha factors
+     * (ONE, ZERO) make the destination alpha the source's, as in vanilla; the blur
+     * averages alpha and the composite pins it opaque, so no downstream stage reads
+     * a blended alpha. {@code VulkanColorBlendState.legacy()} is not this state: its
+     * dstAlpha is ONE_MINUS_SRC_ALPHA.
+     */
+    private static final VulkanColorBlendState FACES_BLEND = VulkanColorBlendState.of(
+            true, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+            VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO,
+            VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, VulkanColorBlendState.allChannels());
+
     private final VulkanContext context;
     private final FacePixels faces;
     private final VkDevice device;
@@ -222,7 +244,12 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
             // The plan's two draws over static geometry: two array layers,
-            // the second blended over the first with the jitter weight.
+            // the second blended over the first with the jitter weight
+            // (FACES_BLEND; draw 0's weight is 1.0, so it lands as a plain
+            // write over the clear). Scope note: the plan's FACE_DRAWS is 2,
+            // so array layers 2-5 are uploaded but never sampled here; the
+            // fullscreen-quad shape cannot project the remaining cube faces,
+            // which is a plan-level question (#1609), not part of this blend fix.
             for (int draw = 0; draw < NativePanoramaPlan.FACE_DRAWS; draw++) {
                 long set = facePipeline.descriptorSet(stack,
                         new FullscreenPassPipeline.Image[]{
@@ -412,7 +439,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             facePipeline = new FullscreenPassPipeline(context, vert,
                     SpirvShaders.loadBytes(SpirvShaders.PANORAMA_FACES_FRAGMENT),
                     1, PUSH_BYTES, false, false, FORMAT, org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED,
-                    NO_BLEND, false, false, org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS,
+                    FACES_BLEND, false, false, org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS,
                     VulkanCullState.NONE);
             blurPipeline = new FullscreenPassPipeline(context, vert,
                     SpirvShaders.loadBytes(SpirvShaders.PANORAMA_BLUR_FRAGMENT),
