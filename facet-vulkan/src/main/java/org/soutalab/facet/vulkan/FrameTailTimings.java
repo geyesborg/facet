@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
 import java.util.Locale;
 
 /**
@@ -101,6 +103,39 @@ import java.util.Locale;
  *     budget frame are offset by half a frame (the same offset {@code otherSplit} documents),
  *     so these are the pack CPU spans of the frame whose world pass this budget frame's
  *     boundary closed, not a window mean;</li>
+ * <li>{@code outsidePartsMs} is the same outside sample's own split, filed by
+ *     {@link FrameBudgetTimings#lastOutsideParts} beside the total: {@code pacing} (the
+ *     frame-pacing call after {@code updateDisplay}), {@code events} (the SDL/GLFW event
+ *     pump), {@code display} (the post-present tail of {@code updateDisplay}) and
+ *     {@code loopRest} (what none of them covers - the game's own side of the interval:
+ *     tick batch, scheduled tasks, FML hooks, loop glue). The 1654 tail separation
+ *     (facet-1654tail-1213) showed the type-A tail frames carry their whole excess in the
+ *     outside total with the client thread off-CPU, and the total alone cannot say which
+ *     part of the interval the thread was descheduled inside; the parts can. The parts
+ *     carry the phase offset the budget documents for them (a sample's event pump is the
+ *     pump of the present that opened the interval);</li>
+ * <li>{@code tailPartsMs} is this frame's own budget split for the spans that sit inside
+ *     the loop tail's boundary-to-present interval and its fence wait's neighbourhood:
+ *     {@code record}, {@code batch}, {@code submit}, {@code slot}, {@code present} and
+ *     {@code acquire}, in {@link FrameBudgetTimings#split} order (indices 1, 2, 3, 5, 6,
+ *     7; {@code fence} is index 4 and already prints as {@code fenceMs}, and
+ *     {@code packRecord} is named by {@code packExecMs}' side of the row). The type-B tail
+ *     frame of the 1654 separation carried ~178 ms of its 291.5 ms tail in no named span
+ *     at all; with the parts and {@code residualMs} on the row, the tail's unnamed
+ *     remainder is {@code tail - (record + batch + submit + fence + slot + present +
+ *     acquire + packRecord)} read arithmetically, and a stall inside one named span names
+ *     itself instead of hiding in the total;</li>
+ * <li>{@code srvCpuMs} is the integrated server thread's CPU time consumed inside this
+ *     frame's interval, and {@code prevTick[srvCpu]} the same thread's CPU time inside
+ *     the previous tick's interval: the contention snapshot the 1654 separation asked
+ *     for. The server thread is resolved by its vanilla name ({@code Server thread})
+ *     through {@link ThreadMXBean}; a run with no such thread (a client connected to a
+ *     remote server) files both as -1.0, never as zero - no local contender is a
+ *     different fact from a contender that burned no CPU. Read together with the
+ *     decision table above: a type-A row whose {@code prevTick.wall} far exceeds
+ *     {@code prevTick.cpu} while {@code prevTick[srvCpu]} approaches {@code prevTick.wall}
+ *     names the integrated server as the contender; a {@code srvCpu} near zero on the
+ *     same shape leaves the deschedule to the OS or another process;</li>
  * <li>{@code packGpuMs} is the executor's stage-timestamp harvest: GPU durations read back
  *     from the query pool when a frame slot's fence completed, so they belong to a frame
  *     some frames earlier - the same readback lag the budget's {@code terrainGpu} column
@@ -228,6 +263,21 @@ public final class FrameTailTimings {
     private static volatile long fixtureTickNanos = -1L;
     private static volatile long fixtureTickIndex = -1L;
 
+    // Integrated-server thread CPU snapshots. The server thread is resolved by its vanilla
+    // name through the thread bean; the id is cached and re-resolved when the thread dies
+    // (a world unload) or has never been seen (a client on a remote server: the snapshot
+    // stays -1 for the whole run, which is the unmeasured fact, not a zero).
+    private static final ThreadMXBean THREAD_BEAN = ManagementFactory.getThreadMXBean();
+    /** The vanilla integrated server thread's name, as {@code MinecraftServer} names it. */
+    static final String SERVER_THREAD_NAME = "Server thread";
+    private static volatile long serverThreadId = -1L;
+    /** Frame-level server CPU snapshot, advancing on every armed frame like the frame CPU's. */
+    private static boolean frameServerSnapshotValid;
+    private static long prevFrameServerCpuNanos;
+    /** Server CPU snapshot at the open tick's head, and the last completed tick's server CPU. */
+    private static long tickStartServerCpuNanos;
+    private static long lastTickServerCpuNanos = -1L;
+
     private FrameTailTimings() {
     }
 
@@ -304,6 +354,7 @@ public final class FrameTailTimings {
         tickOpen = true;
         tickStartWallNanos = System.nanoTime();
         tickStartCpuNanos = WinHeadSlowTimings.currentThreadCpuNanos();
+        tickStartServerCpuNanos = serverThreadCpuNanos();
         long[] gc = WinHeadSlowTimings.gcTotals();
         tickStartGcCount = gc[0];
         tickStartGcTimeMs = gc[1];
@@ -320,13 +371,101 @@ public final class FrameTailTimings {
         }
         tickOpen = false;
         long cpuNow = WinHeadSlowTimings.currentThreadCpuNanos();
+        long serverCpuNow = serverThreadCpuNanos();
         long[] gcNow = WinHeadSlowTimings.gcTotals();
         lastTickIndex = tickCounter;
+        lastTickServerCpuNanos = tickStartServerCpuNanos >= 0L && serverCpuNow >= 0L
+                ? Math.max(0L, serverCpuNow - tickStartServerCpuNanos) : -1L;
         lastTickWallNanos = Math.max(0L, System.nanoTime() - tickStartWallNanos);
         lastTickCpuNanos = tickStartCpuNanos >= 0L && cpuNow >= 0L
                 ? Math.max(0L, cpuNow - tickStartCpuNanos) : -1L;
         lastTickGcCount = Math.max(0L, gcNow[0] - tickStartGcCount);
         lastTickGcMs = Math.max(0L, gcNow[1] - tickStartGcTimeMs);
+    }
+
+    /** {@return whether {@code name} is the integrated server thread's vanilla name}. */
+    static boolean isServerThreadName(String name) {
+        return SERVER_THREAD_NAME.equals(name);
+    }
+
+    /**
+     * {@return the integrated server thread's cumulative CPU time in nanoseconds}, or -1
+     * when there is no such thread in this JVM or the thread CPU clock is unsupported.
+     * The thread is resolved by name on first use and the id cached; a dead cached id (the
+     * server stopped with its world) drops the cache and re-resolves once, so a run that
+     * loads a second world still measures its server. The scan walks the live thread set
+     * and runs at most once per tick head / frame filing while the cache is cold - the
+     * same order of price as the GC bean walk the instrument already pays there.
+     */
+    static long serverThreadCpuNanos() {
+        if (!THREAD_BEAN.isThreadCpuTimeSupported()) {
+            return -1L;
+        }
+        long id = serverThreadId;
+        if (id >= 0L) {
+            long nanos = THREAD_BEAN.getThreadCpuTime(id);
+            if (nanos >= 0L) {
+                return nanos;
+            }
+            serverThreadId = -1L;
+        }
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (isServerThreadName(thread.getName())) {
+                long found = thread.threadId();
+                long nanos = THREAD_BEAN.getThreadCpuTime(found);
+                if (nanos >= 0L) {
+                    serverThreadId = found;
+                    return nanos;
+                }
+                return -1L;
+            }
+        }
+        return -1L;
+    }
+
+    /**
+     * {@return the server CPU time consumed between two cumulative snapshots}: -1 when
+     * either snapshot is unmeasured, floored at zero like the tick's own CPU delta.
+     */
+    static long serverCpuDelta(long startNanos, long endNanos) {
+        if (startNanos < 0L || endNanos < 0L) {
+            return -1L;
+        }
+        return Math.max(0L, endNanos - startNanos);
+    }
+
+    /**
+     * Files the outside sample's parts into {@code row} from {@code outsideParts}, in
+     * {@link FrameBudgetTimings#lastOutsideParts} order (total, pacing, events, display,
+     * rest). A short or missing array leaves every part unmeasured rather than guessing.
+     */
+    static void fillOutsideParts(Row row, long[] outsideParts) {
+        if (outsideParts == null || outsideParts.length < 5) {
+            row.outsidePacingNanos = -1L;
+            row.outsideEventsNanos = -1L;
+            row.outsideDisplayNanos = -1L;
+            row.outsideRestNanos = -1L;
+            return;
+        }
+        row.outsidePacingNanos = outsideParts[1];
+        row.outsideEventsNanos = outsideParts[2];
+        row.outsideDisplayNanos = outsideParts[3];
+        row.outsideRestNanos = outsideParts[4];
+    }
+
+    /**
+     * Files the frame's named tail spans into {@code row} from its budget {@code split},
+     * in {@link FrameBudgetTimings#split} order: record (1), batch (2), submit (3),
+     * slot (5), present (6), acquire (7). Fence (4) is not duplicated - it already prints
+     * as the row's {@code fenceMs} - and packRecord (8) rides with the pack columns.
+     */
+    static void fillTailParts(Row row, long[] split) {
+        row.tailRecordNanos = split[1];
+        row.tailBatchNanos = split[2];
+        row.tailSubmitNanos = split[3];
+        row.tailSlotNanos = split[5];
+        row.tailPresentNanos = split[6];
+        row.tailAcquireNanos = split[7];
     }
 
     /** {@return the shadow decision name a correlation row prints for {@code decision}}. */
@@ -394,6 +533,14 @@ public final class FrameTailTimings {
         row.fenceNanos = split[4];
         row.fencePrevNanos = prevFenceValid ? prevFenceNanos : -1L;
         row.outsideNanos = outsideParts[0];
+        fillOutsideParts(row, outsideParts);
+        fillTailParts(row, split);
+        long serverCpuNow = serverThreadCpuNanos();
+        row.serverCpuNanos = frameServerSnapshotValid
+                ? serverCpuDelta(prevFrameServerCpuNanos, serverCpuNow) : -1L;
+        row.prevTickServerCpuNanos = lastTickServerCpuNanos;
+        prevFrameServerCpuNanos = serverCpuNow;
+        frameServerSnapshotValid = true;
         row.tailNanos = FrameBudgetTimings.lastTailNanos();
         row.residualNanos = residualNanos(frameNanos, row.outsideNanos, row.tailNanos, split);
         row.prevTickIndex = lastTickIndex;
@@ -468,13 +615,25 @@ public final class FrameTailTimings {
                 + " fencePrevMs=" + msOrUnmeasured(r.fencePrevNanos)
                 + " loopMs[outside=" + msOrUnmeasured(r.outsideNanos)
                 + " tail=" + msOrUnmeasured(r.tailNanos) + "]"
+                + " outsidePartsMs[pacing=" + msOrUnmeasured(r.outsidePacingNanos)
+                + " events=" + msOrUnmeasured(r.outsideEventsNanos)
+                + " display=" + msOrUnmeasured(r.outsideDisplayNanos)
+                + " loopRest=" + msOrUnmeasured(r.outsideRestNanos) + "]"
                 + " residualMs=" + msOrUnmeasured(r.residualNanos)
+                + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
+                + " batch=" + msOrUnmeasured(r.tailBatchNanos)
+                + " submit=" + msOrUnmeasured(r.tailSubmitNanos)
+                + " slot=" + msOrUnmeasured(r.tailSlotNanos)
+                + " present=" + msOrUnmeasured(r.tailPresentNanos)
+                + " acquire=" + msOrUnmeasured(r.tailAcquireNanos) + "]"
                 + " prevTick[tick=" + r.prevTickIndex
                 + " wall=" + msOrUnmeasured(r.prevTickWallNanos)
                 + " cpu=" + msOrUnmeasured(r.prevTickCpuNanos)
                 + " gc=" + (r.prevTickGcCount < 0L ? "-1/-1" : r.prevTickGcCount + "/" + r.prevTickGcMs)
+                + " srvCpu=" + msOrUnmeasured(r.prevTickServerCpuNanos)
                 + " fixture=" + msOrUnmeasured(r.fixtureTickNanos)
                 + " fixtureTick=" + r.fixtureTickIndex + "]"
+                + " srvCpuMs=" + msOrUnmeasured(r.serverCpuNanos)
                 + " packExecMs=" + msOrUnmeasured(r.packExecNanos)
                 + " packExecPartsMs[shadow=" + msOrUnmeasured(r.packExecShadowNanos)
                 + " gbuffers=" + msOrUnmeasured(r.packExecGbuffersNanos)
@@ -572,6 +731,22 @@ public final class FrameTailTimings {
         long tailNanos;
         /** The wall-minus-loop residual; -1 when either loop part is unmeasured. */
         long residualNanos;
+        /** The outside sample's own parts; -1 each when no outside sample has been filed. */
+        long outsidePacingNanos = -1L;
+        long outsideEventsNanos = -1L;
+        long outsideDisplayNanos = -1L;
+        long outsideRestNanos = -1L;
+        /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
+        long tailRecordNanos = -1L;
+        long tailBatchNanos = -1L;
+        long tailSubmitNanos = -1L;
+        long tailSlotNanos = -1L;
+        long tailPresentNanos = -1L;
+        long tailAcquireNanos = -1L;
+        /** The integrated server thread's CPU time inside this frame's interval; -1 when none. */
+        long serverCpuNanos = -1L;
+        /** The integrated server thread's CPU time inside the previous tick's interval. */
+        long prevTickServerCpuNanos = -1L;
         /** The last completed tick's parts; wall/cpu -1 and gc -1/-1 until a tick is measured. */
         long prevTickIndex;
         long prevTickWallNanos;

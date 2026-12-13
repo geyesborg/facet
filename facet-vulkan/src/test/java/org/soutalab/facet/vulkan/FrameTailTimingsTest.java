@@ -35,7 +35,19 @@ class FrameTailTimingsTest {
         row.fenceNanos = 25_800_000L;
         row.fencePrevNanos = 5_000_000L;
         row.outsideNanos = 12_000_000L;
+        row.outsidePacingNanos = 1_000_000L;
+        row.outsideEventsNanos = 2_000_000L;
+        row.outsideDisplayNanos = 500_000L;
+        row.outsideRestNanos = 8_500_000L;
         row.tailNanos = 3_000_000L;
+        row.tailRecordNanos = 4_000_000L;
+        row.tailBatchNanos = 1_500_000L;
+        row.tailSubmitNanos = 2_500_000L;
+        row.tailSlotNanos = 300_000L;
+        row.tailPresentNanos = 700_000L;
+        row.tailAcquireNanos = 100_000L;
+        row.serverCpuNanos = 9_000_000L;
+        row.prevTickServerCpuNanos = 85_000_000L;
         row.residualNanos = 10_000_000L;
         row.prevTickIndex = 377L;
         row.prevTickWallNanos = 88_980_000L;
@@ -79,9 +91,14 @@ class FrameTailTimingsTest {
         assertTrue(line.contains("fenceMs=25.8"), line);
         assertTrue(line.contains("fencePrevMs=5.0"), line);
         assertTrue(line.contains("loopMs[outside=12.0 tail=3.0]"), line);
+        assertTrue(line.contains("outsidePartsMs[pacing=1.0 events=2.0 display=0.5 loopRest=8.5]"), line);
         assertTrue(line.contains("residualMs=10.0"), line);
-        assertTrue(line.contains("prevTick[tick=377 wall=89.0 cpu=2.0 gc=1/86 fixture=88.5 fixtureTick=377]"),
+        assertTrue(line.contains(
+                "tailPartsMs[record=4.0 batch=1.5 submit=2.5 slot=0.3 present=0.7 acquire=0.1]"), line);
+        assertTrue(line.contains(
+                "prevTick[tick=377 wall=89.0 cpu=2.0 gc=1/86 srvCpu=85.0 fixture=88.5 fixtureTick=377]"),
                 line);
+        assertTrue(line.contains("srvCpuMs=9.0"), line);
         assertTrue(line.contains("packExecMs=35.5"), line);
         assertTrue(line.contains("packExecPartsMs[shadow=10.1 gbuffers=17.9 fullscreen=8.0]"), line);
         assertTrue(line.contains("packGpuMs[shadow=4.2 gbuffers=12.0 fullscreen=6.5]"), line);
@@ -125,7 +142,84 @@ class FrameTailTimingsTest {
         row.fixtureTickNanos = -1L;
         row.fixtureTickIndex = -1L;
         String line = FrameTailTimings.formatLine(row);
-        assertTrue(line.contains("wall=-1.0 cpu=-1.0 gc=-1/-1 fixture=-1.0 fixtureTick=-1"), line);
+        assertTrue(line.contains("wall=-1.0 cpu=-1.0 gc=-1/-1 srvCpu=85.0 fixture=-1.0 fixtureTick=-1"),
+                line);
+    }
+
+    @Test
+    void unmeasuredOutsideAndServerPartsFileMinusOne() {
+        // A fresh row (no outside sample filed, no server thread snapshot) must file the
+        // new parts as -1.0: a missing contender is not a contender that burned no CPU.
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        String line = FrameTailTimings.formatLine(row);
+        assertTrue(line.contains("outsidePartsMs[pacing=-1.0 events=-1.0 display=-1.0 loopRest=-1.0]"),
+                line);
+        assertTrue(line.contains("srvCpu=-1.0"), line);
+        assertTrue(line.contains("srvCpuMs=-1.0"), line);
+    }
+
+    @Test
+    void fillOutsidePartsReadsTheBudgetOrder() {
+        // lastOutsideParts order: total, pacing, events, display, rest. The total is the
+        // row's outsideNanos (filed by the caller); the parts are indices 1..4.
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillOutsideParts(row,
+                new long[] {12_000_000L, 1_000_000L, 2_000_000L, 500_000L, 8_500_000L});
+        assertEquals(1_000_000L, row.outsidePacingNanos);
+        assertEquals(2_000_000L, row.outsideEventsNanos);
+        assertEquals(500_000L, row.outsideDisplayNanos);
+        assertEquals(8_500_000L, row.outsideRestNanos);
+        FrameTailTimings.fillOutsideParts(row, new long[] {-1L, -1L, -1L, -1L, -1L});
+        assertEquals(-1L, row.outsidePacingNanos);
+        FrameTailTimings.fillOutsideParts(row, null);
+        assertEquals(-1L, row.outsideRestNanos);
+    }
+
+    @Test
+    void fillTailPartsSkipsTheFenceIndex() {
+        // Split order: frame, record, batch, submit, fence, slot, present, acquire,
+        // packRecord, gpu, terrainGpu, other. Fence (4) already prints as fenceMs and
+        // packRecord (8) rides with the pack columns, so neither is duplicated here.
+        long[] split = new long[12];
+        split[1] = 4_000_000L;
+        split[2] = 1_500_000L;
+        split[3] = 2_500_000L;
+        split[4] = 25_800_000L;
+        split[5] = 300_000L;
+        split[6] = 700_000L;
+        split[7] = 100_000L;
+        split[8] = 6_000_000L;
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillTailParts(row, split);
+        assertEquals(4_000_000L, row.tailRecordNanos);
+        assertEquals(1_500_000L, row.tailBatchNanos);
+        assertEquals(2_500_000L, row.tailSubmitNanos);
+        assertEquals(300_000L, row.tailSlotNanos);
+        assertEquals(700_000L, row.tailPresentNanos);
+        assertEquals(100_000L, row.tailAcquireNanos);
+    }
+
+    @Test
+    void theServerThreadIsResolvedByItsVanillaNameOnly() {
+        assertTrue(FrameTailTimings.isServerThreadName("Server thread"));
+        assertFalse(FrameTailTimings.isServerThreadName("Server Thread"));
+        assertFalse(FrameTailTimings.isServerThreadName("main"));
+        assertFalse(FrameTailTimings.isServerThreadName(null));
+    }
+
+    @Test
+    void theServerCpuDeltaIsUnmeasuredWhenEitherSnapshotIs() {
+        assertEquals(-1L, FrameTailTimings.serverCpuDelta(-1L, 5_000_000L));
+        assertEquals(-1L, FrameTailTimings.serverCpuDelta(5_000_000L, -1L));
+        assertEquals(3_000_000L, FrameTailTimings.serverCpuDelta(5_000_000L, 8_000_000L));
+        assertEquals(0L, FrameTailTimings.serverCpuDelta(8_000_000L, 5_000_000L));
+    }
+
+    @Test
+    void noServerThreadInThisJvmFilesUnmeasured() {
+        // The test JVM runs no integrated server: the snapshot must be -1, never a
+        // fabricated zero (which would read as "the contender burned no CPU").
+        assertEquals(-1L, FrameTailTimings.serverThreadCpuNanos());
     }
 
     @Test
