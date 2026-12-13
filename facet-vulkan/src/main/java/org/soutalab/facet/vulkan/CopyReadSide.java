@@ -770,6 +770,11 @@ final class CopyReadSide {
         return this.textureCopyService.facet$dumpTexturePng(textureName, path);
     }
 
+    /** The JM sampler-seat bisection's identity read: a GL name's held mirror handles (#1608). */
+    long[] facet$textureIdentity(int textureName) {
+        return this.textureCopyService.facet$textureIdentity(textureName);
+    }
+
     /** {@return whether a requested presented-image dump has been written}. */
     public boolean facet$presentedImageDumpWritten() {
         return funnel.presentedImageDumpRequested && funnel.swapchain != null && funnel.swapchain.lastDumpWritten();

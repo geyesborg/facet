@@ -130,4 +130,36 @@ class JmBracketContractTest {
         assertFalse(Lane2ImmediateRecorder.facet$jmDepthMismatch(new int[7],
                 new int[] {1, 0, 3}));
     }
+
+    /** The GUI readback's disc statistics (#1608): an all-white opaque disc reads mean 255 / near-white 1. */
+    @Test
+    void discStatsReadsWhiteDisc() {
+        int[] pixels = new int[9 * 9];
+        java.util.Arrays.fill(pixels, 0xFFFFFFFF);
+        double[] stats = Lane2ImmediateRecorder.jmDiscStats(pixels, 9, 9, 4, 4, 4);
+        org.junit.jupiter.api.Assertions.assertEquals(49.0, stats[0], 0.0);
+        org.junit.jupiter.api.Assertions.assertEquals(255.0, stats[1], 0.0);
+        org.junit.jupiter.api.Assertions.assertEquals(1.0, stats[4], 0.0);
+        org.junit.jupiter.api.Assertions.assertEquals(1.0, stats[5], 0.0);
+    }
+
+    /** A terrain-coloured transparent disc is neither near-white nor opaque. */
+    @Test
+    void discStatsReadsTerrainDisc() {
+        int[] pixels = new int[9 * 9];
+        java.util.Arrays.fill(pixels, 0x00513C28);
+        double[] stats = Lane2ImmediateRecorder.jmDiscStats(pixels, 9, 9, 4, 4, 4);
+        org.junit.jupiter.api.Assertions.assertEquals(0x51, (int) stats[1]);
+        org.junit.jupiter.api.Assertions.assertEquals(0.0, stats[4], 0.0);
+        org.junit.jupiter.api.Assertions.assertEquals(0.0, stats[5], 0.0);
+    }
+
+    /** Null and degenerate inputs answer zeros instead of reading past the array. */
+    @Test
+    void discStatsDegenerateInputs() {
+        org.junit.jupiter.api.Assertions.assertEquals(0.0,
+                Lane2ImmediateRecorder.jmDiscStats(null, 9, 9, 4, 4, 4)[0], 0.0);
+        org.junit.jupiter.api.Assertions.assertEquals(0.0,
+                Lane2ImmediateRecorder.jmDiscStats(new int[4], 9, 9, 4, 4, 0)[0], 0.0);
+    }
 }
