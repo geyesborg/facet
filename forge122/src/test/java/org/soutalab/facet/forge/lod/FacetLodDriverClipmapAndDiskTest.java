@@ -461,4 +461,62 @@ class FacetLodDriverClipmapAndDiskTest {
             }
         }
     }
+
+    // --- LEG0632 / q-facet-v040-1758: ungenerated-territory supply ---
+
+    @Test
+    void supplyRequestEnqueuesTileChunksOnceAndDrainsBounded(@TempDir Path tmp) throws Exception {
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            assertEquals(16, driver.enqueueTileSupplyChunks(1, 5, -3),
+                    "an L1 tile enqueues its 4x4 chunks for generation");
+            assertEquals(0, driver.enqueueTileSupplyChunks(1, 5, -3),
+                    "already-queued chunks are not enqueued twice");
+            assertEquals(16, driver.supplyQueueSize());
+            long[] first = driver.drainSupplyChunks(4);
+            assertEquals(4, first.length, "the drain is bounded by the per-frame budget");
+            assertEquals(12, driver.supplyQueueSize());
+            assertEquals(4, driver.enqueueTileSupplyChunks(1, 5, -3),
+                    "drained chunks can be re-enqueued (a failed generation can retry)");
+        }
+    }
+
+    @Test
+    void supplyRequestIsThrottledPerTile(@TempDir Path tmp) throws Exception {
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            long t0 = 1_000_000L;
+            assertTrue(driver.requestTileSupply(1, 2, 2, t0),
+                    "the first supply request for a tile enqueues chunks");
+            driver.drainSupplyChunks(Integer.MAX_VALUE);
+            assertFalse(driver.requestTileSupply(1, 2, 2, t0 + 1),
+                    "a re-request inside the throttle window is refused");
+            assertTrue(driver.requestTileSupply(1, 2, 2, t0 + FacetLodDriver.SUPPLY_TILE_RETRY_MS),
+                    "after the throttle window the tile may request supply again");
+        }
+    }
+
+    @Test
+    void innerSupplyRequiresActualInnerData(@TempDir Path tmp) throws Exception {
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            assertFalse(driver.hasInnerSupply(0, 2, 4, 4),
+                    "no chunk data anywhere: the inner level cannot supply L2 tile (4,4)");
+            driver.cacheChunk(32, 32, chunkGrid(palette, stone));
+            assertTrue(driver.hasInnerSupply(0, 2, 4, 4),
+                    "chunk (32,32) lies in inner L1 tile (8,8), one of the four covering L2 tile (4,4)");
+        }
+    }
+
+    @Test
+    void innerHoleTileWithoutInnerSupplyFallsThroughToSupplyRequest(@TempDir Path tmp) throws Exception {
+        FacetLodDriver.configure(true, 128, 96);
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            scanRingFrames(driver, 0, 2, 0.0, 0.0, new StubBackend());
+            assertFalse(driver.isTileResidentOrQueued(2, 0, 0),
+                    "with no data anywhere the covered L2 tile still cannot be built");
+            assertTrue(driver.supplyQueueSize() > 0,
+                    "but it must issue a generation request instead of being excluded forever");
+        }
+    }
 }
