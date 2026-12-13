@@ -625,6 +625,21 @@ class DynamicModelMeshContractTest {
         IBlockState state = extendedBlock(UNLISTED).getDefaultState();
         Object tables = tables(state);
         Records records = new Records();
+        fillFirstRow(tables, records, state);
+
+        assertTrue(((boolean[]) field(tables, "dynamicModel"))[0],
+                "the row is flagged dynamic");
+        assertTrue(((boolean[]) field(tables, "fullCube"))[0],
+                "with no model, fillRow returns before the dynamic bypass and "
+                        + "the opaque-cube scalar shape stands; the bypass's "
+                        + "fullCube clearing is pinned structurally below");
+        assertEquals(0, ((int[]) field(tables, "generalCount"))[0],
+                "the pool range stays empty");
+        assertTrue(records.positions.isEmpty() && records.meta.isEmpty(),
+                "no geometry was recorded for the dynamic state");
+    }
+
+    private static void fillFirstRow(Object tables, Records records, IBlockState state) throws Exception {
         Method fillRow = ForgeBlockFaceData.class.getDeclaredMethod("fillRow",
                 tables.getClass(), AtlasSpriteIndex.class, int.class, IBlockState.class,
                 it.unimi.dsi.fastutil.floats.FloatList.class,
@@ -639,17 +654,26 @@ class DynamicModelMeshContractTest {
         fillRow.invoke(null, tables, records.sprites, 0, state, records.positions,
                 records.meta, records.uvs, records.atlasUvs, records.needsCorrection,
                 records.cullFaces, records.layerFaces, null);
+    }
 
-        assertTrue(((boolean[]) field(tables, "dynamicModel"))[0],
-                "the row is flagged dynamic");
-        assertTrue(((boolean[]) field(tables, "fullCube"))[0],
-                "with no model, fillRow returns before the dynamic bypass and "
-                        + "the opaque-cube scalar shape stands; the bypass's "
-                        + "fullCube clearing is pinned structurally below");
-        assertEquals(0, ((int[]) field(tables, "generalCount"))[0],
-                "the pool range stays empty");
-        assertTrue(records.positions.isEmpty() && records.meta.isEmpty(),
-                "no geometry was recorded for the dynamic state");
+    /**
+     * A Forge fluid's container has unlisted properties, but the mesher draws the fluid
+     * itself. Marked dynamic, the row returned before its fluid sprites were recorded.
+     */
+    @Test
+    void fillRowKeepsADrawnFluidOffTheDynamicPath() throws Exception {
+        net.minecraft.util.ResourceLocation sprite = new net.minecraft.util.ResourceLocation("blocks/water_still");
+        net.minecraftforge.fluids.Fluid type =
+                new net.minecraftforge.fluids.Fluid("facet_test_fluid", sprite, sprite);
+        net.minecraftforge.fluids.FluidRegistry.registerFluid(type);
+        IBlockState fluid = new net.minecraftforge.fluids.BlockFluidClassic(type, Material.WATER)
+                .getDefaultState();
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(fluid, null),
+                "the container alone looks dynamic");
+        Object tables = tables(fluid);
+        fillFirstRow(tables, new Records(), fluid);
+        assertTrue(((float[]) field(tables, "fluidHeight"))[0] > 0.0f);
+        assertFalse(((boolean[]) field(tables, "dynamicModel"))[0]);
     }
 
     /** The dynamic flag as the mesher reads it, bounds included. */
