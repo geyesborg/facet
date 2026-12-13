@@ -156,6 +156,18 @@ import java.util.Locale;
  *     threads that died inside it are lost to the diff and understate {@code others}.
  *     All five file -1.0 when either snapshot was unmeasured (thread CPU clock
  *     unsupported, or the instrument unarmed at the present mark);</li>
+ * <li>{@code loopTailCpuMs} is the same per-thread CPU split taken over the tail
+ *     interval instead (boundary to present), plus {@code wait} (the part of the
+ *     tail the client thread was not on CPU) and {@code unnamed} (the tail minus
+ *     the fence wait, the named tail spans and the pack executor bracket - the
+ *     remainder the 1728 type-B leg computed by hand at up to 249.9 ms). The
+ *     fence column it subtracts is the frames-in-flight fence wait at the frame
+ *     head: the renderer blocked until the GPU signalled the slot's previous
+ *     frame complete, so a type-B row whose {@code unnamed} is large while
+ *     {@code wait} approaches it and every CPU part stays small is a wait on
+ *     something no thread burned CPU for - the next seat to name - while a large
+ *     {@code topOther} names the thread that was running instead. All parts file
+ *     -1.0 when either snapshot was unmeasured;</li>
  * <li>{@code packGpuMs} is the executor's stage-timestamp harvest: GPU durations read back
  *     from the query pool when a frame slot's fence completed, so they belong to a frame
  *     some frames earlier - the same readback lag the budget's {@code terrainGpu} column
@@ -609,6 +621,52 @@ public final class FrameTailTimings {
      * slot (5), present (6), acquire (7). Fence (4) is not duplicated - it already prints
      * as the row's {@code fenceMs} - and packRecord (8) rides with the pack columns.
      */
+    /**
+     * Files the tail interval's per-thread CPU split into {@code row} from
+     * {@code threadCpu}, in {@link FrameBudgetTimings#lastTailThreadCpu} order
+     * (client, server, others, topOther), with the top other thread's name. The
+     * loopTail twin of {@link #fillOutsideThreadCpu}: the snapshots bracket the
+     * boundary-to-present interval, so the split answers the type-B question
+     * (issue #1654, q-facet-v040-1730) - inside a tail that no named span
+     * accounts for, who was on CPU and who was waiting. A short or missing array
+     * leaves every part unmeasured rather than guessing.
+     */
+    static void fillTailThreadCpu(Row row, long[] threadCpu, String topThreadName) {
+        if (threadCpu == null || threadCpu.length < 4) {
+            row.tailClientCpuNanos = -1L;
+            row.tailServerCpuNanos = -1L;
+            row.tailOtherCpuNanos = -1L;
+            row.tailTopOtherCpuNanos = -1L;
+            row.tailTopThreadName = null;
+            return;
+        }
+        row.tailClientCpuNanos = threadCpu[0];
+        row.tailServerCpuNanos = threadCpu[1];
+        row.tailOtherCpuNanos = threadCpu[2];
+        row.tailTopOtherCpuNanos = threadCpu[3];
+        row.tailTopThreadName = topThreadName;
+    }
+
+    /**
+     * {@return the tail interval's unnamed remainder}: the part of the tail that
+     * neither the fence wait (the frames-in-flight fence at the frame head - the
+     * renderer blocking until the GPU signals the slot's previous frame is done),
+     * nor the named tail spans, nor the pack executor's CPU bracket accounts for.
+     * This is the {@code unallocated} column the 1728 type-B leg computed by hand
+     * from the printed row (249.9 ms on its strongest frame); filing it on the row
+     * makes the next leg's reading arithmetic-free. -1 when the tail or the pack
+     * bracket is unmeasured. Floored at zero: the named spans carry the phase
+     * offsets and double counts {@link #residualNanos} documents, so a small
+     * negative remainder is that bias, and -1 stays reserved for unmeasured.
+     */
+    static long tailUnnamedNanos(long tailNanos, long fenceNanos, long[] split, long packExecNanos) {
+        if (tailNanos < 0L || packExecNanos < 0L) {
+            return -1L;
+        }
+        long named = fenceNanos + split[1] + split[2] + split[3] + split[5] + split[6] + split[7];
+        return Math.max(0L, tailNanos - named - packExecNanos);
+    }
+
     static void fillTailParts(Row row, long[] split) {
         row.tailRecordNanos = split[1];
         row.tailBatchNanos = split[2];
@@ -694,6 +752,10 @@ public final class FrameTailTimings {
         prevFrameServerCpuNanos = serverCpuNow;
         frameServerSnapshotValid = true;
         row.tailNanos = FrameBudgetTimings.lastTailNanos();
+        fillTailThreadCpu(row, FrameBudgetTimings.lastTailThreadCpu(),
+                FrameBudgetTimings.lastTailTopThreadName());
+        row.tailUnnamedNanos = tailUnnamedNanos(row.tailNanos, row.fenceNanos, split,
+                FramePassTimings.lastFrameBracketNanos("packExec"));
         row.residualNanos = residualNanos(frameNanos, row.outsideNanos, row.tailNanos, split);
         row.prevTickIndex = lastTickIndex;
         row.prevTickWallNanos = lastTickWallNanos;
@@ -779,6 +841,14 @@ public final class FrameTailTimings {
                         : r.outsideTopThreadName.replace(' ', '_'))
                 + " wait=" + msOrUnmeasured(outsideWaitNanos(r.outsideNanos, r.outsideClientCpuNanos)) + "]"
                 + " residualMs=" + msOrUnmeasured(r.residualNanos)
+                + " loopTailCpuMs[client=" + msOrUnmeasured(r.tailClientCpuNanos)
+                + " server=" + msOrUnmeasured(r.tailServerCpuNanos)
+                + " others=" + msOrUnmeasured(r.tailOtherCpuNanos)
+                + " topOther=" + msOrUnmeasured(r.tailTopOtherCpuNanos)
+                + " topThread=" + (r.tailTopThreadName == null ? "-"
+                        : r.tailTopThreadName.replace(' ', '_'))
+                + " wait=" + msOrUnmeasured(outsideWaitNanos(r.tailNanos, r.tailClientCpuNanos))
+                + " unnamed=" + msOrUnmeasured(r.tailUnnamedNanos) + "]"
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
                 + " batch=" + msOrUnmeasured(r.tailBatchNanos)
                 + " submit=" + msOrUnmeasured(r.tailSubmitNanos)
@@ -902,6 +972,15 @@ public final class FrameTailTimings {
         long outsideTopOtherCpuNanos = -1L;
         /** The name of the thread behind {@code outsideTopOtherCpuNanos}; null when unmeasured. */
         String outsideTopThreadName;
+        /** The tail interval's per-thread CPU split; -1 each when unmeasured. */
+        long tailClientCpuNanos = -1L;
+        long tailServerCpuNanos = -1L;
+        long tailOtherCpuNanos = -1L;
+        long tailTopOtherCpuNanos = -1L;
+        /** The name of the thread behind {@code tailTopOtherCpuNanos}; null when unmeasured. */
+        String tailTopThreadName;
+        /** The tail's unnamed remainder (see {@link #tailUnnamedNanos}); -1 when unmeasured. */
+        long tailUnnamedNanos = -1L;
         /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
         long tailRecordNanos = -1L;
         long tailBatchNanos = -1L;

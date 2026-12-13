@@ -551,6 +551,23 @@ public final class FrameBudgetTimings {
     /** All-thread CPU snapshot taken at the present mark opening the current outside interval. */
     private static FrameTailTimings.ThreadCpuSnapshot outsideCpuStart;
     private static long outsideCpuClientId = -1L;
+    /**
+     * The tail sample's per-thread CPU split, filed beside each tail sample for
+     * {@link FrameTailTimings}' {@code loopTailCpuMs} (q-facet-v040-1730): the same
+     * all-thread snapshot pair as the outside split, but bracketed by the frame
+     * boundary that opens the tail interval and the present that closes it. The
+     * type-B tail frames of issue #1654 carried up to ~250 ms inside the tail that
+     * no named span accounted for; this split says who burned CPU inside that
+     * interval and how much of it the client thread simply waited through.
+     */
+    private static final long[] loopTailClientCpuRing = new long[CAPACITY];
+    private static final long[] loopTailServerCpuRing = new long[CAPACITY];
+    private static final long[] loopTailOtherCpuRing = new long[CAPACITY];
+    private static final long[] loopTailTopCpuRing = new long[CAPACITY];
+    private static final String[] loopTailTopNameRing = new String[CAPACITY];
+    /** All-thread CPU snapshot taken at the frame boundary opening the current tail interval. */
+    private static FrameTailTimings.ThreadCpuSnapshot tailCpuStart;
+    private static long tailCpuClientId = -1L;
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -611,6 +628,28 @@ public final class FrameBudgetTimings {
      * {@link FrameTailTimings} at a frame's filing, beside {@link #lastOutsideParts()}:
      * the sample is the same one those parts describe.
      */
+    /**
+     * {@return the most recently filed tail sample's per-thread CPU split}, in the
+     * same order as {@link #lastOutsideThreadCpu()} - or all -1 when no tail sample
+     * has been filed yet, or its snapshots were not taken.
+     */
+    static long[] lastTailThreadCpu() {
+        if (loopTailSamples <= 0) {
+            return new long[] {-1L, -1L, -1L, -1L};
+        }
+        int slot = (loopTailSamples - 1) % CAPACITY;
+        return new long[] {loopTailClientCpuRing[slot], loopTailServerCpuRing[slot],
+                loopTailOtherCpuRing[slot], loopTailTopCpuRing[slot]};
+    }
+
+    /** {@return the name of the thread behind the last tail sample's topOther CPU}, or null. */
+    static String lastTailTopThreadName() {
+        if (loopTailSamples <= 0) {
+            return null;
+        }
+        return loopTailTopNameRing[(loopTailSamples - 1) % CAPACITY];
+    }
+
     static long[] lastOutsideThreadCpu() {
         if (loopOutsideSamples <= 0) {
             return new long[] {-1L, -1L, -1L, -1L};
@@ -663,6 +702,12 @@ public final class FrameBudgetTimings {
             loopLastPresentNanos = 0L;
         }
         loopBoundaryNanos = now;
+        // The tail interval this boundary opens gets its opening all-thread CPU
+        // snapshot here, so the present that closes it can diff exactly the
+        // boundary-to-present interval (q-facet-v040-1730, the loopTail twin of
+        // the outside split above). Armed-only, for the same reason.
+        tailCpuStart = FrameTailTimings.armed() ? FrameTailTimings.snapshotAllThreadCpu() : null;
+        tailCpuClientId = Thread.currentThread().threadId();
         if (loopOutsideSamples > 0 && loopOutsideSamples % REPORT_EVERY_FRAMES == 0
                 && loopSpanLines < MAX_LINES) {
             loopSpanLines++;
@@ -679,7 +724,18 @@ public final class FrameBudgetTimings {
         if (loopBoundaryNanos != 0L) {
             long tail = tailSpan(now, loopBoundaryNanos);
             if (tail >= 0L) {
-                loopTailRing[loopTailSamples % CAPACITY] = tail;
+                int slot = loopTailSamples % CAPACITY;
+                loopTailRing[slot] = tail;
+                FrameTailTimings.ThreadCpuSnapshot cpuEnd = tailCpuStart == null ? null
+                        : FrameTailTimings.snapshotAllThreadCpu();
+                long[] threadCpu = FrameTailTimings.diffThreadCpu(tailCpuStart, cpuEnd,
+                        tailCpuClientId);
+                loopTailClientCpuRing[slot] = threadCpu[0];
+                loopTailServerCpuRing[slot] = threadCpu[1];
+                loopTailOtherCpuRing[slot] = threadCpu[2];
+                loopTailTopCpuRing[slot] = threadCpu[3];
+                loopTailTopNameRing[slot] = FrameTailTimings.snapshotThreadName(cpuEnd, threadCpu[4]);
+                tailCpuStart = null;
                 loopTailSamples++;
             }
             loopBoundaryNanos = 0L;
