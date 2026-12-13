@@ -9149,6 +9149,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long hudFrontFaceReadbackPostFrame = -1L;
     /** The front face the pending post-composite read belongs to. */
     int hudFrontFaceReadbackPostFace = -1;
+    /** #1608 image identity (q-facet-v040-1766): the image handle the composite wrote to,
+     * captured at the composite record seat. */
+    long hudFrontFaceReadbackDstImage;
+    /** Whether a present borrow was live at the composite record seat. */
+    boolean hudFrontFaceReadbackDstBorrowed;
+    /** The swapchain image index at the composite record seat, or -1 when not borrowed. */
+    int hudFrontFaceReadbackDstIndex = -1;
 
     @Override
     public void setHudCacheRedirect(boolean active) {
@@ -9239,6 +9246,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * shape, so the composite's input and its effect on the target stand side by side for one
      * frame. Called beside {@link #facet$jmDrawReadbackIfPending} at its two seats.
      */
+    /**
+     * #1608 image identity (q-facet-v040-1766): snapshot the composite destination's
+     * identity at the record seat, but only for the frame the front stage armed. The
+     * composite writes through {@code frameTarget.colorView()}, which names the same
+     * image {@code colorImage()} answers for at this instant (the borrowed swapchain
+     * image while a present borrow is live, the owned image otherwise).
+     */
+    private void facet$captureHudCompositeDstIdentity() {
+        if (this.hudFrontFaceReadbackPostFrame != this.frame.frameId || this.frameTarget == null) {
+            return;
+        }
+        this.hudFrontFaceReadbackDstImage = this.frameTarget.colorImage();
+        this.hudFrontFaceReadbackDstBorrowed = false;
+        this.hudFrontFaceReadbackDstIndex = -1;
+        if (this.frameTarget instanceof GllessFrameTarget) {
+            GllessFrameTarget gllessTarget = (GllessFrameTarget) this.frameTarget;
+            this.hudFrontFaceReadbackDstBorrowed = gllessTarget.hasLivePresentBorrow();
+            org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrowed =
+                    gllessTarget.borrowedPresentImage();
+            if (borrowed != null) {
+                this.hudFrontFaceReadbackDstIndex = borrowed.index();
+            }
+        }
+    }
+
     void facet$hudFrontFaceReadbackPostIfPending() {
         if (this.hudFrontFaceReadbackPostFrame < 0L || this.frameTarget == null
                 || this.frameTarget.colorImage() == 0L || this.owner == null
@@ -9249,13 +9281,35 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int face = this.hudFrontFaceReadbackPostFace;
         this.hudFrontFaceReadbackPostFrame = -1L;
         this.hudFrontFaceReadbackPostFace = -1;
-        int[] pixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
+        long postImage = this.frameTarget.colorImage();
+        boolean postBorrowed = false;
+        int postIndex = -1;
+        if (this.frameTarget instanceof GllessFrameTarget) {
+            GllessFrameTarget gllessTarget = (GllessFrameTarget) this.frameTarget;
+            postBorrowed = gllessTarget.hasLivePresentBorrow();
+            org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrowed =
+                    gllessTarget.borrowedPresentImage();
+            if (borrowed != null) {
+                postIndex = borrowed.index();
+            }
+        }
+        int[] pixels = this.owner.facet$readImageRectangle(postImage, 0, 0,
                 this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
         if (pixels != null) {
             System.out.println(HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_POST,
                     frameId, face, this.targetWidth, this.targetHeight, pixels,
-                    HudFrontFaceReadback.readbackRect()));
+                    HudFrontFaceReadback.readbackRect())
+                    + " imgId dst=0x" + Long.toHexString(this.hudFrontFaceReadbackDstImage)
+                    + " dstBorrow=" + (this.hudFrontFaceReadbackDstBorrowed ? 1 : 0)
+                    + " dstIndex=" + this.hudFrontFaceReadbackDstIndex
+                    + " post=0x" + Long.toHexString(postImage)
+                    + " postBorrow=" + (postBorrowed ? 1 : 0)
+                    + " postIndex=" + postIndex
+                    + " match=" + (postImage == this.hudFrontFaceReadbackDstImage));
         }
+        this.hudFrontFaceReadbackDstImage = 0L;
+        this.hudFrontFaceReadbackDstBorrowed = false;
+        this.hudFrontFaceReadbackDstIndex = -1;
     }
 
     @Override
@@ -9309,6 +9363,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
                 }
                 boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+                facet$captureHudCompositeDstIdentity();
                 boolean composited = this.hudCacheCompositePass.record(
                         this.frame.commandBuffer, stack, hudTarget, frontFace,
                         this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
@@ -9349,6 +9404,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // which case colorView() names the borrowed display-order image, not the owned
                 // GL-order one the identity push was written for.
                 boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+                facet$captureHudCompositeDstIdentity();
                 boolean composited = this.hudCacheCompositePass.record(
                         this.frame.commandBuffer, stack, hudTarget, frontFace,
                         this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
