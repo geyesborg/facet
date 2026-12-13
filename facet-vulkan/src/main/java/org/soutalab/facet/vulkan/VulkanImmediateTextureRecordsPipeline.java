@@ -259,6 +259,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
             barrier.get(0).subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .baseMipLevel(0).levelCount(levels).baseArrayLayer(0).layerCount(1);
+            BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
             org.lwjgl.vulkan.VkClearColorValue clear = org.lwjgl.vulkan.VkClearColorValue.calloc(stack);
@@ -274,6 +275,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
                     .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
+            BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, null, barrier);
             this.context.endCommands(commands, "jm-tile-fill");
@@ -332,6 +334,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
             barrier.get(0).subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .baseMipLevel(0).levelCount(levels).baseArrayLayer(0).layerCount(1);
+            BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(commands,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
                             | VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -351,6 +354,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                             | VK_ACCESS_MEMORY_READ_BIT);
+            BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
                             | VK_PIPELINE_STAGE_TRANSFER_BIT,
