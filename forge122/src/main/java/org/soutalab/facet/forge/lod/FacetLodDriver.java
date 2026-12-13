@@ -42,6 +42,18 @@ public final class FacetLodDriver implements AutoCloseable {
     // unbudgeted, so a live chunk load is still discovered on the next scan.
     static final long DISK_PROBE_NEGATIVE_TTL_MS = 1_000L;
     static final int DISK_PROBES_PER_FRAME = 16;
+    // Ungenerated-territory supply (LEG0632, q-facet-v040-1758): a ring tile whose
+    // chunks exist in no supply route (RAM cache, .flod, .mca) used to be excluded
+    // from scheduling entirely, so flying into never-generated territory starved
+    // every LOD level at once (supplyMiss 424k-442k per level, visibleTiles=0).
+    // Such tiles now issue a generation request instead: their L1 chunks are queued
+    // (nearest first, bounded) and generated on the integrated server thread; the
+    // generated chunks are ingested into the cache, after which the ordinary
+    // hasAnyCachedChunkForTile path schedules the tile. Requests are throttled per
+    // tile so a permanently ungeneratable tile cannot re-fill the queue each frame.
+    static final int SUPPLY_CHUNKS_PER_FRAME = 4;
+    static final int SUPPLY_QUEUE_MAX_CHUNKS = 8192;
+    static final long SUPPLY_TILE_RETRY_MS = 5_000L;
 
     private static volatile FacetLodDriver activeInstance;
     private static volatile boolean configuredEnabled = false; // Default OFF per §6
@@ -70,6 +82,12 @@ public final class FacetLodDriver implements AutoCloseable {
     // tileKey -> millis until which a negative disk probe stays cached (frame thread only)
     private final Long2LongOpenHashMap diskProbeNegativeUntil = new Long2LongOpenHashMap();
     private int diskProbesThisFrame;
+    // Pending generation requests for tiles with no supply route (frame thread only):
+    // a FIFO of chunkKeys in request order plus the set form for dedup, and the
+    // per-tile throttle for re-requests (tileKey -> next allowed request millis).
+    private final java.util.ArrayDeque<Long> supplyChunkQueue = new java.util.ArrayDeque<>();
+    private final LongOpenHashSet supplyQueuedChunks = new LongOpenHashSet();
+    private final Long2LongOpenHashMap supplyTileNextRequest = new Long2LongOpenHashMap();
 
     // Hysteresis-quantized ring centers (in tile coordinates) per level 1..MAX_LOD_LEVEL
     private final int[] ringCenterX = new int[MAX_LOD_LEVEL + 1];
@@ -94,6 +112,7 @@ public final class FacetLodDriver implements AutoCloseable {
         this.dirtyL1Debounce.defaultReturnValue(-1L);
         this.dirtyHigherDebounce.defaultReturnValue(-1L);
         this.diskProbeNegativeUntil.defaultReturnValue(-1L);
+        this.supplyTileNextRequest.defaultReturnValue(-1L);
         activeInstance = this;
     }
 
@@ -301,6 +320,7 @@ public final class FacetLodDriver implements AutoCloseable {
         for (int level = 1; level <= maxActiveLevel; level++) {
             updateClipmapRing(dim, level, camX, camZ, backend);
         }
+        drainSupplyRequests(dim);
     }
 
     void updateClipmapRing(int dim, int level, double camX, double camZ, FacetBackend backend) {
@@ -327,7 +347,7 @@ public final class FacetLodDriver implements AutoCloseable {
                 shifted = true;
             }
             if (shifted) {
-                evictOutOfRing(level, backend);
+                evictOutOfRing(dim, level, backend);
             }
         }
 
@@ -345,13 +365,19 @@ public final class FacetLodDriver implements AutoCloseable {
                     if (Math.max(Math.abs(dx), Math.abs(dz)) != ring) {
                         continue;
                     }
-                    // Inner-hole exclusion (seat #3a): tiles fully covered by the inner level's
-                    // ring are not generated or drawn again at this coarser level.
-                    if (level >= 2 && isCoveredByInnerRing(level, dx, dz)) {
-                        continue;
-                    }
                     int tx = cx + dx;
                     int tz = cz + dz;
+                    // Inner-hole exclusion (seat #3a): tiles fully covered by the inner level's
+                    // ring are not generated or drawn again at this coarser level. The skip
+                    // applies only when the inner level can actually supply its covering
+                    // tiles (LEG0632, q-facet-v040-1758): where the inner tiles have no
+                    // chunk data anywhere, skipping the coarse tile too leaves a hole no
+                    // level ever fills, so the coarse tile falls through to the normal
+                    // scheduling / supply-request path below instead.
+                    if (level >= 2 && isCoveredByInnerRing(level, dx, dz)
+                            && hasInnerSupply(dim, level, tx, tz)) {
+                        continue;
+                    }
                     long key = LodTileGeometryRaw.tileKey(level, tx, tz);
                     if (level == 1 && residentOrQueuedTiles.contains(key)) {
                         // Refresh nearOverlapMask16 for resident L1 tiles
@@ -371,6 +397,13 @@ public final class FacetLodDriver implements AutoCloseable {
                         if (hasAnyCachedChunkForTile(dim, level, tx, tz)) {
                             residentOrQueuedTiles.add(key);
                             scheduleTileBuild(dim, level, tx, tz, camX, camZ, backend);
+                        } else {
+                            // No supply route holds any chunk of this tile: instead of
+                            // excluding it from generation forever (the LEG0632 seat),
+                            // request generation of its chunks. Once any chunk lands in
+                            // the cache, the branch above schedules the tile and the
+                            // incomplete-tile retry fills in the rest.
+                            requestTileSupply(level, tx, tz, System.currentTimeMillis());
                         }
                     }
                 }
@@ -378,7 +411,7 @@ public final class FacetLodDriver implements AutoCloseable {
         }
     }
 
-    private void evictOutOfRing(int level, FacetBackend backend) {
+    private void evictOutOfRing(int dim, int level, FacetBackend backend) {
         int evictRadius = ringRadiusTiles(level) + 1; // +1 tile hysteresis margin (§2.5)
         int cx = ringCenterX[level];
         int cz = ringCenterZ[level];
@@ -391,7 +424,8 @@ public final class FacetLodDriver implements AutoCloseable {
             int dx = tx - cx;
             int dz = tz - cz;
             if (Math.abs(dx) > evictRadius || Math.abs(dz) > evictRadius
-                    || (level >= 2 && isCoveredByInnerRing(level, dx, dz))) {
+                    || (level >= 2 && isCoveredByInnerRing(level, dx, dz)
+                            && hasInnerSupply(dim, level, tx, tz))) {
                 residentOrQueuedTiles.remove(key);
                 incompleteTiles.remove(key);
                 backend.facet$lane4RemoveTile(level, tx, tz);
@@ -724,6 +758,162 @@ public final class FacetLodDriver implements AutoCloseable {
         return residentOrQueuedTiles.contains(LodTileGeometryRaw.tileKey(level, tx, tz));
     }
 
+    /**
+     * True when at least one inner-level tile covering coarse tile {@code (tx, tz)}
+     * at {@code level} is resident/queued or has chunk data in any supply route.
+     * Used to gate the inner-hole scheduling skip and eviction (LEG0632): geometric
+     * coverage alone does not prove the inner level will draw anything.
+     */
+    boolean hasInnerSupply(int dim, int level, int tx, int tz) {
+        for (int dz = 0; dz < 2; dz++) {
+            for (int dx = 0; dx < 2; dx++) {
+                int itx = tx * 2 + dx;
+                int itz = tz * 2 + dz;
+                if (isTileResidentOrQueued(level - 1, itx, itz)
+                        || hasAnyCachedChunkForTile(dim, level - 1, itx, itz)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Records a generation request for a tile no supply route can serve, throttled
+     * per tile. Returns true when new chunk requests were enqueued.
+     */
+    boolean requestTileSupply(int level, int tx, int tz, long nowMillis) {
+        long tileKey = LodTileGeometryRaw.tileKey(level, tx, tz);
+        if (nowMillis < supplyTileNextRequest.get(tileKey)) {
+            return false;
+        }
+        supplyTileNextRequest.put(tileKey, nowMillis + SUPPLY_TILE_RETRY_MS);
+        return enqueueTileSupplyChunks(level, tx, tz) > 0;
+    }
+
+    /**
+     * Enqueues the tile's L1 chunks (center-out) for generation, skipping chunks
+     * already cached or already queued and respecting the queue bound. Returns the
+     * number of chunks newly enqueued.
+     */
+    int enqueueTileSupplyChunks(int level, int tx, int tz) {
+        int chunksPerTile = 4 << (level - 1);
+        int baseCx = tx * chunksPerTile;
+        int baseCz = tz * chunksPerTile;
+        int added = 0;
+        // Center-out order: the chunks nearest the tile center (and typically the
+        // camera-facing core of the ring) are generated first under the per-frame cap.
+        for (int ring = 0; ring < chunksPerTile; ring++) {
+            for (int dz = 0; dz < chunksPerTile; dz++) {
+                for (int dx = 0; dx < chunksPerTile; dx++) {
+                    int cheb = Math.max(Math.abs(dx * 2 + 1 - chunksPerTile),
+                            Math.abs(dz * 2 + 1 - chunksPerTile)) / 2;
+                    if (cheb != ring) {
+                        continue;
+                    }
+                    if (supplyChunkQueue.size() >= SUPPLY_QUEUE_MAX_CHUNKS) {
+                        return added;
+                    }
+                    long key = chunkKey(baseCx + dx, baseCz + dz);
+                    synchronized (chunkCache) {
+                        if (chunkCache.containsKey(key)) {
+                            continue;
+                        }
+                    }
+                    if (supplyQueuedChunks.add(key)) {
+                        supplyChunkQueue.addLast(key);
+                        added++;
+                    }
+                }
+            }
+        }
+        return added;
+    }
+
+    /** Removes up to {@code max} pending supply chunk keys (FIFO); used by the drain and tests. */
+    long[] drainSupplyChunks(int max) {
+        int n = Math.min(max, supplyChunkQueue.size());
+        long[] out = new long[n];
+        for (int i = 0; i < n; i++) {
+            long key = supplyChunkQueue.pollFirst();
+            supplyQueuedChunks.remove(key);
+            out[i] = key;
+        }
+        return out;
+    }
+
+    int supplyQueueSize() {
+        return supplyChunkQueue.size();
+    }
+
+    /**
+     * Drains a bounded number of pending supply chunks per frame onto the integrated
+     * server thread, which loads/generates each chunk and hands it back for ingest.
+     * In multiplayer there is no local server to generate from, so the queue is
+     * dropped: live chunk ingest and the .mca route remain the only supply there,
+     * and the per-tile throttle re-arms requests if the world becomes singleplayer.
+     */
+    private void drainSupplyRequests(int dim) {
+        if (supplyChunkQueue.isEmpty()) {
+            return;
+        }
+        net.minecraft.server.MinecraftServer server;
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            server = mc == null ? null : mc.getIntegratedServer();
+        } catch (Throwable ignored) {
+            server = null;
+        }
+        long[] batch = drainSupplyChunks(SUPPLY_CHUNKS_PER_FRAME);
+        if (server == null) {
+            return;
+        }
+        final net.minecraft.server.MinecraftServer srv = server;
+        for (long key : batch) {
+            final int cx = (int) (key >> 32);
+            final int cz = (int) key;
+            srv.addScheduledTask(() -> {
+                try {
+                    net.minecraft.world.WorldServer worldServer =
+                            net.minecraftforge.common.DimensionManager.getWorld(dim);
+                    if (worldServer == null) {
+                        return;
+                    }
+                    net.minecraft.world.chunk.Chunk chunk =
+                            worldServer.getChunkProvider().loadChunk(cx, cz);
+                    if (chunk != null) {
+                        ingestSuppliedChunk(dim, worldServer, chunk);
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    }
+
+    /**
+     * Ingests a server-generated chunk into the LOD cache and .flod store. Deliberately
+     * skips the dirty-tile debounce maps (frame-thread owned): the ring scan discovers
+     * the cached chunk on the next frame through {@link #hasAnyCachedChunkForTile} and
+     * schedules the tile itself.
+     */
+    private void ingestSuppliedChunk(int dim, World world, Chunk chunk) {
+        ColumnarSpan.ColumnGrid grid = ingester.ingestChunkL1(world, chunk, palette);
+        if (grid == null) {
+            return;
+        }
+        cacheChunk(chunk.x, chunk.z, grid);
+        if (diskStore != null) {
+            final int cx = chunk.x;
+            final int cz = chunk.z;
+            scheduler.submitIo(() -> {
+                try {
+                    diskStore.writeChunk(dim, cx, cz, grid, palette);
+                } catch (IOException ignored) {
+                }
+            });
+        }
+    }
+
     /** Resets the per-frame disk-probe budget; called once per frame before the ring scans. */
     void beginFrameDiskProbeBudget() {
         diskProbesThisFrame = 0;
@@ -916,6 +1106,9 @@ public final class FacetLodDriver implements AutoCloseable {
         dirtyHigherDebounce.clear();
         incompleteTiles.clear();
         diskProbeNegativeUntil.clear();
+        supplyChunkQueue.clear();
+        supplyQueuedChunks.clear();
+        supplyTileNextRequest.clear();
         diskProbesThisFrame = 0;
         residentOrQueuedTiles.clear();
         for (int i = 0; i < ringInitialized.length; i++) {
