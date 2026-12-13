@@ -116,6 +116,16 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void hudFrontFaceReadbackKeyIsARegisteredDirectProperty() {
+        // #1608 / q-facet-v040-1747: the HUD front-face readback's arming key is a direct
+        // property read with DebugProps.bool in HudFrontFaceReadback, following the
+        // panorama stage readback precedent (#1672). Registration is what keeps the
+        // direct read inside the minimal set this contract enforces.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.debug.hudFrontFaceReadback"),
+                "facet.debug.hudFrontFaceReadback must be registered");
+    }
+
+    @Test
     void samplerResolveKeyIsARegisteredDirectProperty() {
         // q-facet-v040-1084: the sampler-resolve readout's arming key is a direct
         // property read with DebugProps.bool in GlProbeSamplerResolveLog, while its

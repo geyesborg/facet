@@ -21,7 +21,9 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 114 registered keys -> ceil(114 / 16) * 16 + 16 = 144.
+     * Current basis: 115 registered keys -> ceil(115 / 16) * 16 + 16 = 144.
+     * (115th key: {@code facet.debug.hudFrontFaceReadback}, #1608 / q-facet-v040-1747:
+     * the HUD cache front-face readback at the composite seat.)
      * (114th key: {@code facet.debug.samplingResolveTrace}, #1646: the draw-time
      * sampling-resolution trace for the registry's bare-name doors.)
      * (112th/113th keys: {@code facet.vulkan.disableFullscreenChainCache} and
@@ -129,6 +131,7 @@ public final class FacetDebugFlags {
             "facet.debug.c03MainTargetDumpEvery",
             "facet.debug.c03MainTargetDumpStart",
             "facet.debug.guiDrawCensus",
+            "facet.debug.hudFrontFaceReadback",
             "facet.debug.indirectGateDump",
             "facet.debug.indirectGateDumpLimit",
             "facet.debug.lightLevelDump",
