@@ -874,6 +874,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             long depthView = this.funnel.frameTarget.depthStencilView();
             boolean reuseMainPass = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
                     && lane1Target != null
+                    && !this.funnel.hudCacheRedirectActive
                     && !lane1Target.frameImageAcquireNeeded()
                     && this.frameCoordinator.canReuseMainCoalescedPass(
                             colorView, depthView, colorFormat, depthFormat,
@@ -935,6 +936,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 if (FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
                         && this.frameCoordinator.frameBufferOpen
                         && lane1Target != null
+                        && !this.funnel.hudCacheRedirectActive
                         && !org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive()) {
                     keepMainPassOpen = true;
                     this.frameCoordinator.noteMainCoalescedPassOpened(

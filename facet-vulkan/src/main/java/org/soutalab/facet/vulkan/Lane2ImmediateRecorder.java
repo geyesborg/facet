@@ -8959,6 +8959,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.fontBatch.facet$flushPendingFontBatch("hud-cache-boundary");
             flushPendingBeforeGlDraw();
         }
+        this.frame.closeMainCoalescedPassIfOpen();
         this.hudCacheRedirectActive = active;
         this.hudCacheOverrideSuspendedOffMain = false;
         org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(active);
@@ -9013,7 +9014,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || hudTarget.faceLayout(frontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
             return;
         }
-        this.frame.closeMainCoalescedPassIfOpen();
         this.frame.closeMainCoalescedPassIfOpen();
         if (this.frame.commandState.inRenderPass()
                 || (this.frame.commandState.recording() && !this.frame.frameBufferOpen)) {
@@ -16619,7 +16619,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 boolean reuseMain = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
                         && this.frame.frameBufferOpen
                         && gllessTarget != null
+                        && !this.hudCacheRedirectActive
                         && this.targetRegistry.currentIsMain()
+                        && this.targetRegistry.currentIdentity() != 0L
                         && !gllessTarget.frameImageAcquireNeeded()
                         && this.frame.canReuseMainCoalescedPass(
                                 this.frameTarget.colorView(), this.frameTarget.depthStencilView(),
@@ -17376,7 +17378,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                     && this.frame.frameBufferOpen
                                     && gllessTarget != null
                                     && frameImageAttached
+                                    && !this.hudCacheRedirectActive
                                     && this.targetRegistry.currentIsMain()
+                                    && this.targetRegistry.currentIdentity() != 0L
                                     && !gllessTarget.frameImageAcquireNeeded()
                                     && this.frame.canReuseMainCoalescedPass(
                                             this.frameTarget.colorView(), this.frameTarget.depthStencilView(),
@@ -19843,6 +19847,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // The pass close on its own (see winPrefix): the unnamed remainder of a window is either its prefix or this.
         boolean keepMainPassOpen = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
                 && this.frame.frameBufferOpen
+                && !this.hudCacheRedirectActive
+                && !hudBackFaceWindow
                 && this.targetRegistry.currentIsMain()
                 && !windowIdentity
                 && passColorCount == 1

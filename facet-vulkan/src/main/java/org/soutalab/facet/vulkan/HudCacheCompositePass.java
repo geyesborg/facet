@@ -84,6 +84,7 @@ final class HudCacheCompositePass {
     private final long[] cachedDescriptorSets = new long[DESCRIPTOR_CACHE_CAPACITY];
     private int cachedDescriptorCount;
     private int cachedDescriptorEvictCursor;
+    private long cachedRetireGeneration = -1L;
 
     HudCacheCompositePass(VulkanContext context) {
         this.context = context;
@@ -263,6 +264,14 @@ final class HudCacheCompositePass {
     }
 
     private long cachedOrAllocateDescriptorSet(MemoryStack stack, long srcView, long activeSampler) {
+        long retireGen = this.context.imageViewRetireGeneration();
+        if (this.cachedRetireGeneration != retireGen) {
+            for (int i = 0; i < this.cachedDescriptorCount; i++) {
+                this.pipeline.retireDescriptorSet(this.cachedDescriptorSets[i]);
+            }
+            clearDescriptorCache();
+            this.cachedRetireGeneration = retireGen;
+        }
         for (int i = 0; i < this.cachedDescriptorCount; i++) {
             if (this.cachedDescriptorViews[i] == srcView && this.cachedDescriptorSamplers[i] == activeSampler) {
                 return this.cachedDescriptorSets[i];

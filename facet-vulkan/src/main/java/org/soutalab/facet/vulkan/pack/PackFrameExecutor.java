@@ -439,13 +439,15 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long timestampPool;
     private static final boolean FULLSCREEN_CHAIN_CACHE_ENABLED =
             !Boolean.getBoolean("facet.vulkan.disableFullscreenChainCache");
-    private static final int FS_CHAIN_MAX_VARIANTS_PER_SLOT = 4;
+    private static final int FS_CHAIN_MAX_VARIANTS_PER_SLOT = 8;
     private PackFrameSink activeFrameSink;
     private long[] fsCacheCommandPools;
     private final java.util.Map<Integer, CachedFullscreenChainSlot[]> fsChainCache =
             new java.util.HashMap<>();
     private long fsChainHits;
     private long fsChainMisses;
+    private boolean recordingFsChain;
+    private boolean fsChainUsedMutableSet;
 
     private static final class CachedFullscreenChain {
         final VkCommandBuffer cmd;
@@ -460,8 +462,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         int swapchainColorFormat;
         int swapchainLoadOp;
         int swapchainStoreOp;
+        boolean mainTargetBorrowed;
         int nearPlaneBits;
         int farPlaneBits;
+        int fogRBits;
+        int fogGBits;
+        int fogBBits;
         boolean seenDeferred;
         boolean finalDrawn;
         int skippedFinalCount;
@@ -4977,6 +4983,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 && tryGraphBind(cmd, bindPoint, programKey, info, flag, slot, env, slice)) {
             return;
         }
+        if (recordingFsChain) {
+            fsChainUsedMutableSet = true;
+        }
         long stamp = 0L;
         if (cacheable) {
             // U-2: while every input resolution reads is unchanged since the
@@ -5300,7 +5309,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * exactly the stamp's soundness contract.
      */
     private long structureStamp(ProgramInfo info, int slot, PackFrameEnvironment env) {
-        long stamp = structureBase();
+        long stamp = structureBase() * 31 + (attachments.isShadowTex1AliasedToShadowTex0() ? 1L : 0L);
         if (env != null) {
             stamp = stamp * 31 + envTextureStamp(env);
         }
@@ -6983,14 +6992,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             List<PackExecutionPlan.OrderedPass> passes, int startIdx, int endIdx,
             int slot, PackFrameEnvironment env, ActiveRenderTargets swapchain,
             List<String> stagesRan) {
-        // Ensure no barriers from earlier passes remain un-flushed before splitting cmd.
+        // Ensure no barriers from earlier passes remain un-flushed before splitting cmd,
+        // and drain retired image views so graphPoolRetires reflects any view retirement.
         attachments.flushBarriers(cmd);
+        checkGraphRetirements();
 
         long structureHash = computeChainStructureStamp(passes, startIdx, endIdx, slot, env);
         int bucketOrd = stateSpecEnabled ? currentFrameBucket : 0;
         var chainFs = pack.frameState();
         int nearBits = Float.floatToRawIntBits(chainFs.nearPlane);
         int farBits = Float.floatToRawIntBits(chainFs.farPlane);
+        int fogRBits = Float.floatToRawIntBits(chainFs.fogColor.x);
+        int fogGBits = Float.floatToRawIntBits(chainFs.fogColor.y);
+        int fogBBits = Float.floatToRawIntBits(chainFs.fogColor.z);
         boolean hasFinal = false;
         for (int i = startIdx; i <= endIdx; i++) {
             if (passes.get(i) instanceof PackExecutionPlan.OrderedPass.FinalPass) {
@@ -7000,6 +7014,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         long scView = 0L;
         int scW = 0, scH = 0, scFmt = 0, scLoad = 0, scStore = 0;
+        boolean mainBorrowed = false;
         if (hasFinal && swapchain != null && !swapchain.colorAttachments().isEmpty()) {
             ActiveRenderTargets.RenderTargetView rv = swapchain.colorAttachments().get(0);
             scView = rv.imageViewHandle();
@@ -7008,6 +7023,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             scFmt = rv.format();
             scLoad = rv.loadOp().ordinal();
             scStore = rv.storeOp().ordinal();
+            mainBorrowed = org.soutalab.facet.vulkan.FrameCoordinator.mainTargetBorrowedAny();
         }
 
         CachedFullscreenChainSlot[] bySlot = fsChainCache.get(startIdx);
@@ -7035,8 +7051,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                     && cand.swapchainColorFormat == scFmt
                     && cand.swapchainLoadOp == scLoad
                     && cand.swapchainStoreOp == scStore
+                    && cand.mainTargetBorrowed == mainBorrowed
                     && cand.nearPlaneBits == nearBits
                     && cand.farPlaneBits == farBits
+                    && cand.fogRBits == fogRBits
+                    && cand.fogGBits == fogGBits
+                    && cand.fogBBits == fogBBits
                     && attachments.matchesStateSnapshot(cand.entryState)) {
                 hit = cand;
                 break;
@@ -7093,6 +7113,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean chainSeenDeferred = false;
         boolean chainFinalDrawn = false;
         int chainSkippedFinal = 0;
+        long epochBefore = graphPoolRetires;
+        recordingFsChain = true;
+        fsChainUsedMutableSet = false;
         try {
             int resetRes = vkResetCommandBuffer(cachedCmd, 0);
             if (resetRes != VK_SUCCESS) {
@@ -7161,6 +7184,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             recordedOk = true;
         } finally {
+            recordingFsChain = false;
             if (!recordedOk) {
                 vkResetCommandBuffer(cachedCmd, 0);
                 org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
@@ -7177,12 +7201,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         entry.swapchainColorFormat = scFmt;
         entry.swapchainLoadOp = scLoad;
         entry.swapchainStoreOp = scStore;
+        entry.mainTargetBorrowed = mainBorrowed;
         entry.nearPlaneBits = nearBits;
         entry.farPlaneBits = farBits;
+        entry.fogRBits = fogRBits;
+        entry.fogGBits = fogGBits;
+        entry.fogBBits = fogBBits;
         entry.seenDeferred = chainSeenDeferred;
         entry.finalDrawn = chainFinalDrawn;
         entry.skippedFinalCount = chainSkippedFinal;
-        entry.valid = true;
+        entry.valid = (graphPoolRetires == epochBefore && !fsChainUsedMutableSet);
 
         VkCommandBuffer nextCmd = sink.spliceExternalPrimary(cachedCmd);
         if (nextCmd == null) {

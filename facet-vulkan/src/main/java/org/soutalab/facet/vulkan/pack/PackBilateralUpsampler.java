@@ -856,12 +856,15 @@ final class PackBilateralUpsampler implements AutoCloseable {
     }
 
     private boolean lastSetNeedsUpdate;
+    private long cachedRetireGeneration = -1L;
 
     private long acquireDescriptorSet(int slot, int fullWidth, int fullHeight,
                                       long v0, long v1, long v2, long v3, long v4) {
-        if (cachedFullWidth != fullWidth || cachedFullHeight != fullHeight) {
+        long retireGen = context.imageViewRetireGeneration();
+        if (cachedFullWidth != fullWidth || cachedFullHeight != fullHeight || cachedRetireGeneration != retireGen) {
             cachedFullWidth = fullWidth;
             cachedFullHeight = fullHeight;
+            cachedRetireGeneration = retireGen;
             for (int i = 0; i < framesInFlight; i++) {
                 java.util.Arrays.fill(slotWrittenViews[i], 0L);
                 slotCursor[i] = 0;
