@@ -52,33 +52,14 @@ public final class VertexShaderGenerator {
         if (key.clipPlanesEnabled()) {
             emitClipDistances(sb, key);
         }
-        emitClipDepthRemap(sb, key);
+        // #1542: Do NOT emit a clip-depth remap here. Every FFP program compiles through
+        // Program.create -> DirectGlProgramStore -> DirectGlShaderCompiler -> ModGlslTranslator.translateDirect,
+        // which wraps main() into facet_user_main() and appends the single GL [-1, 1] -> Vulkan [0, 1]
+        // remap (honoring ClipControlState ZERO_TO_ONE). Emitting the remap here too double-remapped
+        // every Lane 3 FFP vertex to [0.5, 1.0] (~2x true depth), causing vehicles to vanish behind
+        // nearby terrain depending on viewing direction.
         sb.append("}\n");
         return sb.toString();
-    }
-
-    /**
-     * Maps the final clip position from GL's depth convention to Vulkan's: clip z in
-     * [-1, 1] becomes [0, 1]. This is the same remap Lane 2 applies to its projection
-     * (Lane2ImmediateRecorder.vulkanProjection) and the guest-shader translator appends
-     * to its wrapper main (ModGlslTranslator), and it is what lets FFP draws share a
-     * depth image with those paths. It runs last, after every gl_Position write, so the
-     * emitters above keep working in GL convention - the wide-line widening's near-plane
-     * test (z + w &lt; 0) depends on that - and only the position the rasteriser sees is
-     * remapped. The matrices themselves are uploaded unmodified (Uniforms), so no path
-     * is remapped twice.
-     */
-    private static void emitClipDepthRemap(StringBuilder sb, VertexKey key) {
-        // R-287 F1': under GL_ZERO_TO_ONE clip depth the guest position already
-        // spans [0, w]; remapping would compress it into [0.5, 1] of the range.
-        if (key.clipDepthZeroToOne()
-                || org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
-                        == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
-            sb.append("  // Clip depth: guest is GL_ZERO_TO_ONE, already Vulkan's [0, 1] - no remap\n");
-            return;
-        }
-        sb.append("  // Clip depth: GL [-1, 1] to Vulkan [0, 1]\n");
-        sb.append("  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n");
     }
 
     private static void emitAttributes(StringBuilder sb, VertexKey key) {
