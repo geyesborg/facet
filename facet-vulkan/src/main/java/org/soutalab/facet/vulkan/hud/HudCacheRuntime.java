@@ -110,6 +110,8 @@ public final class HudCacheRuntime {
     private static long captureWindows;
     private static long captureFlipSuppressed;
     private static long redirectTransitions;
+    private static boolean ridingActive;
+    private static long ridingBypassFrames;
     private static final Map<Invalidation, Long> INVALIDATIONS = new EnumMap<>(Invalidation.class);
 
     private HudCacheRuntime() {
@@ -453,6 +455,33 @@ public final class HudCacheRuntime {
         return redirectTransitions;
     }
 
+    /**
+     * #1130: Records a riding bypass frame and guarantees no stale back-face redirect or
+     * in-flight rebuild pass remains active while the player is riding a vehicle.
+     */
+    public static synchronized void onRidingBypass() {
+        ridingActive = true;
+        ridingBypassFrames++;
+        passInFlight = false;
+        backFaceNeedsClear = false;
+        currentRange = null;
+        if (redirectActive && compositeSeat != null) {
+            compositeSeat.setHudCacheRedirect(false);
+            redirectTransitions++;
+        }
+        redirectActive = false;
+    }
+
+    /** Clears the riding telemetry flag on non-riding frames. */
+    public static synchronized void noteNotRiding() {
+        ridingActive = false;
+    }
+
+    /** {@return total frames where HUD caching was bypassed while riding}. */
+    public static synchronized long ridingBypassFrames() {
+        return ridingBypassFrames;
+    }
+
     /** Immediate invalidation from the forge control point (structural or fingerprint). */
     public static synchronized void invalidate(Invalidation kind) {
         count(kind);
@@ -550,7 +579,9 @@ public final class HudCacheRuntime {
                 + " captureWindows=" + captureWindows
                 + " captureFlipSuppressed=" + captureFlipSuppressed
                 + " presentable=" + presentable()
-                + " compositeWired=" + compositeWired();
+                + " compositeWired=" + compositeWired()
+                + " riding=" + ridingActive
+                + " ridingBypassFrames=" + ridingBypassFrames;
     }
 
     /** Test/reset seat: clears every static so one test cannot leak state into the next. */
@@ -574,6 +605,8 @@ public final class HudCacheRuntime {
         captureWindows = 0L;
         captureFlipSuppressed = 0L;
         redirectTransitions = 0L;
+        ridingActive = false;
+        ridingBypassFrames = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;
         GROUP_CLASSES.clear();

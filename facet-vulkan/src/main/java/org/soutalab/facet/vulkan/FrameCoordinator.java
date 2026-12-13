@@ -2912,6 +2912,8 @@ public void setLastFrameReachedQueue(boolean reached) {
      * consumer, even though a build was recorded (q-facet-v040-1611).
      */
     long worldEndHiZInlineBuilds;
+    long worldEndHiZAsyncBuilds;
+    long preHandHiZCalls;
 
     /**
      * The host seat for the fixed template's S3 stage (FrameCoordinator calls this at its
@@ -3026,6 +3028,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         long hiZInlineBuildsBefore = this.owner.lane1.hiZInlineBuildCount();
         boolean spanRecorded = facet$recordHiZSpan();
         if (spanRecorded) {
+            this.worldEndHiZAsyncBuilds++;
             this.vanillaHiZBuiltThisFrame = true;
         } else {
             // q-facet-v040-1611: a null span result is ambiguous — on the
@@ -4174,6 +4177,13 @@ public void setLastFrameReachedQueue(boolean reached) {
         this.lastStage = null;
         this.vanillaHiZBuiltThisFrame = false;
         this.worldEndHiZSkippedThisFrame = false;
+        // #1542: Never let an unconsumed deferred depth-only main clear (e.g. from the previous
+        // frame's HUD setupOverlayRendering()) cross a frame boundary and wipe Lane 1 terrain depth
+        // ahead of the first Lane 3 vehicle draw in the new frame.
+        if (this.funnel != null && this.funnel.deferredMainPreClear != null) {
+            this.funnel.deferredMainPreClear = null;
+            this.funnel.deferredDepthClearsDroppedAtFrameBegin++;
+        }
     }
 
     /** Whether a stack-frame class is one of the three seats the monolith split into (E7): the

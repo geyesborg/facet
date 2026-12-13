@@ -763,6 +763,14 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // and native-pass seats open with), and the R-100 guard below remains
         // the refusal for the frames where even that open cannot be established.
         this.funnel.facet$preflushBeforeTerrain();
+        // #1542: Close any open Lane 3 main rendering bracket before Lane 1 opens its own pass,
+        // and discard any stale pre-terrain deferred depth clear so it cannot survive past Lane 1
+        // and wipe SOLID/CUTOUT_MIPPED depth right before renderEntities() draws Lane 3 vehicles.
+        DirectGlFrameBridge.closeConverterRendering(this.frameCoordinator.commandBuffer);
+        if (this.funnel.deferredMainPreClear != null) {
+            this.funnel.deferredMainPreClear = null;
+            this.funnel.deferredDepthClearsDroppedBeforeLane1++;
+        }
         if (!this.frameCoordinator.commandState.recording()
                 && this.funnel.facet$ensureFrameRecording()) {
             this.lane1SelfOpenedFrames++;

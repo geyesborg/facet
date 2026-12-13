@@ -348,13 +348,17 @@ public final class HudCacheController {
         if (ridingId != this.lastRidingEntityId) {
             this.lastRidingEntityId = ridingId;
             HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
+            System.out.println("[Facet] FACET_HUD_CACHE_RIDING_BYPASS active=" + (ridingEntity != null)
+                    + " ridingEntityId=" + ridingId);
         }
         // #1130: mod vehicle HUDs (GVCR2, Flan's, etc.) draw live per-frame telemetry on
         // RenderGameOverlayEvent.Pre / Post(ALL) while riding non-living or modded mounts.
         // Keep the HUD live while riding so cached-frame event cancellation never hides them.
         if (ridingEntity != null) {
+            HudCacheRuntime.onRidingBypass();
             return;
         }
+        HudCacheRuntime.noteNotRiding();
         this.active = true;
         ScaledResolution resolution = new ScaledResolution(mc);
         int width = resolution.getScaledWidth();

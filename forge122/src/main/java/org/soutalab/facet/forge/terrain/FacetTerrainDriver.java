@@ -1179,6 +1179,14 @@ public final class FacetTerrainDriver {
         if (box == null) {
             return true;
         }
+        // #1542: Exempt large / multi-block entities (GVCR2 aircraft/tanks, Flan's vehicles, etc.)
+        // whose 3D OBJ/custom models often extend well beyond their collision AABB; testing only
+        // the smaller collision box against Hi-Z causes view-dependent pop-out.
+        if (entity.width >= 1.5f || entity.height >= 2.2f
+                || (box.maxX - box.minX) >= 1.5 || (box.maxZ - box.minZ) >= 1.5
+                || (box.maxY - box.minY) >= 2.2) {
+            return true;
+        }
         // Coarse section-level skip only when the entity AABB stays within this single section.
         if ((net.minecraft.util.math.MathHelper.floor(box.minX) >> 4) == sx
                 && (net.minecraft.util.math.MathHelper.floor(box.maxX) >> 4) == sx
