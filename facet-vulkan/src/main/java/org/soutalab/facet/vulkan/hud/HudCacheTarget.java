@@ -271,6 +271,7 @@ public final class HudCacheTarget implements AutoCloseable {
     public static int colorUsage() {
         return org.lwjgl.vulkan.VK13.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
                 | org.lwjgl.vulkan.VK13.VK_IMAGE_USAGE_SAMPLED_BIT
+                | org.lwjgl.vulkan.VK13.VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                 | org.lwjgl.vulkan.VK13.VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     }
 

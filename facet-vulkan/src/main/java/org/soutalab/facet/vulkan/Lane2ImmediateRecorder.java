@@ -9143,6 +9143,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private final org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass hudBackFacePass =
             new org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass();
     private HudCacheCompositePass hudCacheCompositePass;
+    /** #1608 front-face readback (q-facet-v040-1747): lines printed so far this run. */
+    int hudFrontFaceReadbackLines;
+    /** The frame whose composite awaits its post-composite target read, or -1 when none does. */
+    long hudFrontFaceReadbackPostFrame = -1L;
+    /** The front face the pending post-composite read belongs to. */
+    int hudFrontFaceReadbackPostFace = -1;
 
     @Override
     public void setHudCacheRedirect(boolean active) {
@@ -9180,6 +9186,60 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /**
+     * The #1608 front-face readback, front stage (q-facet-v040-1747): at the composite seat,
+     * immediately before {@link HudCacheCompositePass} records the premultiplied-over of the
+     * front face onto the frame target, read the front face itself back through the owner's
+     * synchronous copy path and print its channel means. The front face a HIT frame composites
+     * was completed by an earlier frame's submission, so the synchronous read names exactly the
+     * image the composite will sample. Off unless {@code facet.debug.hudFrontFaceReadback} is
+     * armed; when off this costs one gate evaluation per composite.
+     */
+    private void facet$hudFrontFaceReadbackFront(org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget,
+            int frontFace) {
+        if (this.owner == null || !HudFrontFaceReadback.shouldCapture(HudFrontFaceReadback.isEnabled(),
+                this.frame.frameId, HudFrontFaceReadback.targetFrame(), this.hudFrontFaceReadbackLines,
+                HudFrontFaceReadback.frameLimit())) {
+            return;
+        }
+        int[] pixels = this.owner.facet$readImageRectangle(hudTarget.faceImage(frontFace), 0, 0,
+                hudTarget.width(), hudTarget.height(), hudTarget.faceLayout(frontFace));
+        if (pixels == null) {
+            return;
+        }
+        this.hudFrontFaceReadbackLines++;
+        this.hudFrontFaceReadbackPostFrame = this.frame.frameId;
+        this.hudFrontFaceReadbackPostFace = frontFace;
+        System.out.println(HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_FRONT,
+                this.frame.frameId, frontFace, hudTarget.width(), hudTarget.height(), pixels,
+                HudFrontFaceReadback.readbackRect()));
+    }
+
+    /**
+     * The #1608 front-face readback, post stage: at the first window/boundary seat after a
+     * composite the front stage captured, read the frame target back and print the same line
+     * shape, so the composite's input and its effect on the target stand side by side for one
+     * frame. Called beside {@link #facet$jmDrawReadbackIfPending} at its two seats.
+     */
+    void facet$hudFrontFaceReadbackPostIfPending() {
+        if (this.hudFrontFaceReadbackPostFrame < 0L || this.frameTarget == null
+                || this.frameTarget.colorImage() == 0L || this.owner == null
+                || this.targetWidth <= 0 || this.targetHeight <= 0) {
+            return;
+        }
+        long frameId = this.hudFrontFaceReadbackPostFrame;
+        int face = this.hudFrontFaceReadbackPostFace;
+        this.hudFrontFaceReadbackPostFrame = -1L;
+        this.hudFrontFaceReadbackPostFace = -1;
+        int[] pixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
+                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
+        if (pixels != null) {
+            System.out.println(HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_POST,
+                    frameId, face, this.targetWidth, this.targetHeight, pixels,
+                    HudFrontFaceReadback.readbackRect()));
+        }
+    }
+
     @Override
     public void compositeHudCacheFront(org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget, int frontFace) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("hudComposite");
@@ -9208,6 +9268,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || hudTarget.faceLayout(frontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
             return;
         }
+        facet$hudFrontFaceReadbackFront(hudTarget, frontFace);
         this.frame.closeMainCoalescedPassIfOpen();
         if (this.frame.commandState.inRenderPass()
                 || (this.frame.commandState.recording() && !this.frame.frameBufferOpen)) {
@@ -9300,6 +9361,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             this.frameTarget.endFrame();
             opened = false;
+            facet$hudFrontFaceReadbackPostIfPending();
         } finally {
             this.windowOpen = false;
             if (opened) {
@@ -10774,6 +10836,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // rather than at the present because the present reads the swapchain image: the two together are what says
         // whether a flat picture was already flat in the image the blit copies from.
         facet$jmDrawReadbackIfPending("boundary");
+        facet$hudFrontFaceReadbackPostIfPending();
         if (SKY_FRAME_PROBE >= 0L && this.frame.frameId >= SKY_FRAME_PROBE
                 && this.skyFrameProbeLines < SKY_FRAME_PROBE_LIMIT
                 && this.frameTarget != null && this.frameTarget.colorImage() != 0L) {
@@ -17298,6 +17361,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // its pass in the same run: "the composite wrote the white it sampled" and "a later window painted
                     // white over it" are the same final picture, and only the per-window state tells them apart.
                     facet$jmDrawReadbackIfPending("window");
+                    facet$hudFrontFaceReadbackPostIfPending();
                     if (((FRAME_CLEAR_MARK && this.frame.frameId == 0L)
                             || (FRAME_AT_WINDOW_FRAME >= 0L && this.frame.frameId == FRAME_AT_WINDOW_FRAME))
                             && this.frameBoundaryProbes < FRAME_AT_WINDOW_LINES
