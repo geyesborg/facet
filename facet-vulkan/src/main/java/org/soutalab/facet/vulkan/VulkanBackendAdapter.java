@@ -733,7 +733,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_TARGET);
             return;
         }
-        if (this.frameCoordinator.commandState.inRenderPass()) {
+        if (this.frameCoordinator.commandState.inRenderPass()
+                && !this.frameCoordinator.mainCoalescedPassOpen) {
             this.lane1GuardPass++;
             org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
                     org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_PASS);
@@ -843,6 +844,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 this.funnel.cullClosedAttempts++;
                 this.funnel.facet$noteClosedRecordAttempt("cull");
             } else {
+                this.frameCoordinator.closeMainCoalescedPassIfOpen();
                 FramePassTimings.begin("terrainPrep");
                 int cullSlot = this.funnel.facet$beginNamedPassTimestamp();
                 try {
@@ -866,16 +868,28 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             // this the lane 1 pass below can inherit the clear draw's viewport/front-face state.
             GllessFrameTarget lane1Target = this.funnel.frameTarget instanceof GllessFrameTarget target
                     ? target : null;
-            long maskedBeforeLane1Acquire = lane1Target == null ? 0L
-                    : lane1Target.facet$maskedClearDraw().maskedDraws();
-            this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
-            if (lane1Target != null) {
-                this.funnel.facet$resetTrackersIfMaskedClearRecorded(lane1Target, maskedBeforeLane1Acquire);
-            }
             int colorFormat = this.context.facet$frameColorFormat();
             int depthFormat = VulkanDepthFormat.chosen();
             long colorView = this.funnel.frameTarget.colorView();
             long depthView = this.funnel.frameTarget.depthStencilView();
+            boolean reuseMainPass = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                    && lane1Target != null
+                    && !lane1Target.frameImageAcquireNeeded()
+                    && this.frameCoordinator.canReuseMainCoalescedPass(
+                            colorView, depthView, colorFormat, depthFormat,
+                            this.funnel.targetWidth, this.funnel.targetHeight, 1);
+            boolean keepMainPassOpen = false;
+            if (!reuseMainPass) {
+                this.frameCoordinator.closeMainCoalescedPassIfOpen();
+                long maskedBeforeLane1Acquire = lane1Target == null ? 0L
+                        : lane1Target.facet$maskedClearDraw().maskedDraws();
+                this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
+                if (lane1Target != null) {
+                    this.funnel.facet$resetTrackersIfMaskedClearRecorded(lane1Target, maskedBeforeLane1Acquire);
+                }
+            } else {
+                this.frameCoordinator.mainCoalescedHits++;
+            }
             org.soutalab.facet.core.frame.ActiveRenderTargets targets = this.cachedTargets;
             if (targets == null || this.cachedColorView != colorView || this.cachedColorFormat != colorFormat
                     || this.cachedDepthView != depthView || this.cachedDepthFormat != depthFormat
@@ -911,13 +925,25 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             // GPU time and pipeline statistics describe the same recording. When the probe is
             // off begin returns -1 and both calls are no-ops.
             String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(kind);
+            if (!reuseMainPass) {
+                org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
+                        this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
+                        VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                        VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                        VulkanDepthFormat.hasStencil(depthFormat));
+                this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
+                if (FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                        && this.frameCoordinator.frameBufferOpen
+                        && lane1Target != null
+                        && !org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive()) {
+                    keepMainPassOpen = true;
+                    this.frameCoordinator.noteMainCoalescedPassOpened(
+                            colorView, depthView, colorFormat, depthFormat,
+                            this.funnel.targetWidth, this.funnel.targetHeight, 1);
+                    lane1Target.deferReleaseBarriers(true);
+                }
+            }
             int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
-            org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
-                    this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
-                    VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
-                    VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
-                    VulkanDepthFormat.hasStencil(depthFormat));
-            this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
             try {
                 // Neon §3-2 (ii): this pass always attaches the frame's main target, so its flip
                 // predicate is the main target's own live present borrow - the same source the
@@ -989,9 +1015,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             } finally {
                 FramePassTimings.begin("terrainEnd");
                 try {
-                    org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
-                    this.frameCoordinator.commandState.endPass();
                     this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
+                    if (!reuseMainPass && !keepMainPassOpen) {
+                        org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
+                        this.frameCoordinator.commandState.endPass();
+                    }
                     this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
                 } finally {
                     FramePassTimings.end("terrainEnd");

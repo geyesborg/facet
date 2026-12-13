@@ -130,6 +130,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
         VulkanContext context = this.context;
         VulkanCommandBufferState state = this.commandState;
+        closeMainCoalescedPassIfOpen();
         if (context == null || context.device() == null || this.gpuStalled
                 || this.funnel.frameTarget == null || this.commandBuffer == null
                 || state == null || !state.recording() || state.inRenderPass()) {
@@ -361,6 +362,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         if (used >= auxRow.length || auxRow[used] == null) {
             return null;
         }
+        closeMainCoalescedPassIfOpen();
         VkCommandBuffer current = this.commandBuffer;
         VkCommandBuffer next = auxRow[used];
         DirectGlFrameBridge.closeConverterRendering(current);
@@ -1052,6 +1054,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lastPackRecordingRejection = "the command buffer is not recording";
             return false;
         }
+        closeMainCoalescedPassIfOpen();
         if (this.commandState.inRenderPass()) {
             this.lastPackRecordingRejection = "the command buffer is inside a render pass";
             return false;
@@ -1133,6 +1136,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.frameSlot = this.nextFrameSlot;
         this.nextFrameSlot = (this.nextFrameSlot + 1) % FRAME_SLOTS;
         this.slotAuxUsed[this.frameSlot] = 0;
+        this.mainCoalescedPassOpen = false;
         this.commandBuffer = this.slotCommandBuffers[this.frameSlot];
         this.fence = this.slotFences[this.frameSlot];
         this.commandState = this.slotCommandStates[this.frameSlot];
@@ -1587,11 +1591,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return;
         }
         if (this.gpuStalled) {
-            // The buffer may have been begun then stalled mid-frame: it was never submitted, so it may be reset by
-            // the next beginCommands without a wait. The state object goes back to initial with it, or that begin
-            // reports a nested begin on a recording nothing will ever end. The flag clears with the reset - the
-            // pair moves together, as on the funnel's mid-frame abort seat - so the flag never describes a
-            // recording the tracker has already left, nor the reverse.
+            this.mainCoalescedPassOpen = false;
             this.commandState.reset();
             this.frameBufferOpen = (false);
             // The discarded recording never reaches the queue, so a W2-16 deferred release owed on it dies
@@ -1602,6 +1602,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             }
             return;
         }
+        closeMainCoalescedPassIfOpen();
         // Main seat for the W2-16 deferred release (q-facet-v040-1032): every window release deferred on the
         // unified-buffer path is recorded here, after the last window's records and before the buffer ends,
         // so a frame pays the release pair once instead of once per window.
@@ -3072,6 +3073,7 @@ public void setLastFrameReachedQueue(boolean reached) {
             facet$noteWorldEndHiZSkip(4);
             return;
         }
+        closeMainCoalescedPassIfOpen();
         if (this.commandState.inRenderPass()) {
             facet$noteWorldEndHiZSkip(5);
             return;
@@ -3205,6 +3207,67 @@ public void setLastFrameReachedQueue(boolean reached) {
     final VkCommandBuffer[] slotCommandBuffers = new VkCommandBuffer[FRAME_SLOTS];
     final VkCommandBuffer[][] slotAuxCommandBuffers = new VkCommandBuffer[FRAME_SLOTS][MAX_AUX_BUFFERS_PER_SLOT];
     final int[] slotAuxUsed = new int[FRAME_SLOTS];
+
+    static final boolean MAIN_PASS_COALESCE_ENABLED =
+            !Boolean.getBoolean("facet.vulkan.disableMainPassCoalesce");
+    boolean mainCoalescedPassOpen;
+    long mainCoalescedColorView;
+    long mainCoalescedDepthView;
+    int mainCoalescedColorFormat;
+    int mainCoalescedDepthFormat;
+    int mainCoalescedWidth;
+    int mainCoalescedHeight;
+    int mainCoalescedColorCount;
+    long mainCoalescedHits;
+    long mainCoalescedOpens;
+
+    boolean canReuseMainCoalescedPass(long colorView, long depthView,
+            int colorFormat, int depthFormat, int width, int height, int colorCount) {
+        return this.mainCoalescedPassOpen
+                && this.frameBufferOpen
+                && !this.gpuStalled
+                && this.commandBuffer != null
+                && this.commandState != null
+                && this.commandState.recording()
+                && this.commandState.inRenderPass()
+                && this.mainCoalescedColorView == colorView
+                && this.mainCoalescedDepthView == depthView
+                && this.mainCoalescedColorFormat == colorFormat
+                && this.mainCoalescedDepthFormat == depthFormat
+                && this.mainCoalescedWidth == width
+                && this.mainCoalescedHeight == height
+                && this.mainCoalescedColorCount == colorCount;
+    }
+
+    void noteMainCoalescedPassOpened(long colorView, long depthView,
+            int colorFormat, int depthFormat, int width, int height, int colorCount) {
+        this.mainCoalescedPassOpen = true;
+        this.mainCoalescedColorView = colorView;
+        this.mainCoalescedDepthView = depthView;
+        this.mainCoalescedColorFormat = colorFormat;
+        this.mainCoalescedDepthFormat = depthFormat;
+        this.mainCoalescedWidth = width;
+        this.mainCoalescedHeight = height;
+        this.mainCoalescedColorCount = colorCount;
+        this.mainCoalescedOpens++;
+    }
+
+    void closeMainCoalescedPassIfOpen() {
+        if (!this.mainCoalescedPassOpen) {
+            return;
+        }
+        this.mainCoalescedPassOpen = false;
+        this.mainCoalescedColorView = 0L;
+        this.mainCoalescedDepthView = 0L;
+        if (this.commandBuffer != null && this.commandState != null && this.commandState.inRenderPass()) {
+            org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.commandBuffer);
+            this.commandState.endPass();
+            org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
+        }
+        if (this.funnel != null) {
+            this.funnel.facet$resetOpenPassFormats();
+        }
+    }
 
     final long[] slotFences = new long[FRAME_SLOTS];
 

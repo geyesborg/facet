@@ -4017,6 +4017,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             } else if (this.owner.ensureFrameTarget()) {
                 this.frameTarget.beginFrame();
                 this.frame.beginFrame(false);
+                this.frame.closeMainCoalescedPassIfOpen();
                 this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
                 this.owner.nativePassExecutor.executeStage(stage, this.frame.commandBuffer, this.targetWidth, this.targetHeight,
                         facet$frameSerial(), bindCache);
@@ -9012,6 +9013,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || hudTarget.faceLayout(frontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
             return;
         }
+        this.frame.closeMainCoalescedPassIfOpen();
+        this.frame.closeMainCoalescedPassIfOpen();
         if (this.frame.commandState.inRenderPass()
                 || (this.frame.commandState.recording() && !this.frame.frameBufferOpen)) {
             return;
@@ -15555,6 +15558,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.pendingRawWrites.isEmpty()) {
             return;
         }
+        this.frame.closeMainCoalescedPassIfOpen();
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
             org.soutalab.facet.vulkan.CrashBreadcrumbs.note(org.soutalab.facet.vulkan.CrashBreadcrumbs.COALESCED_COPY,
                     this.pendingRawWrites.size(), this.frame.frameId);
@@ -16612,24 +16616,39 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 org.soutalab.facet.vulkan.FramePassTimings.end("windowSetup");
             }
             try {
-                org.soutalab.facet.vulkan.FramePassTimings.begin("winBarrier");
-                try {
-                    if (gllessTarget != null) {
-                        // A main-target pass attaches the frame image: the window's
-                        // predicate reads true for it, so the acquire takes the full pair.
-                        gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
-                    } else {
-                        this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                boolean reuseMain = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                        && this.frame.frameBufferOpen
+                        && gllessTarget != null
+                        && this.targetRegistry.currentIsMain()
+                        && !gllessTarget.frameImageAcquireNeeded()
+                        && this.frame.canReuseMainCoalescedPass(
+                                this.frameTarget.colorView(), this.frameTarget.depthStencilView(),
+                                this.context.facet$frameColorFormat(), VulkanDepthFormat.chosen(),
+                                this.targetWidth, this.targetHeight, 1);
+                if (!reuseMain) {
+                    this.frame.closeMainCoalescedPassIfOpen();
+                    org.soutalab.facet.vulkan.FramePassTimings.begin("winBarrier");
+                    try {
+                        if (gllessTarget != null) {
+                            gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
+                        } else {
+                            this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                        }
+                    } finally {
+                        org.soutalab.facet.vulkan.FramePassTimings.end("winBarrier");
                     }
-                } finally {
-                    org.soutalab.facet.vulkan.FramePassTimings.end("winBarrier");
                 }
                 this.frame.windowFrameImageAttached = true;
+                this.reusingMainCoalescedPass = reuseMain;
                 org.soutalab.facet.vulkan.FramePassTimings.begin("winRecord");
                 try (MemoryStack stack = MemoryStack.stackPush()) {
                     recordImmediateOnlyPass(stack);
                 } finally {
+                    this.reusingMainCoalescedPass = false;
                     org.soutalab.facet.vulkan.FramePassTimings.end("winRecord");
+                }
+                if (this.frame.mainCoalescedPassOpen && gllessTarget != null) {
+                    gllessTarget.deferReleaseBarriers(true);
                 }
                 // The groups are in the frame's command buffer now; copies ordered
                 // after them can be recorded, the funnel's post-window rule.
@@ -17353,26 +17372,44 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         // transition and the clear it already consumed (BH-26).
                         try {
                             org.soutalab.facet.vulkan.FramePassTimings.end("wfpMiddle");
-                            org.soutalab.facet.vulkan.FramePassTimings.begin("winBarrier");
-                            this.frame.gpuMark("pre-acq2");
-                            if (gllessTarget != null) {
-                                gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, frameImageAttached);
-                            } else {
-                                this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                            boolean reuseMain = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                                    && this.frame.frameBufferOpen
+                                    && gllessTarget != null
+                                    && frameImageAttached
+                                    && this.targetRegistry.currentIsMain()
+                                    && !gllessTarget.frameImageAcquireNeeded()
+                                    && this.frame.canReuseMainCoalescedPass(
+                                            this.frameTarget.colorView(), this.frameTarget.depthStencilView(),
+                                            this.context.facet$frameColorFormat(), VulkanDepthFormat.chosen(),
+                                            this.targetWidth, this.targetHeight, 1);
+                            if (!reuseMain) {
+                                this.frame.closeMainCoalescedPassIfOpen();
+                                org.soutalab.facet.vulkan.FramePassTimings.begin("winBarrier");
+                                this.frame.gpuMark("pre-acq2");
+                                if (gllessTarget != null) {
+                                    gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, frameImageAttached);
+                                } else {
+                                    this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                                }
+                                this.frame.gpuMark("acq2");
+                                if (WINDOW_SPLIT) {
+                                    long now = System.nanoTime();
+                                    this.wsAcquireNanos += now - this.wsMark;
+                                    this.wsMark = now;
+                                }
+                                org.soutalab.facet.vulkan.FramePassTimings.end("winBarrier");
                             }
-                            this.frame.gpuMark("acq2");
-                            if (WINDOW_SPLIT) {
-                                long now = System.nanoTime();
-                                this.wsAcquireNanos += now - this.wsMark;
-                                this.wsMark = now;
-                            }
-                            org.soutalab.facet.vulkan.FramePassTimings.end("winBarrier");
                             org.soutalab.facet.vulkan.FramePassTimings.begin("winRecord");
                             // S2 of the fixed template: the window's immediate groups
                             // record into the frame's main stage.
                             this.frame.markStage(FrameCoordinator.Stage.MAIN_RENDER);
                             long windowRecordStarted = System.nanoTime();
-                            recordImmediateOnlyPass(stack);
+                            this.reusingMainCoalescedPass = reuseMain;
+                            try {
+                                recordImmediateOnlyPass(stack);
+                            } finally {
+                                this.reusingMainCoalescedPass = false;
+                            }
                             long windowRecordTook = System.nanoTime() - windowRecordStarted;
                             this.windowRecordNanos += windowRecordTook;
                             FrameBudgetTimings.addRecord(windowRecordTook);
@@ -17486,7 +17523,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             "vkResetCommandBuffer(abort)");
                     // The reset discards the push constants the cache believes are still in this buffer.
                     VulkanPushCache.SHARED.invalidate();
-                    this.frame.commandState.reset();
+                    this.frame.mainCoalescedPassOpen = false;
+                this.frame.commandState.reset();
                     // The reset discards the recording: a new recording epoch (INV-2c).
                     this.recordingEpoch++;
                 // A mid-frame reset discards the frame buffer too: the unified flag must not
@@ -18994,9 +19032,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.terrainStatistics.noteImmediateOnlyPasses();
         this.targetRegistry.noteTargetKnown();
         if (this.frame.gpuStalled) {
-            // The pass-level recording is closed too: with the buffer never begun, vkCmdBeginRendering, vkCmdSetViewport and
-            // vkCmdSetScissor were still being recorded into it, which is what the steady-state injection reported.
             org.soutalab.facet.vulkan.FramePassTimings.end("winHead");
+            return;
+        }
+        if (this.reusingMainCoalescedPass) {
+            this.frame.mainCoalescedHits++;
+            this.openPassColorFormat = this.context.facet$frameColorFormat();
+            this.openPassColorCount = 1;
+            this.openPassDepthFormat = VulkanDepthFormat.chosen();
+            this.activeImmediateTarget = this.targetRegistry.currentIdentity();
+            this.passAreaWidth = this.targetWidth;
+            this.passAreaHeight = this.targetHeight;
+            org.soutalab.facet.vulkan.FramePassTimings.end("winHead");
+            setViewportAndScissor(stack, this.passAreaWidth, this.passAreaHeight);
+            this.immediateDrawSite = "immediate-only-window";
+            org.soutalab.facet.vulkan.FramePassTimings.begin("wrecLoop");
+            drawPendingImmediateForTarget(this.activeImmediateTarget);
+            org.soutalab.facet.vulkan.FramePassTimings.end("wrecLoop");
+            this.passHudBackFace = false;
             return;
         }
         int passColorFormat = this.context.facet$frameColorFormat();
@@ -19788,13 +19841,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         drawPendingImmediateForTarget(this.activeImmediateTarget);
         org.soutalab.facet.vulkan.FramePassTimings.end("wrecLoop");
         // The pass close on its own (see winPrefix): the unnamed remainder of a window is either its prefix or this.
+        boolean keepMainPassOpen = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                && this.frame.frameBufferOpen
+                && this.targetRegistry.currentIsMain()
+                && !windowIdentity
+                && passColorCount == 1
+                && passColorViews.get(0) == this.frameTarget.colorView()
+                && passDepthView == this.frameTarget.depthStencilView()
+                && passWidth == this.targetWidth
+                && passHeight == this.targetHeight
+                && !windowSharedDepthUsed
+                && !org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive();
         FramePassTimings.begin("winPassEnd");
-        VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
-        this.frame.commandState.endPass();
-        facet$resetOpenPassFormats();
-        org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
-        if (offTarget != null && windowSharedDepthUsed && windowDepthKey != 0L) {
-            offTarget.recordChainPairAttachRelease(windowChainIdentity, windowDepthKey);
+        if (keepMainPassOpen) {
+            this.frame.noteMainCoalescedPassOpened(
+                    passColorViews.get(0), passDepthView,
+                    passColorFormat, passDepthFormat,
+                    passWidth, passHeight, passColorCount);
+        } else {
+            VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
+            this.frame.commandState.endPass();
+            facet$resetOpenPassFormats();
+            org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
+            if (offTarget != null && windowSharedDepthUsed && windowDepthKey != 0L) {
+                offTarget.recordChainPairAttachRelease(windowChainIdentity, windowDepthKey);
+            }
         }
         FramePassTimings.end("winPassEnd");
         this.frame.gpuMark("win-end");
@@ -19809,6 +19880,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Whether the ring's creation already failed once on this backend, so the fallback is recorded once. */
     boolean frameRingMeshFailed;
+    private boolean reusingMainCoalescedPass;
 
 
     /**
@@ -21481,7 +21553,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
-    private void facet$resetOpenPassFormats() {
+    void facet$resetOpenPassFormats() {
         this.openPassColorFormat = VK_FORMAT_UNDEFINED;
         this.openPassColorCount = 0;
         this.openPassDepthFormat = VK_FORMAT_UNDEFINED;
