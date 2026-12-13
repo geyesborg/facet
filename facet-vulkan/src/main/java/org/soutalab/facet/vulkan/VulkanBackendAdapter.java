@@ -1961,6 +1961,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         return this.copyReadSide.facet$dumpTexturePng(textureName, path);
     }
 
+    /** The JM sampler-seat bisection's identity read: a GL name's held mirror handles (#1608). */
+    long[] facet$textureIdentity(int textureName) {
+        return this.copyReadSide.facet$textureIdentity(textureName);
+    }
+
     public boolean facet$presentedImageDumpWritten() {
         return this.copyReadSide.facet$presentedImageDumpWritten();
     }
