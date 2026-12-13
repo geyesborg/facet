@@ -106,18 +106,31 @@ public final class NativeRasterState {
     public static void glBlendFunc(int source, int destination) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendFunc(source, destination);
         current().blendFunc(source, destination, source, destination);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendFunc(source, destination);
+        }
     }
     public static void glBlendFuncSeparate(int sourceRgb, int destinationRgb, int sourceAlpha, int destinationAlpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
         current().blendFunc(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
+        }
     }
     public static void glBlendEquation(int equation) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquation(equation);
         current().blendEquation(equation, equation);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(equation, equation);
+        }
     }
     public static void glBlendEquationSeparate(int rgb, int alpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(rgb, alpha);
         current().blendEquation(rgb, alpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(rgb, alpha);
+        }
     }
     public static void glSampleCoverage(float value, boolean invert) {
         // No raster-seat field: the coverage pair lives in the GLSM rasterizer state
@@ -141,6 +154,9 @@ public final class NativeRasterState {
     public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glColorMask(red, green, blue, alpha);
         current().colorMask((red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setColorMask(red, green, blue, alpha);
+        }
     }
     public static void glCullFace(int face) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glCullFace(face);

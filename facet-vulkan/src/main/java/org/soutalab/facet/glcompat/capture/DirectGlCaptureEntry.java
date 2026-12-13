@@ -1465,6 +1465,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(0, red, green, blue, alpha);
         NativeRasterState.current().colorMask((red ? 0x1 : 0) | (green ? 0x2 : 0)
                 | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setColorMask(red, green, blue, alpha);
+        }
     }
 
     public static void setCapability(int capability, boolean enabled) {
@@ -1524,7 +1527,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // never arrived and every converted draw stayed CULL_BACK - the failure this
             // projection keeps closed).
             case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
-                Lane2StateMirror.current().setBlendEnabled(enabled); break; // GL_BLEND
+                Lane2StateMirror.current().setBlendEnabled(enabled);
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    // #1130/#1541: In SINGLE_TABLE mode, enterLane3() immediately calls syncToHousehold(),
+                    // which overwrites NativeRasterState/Lane2StateMirror from RenderStateTable.
+                    // Write raw GL_BLEND toggles into RenderStateTable so they survive enterLane3().
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEnabled(enabled);
+                }
+                break; // GL_BLEND
             // GL_STENCIL_TEST and GL_COLOR_LOGIC_OP are written through to the mirror's
             // register key, the GL_BLEND pattern applied to the converter-owned bits:
             // the key is the only seed a converter excursion reads for these two, and a
@@ -3437,6 +3447,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     snapshot.blendSourceAlpha, snapshot.blendDestinationAlpha);
             NativeRasterState.current().blendEquation(snapshot.blendEquationRgb, snapshot.blendEquationAlpha);
             NativeRasterState.current().colorMask(snapshot.colorMask);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                        org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+                table.setBlendFuncSeparate(snapshot.blendSourceRgb, snapshot.blendDestinationRgb,
+                        snapshot.blendSourceAlpha, snapshot.blendDestinationAlpha);
+                table.setBlendEquation(snapshot.blendEquationRgb, snapshot.blendEquationAlpha);
+                table.setColorMask(snapshot.colorMask);
+            }
             this.attribAlphaFunc = snapshot.alphaFunc;
             this.attribAlphaReference = snapshot.alphaReference;
             if (backend != null) {
