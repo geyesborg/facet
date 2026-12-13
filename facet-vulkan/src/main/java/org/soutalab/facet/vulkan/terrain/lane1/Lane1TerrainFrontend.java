@@ -415,7 +415,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final org.soutalab.facet.core.shader.TerrainFetchBuffers[] fetchBuffersCache =
             new org.soutalab.facet.core.shader.TerrainFetchBuffers[FRAME_SLOTS];
     /** Last store slotMutationSeq synced into each frame slot's frameDescs/frameRanges (-1 = full sync needed). */
-    private final long[] syncedDescSeq = new long[]{-1L, -1L, -1L};
+    private final long[] syncedDescSeq = newFrameSlotSyncSeq();
+
+    /**
+     * One sync-sequence entry per frame slot, all starting at -1 (full sync needed). The length
+     * must follow {@link #FRAME_SLOTS}: a hard-coded 3 crashed frameSlots=4 with an
+     * ArrayIndexOutOfBoundsException on slot 3 (issue #1654).
+     */
+    static long[] newFrameSlotSyncSeq() {
+        long[] seq = new long[FRAME_SLOTS];
+        java.util.Arrays.fill(seq, -1L);
+        return seq;
+    }
     /** Last store slotMutationSeq synced into stagedSectionKeys (-1 = full sync needed). */
     private long stagedKeysSeq = -1L;
     /**
@@ -688,11 +699,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final VulkanHostBuffer[] shadowCullParams = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullVisMask = new VulkanHostBuffer[FRAME_SLOTS];
-    private final long[] syncedShadowFaceSeq = new long[]{-1L, -1L, -1L};
+    private final long[] syncedShadowFaceSeq = newFrameSlotSyncSeq();
     /** A-9: the main cull's own face-count upload (the run split needs the counts too). */
     private final VulkanHostBuffer[] cullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] cullVisMask = new VulkanHostBuffer[FRAME_SLOTS];
-    private final long[] syncedCullFaceSeq = new long[]{-1L, -1L, -1L};
+    private final long[] syncedCullFaceSeq = newFrameSlotSyncSeq();
     /** PR-4: the region record table per frame slot, bound by both cull variants. */
     private final VulkanHostBuffer[] cullRegionRecords = new VulkanHostBuffer[FRAME_SLOTS];
     /** Step 6: the two-stage cull's survivor list and indirect dispatch args per frame slot. */
@@ -703,7 +714,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** Whether the region cull's (stable) descriptor set was written, per frame slot. */
     private final boolean[] regionCullSetWritten = new boolean[FRAME_SLOTS];
     /** Last store generation synced into each frame slot's region table (-1 = never). */
-    private final long[] syncedRegionGen = new long[]{-1L, -1L, -1L};
+    private final long[] syncedRegionGen = newFrameSlotSyncSeq();
     /** PR-4 A/B readings: workgroup counts of the most recent cull dispatches, and their sums. */
     private int lastMainCullGroups;
     private int lastShadowCullGroups;
