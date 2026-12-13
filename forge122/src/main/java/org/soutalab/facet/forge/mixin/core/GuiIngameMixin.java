@@ -27,6 +27,8 @@ public abstract class GuiIngameMixin {
     private void facet$guiTimedBegin(float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("gui");
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_GUI);
         this.facet$guiHeadNanos = System.nanoTime();
         org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameHead();
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
@@ -61,6 +63,8 @@ public abstract class GuiIngameMixin {
     @Inject(method = "func_175180_a", at = @At("RETURN"), require = 0)
     private void facet$guiTimedEnd(float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketEnd(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_GUI);
         org.soutalab.facet.vulkan.FramePassTimings.end("gui");
         org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameEnd(
                 System.nanoTime() - this.facet$guiHeadNanos);

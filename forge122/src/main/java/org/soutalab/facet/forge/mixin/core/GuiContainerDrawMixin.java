@@ -27,11 +27,15 @@ public abstract class GuiContainerDrawMixin {
         // head; the ensure is idempotent, so the nested call is a no-op.
         org.soutalab.facet.vulkan.FrameCoordinator.ensureFrameRecordingAny();
         org.soutalab.facet.vulkan.FramePassTimings.begin("screen");
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_SCREEN);
     }
 
     @Inject(method = "func_73863_a", at = @At("RETURN"), require = 0)
     private void facet$containerTimedEnd(int mouseX, int mouseY, float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketEnd(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_SCREEN);
         org.soutalab.facet.vulkan.FramePassTimings.end("screen");
     }
 }

@@ -183,6 +183,48 @@ class FrameTailTimingsTest {
     }
 
     @Test
+    void theRenderStageSegmentsSplitTheRenderStageAtItsSeats() {
+        // Render stage checkpoints at cumulative client CPU 10.0 (boundary) /
+        // 130.0 (renderWorld return) / 190.0 (swap), render total 180.0, with
+        // the hand bracket at 30.0 inside the world span and the gui / screen
+        // brackets at 25.0 / 5.0 inside the post-world span: worldPassEnd is
+        // the first diff, postWorld is the second diff minus its brackets,
+        // and rest is what the checkpoints and brackets leave uncovered.
+        long[] stages = FrameTailTimings.renderStageSegments(
+                10_000_000L, 130_000_000L, 190_000_000L,
+                30_000_000L, 25_000_000L, 5_000_000L, 180_000_000L);
+        assertEquals(120_000_000L, stages[0]);
+        assertEquals(30_000_000L, stages[1]);
+        assertEquals(30_000_000L, stages[2]);
+        assertEquals(25_000_000L, stages[3]);
+        assertEquals(5_000_000L, stages[4]);
+        assertEquals(0L, stages[5]);
+        // A missing world-return checkpoint files every part unmeasured.
+        long[] missing = FrameTailTimings.renderStageSegments(
+                10_000_000L, -1L, 190_000_000L, 0L, 0L, 0L, 180_000_000L);
+        assertEquals(-1L, missing[0]);
+        assertEquals(-1L, missing[5]);
+        // Brackets that never ran file a real zero, not -1.
+        long[] noBrackets = FrameTailTimings.renderStageSegments(
+                0L, 50_000_000L, 80_000_000L, 0L, 0L, 0L, 80_000_000L);
+        assertEquals(0L, noBrackets[1]);
+        assertEquals(30_000_000L, noBrackets[2]);
+    }
+
+    @Test
+    void fillRenderStageCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillRenderStageCpu(row,
+                new long[] {120_000_000L, 30_000_000L, 30_000_000L, 25_000_000L, 5_000_000L, 0L});
+        assertEquals(120_000_000L, row.renderStageWorldPassEndCpuNanos);
+        assertEquals(30_000_000L, row.renderStageHandCpuNanos);
+        assertEquals(5_000_000L, row.renderStageScreenCpuNanos);
+        FrameTailTimings.fillRenderStageCpu(row, null);
+        assertEquals(-1L, row.renderStageWorldPassEndCpuNanos);
+        assertEquals(-1L, row.renderStageRestCpuNanos);
+    }
+
+    @Test
     void fillTailStageCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
         FrameTailTimings.Row row = new FrameTailTimings.Row();
         FrameTailTimings.fillTailStageCpu(row,

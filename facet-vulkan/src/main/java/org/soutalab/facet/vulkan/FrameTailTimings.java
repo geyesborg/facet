@@ -185,6 +185,18 @@ import java.util.Locale;
  *     row instead of re-deriving it. All parts file -1.0 when any checkpoint
  *     was not taken (a present that never passed the swap-point flush, or an
  *     unsupported thread CPU clock);</li>
+ * <li>{@code loopTailRenderStageCpuMs} subdivides the {@code render} stage
+ *     itself (q-facet-v040-1751, the follow-up the 1749 leg's verdict forced:
+ *     five of five strong type-B rows sat in {@code render} at 112.5-172.0 ms
+ *     with the fence's 94.5-110.9 ms wall inside the same stage). Its
+ *     checkpoints and brackets are {@link #renderStageSegments}': the
+ *     {@code renderWorld} return splits the capture remainder and world pass
+ *     ({@code worldPassEnd}, with the {@code hand} bracket accumulated inside
+ *     it) from the post-world remainder ({@code postWorld}), and the HUD
+ *     overlay ({@code gui}) and open-screen ({@code screen}) brackets file
+ *     their own accumulated CPU inside that remainder, so the next leg reads
+ *     which of the named seats - fence-side world work, hand, GUI, screen, or
+ *     the glue between them - the render stage's CPU actually went to;</li>
  * <li>{@code packGpuMs} is the executor's stage-timestamp harvest: GPU durations read back
  *     from the query pool when a frame slot's fence completed, so they belong to a frame
  *     some frames earlier - the same readback lag the budget's {@code terrainGpu} column
@@ -743,6 +755,70 @@ public final class FrameTailTimings {
         row.tailStageRestCpuNanos = stageCpu[3];
     }
 
+    /**
+     * {@return the render stage's own client CPU split}, as
+     * {@code [worldPassEnd, hand, postWorld, gui, screen, rest]}: the render
+     * stage of {@link #tailStageSegments} (the frame boundary inside
+     * {@code captureWorldSnapshot} to the swap point) subdivided at the seats
+     * the 1749 leg's verdict named (issue #1654, q-facet-v040-1751).
+     * {@code worldPassEnd} is the boundary-to-{@code renderWorld}-return
+     * checkpoint diff: the capture remainder after the boundary, the rest of
+     * {@code renderWorldPass} and the world pass' end glue - and, inside it,
+     * the frames-in-flight fence wait's CPU side, whose wall already files as
+     * the row's {@code fenceMs}, so a {@code worldPassEnd} that tracks
+     * {@code fenceMs} names the fence seat while one far above it names CPU
+     * work. {@code hand} is the accumulated CPU of the hand bracket inside
+     * that same span (a subset of {@code worldPassEnd}, filed beside it rather
+     * than subtracted from it). {@code postWorld} is the world-return-to-swap
+     * checkpoint diff minus the two brackets that run inside it, {@code gui}
+     * (the HUD overlay) and {@code screen} (an open screen's draw), which file
+     * as their own accumulated parts. {@code rest} is the render total the
+     * checkpoints and brackets do not cover, floored at zero. Any missing
+     * checkpoint (a frame that never returned from {@code renderWorld}, or an
+     * unsupported thread CPU clock) files every part -1, the same rule as
+     * {@link #tailStageSegments}: a split with a hole would silently charge
+     * the missing part to its neighbour. The bracket accumulators file 0 when
+     * the bracket never ran - a real zero, not an unmeasured value.
+     */
+    static long[] renderStageSegments(long startCpuNanos, long worldEndCpuNanos, long swapCpuNanos,
+            long handCpuNanos, long guiCpuNanos, long screenCpuNanos, long renderCpuNanos) {
+        long[] unmeasured = {-1L, -1L, -1L, -1L, -1L, -1L};
+        if (startCpuNanos < 0L || worldEndCpuNanos < 0L || swapCpuNanos < 0L || renderCpuNanos < 0L) {
+            return unmeasured;
+        }
+        long worldPassEnd = Math.max(0L, worldEndCpuNanos - startCpuNanos);
+        long hand = Math.max(0L, handCpuNanos);
+        long gui = Math.max(0L, guiCpuNanos);
+        long screen = Math.max(0L, screenCpuNanos);
+        long postWorld = Math.max(0L, swapCpuNanos - worldEndCpuNanos - gui - screen);
+        long rest = Math.max(0L, renderCpuNanos - worldPassEnd - postWorld - gui - screen);
+        return new long[] {worldPassEnd, hand, postWorld, gui, screen, rest};
+    }
+
+    /**
+     * Files the render stage's split into {@code row} from {@code renderCpu},
+     * in {@link #renderStageSegments} order (worldPassEnd, hand, postWorld,
+     * gui, screen, rest). A short or missing array leaves every part
+     * unmeasured rather than guessing.
+     */
+    static void fillRenderStageCpu(Row row, long[] renderCpu) {
+        if (renderCpu == null || renderCpu.length < 6) {
+            row.renderStageWorldPassEndCpuNanos = -1L;
+            row.renderStageHandCpuNanos = -1L;
+            row.renderStagePostWorldCpuNanos = -1L;
+            row.renderStageGuiCpuNanos = -1L;
+            row.renderStageScreenCpuNanos = -1L;
+            row.renderStageRestCpuNanos = -1L;
+            return;
+        }
+        row.renderStageWorldPassEndCpuNanos = renderCpu[0];
+        row.renderStageHandCpuNanos = renderCpu[1];
+        row.renderStagePostWorldCpuNanos = renderCpu[2];
+        row.renderStageGuiCpuNanos = renderCpu[3];
+        row.renderStageScreenCpuNanos = renderCpu[4];
+        row.renderStageRestCpuNanos = renderCpu[5];
+    }
+
     static long tailUnnamedNanos(long tailNanos, long fenceNanos, long[] split, long packExecNanos) {
         if (tailNanos < 0L || packExecNanos < 0L) {
             return -1L;
@@ -839,6 +915,7 @@ public final class FrameTailTimings {
         fillTailThreadCpu(row, FrameBudgetTimings.lastTailThreadCpu(),
                 FrameBudgetTimings.lastTailTopThreadName());
         fillTailStageCpu(row, FrameBudgetTimings.lastTailStageCpu());
+        fillRenderStageCpu(row, FrameBudgetTimings.lastRenderStageCpu());
         row.tailUnnamedNanos = tailUnnamedNanos(row.tailNanos, row.fenceNanos, split,
                 FramePassTimings.lastFrameBracketNanos("packExec"));
         row.residualNanos = residualNanos(frameNanos, row.outsideNanos, row.tailNanos, split);
@@ -941,6 +1018,12 @@ public final class FrameTailTimings {
                 + " flushSubmit=" + msOrUnmeasured(r.tailStageFlushSubmitCpuNanos)
                 + " present=" + msOrUnmeasured(r.tailStagePresentCpuNanos)
                 + " rest=" + msOrUnmeasured(r.tailStageRestCpuNanos) + "]"
+                + " loopTailRenderStageCpuMs[worldPassEnd=" + msOrUnmeasured(r.renderStageWorldPassEndCpuNanos)
+                + " hand=" + msOrUnmeasured(r.renderStageHandCpuNanos)
+                + " postWorld=" + msOrUnmeasured(r.renderStagePostWorldCpuNanos)
+                + " gui=" + msOrUnmeasured(r.renderStageGuiCpuNanos)
+                + " screen=" + msOrUnmeasured(r.renderStageScreenCpuNanos)
+                + " rest=" + msOrUnmeasured(r.renderStageRestCpuNanos) + "]"
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
                 + " batch=" + msOrUnmeasured(r.tailBatchNanos)
                 + " submit=" + msOrUnmeasured(r.tailSubmitNanos)
@@ -1078,6 +1161,13 @@ public final class FrameTailTimings {
         long tailStageFlushSubmitCpuNanos = -1L;
         long tailStagePresentCpuNanos = -1L;
         long tailStageRestCpuNanos = -1L;
+        /** The render stage's own split (see {@link #renderStageSegments}); -1 each when unmeasured. */
+        long renderStageWorldPassEndCpuNanos = -1L;
+        long renderStageHandCpuNanos = -1L;
+        long renderStagePostWorldCpuNanos = -1L;
+        long renderStageGuiCpuNanos = -1L;
+        long renderStageScreenCpuNanos = -1L;
+        long renderStageRestCpuNanos = -1L;
         /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
         long tailRecordNanos = -1L;
         long tailBatchNanos = -1L;

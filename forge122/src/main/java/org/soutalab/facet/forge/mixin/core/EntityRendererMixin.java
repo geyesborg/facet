@@ -85,6 +85,9 @@ public abstract class EntityRendererMixin {
     private void facet$worldPassTimedEnd(float partialTicks, long finishTimeNano,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.end("world");
+        // The tail render-stage split's world-pass checkpoint (q-facet-v040-1751): renderWorld's
+        // return is where the capture remainder and the world pass end inside the render stage.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageWorldEnded();
         // Q-B ruling: the pack window closes at the world pass' return. Guarded like
         // the other hints here - a close must never break the frame; the frame-end
         // seat close is the backstop if this call somehow fails. The guard is not
@@ -248,6 +251,8 @@ public abstract class EntityRendererMixin {
     private void facet$handPassTimedBegin(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("hand");
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_HAND);
         try {
             this.facet$handSavedLightmapX = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessX;
             this.facet$handSavedLightmapY = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessY;
@@ -340,6 +345,8 @@ public abstract class EntityRendererMixin {
             }
         }
         facet$restoreHandExitState();
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketEnd(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_HAND);
         org.soutalab.facet.vulkan.FramePassTimings.end("hand");
     }
 
