@@ -183,7 +183,10 @@ final class TerrainCtm {
     private static boolean faceHasTexture(WorldSectionSnapshot snapshot, BlockFaceData data,
                                           int i, int state, int dir, int original) {
         if (data.isFullCube(state) && !data.faceEscapesToGeneral(state, dir)) {
-            return data.faceTexture(state, dir) == original;
+            int size = WorldSectionSnapshot.SIZE;
+            BlockFaceData.FaceLook look = SectionMesher.faceLook(snapshot, data, state, dir,
+                    i % size - 1, i / (size * size) - 1, i / size % size - 1);
+            return (look == null ? data.faceTexture(state, dir) : look.texture()) == original;
         }
         // Dynamic apron cells have no captured quads. Do not guess their sprite.
         boolean dynamic = data.isDynamicModel(state);

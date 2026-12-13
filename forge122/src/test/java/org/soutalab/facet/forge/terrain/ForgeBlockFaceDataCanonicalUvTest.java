@@ -1,22 +1,36 @@
 package org.soutalab.facet.forge.terrain;
 
+import com.google.common.base.Predicate;
+import it.unimi.dsi.fastutil.bytes.ByteArrayList;
+import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
 import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.client.renderer.block.model.MultipartBakedModel;
 import net.minecraft.client.renderer.block.model.WeightedBakedModel;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.init.Bootstrap;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.block.state.IBlockState;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.FaceVariants;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -31,6 +45,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * assignments escape to the general pool per the UV ruling's section 5.3 invariant.
  */
 class ForgeBlockFaceDataCanonicalUvTest {
+
+    @BeforeAll
+    static void bootstrapRegistries() {
+        Bootstrap.register();
+    }
 
     /** FaceBakery's per-facing corner positions (x, y, z per corner, vertex order). */
     private static final float[][][] FACE_CORNERS = {
@@ -242,19 +261,25 @@ class ForgeBlockFaceDataCanonicalUvTest {
 
     /** A cube whose every face shows the full sprite under one orientation. */
     private static IBakedModel cube(TextureAtlasSprite sprite, int sideOrientation, int horizontalOrientation) {
+        // Baked once, as vanilla does: the same quad objects answer every call.
+        List<List<BakedQuad>> faces = new ArrayList<>();
+        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+            int orientation = TerrainDirs.AXIS[dir] == 1 ? horizontalOrientation : sideOrientation;
+            float[][] locals = new float[4][2];
+            for (int c = 0; c < 4; c++) {
+                FaceVariants.orient(orientation, FULL_LOCALS[c][0], FULL_LOCALS[c][1], locals[c]);
+            }
+            faces.add(List.of(quad(sprite, dir, locals)));
+        }
         return new IBakedModel() {
             @Override
             public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
-                if (side == null) {
-                    return List.of();
-                }
-                int dir = side.getIndex();
-                int orientation = TerrainDirs.AXIS[dir] == 1 ? horizontalOrientation : sideOrientation;
-                float[][] locals = new float[4][2];
-                for (int c = 0; c < 4; c++) {
-                    FaceVariants.orient(orientation, FULL_LOCALS[c][0], FULL_LOCALS[c][1], locals[c]);
-                }
-                return List.of(quad(sprite, dir, locals));
+                return side == null ? List.of() : faces.get(side.getIndex());
+            }
+
+            @Override
+            public ItemCameraTransforms getItemCameraTransforms() {
+                return null;
             }
 
             @Override
@@ -322,5 +347,90 @@ class ForgeBlockFaceDataCanonicalUvTest {
                 .add(cube(sprite, 0, 3), 1).add(cube(sprite, 1, 2), 1).build();
         assertEquals(FaceVariants.NONE, classOf(otherSprite, TerrainDirs.SOUTH));
         assertEquals(FaceVariants.NONE, classOf(cube(sprite, 0, 0), TerrainDirs.SOUTH));
+    }
+
+    @Test
+    void sixteenTurnsAreOneClass() {
+        TextureAtlasSprite sprite = sprite();
+        WeightedBakedModel.Builder netherrack = new WeightedBakedModel.Builder();
+        for (int v = 0; v < 16; v++) {
+            netherrack.add(cube(sprite, FaceVariants.orientation(FaceVariants.TUMBLED, TerrainDirs.SOUTH, v),
+                    FaceVariants.orientation(FaceVariants.TUMBLED, TerrainDirs.UP, v)), 1);
+        }
+        IBakedModel model = netherrack.build();
+        assertEquals(FaceVariants.TUMBLED, classOf(model, TerrainDirs.SOUTH));
+        assertEquals(FaceVariants.TUMBLED, classOf(model, TerrainDirs.UP));
+    }
+
+    private static BlockFaceData.FaceLook[] looksOf(IBakedModel model, int dir) {
+        return ForgeBlockFaceData.faceLooksOf(new ForgeBlockFaceData.Tables(), new AtlasSpriteIndex(), model,
+                new Block(Material.ROCK) {}.getDefaultState(), dir, ForgeBlockFaceData.variantCount(model));
+    }
+
+    @Test
+    void weightsSpritesAndTurnsAreListedPerPick() {
+        TextureAtlasSprite sprite = sprite();
+        TextureAtlasSprite other = new TextureAtlasSprite("minecraft:blocks/other") {
+        };
+        other.setIconWidth(16);
+        other.setIconHeight(16);
+        other.initSprite(1024, 1024, 512, 256, false);
+        WeightedBakedModel bricks = new WeightedBakedModel.Builder()
+                .add(cube(sprite, 0, 0), 2).add(cube(other, 3, 5), 1).build();
+        BlockFaceData.FaceLook[] looks = looksOf(bricks, TerrainDirs.SOUTH);
+        assertEquals(3, looks.length);
+        assertEquals(looks[0], looks[1]);
+        assertEquals(0, looks[0].orientation());
+        assertEquals(3, looks[2].orientation());
+        assertNotEquals(looks[0].texture(), looks[2].texture());
+        assertEquals(5, looksOf(bricks, TerrainDirs.UP)[2].orientation());
+    }
+
+    @Test
+    void variantsThatLookTheSameNeedNoList() {
+        TextureAtlasSprite sprite = sprite();
+        WeightedBakedModel dirt = new WeightedBakedModel.Builder()
+                .add(cube(sprite, 0, 0), 1).add(cube(sprite, 0, 5), 1).build();
+        assertSame(ForgeBlockFaceData.ONE_LOOK, looksOf(dirt, TerrainDirs.SOUTH));
+        assertEquals(2, looksOf(dirt, TerrainDirs.UP).length);
+    }
+
+    @Test
+    void multipartModelsRepeatAfterAllTheirParts() {
+        TextureAtlasSprite sprite = sprite();
+        IBakedModel plain = cube(sprite, 0, 0);
+        IBakedModel four = new WeightedBakedModel.Builder().add(plain, 3).add(cube(sprite, 1, 1), 1).build();
+        IBakedModel six = new WeightedBakedModel.Builder().add(plain, 5).add(cube(sprite, 1, 1), 1).build();
+        Map<Predicate<IBlockState>, IBakedModel> parts = new LinkedHashMap<>();
+        parts.put(state -> true, plain);
+        parts.put(state -> true, four);
+        parts.put(state -> true, six);
+        assertEquals(12, ForgeBlockFaceData.variantCount(new MultipartBakedModel(parts)));
+        assertEquals(1, ForgeBlockFaceData.variantCount(plain));
+        assertEquals(1, ForgeBlockFaceData.variantCount(
+                new WeightedBakedModel.Builder().add(plain, 999).add(four, 1).build()));
+    }
+
+    @Test
+    void generalVariantsShareTheQuadsTheyRepeat() {
+        TextureAtlasSprite sprite = sprite();
+        IBakedModel a = cube(sprite, 0, 0);
+        IBakedModel b = cube(sprite, 1, 1);
+        WeightedBakedModel model = new WeightedBakedModel.Builder().add(a, 3).add(b, 2).build();
+        IBlockState state = new Block(Material.PLANTS) {}.getDefaultState();
+        ForgeBlockFaceData.Tables tables = new ForgeBlockFaceData.Tables();
+        tables.size = 1;
+        tables.allocate();
+        AtlasSpriteIndex sprites = new AtlasSpriteIndex();
+        FloatArrayList positions = new FloatArrayList();
+        IntArrayList meta = new IntArrayList();
+        int first = ForgeBlockFaceData.appendModelQuads(a, state, 0L, sprites, positions, meta, new IntArrayList(),
+                new FloatArrayList(), new IntArrayList(), new ByteArrayList(), new ByteArrayList());
+        int total = ForgeBlockFaceData.appendOtherVariants(tables, 0, model, state, 5, true, 0x3F, first, sprites,
+                positions, meta, new IntArrayList(), new FloatArrayList(), new IntArrayList(),
+                new ByteArrayList(), new ByteArrayList());
+        assertEquals(12, total, "two different cubes, whatever their weights");
+        assertEquals(12 * 12, positions.size());
+        assertArrayEquals(new int[]{0, 6, 0, 6, 0, 6, 6, 6, 6, 6}, tables.generalVariants[0]);
     }
 }

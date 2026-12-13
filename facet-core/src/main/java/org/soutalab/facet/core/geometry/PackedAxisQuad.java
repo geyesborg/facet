@@ -20,10 +20,10 @@ import java.lang.foreign.ValueLayout;
  *       quad's vertex colour; 255 for the canonical opaque faces FaceBakery produces), whose
  *       low seven bits ride in word 3's flags byte. Bits 30..31 hold the two
  *       flip bits of a single-block face's {@link FaceVariants} orientation (0 otherwise).</li>
- *   <li>word 1: U extent - 1 at 5 bits, the swap bit of a single-block face's orientation, V
- *       extent - 1 at 4 bits (a section is 16 blocks wide), the {@link FaceVariants} class of a
- *       merged face at 2 bits, then the texture index at 20 bits (an index into the single
- *       bindless texture table).</li>
+ *   <li>word 1: U extent - 1 at 4 bits (a section is 16 blocks wide), the high bit of a merged
+ *       face's {@link FaceVariants} class, the swap bit of a single-block face's orientation, V
+ *       extent - 1 at 4 bits, the low two bits of the class, then the texture index at 20 bits
+ *       (an index into the single bindless texture table).</li>
  *   <li>word 2: the low eight bits of the texture cell origin U/V, sky light and block light at 4 bits each,
  *       then the fixed-point shade byte.</li>
  *   <li>word 3: the tint R/G/B bytes, then a flags byte: bit 0 is the tint-present flag, and
@@ -87,7 +87,7 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         requireRange("minY", minY, 0, 63);
         requireRange("minZ", minZ, 0, 63);
         requireRange("axis", axis, 0, 2);
-        requireRange("extentU", extentU, 1, 32);
+        requireRange("extentU", extentU, 1, 16);
         requireRange("extentV", extentV, 1, 16);
         requireRange("textureIndex", textureIndex, 0, (1 << 20) - 1);
         requireRange("cellU", cellU, 0, CELL_MASK);
@@ -119,9 +119,9 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
                 | ((cellU >>> 8) << 21) | ((cellV >>> 8) << 25) | ((alpha >>> 7) << 29);
     }
 
-    /** Adds a merged face's {@link FaceVariants} class (0..3) to a packed word 1. */
+    /** Adds a merged face's {@link FaceVariants} class (0..7) to a packed word 1. */
     public static int withVariantClass(int word1, int variantClass) {
-        return word1 | (variantClass << 10);
+        return word1 | ((variantClass & 3) << 10) | ((variantClass >>> 2) << 4);
     }
 
     /**
@@ -189,7 +189,7 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
 
     /** The {@link FaceVariants} class of a merged face; 0 for a single-block face. */
     public int variantClass() {
-        return (word1 >>> 10) & 3;
+        return ((word1 >>> 10) & 3) | (((word1 >>> 4) & 1) << 2);
     }
 
     /** The {@link FaceVariants} orientation of a single-block face; 0 for a merged face. */
@@ -197,9 +197,9 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         return (word0 >>> 30) | (((word1 >>> 5) & 1) << 2);
     }
 
-    /** Quad extent along the face's U axis, in blocks (1..32). */
+    /** Quad extent along the face's U axis, in blocks (1..16). */
     public int extentU() {
-        return (word1 & 0x1F) + 1;
+        return (word1 & 0xF) + 1;
     }
 
     /** Quad extent along the face's V axis, in blocks (1..16). */

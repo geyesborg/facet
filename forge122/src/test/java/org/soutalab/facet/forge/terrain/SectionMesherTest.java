@@ -73,6 +73,8 @@ class SectionMesherTest {
             boolean translucent = false;
             int emission = 0;
             int variantClass = 0;
+            FaceLook[] looks = null;
+            int[] generalVariants = null;
             /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
             int[] quadNormals = null;
             /** Per-quad signed-duplicate mark (#429 section 10); null = none. */
@@ -226,6 +228,16 @@ class SectionMesherTest {
         @Override
         public int faceVariantClass(int state, int dir) {
             return rows[state].variantClass;
+        }
+
+        @Override
+        public FaceLook[] faceLooks(int state, int dir) {
+            return rows[state].looks;
+        }
+
+        @Override
+        public int[] generalVariants(int state) {
+            return rows[state].generalVariants;
         }
 
         @Override
@@ -479,8 +491,95 @@ class SectionMesherTest {
     }
 
     @Test
+    void netherrackMergesLikeAPlainBlock() {
+        Stub stub = new Stub();
+        stub.rows[STONE].variantClass = FaceVariants.TUMBLED;
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                set(snap, x, 0, z, STONE);
+            }
+        }
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, out.axisCount(0));
+        for (int i = 0; i < 6; i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            assertEquals(FaceVariants.TUMBLED, q.variantClass());
+            assertEquals(0, q.orientation());
+            assertEquals(16, q.extentU());
+            assertEquals(q.axis() == 1 ? 16 : 1, q.extentV());
+        }
+    }
+
+    private static int pickAt(int x, int y, int z) {
+        return FaceVariants.positionPick(x, y, z);
+    }
+
+    @Test
+    void facesWithOtherSpritesShowVanillasPickAndMergeOnlyWithTheirOwnLook() {
+        Stub stub = new Stub();
+        // Uneven weights (2, 1, 1); the last look is turned.
+        BlockFaceData.FaceLook plain = new BlockFaceData.FaceLook(21, PackedAxisQuad.packCell(1, 0), 0);
+        BlockFaceData.FaceLook other = new BlockFaceData.FaceLook(22, PackedAxisQuad.packCell(2, 0), 0);
+        BlockFaceData.FaceLook turned = new BlockFaceData.FaceLook(22, PackedAxisQuad.packCell(2, 0), 5);
+        BlockFaceData.FaceLook[] looks = {plain, plain, other, turned};
+        stub.rows[STONE].looks = looks;
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                set(snap, x, 0, z, STONE);
+            }
+        }
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int area = 0;
+        int quads = 0;
+        for (int i = 0; i < out.axisCount(0); i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            if (q.axis() != 1 || q.negativeFacing()) {
+                continue;
+            }
+            quads++;
+            assertEquals(0, q.variantClass());
+            for (int u = 0; u < q.extentU(); u++) {
+                for (int v = 0; v < q.extentV(); v++) {
+                    BlockFaceData.FaceLook look = looks[pickAt(q.minX() + u, 0, q.minZ() + v) % 4];
+                    assertEquals(look.texture(), q.textureIndex());
+                    assertEquals(look.cell(), PackedAxisQuad.packCell(q.cellU(), q.cellV()));
+                    assertEquals(look.orientation(), q.orientation());
+                    area++;
+                }
+            }
+        }
+        assertEquals(256, area, "every top is drawn once");
+        assertTrue(quads < 256, "equal looks still merge");
+    }
+
+    @Test
+    void generalModelsEmitOnlyTheVariantOfTheirPosition() {
+        Stub stub = new Stub();
+        float[][] quads = new float[3][];
+        for (int q = 0; q < 3; q++) {
+            float h = 0.25f * (q + 1);
+            quads[q] = new float[]{0, h, 0, 0, h, 1, 1, h, 1, 1, h, 0};
+        }
+        stub.rows[MODEL].quads = quads;
+        // Pick 0 is the first quad, pick 1 the other two, pick 2 repeats pick 0.
+        stub.rows[MODEL].generalVariants = new int[]{0, 1, 1, 2, 0, 1};
+        int seen = 0;
+        for (int x = 0; x < 16; x++) {
+            WorldSectionSnapshot snap = snapshot();
+            set(snap, x, 3, 5, MODEL);
+            MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+            int pick = pickAt(x, 3, 5) % 3;
+            assertEquals(pick == 1 ? 2 : 1, out.generalCount(0), "x " + x);
+            seen |= 1 << pick;
+        }
+        assertEquals(7, seen, "the positions cover every pick");
+    }
+
+    @Test
     void singleBlockFacesCarryVanillasPickForTheirPosition() {
-        for (int variantClass = 1; variantClass <= 3; variantClass++) {
+        for (int variantClass = 1; variantClass <= 4; variantClass++) {
             Stub stub = new Stub();
             stub.rows[STONE].variantClass = variantClass;
             WorldSectionSnapshot snap = snapshot();
@@ -498,9 +597,10 @@ class SectionMesherTest {
                 }
                 horizontals++;
                 int blockY = q.negativeFacing() ? q.minY() : q.minY() - 1;
-                int pick = FaceVariants.pick(snap.sectionX() * 16 + q.minX(),
-                        snap.sectionY() * 16 + blockY, snap.sectionZ() * 16 + q.minZ());
-                assertEquals(FaceVariants.orientation(variantClass, true, pick), q.orientation());
+                int pick = FaceVariants.positionPick(snap.sectionX() * 16 + q.minX(),
+                        snap.sectionY() * 16 + blockY, snap.sectionZ() * 16 + q.minZ()) % FaceVariants.variants(variantClass);
+                assertEquals(FaceVariants.orientation(variantClass, q.negativeFacing() ? 0 : 1, pick),
+                        q.orientation());
                 assertEquals(1, q.extentV(), "the swap bit stays out of the extent");
                 assertEquals(stub.rows[STONE].texture, q.textureIndex());
                 seen |= 1 << pick;

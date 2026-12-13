@@ -111,7 +111,7 @@ final class MesherHotPathWave3ContractTest {
             int minZ = rng.nextInt(64);
             int axis = rng.nextInt(3);
             boolean neg = rng.nextBoolean();
-            int extU = 1 + rng.nextInt(32);
+            int extU = 1 + rng.nextInt(16);
             int extV = 1 + rng.nextInt(16);
             int tex = rng.nextInt(1 << 20);
             int cellU = rng.nextInt(1 << 12);

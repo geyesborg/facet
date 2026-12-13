@@ -992,7 +992,7 @@ public final class Lane1Shaders {
                 if (negativeFacing == (axis == 2u)) {
                     corner.x = 1.0 - corner.x;
                 }
-                uint extentU = (q.y & 31u) + 1u;
+                uint extentU = (q.y & 15u) + 1u;
                 uint extentV = ((q.y >> 6) & 15u) + 1u;
                 fragFaceWords = q.xy;
                 fragSection = d.section;

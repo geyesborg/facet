@@ -742,14 +742,18 @@ public final class SectionMesher {
                 gridFilled[g] = true;
                 anyFilled = true;
                 int state = snapshot.stateAt(i);
-                int texture = data.faceTexture(state, dir);
+                BlockFaceData.FaceLook look = faceLook(snapshot, data, state, dir,
+                        cell[0] - 1, cell[1] - 1, cell[2] - 1);
+                int texture = look == null ? data.faceTexture(state, dir) : look.texture();
                 TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, i, dir, texture);
                 gridOverlay[g] = overlay == null ? -1 : overlay.texture();
-                int cellKey = data.faceCell(state, dir);
+                int cellKey = look == null ? data.faceCell(state, dir) : look.cell();
+                int orientation = look == null ? 0 : look.orientation();
                 TerrainCtm.Tile tile = ctmTile(snapshot, data, i, dir, texture);
                 if (tile != null && tile.cell() >= 0) {
                     texture = tile.texture();
                     cellKey = tile.cell();
+                    orientation = 0;
                 }
                 int variantClass = cellKey == data.faceCell(state, dir) ? data.faceVariantClass(state, dir) : 0;
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
@@ -765,6 +769,10 @@ public final class SectionMesher {
                 // Faces of one sprite merge only when they follow the same variant class; the
                 // orientation itself is per cell in the shader and does not split the merge.
                 keyA |= (long) variantClass << 61;
+                if (orientation != 0) {
+                    // Only a single-block face can carry an orientation of its own.
+                    keyA |= (long) (g + 1) << 20;
+                }
                 gridKeyA[g] = keyA;
                 // The cell key rides in keyB above the tint RGB and the baked alpha
                 // above the cell key: faces that merge must agree on all three exactly
@@ -801,6 +809,19 @@ public final class SectionMesher {
         return anyFilled;
     }
 
+    /** Vanilla's position pick for a cell in section-local coordinates. */
+    private static int positionPick(WorldSectionSnapshot snapshot, int cellX, int cellY, int cellZ) {
+        return FaceVariants.positionPick(snapshot.sectionX() * 16 + cellX,
+                snapshot.sectionY() * 16 + cellY, snapshot.sectionZ() * 16 + cellZ);
+    }
+
+    /** The look vanilla picks for an axis face at this cell, or null when it has only one. */
+    static BlockFaceData.FaceLook faceLook(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                                   int state, int dir, int cellX, int cellY, int cellZ) {
+        BlockFaceData.FaceLook[] looks = data.faceLooks(state, dir);
+        return looks == null ? null : looks[positionPick(snapshot, cellX, cellY, cellZ) % looks.length];
+    }
+
     /**
      * Emits one axis quad. {@code cellX/cellY/cellZ} are the rectangle's minimum cell in
      * section-local coordinates; {@code extentU/extentV} its size along the face's U/V axes.
@@ -832,13 +853,16 @@ public final class SectionMesher {
 
         int tint = snapshot.tintAt(snapIndex, data.faceTintIndex(state, dir));
         int flags = tint != WorldSectionSnapshot.NO_TINT ? PackedAxisQuad.FLAG_TINT_PRESENT : 0;
-        int texture = data.faceTexture(state, dir);
+        BlockFaceData.FaceLook look = faceLook(snapshot, data, state, dir, cellX, cellY, cellZ);
+        int texture = look == null ? data.faceTexture(state, dir) : look.texture();
         TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, snapIndex, dir, texture);
-        int cellKey = data.faceCell(state, dir);
+        int cellKey = look == null ? data.faceCell(state, dir) : look.cell();
+        int orientation = look == null ? 0 : look.orientation();
         TerrainCtm.Tile tile = ctmTile(snapshot, data, snapIndex, dir, texture);
         if (tile != null && tile.cell() >= 0) {
             texture = tile.texture();
             cellKey = tile.cell();
+            orientation = 0;
         }
         boolean negativeFacing = TerrainDirs.NEGATIVE[dir];
         int cellU = PackedAxisQuad.cellU(cellKey);
@@ -858,15 +882,14 @@ public final class SectionMesher {
         if (variantClass != FaceVariants.NONE) {
             if (extentU == 1 && extentV == 1) {
                 // One block: pick here, so no vertex has to repeat the position hash.
-                int orientation = FaceVariants.orientation(variantClass, axis == 1, FaceVariants.pick(
-                        snapshot.sectionX() * 16 + cellX, snapshot.sectionY() * 16 + cellY,
-                        snapshot.sectionZ() * 16 + cellZ));
-                w0 = PackedAxisQuad.withOrientationFlips(w0, orientation);
-                w1 = PackedAxisQuad.withOrientationSwap(w1, orientation);
+                orientation = FaceVariants.orientation(variantClass, dir,
+                        positionPick(snapshot, cellX, cellY, cellZ) % FaceVariants.variants(variantClass));
             } else {
                 w1 = PackedAxisQuad.withVariantClass(w1, variantClass);
             }
         }
+        w0 = PackedAxisQuad.withOrientationFlips(w0, orientation);
+        w1 = PackedAxisQuad.withOrientationSwap(w1, orientation);
         int w2 = PackedAxisQuad.packWord2(cellU, cellV, skyLight, blockLight, shade);
         int w3 = PackedAxisQuad.packWord3(tintR, tintG, tintB, flags, faceAlpha);
         short aux = options.requirements().mcEntity() ? data.mcEntityId(state) : 0;
@@ -1377,7 +1400,14 @@ public final class SectionMesher {
         }
         int layer = data.layer(state);
         boolean liquid = data.isLiquid(state);
-        for (int q = 0; q < count; q++) {
+        int firstQuad = 0;
+        int[] variants = dynamic ? null : data.generalVariants(state);
+        if (variants != null) {
+            int variant = positionPick(snapshot, x - 1, y - 1, z - 1) % (variants.length / 2);
+            firstQuad = variants[variant * 2];
+            count = variants[variant * 2 + 1];
+        }
+        for (int q = firstQuad; q < firstQuad + count; q++) {
             quadView.layerFace = -1;
             if (dynamic) {
                 snapshot.readDynamicQuad(i, q, quadView);

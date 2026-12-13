@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.terrain;
 
+import com.google.common.math.IntMath;
 import it.unimi.dsi.fastutil.bytes.ByteArrayList;
 import it.unimi.dsi.fastutil.bytes.ByteList;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
@@ -16,6 +17,7 @@ import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.MultipartBakedModel;
 import net.minecraft.client.renderer.block.model.WeightedBakedModel;
 import net.minecraft.client.renderer.color.BlockColors;
 import net.minecraft.client.renderer.color.IBlockColor;
@@ -37,6 +39,7 @@ import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -138,6 +141,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] faceTintIndices;      // [state * 6 + dir]
     private final byte[] faceAlpha;        // [state * 6 + dir] baked vertex-colour alpha of the axis face
     private final byte[] faceVariantClass; // [state * 6 + dir] FaceVariants class of the axis face
+    private final FaceLook[][] faceLooks;  // [state * 6 + dir] other position-picked looks, or null
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
     private final int[][] tintIndices;      // per state, precomputed at build (D11-b P1-2)
     private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
@@ -204,11 +208,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         final byte[] layerFaces;
         final byte[] duplicates;
         final int count;
+        /** {@link BlockFaceData#generalVariants}. */
+        final int[] variants;
         final int approxBytes;
         volatile long lastUsedEpoch;
 
         StateQuads(float[] positions, int[] meta, int[] uvs, byte[] cullFaces, byte[] layerFaces,
-                   byte[] duplicates, int count, long epoch) {
+                   byte[] duplicates, int count, int[] variants, long epoch) {
             this.positions = positions;
             this.meta = meta;
             this.uvs = uvs;
@@ -216,8 +222,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             this.layerFaces = layerFaces;
             this.duplicates = duplicates;
             this.count = count;
+            this.variants = variants;
             this.approxBytes = positions.length * 4 + meta.length * 4 + uvs.length * 4
-                    + cullFaces.length + layerFaces.length + duplicates.length + 128;
+                    + cullFaces.length + layerFaces.length + duplicates.length
+                    + (variants == null ? 0 : variants.length * 4) + 128;
             this.lastUsedEpoch = epoch;
         }
     }
@@ -261,6 +269,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.faceTintIndices = tables.faceTintIndices;
         this.faceAlpha = tables.faceAlpha;
         this.faceVariantClass = tables.faceVariantClass;
+        this.faceLooks = tables.faceLooks;
         this.faceGeneral = tables.faceGeneral;
         this.tintIndices = tables.tintIndices;
         this.neighborBrightness = tables.neighborBrightness;
@@ -717,11 +726,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             tables.faceTintIndices[faceBase + dir] = -1;
             tables.faceAlpha[faceBase + dir] = (byte) 0xFF;
             tables.faceVariantClass[faceBase + dir] = 0;
+            tables.faceLooks[faceBase + dir] = null;
             tables.faceGeneral[faceBase + dir] = false;
         }
         tables.tintIndices[id] = null;
         tables.generalOffset[id] = 0;
         tables.generalCount[id] = 0;
+        tables.generalVariants[id] = null;
 
         rowPositions.clear();
         rowMeta.clear();
@@ -747,11 +758,24 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             byte[] cull = rowCullFaces.toByteArray();
             byte[] layer = rowLayerFaces.toByteArray();
             byte[] dup = new byte[quadCount];
-            if (quadCount >= 2) {
-                SpecialFaceCullRules.markDuplicateQuads(pos, meta, uvs, cull, layer, 0, quadCount, dup);
+            int[] variants = tables.generalVariants[id];
+            if (variants == null) {
+                variants = new int[]{0, quadCount};
+            }
+            // Variants never meet in one cell, so a quad repeats only within its own variant.
+            int marked = 0;
+            for (int v = 0; v < variants.length; v += 2) {
+                if (variants[v] >= marked) {
+                    marked = variants[v] + variants[v + 1];
+                    if (variants[v + 1] >= 2) {
+                        SpecialFaceCullRules.markDuplicateQuads(pos, meta, uvs, cull, layer,
+                                variants[v], variants[v + 1], dup);
+                    }
+                }
             }
             duplicateCount = countMarked(dup);
-            builtQuads = new StateQuads(pos, meta, uvs, cull, layer, dup, quadCount, epoch);
+            builtQuads = new StateQuads(pos, meta, uvs, cull, layer, dup, quadCount,
+                    tables.generalVariants[id], epoch);
             stateQuads.set(id, builtQuads);
         } else {
             stateQuads.set(id, null);
@@ -1753,21 +1777,27 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             // faceGeneral, which only states the face is not on the axis
             // board.
             QuadDedup dedup = new QuadDedup();
+            int variants = variantCount(model);
+            int generalDirs = 0;
             for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
                 List<BakedQuad> quads = safeQuads(model, state, EnumFacing.VALUES[dir]);
-                if (quads.isEmpty()) {
+                if (quads.isEmpty() && variants == 1) {
                     continue;
                 }
-                if (faceRoutesToAxisInGrid(quads, dir, sprites)
-                        && (t.ctmGeneralRules.isEmpty() || !CtmAtlas.requiresGeneral(t.ctmGeneralRules,
-                                String.valueOf(block.getRegistryName()), quads.get(0).getSprite().getIconName(), dir))) {
+                int variantClass = variantClassOf(model, state, dir);
+                FaceLook[] looks = variants == 1 || variantClass != FaceVariants.NONE ? null
+                        : faceLooksOf(t, sprites, model, state, dir, variants);
+                if (looks != null || ((variants == 1 || variantClass != FaceVariants.NONE)
+                        && faceRoutesToAxisInGrid(quads, dir, sprites)
+                        && !ctmNeedsGeneral(t, block, quads.get(0), dir))) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
                     t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
                     t.faceTintIndices[id * 6 + dir] = quad.getTintIndex();
                     t.faceAlpha[id * 6 + dir] = (byte) bakedAlphaByte(quad);
-                    t.faceVariantClass[id * 6 + dir] = (byte) variantClassOf(model, state, dir);
+                    t.faceVariantClass[id * 6 + dir] = (byte) variantClass;
+                    t.faceLooks[id * 6 + dir] = looks == ONE_LOOK ? null : looks;
                 } else {
                     // Routing invariant (ruling section 5.3): a face whose UVs are a partial
                     // rectangle or rotated/flipped - or which has several quads - must not be
@@ -1775,6 +1805,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     // canonical face whose sprite origin lies outside the packed cell grid
                     // escapes by the same door (BH14-1, see faceRoutesToAxisInGrid).
                     t.faceGeneral[id * 6 + dir] = true;
+                    generalDirs |= 1 << dir;
                     for (BakedQuad quad : quads) {
                         if (dedup.firstOccurrence(quad)
                                 && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
@@ -1783,6 +1814,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         }
                     }
                 }
+            }
+            if (variants > 1 && generalDirs != 0) {
+                written = appendOtherVariants(t, id, model, state, variants, false, generalDirs, written,
+                        sprites, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces, layerFaces);
             }
             t.generalCount[id] = written;
             if (written == 0) {
@@ -1857,6 +1892,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     }
                 }
             }
+        }
+        int variants = liquid ? 1 : variantCount(model);
+        if (variants > 1) {
+            written = appendOtherVariants(t, id, model, state, variants, true, (1 << TerrainDirs.COUNT) - 1,
+                    written, sprites, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces, layerFaces);
         }
         t.generalCount[id] = written;
         if (written == 0) {
@@ -1976,24 +2016,21 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return hasFullSpriteUv(quad, dir, 0);
     }
 
-    /** Seeds tried per face; far above the four variants a class describes. */
-    private static final int VARIANT_PROBES = 32;
-
     /**
      * The {@link FaceVariants} class of one axis face. Vanilla picks a weighted variant as
      * {@code abs((int) seed >> 16) % totalWeight}, so the seeds {@code k << 16} walk through the
-     * variants in order. A class applies only when that walk repeats every four steps and the
-     * variants differ in nothing but the orientation of the same full sprite. Any other face keeps
-     * its first variant.
+     * variants in order. A class applies only when the variants differ in nothing but the
+     * orientation of the same full sprite. Any other face keeps its first variant.
      */
     static int variantClassOf(IBakedModel model, IBlockState state, int dir) {
-        if (!(model instanceof WeightedBakedModel)) {
+        if (!(model instanceof WeightedBakedModel weighted)
+                || weighted.totalWeight > FaceVariants.MAX_VARIANTS) {
             return FaceVariants.NONE;
         }
         EnumFacing facing = EnumFacing.VALUES[dir];
-        int[] orientations = new int[FaceVariants.VARIANTS];
+        int[] orientations = new int[weighted.totalWeight];
         BakedQuad first = null;
-        for (int k = 0; k < VARIANT_PROBES; k++) {
+        for (int k = 0; k < orientations.length; k++) {
             List<BakedQuad> quads = safeQuads(model, state, facing, (long) k << 16);
             if (quads.size() != 1) {
                 return FaceVariants.NONE;
@@ -2005,17 +2042,136 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     || bakedAlphaByte(quad) != bakedAlphaByte(first)) {
                 return FaceVariants.NONE;
             }
-            int orientation = fullSpriteOrientation(quad, dir);
-            if (orientation < 0) {
-                return FaceVariants.NONE;
-            }
-            if (k < FaceVariants.VARIANTS) {
-                orientations[k] = orientation;
-            } else if (orientations[k % FaceVariants.VARIANTS] != orientation) {
+            orientations[k] = fullSpriteOrientation(quad, dir);
+            if (orientations[k] < 0) {
                 return FaceVariants.NONE;
             }
         }
-        return FaceVariants.classify(TerrainDirs.AXIS[dir] == 1, orientations);
+        return FaceVariants.classify(dir, orientations);
+    }
+
+    /** The most position picks a table row tells apart; a model with more keeps its first variant. */
+    private static final int MAX_PICKS = 256;
+
+    static final FaceLook[] ONE_LOOK = new FaceLook[0];
+
+    /**
+     * How many position picks a model tells apart: its total weight, or for a multipart model the
+     * picks after which every weighted part repeats. 1 when it has no random variants.
+     */
+    static int variantCount(IBakedModel model) {
+        if (model instanceof WeightedBakedModel weighted) {
+            return weighted.totalWeight >= 1 && weighted.totalWeight <= MAX_PICKS ? weighted.totalWeight : 1;
+        }
+        if (!(model instanceof MultipartBakedModel multipart)) {
+            return 1;
+        }
+        int picks = 1;
+        for (IBakedModel part : multipart.selectors.values()) {
+            int own = variantCount(part);
+            picks = picks / IntMath.gcd(picks, own) * own;
+            if (picks > MAX_PICKS) {
+                return 1;
+            }
+        }
+        return picks;
+    }
+
+    private static boolean ctmNeedsGeneral(Tables t, Block block, BakedQuad quad, int dir) {
+        return !t.ctmGeneralRules.isEmpty() && CtmAtlas.requiresGeneral(t.ctmGeneralRules,
+                String.valueOf(block.getRegistryName()), quad.getSprite().getIconName(), dir);
+    }
+
+    /**
+     * The look of one axis face for each position pick, or null when the axis path cannot draw all
+     * of them: every pick must give one full-sprite quad, and the tint and alpha must not differ.
+     * {@link #ONE_LOOK} when every pick gives the same upright face.
+     */
+    static FaceLook[] faceLooksOf(Tables t, AtlasSpriteIndex sprites, IBakedModel model,
+                                          IBlockState state, int dir, int variants) {
+        FaceLook[] looks = new FaceLook[variants];
+        BakedQuad first = null;
+        for (int k = 0; k < variants; k++) {
+            List<BakedQuad> quads = safeQuads(model, state, EnumFacing.VALUES[dir], (long) k << 16);
+            if (quads.size() != 1) {
+                return null;
+            }
+            BakedQuad quad = quads.get(0);
+            int orientation = fullSpriteOrientation(quad, dir);
+            if (orientation < 0 || !sprites.fitsAxisCell(quad.getSprite())
+                    || ctmNeedsGeneral(t, state.getBlock(), quad, dir)) {
+                return null;
+            }
+            if (first == null) {
+                first = quad;
+            } else if (quad.getTintIndex() != first.getTintIndex()
+                    || bakedAlphaByte(quad) != bakedAlphaByte(first)) {
+                return null;
+            }
+            looks[k] = new FaceLook(sprites.indexFor(quad.getSprite()), sprites.cellFor(quad.getSprite()),
+                    orientation);
+        }
+        for (FaceLook look : looks) {
+            if (!look.equals(looks[0])) {
+                return looks;
+            }
+        }
+        return looks[0].orientation() == 0 ? ONE_LOOK : new FaceLook[]{looks[0]};
+    }
+
+    /**
+     * Appends the general quads of every position pick after the first, whose quads are already
+     * recorded, and stores the range each pick reads. Picks that answer the same quads share one
+     * range. Returns the state's new quad count.
+     */
+    static int appendOtherVariants(Tables t, int id, IBakedModel model, IBlockState state,
+                                           int variants, boolean unculled, int dirs, int written,
+                                           AtlasSpriteIndex sprites, FloatList positions, IntList meta,
+                                           IntList uvs, FloatList atlasUvs, IntList needsCorrection,
+                                           ByteList cullFaces, ByteList layerFaces) {
+        int[] ranges = new int[variants * 2];
+        // Baked quads compare by identity, so equal lists are the same variant.
+        Map<List<BakedQuad>, Integer> firstPick = new HashMap<>();
+        int total = written;
+        for (int k = 0; k < variants; k++) {
+            long seed = (long) k << 16;
+            List<BakedQuad> quads = new ArrayList<>();
+            List<Integer> cull = new ArrayList<>();
+            QuadDedup dedup = new QuadDedup();
+            for (int dir = unculled ? -1 : 0; dir < TerrainDirs.COUNT; dir++) {
+                if (dir >= 0 && (dirs & (1 << dir)) == 0) {
+                    continue;
+                }
+                for (BakedQuad quad : safeQuads(model, state, dir < 0 ? null : EnumFacing.VALUES[dir], seed)) {
+                    if (dedup.firstOccurrence(quad)) {
+                        quads.add(quad);
+                        cull.add(dir);
+                    }
+                }
+            }
+            Integer same = firstPick.putIfAbsent(quads, k);
+            if (same != null) {
+                ranges[k * 2] = ranges[same * 2];
+                ranges[k * 2 + 1] = ranges[same * 2 + 1];
+                continue;
+            }
+            if (k == 0) {
+                ranges[1] = written;
+                continue;
+            }
+            ranges[k * 2] = total;
+            for (int q = 0; q < quads.size(); q++) {
+                if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quads.get(q),
+                        cullFaces, cull.get(q), layerFaces)) {
+                    total++;
+                }
+            }
+            ranges[k * 2 + 1] = total - ranges[k * 2];
+        }
+        if (firstPick.size() > 1) {
+            t.generalVariants[id] = ranges;
+        }
+        return total;
     }
 
     /** How a full-sprite face is turned or mirrored against its canonical form, or -1. */
@@ -2830,6 +2986,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public FaceLook[] faceLooks(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceLooks[state * 6 + dir] : null;
+    }
+
+    @Override
     public boolean faceEscapesToGeneral(int state, int dir) {
         return state >= 0 && state < stateCount && faceGeneral[state * 6 + dir];
     }
@@ -2911,6 +3072,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         StateQuads quads = stateQuads.get(state);
         return quads == null ? 0 : quads.count;
+    }
+
+    @Override
+    public int[] generalVariants(int state) {
+        if (state < 0 || state >= stateCount) {
+            return null;
+        }
+        StateQuads quads = stateQuads.get(state);
+        return quads == null ? null : quads.variants;
     }
 
     @Override
@@ -3646,6 +3816,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int[] faceTintIndices;
         byte[] faceAlpha;
         byte[] faceVariantClass;
+        FaceLook[][] faceLooks;
         boolean[] faceGeneral;
         int[][] tintIndices;
         boolean[] neighborBrightness;
@@ -3656,6 +3827,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] modelAo;
         int[] generalOffset;
         int[] generalCount;
+        int[][] generalVariants;
         float[] quadPositions;
         int[] quadMeta;
         int[] quadUvs;
@@ -3693,6 +3865,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             faceAlpha = new byte[size * 6];
             java.util.Arrays.fill(faceAlpha, (byte) 0xFF);
             faceVariantClass = new byte[size * 6];
+            faceLooks = new FaceLook[size * 6][];
             faceGeneral = new boolean[size * 6];
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];
@@ -3701,6 +3874,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             java.util.Arrays.fill(modelAo, true);
             generalOffset = new int[size];
             generalCount = new int[size];
+            generalVariants = new int[size][];
         }
     }
 }
