@@ -226,6 +226,8 @@ public final class PatchGroups {
               "parallel decoding and mip generation stop, but two interfaces here are cast by non-mixin code (SpriteUtil, VintageChunkBuildContext), so removing the group is a ClassCastException",
               "core.TextureMapParallelMixin",
               "core.TextureUtilMixin",
+              "core.AbstractTextureIdentityMixin",
+              "core.TextureManagerIdentityMixin",
               "core.RenderItemMixin",
               "features.mipmaps.TextureAtlasSpriteMixin",
               "features.mipmaps.TextureUtilMixin",

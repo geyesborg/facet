@@ -456,6 +456,10 @@ public final class GLSMTextures {
 
     public static void glTexImage2D(int target, int level, int internalformat, int width, int height, int border, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
+        // Class-identity instrument (#1608, q-1664): attribution is the caller class on the
+        // stack (RegionTexture), never the upload's shape. No-op unless armed.
+        org.soutalab.facet.glcompat.backend.TextureIdentityLog.noteUploadIfRegionCaller(
+                "glTexImage2D", getBoundTextureForServerState(), 0, 0, width, height);
         final int internalFormat = changeFormatIfDeprecated(internalformat);
         final int pixelType = remapUploadType(internalFormat, format, type);
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexImage2DCmd.fromByteBuffer(target, level, internalFormat, width, height, border, format, pixelType, pixels, ctx().pixelUnpackState)));
@@ -675,6 +679,9 @@ public final class GLSMTextures {
         // Dispatch census (#1608, q-1651): the GlStateManager route never passes the Hint dispatch.
         org.soutalab.facet.vulkan.CaptureUploadContext.facet$dispatchCensusBound("glsm", "glTexSubImage2D",
                 target, level, xoffset, yoffset, width, height, getBoundTextureForServerState());
+        // Class-identity instrument (#1608, q-1664): see the glTexImage2D hook.
+        org.soutalab.facet.glcompat.backend.TextureIdentityLog.noteUploadIfRegionCaller(
+                "glTexSubImage2D", getBoundTextureForServerState(), xoffset, yoffset, width, height);
         final int pixelType = remapPixelTypeForGLES(format, type);
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromByteBuffer(target, level, xoffset, yoffset, width, height, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
