@@ -63,7 +63,7 @@ class FrameStatsRoutingWiringTest {
     void consumersStillGateOnTheSwitch() throws Exception {
         // With the switch off the note returns before touching the owner: an unconstructed
         // recorder (owner null) proves the early return is the gate, not a null check.
-        Assumptions.assumeFalse(Lane2ImmediateRecorder.FRAME_STATS,
+        Assumptions.assumeFalse(Lane2ImmediateRecorder.facet$frameStatsActive(),
                 "the gate's off path is what this case executes");
         Lane2ImmediateRecorder recorder = TestInstances.allocate(Lane2ImmediateRecorder.class);
         assertDoesNotThrow(() -> recorder.facet$noteFrameBoundary("test"),

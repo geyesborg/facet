@@ -3505,8 +3505,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     int frameIntervalCount;
 
+    /**
+     * {@return whether the frame-stats report prints on this run}: its own switch, or any
+     * pass-timing instrument. The report is the only carrier of the preflush drain shape
+     * ({@code FACET_FRAME_STATS preflush[groupsPerFrame=...]}), and a leg in the usual
+     * instrumented form (pass split / brackets on, {@code frameStats} unset) printed no line
+     * at all, leaving the preflush loop's per-group price unmeasurable (q-facet-v040-1713,
+     * HD Graphics 620 vanilla still leg on tip 7d29aa991: terrainPreflush p50 1.4 ms with the
+     * group count missing). The report's own cost is one line per 120 frames, paid only by
+     * runs that already pay for per-group brackets.
+     */
+    static boolean facet$frameStatsActive() {
+        return FRAME_STATS || FramePassTimings.enabled();
+    }
+
     void facet$noteFrameBoundary(String where) {
-        if (!FRAME_STATS) {
+        if (!facet$frameStatsActive()) {
             return;
         }
         this.owner.frameStats.facet$frameStatsReport(where);
@@ -24157,7 +24171,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     boolean facet$tryCaptureBatchGroup(ImmediateGroup group, VulkanDynamicMesh mesh,
             PreparedImmediate prepared, java.nio.ByteBuffer push) {
-        if (this.batchBatcher == null || !facet$batchEligible(group, mesh, prepared)) {
+        return facet$tryCaptureBatchGroup(group, mesh, prepared, push, false, false);
+    }
+
+    /**
+     * The capture with the eligibility verdict supplied by the caller. The group loop evaluates
+     * {@link #facet$batchEligible} once per group for its segment decision and hands the verdict
+     * here when the prepared it judged is still the prepared being captured: the probe borrow
+     * between the two sites can substitute a different prepared, so the verdict is reused only
+     * under that identity ({@code eligibilityKnown} is false otherwise and the predicate is
+     * evaluated here as before). Evaluating the predicate twice per group was pure duplicate
+     * work on the preflush record loop (q-facet-v040-1717: winRecord p50 0.8 ms of the 1.4 ms
+     * terrainPreflush, HD Graphics 620, vanilla still scene, tip 7d29aa991).
+     */
+    boolean facet$tryCaptureBatchGroup(ImmediateGroup group, VulkanDynamicMesh mesh,
+            PreparedImmediate prepared, java.nio.ByteBuffer push,
+            boolean eligibilityKnown, boolean batchEligible) {
+        if (this.batchBatcher == null
+                || !(eligibilityKnown ? batchEligible : facet$batchEligible(group, mesh, prepared))) {
             return false;
         }
         Object twin = prepared.pipeline;
@@ -25935,11 +25966,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcPush");
                 if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("rcViewport");
                 try (MemoryStack groupStack = MemoryStack.stackPush()) {
-                    if (this.batchSegmentOpen && !facet$batchEligible(group, mesh, prepared)) {
-                        // This group will not be captured (the draw site decides finally, after the probe
-                        // borrow): a segment open in front of it executes here, before this group's own
-                        // viewport issuance, so no command state has to be re-issued after it.
-                        facet$flushBatchSegment();
+                    boolean eligibilityKnown = false;
+                    boolean batchEligible = false;
+                    PreparedImmediate eligibilityPrepared = null;
+                    if (this.batchSegmentOpen) {
+                        batchEligible = facet$batchEligible(group, mesh, prepared);
+                        eligibilityKnown = true;
+                        eligibilityPrepared = prepared;
+                        if (!batchEligible) {
+                            // This group will not be captured (the draw site decides finally, after the probe
+                            // borrow): a segment open in front of it executes here, before this group's own
+                            // viewport issuance, so no command state has to be re-issued after it.
+                            facet$flushBatchSegment();
+                        }
                     }
                     facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
                     // After the viewport and before the draw: the read-back records what the command will actually fetch
@@ -25985,7 +26024,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("grpPrep");
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcViewport");
                     if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("grpDraw");
-                    batchCaptured = facet$tryCaptureBatchGroup(group, mesh, prepared, push);
+                    batchCaptured = facet$tryCaptureBatchGroup(group, mesh, prepared, push,
+                            eligibilityKnown && prepared == eligibilityPrepared, batchEligible);
                     boolean fallbackDrawn = false;
                     if (!batchCaptured) {
                         if (facet$flushBatchSegment()) {
