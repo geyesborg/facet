@@ -84,6 +84,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private long tdsCommandSum;
     private long tdsQuadSum;
     private long tdsRebuilds;
+    private long tdsHysteresisHits;
+    private long tdsHysteresisMisses;
     // prodscan11 #10 (q-facet-v040-0712): opaque passes that copied a plan
     // vs opaque passes that fell back to the walk on a faceBucketCulling
     // mismatch, windowed with the other tds counters. Without these a plan
@@ -1041,9 +1043,11 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int[][] snapFaceCounts = view.axisFaceCounts;
             float[][] snapCentroids = view.translucentCentroids;
             boolean[] snapCoplanar = view.translucentCoplanar;
+            org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsCacheVisGraph");
             int[] visBits = shadowPass
                     ? visibilityGraph.computeShadowVisibility(view)
                     : visibilityGraph.computeMainVisibility(view, pose, frustum);
+            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsCacheVisGraph");
             // Step 6 two-tier CPU cull (region hierarchy probe): the general walk below
             // consults one verdict per 8x4x8 region before the per-section test, memoized
             // for this build. This is the Gen9.5 primary path (PC-5: no compute cull is
@@ -1056,6 +1060,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             if (regionMemoActive) {
                 beginRegionVerdictBuild();
             }
+            org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsCacheCandScan");
             if (!shadowPass && !translucentOnly && gate < 0.0f && visibilityGraph.hasMainVisibleSlots()) {
                 // Fast path: SectionVisibilityGraph.runMainBfs already produced the dense list
                 // of visible slots and frustum-culled every section outside the 3x3x3 camera
@@ -1182,6 +1187,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 }
                 count++;
             }
+            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsCacheCandScan");
             if (count < cacheCount) {
                 Arrays.fill(cacheDescs, count, cacheCount, null);
                 Arrays.fill(cacheRanges, count, cacheCount, null);
@@ -1198,10 +1204,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 // reuse the existing front-to-back permutation (matching translucent
                 // sort hysteresis) instead of re-bucketing every section.
                 if (!(slotsUnchanged && count == prevCacheCount)) {
+                    org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsCacheOrder");
                     buildOpaqueFrontToBackOrder(pose, count);
                     opaqueSortOriginX = poseX;
                     opaqueSortOriginY = poseY;
                     opaqueSortOriginZ = poseZ;
+                    org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsCacheOrder");
                 }
                 opaqueOrderValid = true;
             } else {
@@ -1233,6 +1241,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // word for word, and rebuilding them is repeated work: skip the mask
             // pass and the list rebuild here, and let prepareOpaquePlans keep the
             // previous plans armed instead of re-arming them for a rebuild walk.
+            org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsCacheMaskEmission");
             boolean reuseDerived = !shadowPass && !translucentOnly && !cachedTranslucentOnly
                     && slotsUnchanged && count == prevCacheCount && opaquePlanValid
                     && cachedPose != null
@@ -1268,6 +1277,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     }
                 }
             }
+            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsCacheMaskEmission");
             opaquePlanReuseOk = reuseDerived;
             prepareOpaquePlans(translucentOnly);
             cachedFrustum = frustum;
@@ -1371,7 +1381,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         boolean shadowPass = kind.isShadow();
         if (!translucent && opaquePlanValid) {
             if (!opaquePlanBuilt[layer]) {
+                org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsCachePlanBuild");
                 buildOpaquePlanLayer(layer, pose, shadowPass);
+                org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsCachePlanBuild");
             }
             useOpaquePlan = faceBucketCulling == opaquePlanFaceBucketCulling[layer];
             if (useOpaquePlan) {
@@ -1591,7 +1603,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         lastVisibleSections = cacheCount;
         lastDrawnQuads = quads;
-        noteTdsCounts(translucentOnly, cacheRebuilt, count, quads);
+        noteTdsCounts(translucentOnly, cacheRebuilt, mainPoseHysteresisHit, !kind.isShadow(), count, quads);
         Lane1SinkTrace.noteCpuPass(kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(),
                 layer, count, quads);
         ShadowVertexCensus.noteStagePass(kind.isShadow(), count, quads);
@@ -1610,6 +1622,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * only three field adds per call.
      */
     private void noteTdsCounts(boolean translucentOnly, boolean cacheRebuilt,
+                               boolean hysteresisHit, boolean hysteresisEligible,
                                int commands, long quads) {
         if (!org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
             return;
@@ -1627,6 +1640,17 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         if (cacheRebuilt) {
             tdsRebuilds++;
         }
+        // q-facet-v040-1701: the hysteresis outcome of this call. Eligible
+        // calls are the non-shadow ones (the main-pose hysteresis only exists
+        // there): a hit is an eligible call it served without a rebuild, a
+        // miss is an eligible call that still rebuilt.
+        if (hysteresisEligible) {
+            if (hysteresisHit) {
+                tdsHysteresisHits++;
+            } else if (cacheRebuilt) {
+                tdsHysteresisMisses++;
+            }
+        }
         if (tdsCountCalls >= TDS_COUNT_WINDOW_CALLS) {
             System.out.println("[Facet] FACET_TDS_COUNTS calls=" + tdsCountCalls
                     + " candidateMean=" + (tdsCandidateSum / tdsCountCalls)
@@ -1636,6 +1660,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     + " commandsMean=" + (tdsCommandSum / tdsCountCalls)
                     + " quadsMean=" + (tdsQuadSum / tdsCountCalls)
                     + " rebuilds=" + tdsRebuilds
+                    + " rebuildRatePermille=" + (tdsRebuilds * 1000L / tdsCountCalls)
+                    + " hysteresisHits=" + tdsHysteresisHits
+                    + " hysteresisMisses=" + tdsHysteresisMisses
+                    + " hysteresisMissRatePermille="
+                    + ((tdsHysteresisHits + tdsHysteresisMisses) == 0L ? 0L
+                        : tdsHysteresisMisses * 1000L / (tdsHysteresisHits + tdsHysteresisMisses))
                     + " planUses=" + tdsPlanUses
                     + " planFallbacks=" + tdsPlanFallbacks);
             tdsCountCalls = 0L;
@@ -1645,6 +1675,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             tdsCommandSum = 0L;
             tdsQuadSum = 0L;
             tdsRebuilds = 0L;
+            tdsHysteresisHits = 0L;
+            tdsHysteresisMisses = 0L;
             tdsPlanUses = 0L;
             tdsPlanFallbacks = 0L;
         }
