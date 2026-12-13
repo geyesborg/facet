@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import org.soutalab.facet.core.geometry.FaceVariants;
+
 /**
  * The Lane 1 terrain shaders (design V040-FINAL-PLAN section 2.1): the GPU frustum cull,
  * the Hi-Z pyramid build, and the vertex-pulling draw pair (K1). The draw shaders unpack the
@@ -937,7 +939,7 @@ public final class Lane1Shaders {
     /** Vertex-pulling axis draw: unpacks one PackedAxisQuad across four indexed corners. */
     public static final String AXIS_VERTEX = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
-            + COMMON + DRAW_LIGHTING + """
+            + COMMON + DRAW_LIGHTING + FaceVariants.GLSL + """
             layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
             layout(std430, set = 0, binding = 1) readonly buffer AxisQuads { uvec4 quads[]; };
             layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
@@ -945,9 +947,10 @@ public final class Lane1Shaders {
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out float fragFogFactor;
             layout(location = 5) out vec2 fragLocalUv;
-            // 1.0 when the packed extents span more than one cell (a greedy-merged
-            // face that tiles through fract()); consumed only by the CUTOUT stage.
-            layout(location = 6) flat out float fragTiled;
+            // The record words and section, untouched: the fragment stage derives a greedy-merged
+            // face's tiling and random variants from them, so no vertex pays for either.
+            layout(location = 3) flat out uvec2 fragFaceWords;
+            layout(location = 6) flat out ivec3 fragSection;
             // Indexed 4-vertex form: the shared 6-index pattern fixes the (slot1,slot2)
             // diagonal, so the AO diagonal choice below is an equal-winding corner rotation
             // instead of a second corner list.
@@ -989,9 +992,10 @@ public final class Lane1Shaders {
                 if (negativeFacing == (axis == 2u)) {
                     corner.x = 1.0 - corner.x;
                 }
-                uint extentU = (q.y & 63u) + 1u;
-                uint extentV = ((q.y >> 6) & 63u) + 1u;
-                fragTiled = (extentU > 1u || extentV > 1u) ? 1.0 : 0.0;
+                uint extentU = (q.y & 31u) + 1u;
+                uint extentV = ((q.y >> 6) & 15u) + 1u;
+                fragFaceWords = q.xy;
+                fragSection = d.section;
                 uint textureIndex = q.y >> 12;
                 vec3 local = minCorner;
                 if (axis == 0u) { local.z += corner.x * float(extentU); local.y += corner.y * float(extentV); }
@@ -1017,6 +1021,7 @@ public final class Lane1Shaders {
                 bool flipV = (axis != 1u) || negativeFacing;
                 vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
                                      flipV ? (1.0 - corner.y) : corner.y);
+                uvCorner = facet_orientUv(facet_unitOrientation(q.x, q.y), uvCorner);
                 fragLocalUv = uvCorner * vec2(float(extentU), float(extentV));
                 float shade = unpackUnorm4x8(q.z).w;
                 // The baked vertex-colour alpha byte is split across the record
@@ -1151,7 +1156,7 @@ public final class Lane1Shaders {
             """;
 
     /** The shared terrain fragment stage for the built-in (pack-OFF) programs. */
-    public static final String TERRAIN_FRAGMENT = "#version 450\n" + """
+    public static final String TERRAIN_FRAGMENT = "#version 450\n" + FaceVariants.GLSL + FaceVariants.MERGED_GLSL + """
             layout(set = 0, binding = 6) uniform sampler2D atlas;
             layout(set = 0, binding = 7) uniform sampler2D lightMap;
             layout(set = 0, binding = 8) uniform FogBlock {
@@ -1168,15 +1173,32 @@ public final class Lane1Shaders {
                 vec2 invAtlasCells;
             } fog;
             layout(location = 0) flat in vec2 fragCellUv;
+            layout(location = 3) flat in uvec2 fragFaceWords;
+            layout(location = 6) flat in ivec3 fragSection;
             layout(location = 5) in vec2 fragLocalUv;
-            layout(location = 6) flat in float fragTiled;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in float fragFogFactor;
             layout(location = 0) out vec4 outColor;
             void main() {
                 vec2 uv;
                 vec4 texel;
-                if (fragTiled > 0.5) {
+                if ((fragFaceWords.y & FACET_CLASS_MASK) != 0u) {
+                    // Merged face with random variants: vanilla's pick for the block under this
+                    // fragment turns its tile, and the gradients turn with it.
+                    uint orientation = facet_mergedOrientation(fragFaceWords.x, fragFaceWords.y,
+                            fragSection, fragLocalUv);
+                    // 1.0 would name the next sprite's first texel.
+                    vec2 tileUv = min(facet_orientUv(orientation, fract(fragLocalUv)), vec2(0.9999));
+                    vec2 flip = vec2((orientation & 1u) != 0u ? -1.0 : 1.0, (orientation & 2u) != 0u ? -1.0 : 1.0);
+                    vec2 gradX = dFdx(fragLocalUv);
+                    vec2 gradY = dFdy(fragLocalUv);
+                    if ((orientation & 4u) != 0u) {
+                        gradX = gradX.yx;
+                        gradY = gradY.yx;
+                    }
+                    uv = fragCellUv + tileUv * fog.invAtlasCells;
+                    texel = textureGrad(atlas, uv, gradX * flip * fog.invAtlasCells, gradY * flip * fog.invAtlasCells);
+                } else if ((fragFaceWords.y & FACET_MERGED_MASK) != 0u) {
                     // Per-block tiling: explicit gradients of UNWRAPPED local coordinate (S6 moire fix).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
                     texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
@@ -1195,7 +1217,7 @@ public final class Lane1Shaders {
     /**
      * The axis CUTOUT stage (kind == 1): separates single-cell quads from the
      * greedy-merged tiling path of {@link #TERRAIN_FRAGMENT}. A merged face
-     * (fragTiled == 1.0, from the packed extents) keeps the fract() tiling fetch
+     * (from the packed extents) keeps the fract() tiling fetch
      * with explicit gradients of the unwrapped local coordinate - the grass-moire
      * fix (NEON-SEAT-BUNDLE S6) is load-bearing there, because the implicit
      * derivatives of fract() spike by a whole atlas cell at every wrap boundary.
@@ -1214,7 +1236,7 @@ public final class Lane1Shaders {
      * never a wrong-cell texel. Edge sampling matches the general stream's
      * composed-UV form (UV 1.0 at the far edge is the sprite's own boundary).
      */
-    public static final String TERRAIN_FRAGMENT_CUTOUT = "#version 450\n" + """
+    public static final String TERRAIN_FRAGMENT_CUTOUT = "#version 450\n" + FaceVariants.GLSL + FaceVariants.MERGED_GLSL + """
             layout(set = 0, binding = 6) uniform sampler2D atlas;
             layout(set = 0, binding = 7) uniform sampler2D lightMap;
             layout(set = 0, binding = 8) uniform FogBlock {
@@ -1231,15 +1253,32 @@ public final class Lane1Shaders {
                 vec2 invAtlasCells;
             } fog;
             layout(location = 0) flat in vec2 fragCellUv;
+            layout(location = 3) flat in uvec2 fragFaceWords;
+            layout(location = 6) flat in ivec3 fragSection;
             layout(location = 5) in vec2 fragLocalUv;
-            layout(location = 6) flat in float fragTiled;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in float fragFogFactor;
             layout(location = 0) out vec4 outColor;
             void main() {
                 vec2 uv;
                 vec4 texel;
-                if (fragTiled > 0.5) {
+                if ((fragFaceWords.y & FACET_CLASS_MASK) != 0u) {
+                    // Merged face with random variants: vanilla's pick for the block under this
+                    // fragment turns its tile, and the gradients turn with it.
+                    uint orientation = facet_mergedOrientation(fragFaceWords.x, fragFaceWords.y,
+                            fragSection, fragLocalUv);
+                    // 1.0 would name the next sprite's first texel.
+                    vec2 tileUv = min(facet_orientUv(orientation, fract(fragLocalUv)), vec2(0.9999));
+                    vec2 flip = vec2((orientation & 1u) != 0u ? -1.0 : 1.0, (orientation & 2u) != 0u ? -1.0 : 1.0);
+                    vec2 gradX = dFdx(fragLocalUv);
+                    vec2 gradY = dFdy(fragLocalUv);
+                    if ((orientation & 4u) != 0u) {
+                        gradX = gradX.yx;
+                        gradY = gradY.yx;
+                    }
+                    uv = fragCellUv + tileUv * fog.invAtlasCells;
+                    texel = textureGrad(atlas, uv, gradX * flip * fog.invAtlasCells, gradY * flip * fog.invAtlasCells);
+                } else if ((fragFaceWords.y & FACET_MERGED_MASK) != 0u) {
                     // Merged face: per-block tiling, explicit gradients of the
                     // UNWRAPPED local coordinate (the S6 moire fix, unchanged).
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;

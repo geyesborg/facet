@@ -3,6 +3,7 @@
  */
 package org.soutalab.facet.shader.transform;
 
+import org.soutalab.facet.core.geometry.FaceVariants;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.ShaderStage;
 import org.soutalab.facet.shader.compiler.NamedDescriptorBinding;
@@ -228,6 +229,7 @@ public final class FacetTerrainFetch {
         boolean needsLightWords = usage.ao() || usage.lightCoord();
         StringBuilder sb = new StringBuilder(2048);
         sb.append(PRUNED_COMMON_HEADER);
+        sb.append(FaceVariants.GLSL);
         sb.append("""
                 layout(std430, set = 0, binding = 49) readonly buffer FacetTerrainQuads {
                     uvec4 facet_quads[];
@@ -276,8 +278,8 @@ public final class FacetTerrainFetch {
                     if (mirrorU) {
                         corner.x = 1.0 - corner.x;
                     }
-                    uint extentU = (q.y & 63u) + 1u;
-                    uint extentV = ((q.y >> 6) & 63u) + 1u;
+                    uint extentU = (q.y & 31u) + 1u;
+                    uint extentV = ((q.y >> 6) & 15u) + 1u;
                     vec3 local = minCorner;
                     if (axis == 0u) {
                         local.z += corner.x * float(extentU);
@@ -331,6 +333,8 @@ public final class FacetTerrainFetch {
                         bool flipV = (axis != 1u) || negativeFacing;
                         vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
                                 flipV ? (1.0 - corner.y) : corner.y);
+                        // Pack faces are never merged, so each carries its own orientation.
+                        uvCorner = facet_orientUv(facet_unitOrientation(q.x, q.y), uvCorner);
                         vec2 cells = vec2(float(max(atlasSize.x / 16, 1)),
                                 float(max(atlasSize.y / 16, 1)));
                         facet_TexCoord = (vec2(cellU, cellV)
@@ -543,13 +547,30 @@ public final class FacetTerrainFetch {
                 uvec4 q = facet_quads[quadIndex];
                 uint axis = (q.x >> 18) & 3u;
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
-                if (axis == 0u) {
-                    return vec4(0.0, 0.0, negativeFacing ? 1.0 : -1.0, 1.0);
+                float facing = negativeFacing ? -1.0 : 1.0;
+                vec3 tangent = axis == 0u ? vec3(0.0, 0.0, -facing)
+                        : (axis == 1u ? vec3(1.0, 0.0, 0.0) : vec3(facing, 0.0, 0.0));
+                uint orientation = facet_unitOrientation(q.x, q.y);
+                if (orientation == 0u) {
+                    return vec4(tangent, 1.0);
                 }
-                if (axis == 1u) {
-                    return vec4(1.0, 0.0, 0.0, 1.0);
+                // The canonical bitangent is T x N; swapping or flipping one UV axis turns the
+                // tangent with it and reverses the handedness.
+                float handedness = 1.0;
+                if ((orientation & 4u) != 0u) {
+                    vec3 normal = axis == 0u ? vec3(facing, 0.0, 0.0)
+                            : (axis == 1u ? vec3(0.0, facing, 0.0) : vec3(0.0, 0.0, facing));
+                    tangent = cross(tangent, normal);
+                    handedness = -handedness;
                 }
-                return vec4(negativeFacing ? -1.0 : 1.0, 0.0, 0.0, 1.0);
+                if ((orientation & 1u) != 0u) {
+                    tangent = -tangent;
+                    handedness = -handedness;
+                }
+                if ((orientation & 2u) != 0u) {
+                    handedness = -handedness;
+                }
+                return vec4(tangent, handedness);
             }
             """;
 
@@ -674,7 +695,7 @@ public final class FacetTerrainFetch {
             vec3 facet_RegionOffset;
             """;
 
-    private static final String AXIS_HEADER = COMMON_HEADER + """
+    private static final String AXIS_HEADER = COMMON_HEADER + FaceVariants.GLSL + """
             layout(std430, set = 0, binding = 49) readonly buffer FacetTerrainQuads {
                 uvec4 facet_quads[];
             };
@@ -715,8 +736,8 @@ public final class FacetTerrainFetch {
                 if (mirrorU) {
                     corner.x = 1.0 - corner.x;
                 }
-                uint extentU = (q.y & 63u) + 1u;
-                uint extentV = ((q.y >> 6) & 63u) + 1u;
+                uint extentU = (q.y & 31u) + 1u;
+                uint extentV = ((q.y >> 6) & 15u) + 1u;
                 vec3 local = minCorner;
                 if (axis == 0u) {
                     local.z += corner.x * float(extentU);
@@ -755,6 +776,8 @@ public final class FacetTerrainFetch {
                 bool flipV = (axis != 1u) || negativeFacing;
                 vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
                         flipV ? (1.0 - corner.y) : corner.y);
+                // Pack faces are never merged, so each carries its own orientation.
+                uvCorner = facet_orientUv(facet_unitOrientation(q.x, q.y), uvCorner);
                 vec2 cells = vec2(float(max(atlasSize.x / 16, 1)),
                         float(max(atlasSize.y / 16, 1)));
                 facet_TexCoord = (vec2(cellU, cellV)
@@ -801,13 +824,30 @@ public final class FacetTerrainFetch {
                 uvec4 q = facet_quads[quadIndex];
                 uint axis = (q.x >> 18) & 3u;
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
-                if (axis == 0u) {
-                    return vec4(0.0, 0.0, negativeFacing ? 1.0 : -1.0, 1.0);
+                float facing = negativeFacing ? -1.0 : 1.0;
+                vec3 tangent = axis == 0u ? vec3(0.0, 0.0, -facing)
+                        : (axis == 1u ? vec3(1.0, 0.0, 0.0) : vec3(facing, 0.0, 0.0));
+                uint orientation = facet_unitOrientation(q.x, q.y);
+                if (orientation == 0u) {
+                    return vec4(tangent, 1.0);
                 }
-                if (axis == 1u) {
-                    return vec4(1.0, 0.0, 0.0, 1.0);
+                // The canonical bitangent is T x N; swapping or flipping one UV axis turns the
+                // tangent with it and reverses the handedness.
+                float handedness = 1.0;
+                if ((orientation & 4u) != 0u) {
+                    vec3 normal = axis == 0u ? vec3(facing, 0.0, 0.0)
+                            : (axis == 1u ? vec3(0.0, facing, 0.0) : vec3(0.0, 0.0, facing));
+                    tangent = cross(tangent, normal);
+                    handedness = -handedness;
                 }
-                return vec4(negativeFacing ? -1.0 : 1.0, 0.0, 0.0, 1.0);
+                if ((orientation & 1u) != 0u) {
+                    tangent = -tangent;
+                    handedness = -handedness;
+                }
+                if ((orientation & 2u) != 0u) {
+                    handedness = -handedness;
+                }
+                return vec4(tangent, handedness);
             }
             """;
 

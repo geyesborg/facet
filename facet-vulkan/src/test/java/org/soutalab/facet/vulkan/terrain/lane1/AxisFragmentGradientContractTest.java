@@ -37,7 +37,7 @@ class AxisFragmentGradientContractTest {
                     "the composed atlas UV is unchanged: cell select plus fract tiling");
             assertTrue(source.contains(GRADIENT_FETCH),
                     "the fetch's gradients come from the unwrapped local coordinate");
-            assertTrue(source.contains("if (fragTiled > 0.5)"),
+            assertTrue(source.contains("if ((fragFaceWords.y & FACET_MERGED_MASK) != 0u)"),
                     "the explicit-gradient fetch is the tiled (merged-face) branch");
             assertTrue(source.contains("texel = texture(atlas, uv);"),
                     "the implicit-LOD fetch is confined to the single-cell branch, whose local UV has no fract() wrap");

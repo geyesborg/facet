@@ -1,9 +1,12 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.geometry.FaceVariants;
+import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -22,20 +25,28 @@ class CutoutFragmentSeparationContractTest {
             "textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells)";
 
     @Test
-    void vertexStageDerivesTilednessFromThePackedExtents() {
-        assertTrue(Lane1Shaders.AXIS_VERTEX.contains("layout(location = 6) flat out float fragTiled;"),
-                "the axis vertex stage exports the tiled flag at location 6");
-        assertTrue(Lane1Shaders.AXIS_VERTEX.contains(
-                        "fragTiled = (extentU > 1u || extentV > 1u) ? 1.0 : 0.0;"),
-                "tiledness is exactly 'the quad spans more than one cell'");
+    void tilednessIsExactlyTheExtentBitsOfTheForwardedRecord() {
+        assertTrue(Lane1Shaders.AXIS_VERTEX.contains("layout(location = 3) flat out uvec2 fragFaceWords;"),
+                "the axis vertex stage forwards the record's first two words");
+        assertTrue(Lane1Shaders.AXIS_VERTEX.contains("fragFaceWords = q.xy;"),
+                "the words are forwarded untouched");
+        assertTrue(FaceVariants.MERGED_GLSL.contains("FACET_MERGED_MASK = 0x3DFu;"),
+                "the mask the fragment stages test");
+        int everyOtherBit = PackedAxisQuad.withVariantClass(
+                PackedAxisQuad.withOrientationSwap(PackedAxisQuad.packWord1(1, 1, (1 << 20) - 1), 7), 3);
+        assertEquals(0, everyOtherBit & 0x3DF, "a single-cell quad never reads as merged");
+        for (int extent = 2; extent <= 16; extent++) {
+            assertTrue((PackedAxisQuad.packWord1(extent, 1, 0) & 0x3DF) != 0);
+            assertTrue((PackedAxisQuad.packWord1(1, extent, 0) & 0x3DF) != 0);
+        }
     }
 
     @Test
     void cutoutStageKeepsTheMergedFetchAndAddsTheDirectFetch() {
         for (String source : new String[]{
                 Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT, Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_CAPTURE}) {
-            assertTrue(source.contains("layout(location = 6) flat in float fragTiled;"),
-                    "the cutout stage consumes the tiled flag");
+            assertTrue(source.contains("layout(location = 3) flat in uvec2 fragFaceWords;"),
+                    "the cutout stage consumes the forwarded record words");
             assertTrue(source.contains("uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;"),
                     "the merged side keeps the fract() tiling composition");
             assertTrue(source.contains(GRADIENT_FETCH),
@@ -54,8 +65,8 @@ class CutoutFragmentSeparationContractTest {
         // The vanilla-2x batch extends the single-cell fast path to the shared
         // (SOLID) axis stage: its tiled branch keeps the S6 explicit-gradient
         // fetch, and only the single-cell branch uses the implicit fetch.
-        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains("layout(location = 6) flat in float fragTiled;"),
-                "the shared axis stage consumes the tiled flag");
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains("layout(location = 3) flat in uvec2 fragFaceWords;"),
+                "the shared axis stage consumes the forwarded record words");
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(GRADIENT_FETCH),
                 "the shared stage's tiled branch keeps the explicit-gradient S6 fetch");
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains("texel = texture(atlas, uv);"),

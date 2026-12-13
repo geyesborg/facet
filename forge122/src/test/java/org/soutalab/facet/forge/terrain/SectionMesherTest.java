@@ -5,6 +5,7 @@ import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.GeneralQuad;
+import org.soutalab.facet.core.geometry.FaceVariants;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
 import org.soutalab.facet.core.mcpatcher.CtmFaceUvRewriter;
@@ -71,6 +72,7 @@ class SectionMesherTest {
             boolean modelAo = true;
             boolean translucent = false;
             int emission = 0;
+            int variantClass = 0;
             /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
             int[] quadNormals = null;
             /** Per-quad signed-duplicate mark (#429 section 10); null = none. */
@@ -219,6 +221,11 @@ class SectionMesherTest {
         @Override
         public boolean isSideSolid(int state, int dir) {
             return rows[state].sideSolid;
+        }
+
+        @Override
+        public int faceVariantClass(int state, int dir) {
+            return rows[state].variantClass;
         }
 
         @Override
@@ -441,6 +448,66 @@ class SectionMesherTest {
         assertEquals(1, tops.size());
         assertEquals(16, tops.get(0).extentU());
         assertEquals(16, tops.get(0).extentV());
+    }
+
+    @Test
+    void facesWithRandomVariantsStillMergeAndCarryTheirClass() {
+        Stub stub = new Stub();
+        stub.rows[STONE].variantClass = 1;
+        // Same sprite and light, but a block that always looks the same.
+        stub.rows[STONE2].texture = stub.rows[STONE].texture;
+        stub.rows[STONE2].ao = stub.rows[STONE].ao;
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                set(snap, x, 0, z, x < 8 ? STONE : STONE2);
+            }
+        }
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int[] areaOfClass = new int[4];
+        int tops = 0;
+        for (int i = 0; i < out.axisCount(0); i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            if (q.axis() == 1 && !q.negativeFacing()) {
+                tops++;
+                areaOfClass[q.variantClass()] += q.extentU() * q.extentV();
+            }
+        }
+        assertEquals(2, tops, "each block's 8x16 top is one quad; the two classes do not merge");
+        assertEquals(128, areaOfClass[1]);
+        assertEquals(128, areaOfClass[0]);
+    }
+
+    @Test
+    void singleBlockFacesCarryVanillasPickForTheirPosition() {
+        for (int variantClass = 1; variantClass <= 3; variantClass++) {
+            Stub stub = new Stub();
+            stub.rows[STONE].variantClass = variantClass;
+            WorldSectionSnapshot snap = snapshot();
+            // No two of these touch, so nothing merges.
+            for (int n = 0; n < 8; n++) {
+                set(snap, n * 2, n, (n * 5) % 16, STONE);
+            }
+            MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+            int seen = 0;
+            int horizontals = 0;
+            for (int i = 0; i < out.axisCount(0); i++) {
+                PackedAxisQuad q = out.axisQuad(0, i);
+                if (q.axis() != 1) {
+                    continue;
+                }
+                horizontals++;
+                int blockY = q.negativeFacing() ? q.minY() : q.minY() - 1;
+                int pick = FaceVariants.pick(snap.sectionX() * 16 + q.minX(),
+                        snap.sectionY() * 16 + blockY, snap.sectionZ() * 16 + q.minZ());
+                assertEquals(FaceVariants.orientation(variantClass, true, pick), q.orientation());
+                assertEquals(1, q.extentV(), "the swap bit stays out of the extent");
+                assertEquals(stub.rows[STONE].texture, q.textureIndex());
+                seen |= 1 << pick;
+            }
+            assertEquals(16, horizontals);
+            assertTrue(Integer.bitCount(seen) > 1, "the positions cover more than one variant");
+        }
     }
 
     @Test

@@ -18,9 +18,12 @@ import java.lang.foreign.ValueLayout;
  *       texture cells). Bit 29 holds the top bit of the baked vertex-colour alpha byte of the
  *       face's representative baked quad (the alpha FaceBakery / a mod baker wrote into the
  *       quad's vertex colour; 255 for the canonical opaque faces FaceBakery produces), whose
- *       low seven bits ride in word 3's flags byte. Bits 30..31 stay reserved.</li>
- *   <li>word 1: U/V extents at 6 bits each, stored as extent-1 (a quad spans 1..64 blocks), then the
- *       texture index at 20 bits (an index into the single bindless texture table).</li>
+ *       low seven bits ride in word 3's flags byte. Bits 30..31 hold the two
+ *       flip bits of a single-block face's {@link FaceVariants} orientation (0 otherwise).</li>
+ *   <li>word 1: U extent - 1 at 5 bits, the swap bit of a single-block face's orientation, V
+ *       extent - 1 at 4 bits (a section is 16 blocks wide), the {@link FaceVariants} class of a
+ *       merged face at 2 bits, then the texture index at 20 bits (an index into the single
+ *       bindless texture table).</li>
  *   <li>word 2: the low eight bits of the texture cell origin U/V, sky light and block light at 4 bits each,
  *       then the fixed-point shade byte.</li>
  *   <li>word 3: the tint R/G/B bytes, then a flags byte: bit 0 is the tint-present flag, and
@@ -84,8 +87,8 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         requireRange("minY", minY, 0, 63);
         requireRange("minZ", minZ, 0, 63);
         requireRange("axis", axis, 0, 2);
-        requireRange("extentU", extentU, 1, 64);
-        requireRange("extentV", extentV, 1, 64);
+        requireRange("extentU", extentU, 1, 32);
+        requireRange("extentV", extentV, 1, 16);
         requireRange("textureIndex", textureIndex, 0, (1 << 20) - 1);
         requireRange("cellU", cellU, 0, CELL_MASK);
         requireRange("cellV", cellV, 0, CELL_MASK);
@@ -114,6 +117,24 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
                                 int cellU, int cellV, int alpha) {
         return minX | (minY << 6) | (minZ << 12) | (axis << 18) | ((negativeFacing ? 1 : 0) << 20)
                 | ((cellU >>> 8) << 21) | ((cellV >>> 8) << 25) | ((alpha >>> 7) << 29);
+    }
+
+    /** Adds a merged face's {@link FaceVariants} class (0..3) to a packed word 1. */
+    public static int withVariantClass(int word1, int variantClass) {
+        return word1 | (variantClass << 10);
+    }
+
+    /**
+     * The word 0 bits of a single-block face's {@link FaceVariants} orientation; the swap bit goes
+     * to word 1 through {@link #withOrientationSwap}.
+     */
+    public static int withOrientationFlips(int word0, int orientation) {
+        return word0 | ((orientation & 3) << 30);
+    }
+
+    /** Adds the swap bit of a single-block face's orientation to a packed word 1. */
+    public static int withOrientationSwap(int word1, int orientation) {
+        return word1 | ((orientation >>> 2) << 5);
     }
 
     /** Packs word 1 without allocating a {@link PackedAxisQuad}; caller guarantees valid ranges. */
@@ -166,14 +187,24 @@ public record PackedAxisQuad(int word0, int word1, int word2, int word3) {
         return ((word3 >>> 25) & 0x7F) | (((word0 >>> 29) & 0x1) << 7);
     }
 
-    /** Quad extent along the face's U axis, in blocks (1..64). */
-    public int extentU() {
-        return (word1 & 0x3F) + 1;
+    /** The {@link FaceVariants} class of a merged face; 0 for a single-block face. */
+    public int variantClass() {
+        return (word1 >>> 10) & 3;
     }
 
-    /** Quad extent along the face's V axis, in blocks (1..64). */
+    /** The {@link FaceVariants} orientation of a single-block face; 0 for a merged face. */
+    public int orientation() {
+        return (word0 >>> 30) | (((word1 >>> 5) & 1) << 2);
+    }
+
+    /** Quad extent along the face's U axis, in blocks (1..32). */
+    public int extentU() {
+        return (word1 & 0x1F) + 1;
+    }
+
+    /** Quad extent along the face's V axis, in blocks (1..16). */
     public int extentV() {
-        return ((word1 >>> 6) & 0x3F) + 1;
+        return ((word1 >>> 6) & 0xF) + 1;
     }
 
     public int textureIndex() {
