@@ -7594,6 +7594,35 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * dumps, with the plane's statistics on a {@code FACET_JM_DEPTH} line. Called at the begin
      * of the window after the bracket window, when the image rests in GENERAL between passes.
      */
+    /**
+     * The #1608 post-draw read-back (q-facet-v040-1736): at the first seat outside a render pass
+     * after a window in which a JourneyMap tile group drew - the next window's opening, or the
+     * frame boundary when no window follows - read the main target back through the same
+     * synchronous path the sky frame probe uses and print its channel means. Comparing this line
+     * with the presented dump of the same frame separates the tile draw's own output from any
+     * additive stage that runs after it. Off unless {@code facet.jm.drawReadback} is armed.
+     */
+    void facet$jmDrawReadbackIfPending(String seat) {
+        if (!JmDrawRecordProbe.READBACK_ENABLED || !this.jmTileDrewPending
+                || this.jmReadbackLines >= 4 || this.frameTarget == null
+                || this.frameTarget.colorImage() == 0L || this.targetWidth <= 0 || this.targetHeight <= 0
+                || this.owner == null) {
+            return;
+        }
+        if (JmDrawRecordProbe.READBACK_FRAME >= 0L && this.frame.frameId != JmDrawRecordProbe.READBACK_FRAME) {
+            return;
+        }
+        this.jmTileDrewPending = false;
+        this.jmReadbackLines++;
+        int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
+                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
+        if (framePixels != null) {
+            System.out.println(JmDrawRecordProbe.facet$jmReadbackLine(seat, this.frame.frameId,
+                    this.immediateStatistics.immediateWindowsThisFrame(), framePixels,
+                    this.targetWidth, this.targetHeight));
+        }
+    }
+
     void facet$jmDumpDepth(long depthImage, long winSeq) {
         this.jmDepthDumps++;
         float[] depth = this.owner.facet$readDepthRectangle(depthImage, 0, 0,
@@ -10742,6 +10771,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // The frame image as the frame that just ended left it, before the next frame's clear can touch it. Read here
         // rather than at the present because the present reads the swapchain image: the two together are what says
         // whether a flat picture was already flat in the image the blit copies from.
+        facet$jmDrawReadbackIfPending("boundary");
         if (SKY_FRAME_PROBE >= 0L && this.frame.frameId >= SKY_FRAME_PROBE
                 && this.skyFrameProbeLines < SKY_FRAME_PROBE_LIMIT
                 && this.frameTarget != null && this.frameTarget.colorImage() != 0L) {
@@ -17265,6 +17295,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // The frame image at each of the first windows of frame 0, beside the marker clear at the head of
                     // its pass in the same run: "the composite wrote the white it sampled" and "a later window painted
                     // white over it" are the same final picture, and only the per-window state tells them apart.
+                    facet$jmDrawReadbackIfPending("window");
                     if (((FRAME_CLEAR_MARK && this.frame.frameId == 0L)
                             || (FRAME_AT_WINDOW_FRAME >= 0L && this.frame.frameId == FRAME_AT_WINDOW_FRAME))
                             && this.frameBoundaryProbes < FRAME_AT_WINDOW_LINES
@@ -20680,6 +20711,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Frame-image readbacks taken at window boundaries in the marked run; bounded to the frame's first windows. */
     int frameBoundaryProbes;
+    /** Set when a JM tile group drew in the current window; consumed by the #1608 post-draw read-back. */
+    boolean jmTileDrewPending;
+    /** Post-draw read-back lines printed this run (the probe is line-capped like the record probe). */
+    int jmReadbackLines;
 
     /**
      * A frame whose window boundaries read the frame image back, without the marker clear frame 0 carries.
@@ -26245,6 +26280,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // accounting after this block both gate on this, so the drop is not also counted as
                     // a draw (drawpath audit DP-12).
                     groupDrew = batchCaptured || fallbackDrawn;
+                    if (JmDrawRecordProbe.READBACK_ENABLED && groupDrew
+                            && this.jmDrawRecordProbe.facet$jmDrawRecordTarget(group)) {
+                        this.jmTileDrewPending = true;
+                    }
                     if (skyGroup && groupDrew) {
                         // Reached only after the draw was issued (indirect or direct), so the suffix is the fact the
                         // offer census could not supply.

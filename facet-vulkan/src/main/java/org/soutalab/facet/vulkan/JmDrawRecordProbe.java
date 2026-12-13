@@ -44,6 +44,49 @@ final class JmDrawRecordProbe {
     /** How many record lines one run prints before only the match counter remains. */
     static final int PRINT_LIMIT = jmDrawRecordPrintLimit();
 
+    /**
+     * Whether the post-draw read-back is armed ({@code facet.jm.drawReadback} in the probes list):
+     * the recorder reads the main target back at the first window boundary after a window in which
+     * a tile group drew, so the line separates "the tile draw's own output" from everything the
+     * later stages of the frame (and the present) add on top of it - the one separation the
+     * record read-back cannot make, because it stops at the bytes the draw consumed.
+     */
+    static final boolean READBACK_ENABLED = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.drawReadback");
+
+    /** The frame the read-back fires on; a negative value means every frame (line-capped). */
+    static final long READBACK_FRAME = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.jm.drawReadbackFrame", -1L).longValue();
+
+    /** {@return the per-channel sums and the non-white count of a read-back rectangle, as {r, g, b, a, nonWhite}}. */
+    static long[] facet$channelSums(int[] pixels) {
+        long red = 0L;
+        long green = 0L;
+        long blue = 0L;
+        long alpha = 0L;
+        long nonWhite = 0L;
+        if (pixels != null) {
+            for (int pixel : pixels) {
+                red += (pixel >> 16) & 0xFF;
+                green += (pixel >> 8) & 0xFF;
+                blue += pixel & 0xFF;
+                alpha += (pixel >>> 24) & 0xFF;
+                if ((pixel & 0xFFFFFF) != 0xFFFFFF) {
+                    nonWhite++;
+                }
+            }
+        }
+        return new long[] {red, green, blue, alpha, nonWhite};
+    }
+
+    /** One post-draw read-back line: the main target's channel means right after the tile draw's window. */
+    static String facet$jmReadbackLine(String seat, long frameId, int afterWindows, int[] pixels, int width, int height) {
+        long[] sums = facet$channelSums(pixels);
+        int count = Math.max(1, pixels == null ? 0 : pixels.length);
+        return "[Facet] FACET_JM_DRAW_READBACK seat=" + seat + " frame=" + frameId
+                + " afterWindows=" + afterWindows + " " + width + "x" + height
+                + " mean=" + (sums[0] / count) + "," + (sums[1] / count) + "," + (sums[2] / count)
+                + "," + (sums[3] / count) + " nonWhite=" + sums[4] + "/" + (pixels == null ? 0 : pixels.length);
+    }
+
     private static int jmDrawRecordPrintLimit() {
         Integer value = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.drawRecordLimit");
         return value != null && value.intValue() > 0 ? value.intValue() : 256;

@@ -140,4 +140,24 @@ class JmDrawRecordProbeContractTest {
         assertTrue(line.contains("hintB=0"));
         assertFalse(line.contains("rec="));
     }
+
+    @Test
+    void readbackChannelSumsSeparateChannelsAndCountNonWhite() {
+        int[] pixels = {0xFF102030, 0xFFFFFFFF, 0xFF00FF00};
+        long[] sums = JmDrawRecordProbe.facet$channelSums(pixels);
+        assertEquals(0x10 + 0xFF + 0x00, sums[0]);
+        assertEquals(0x20 + 0xFF + 0xFF, sums[1]);
+        assertEquals(0x30 + 0xFF + 0x00, sums[2]);
+        assertEquals(3L * 0xFF, sums[3]);
+        assertEquals(2L, sums[4]);
+    }
+
+    @Test
+    void readbackLineCarriesTheSeatAndMeans() {
+        String line = JmDrawRecordProbe.facet$jmReadbackLine("window", 300L, 7,
+                new int[] {0xFF000000, 0xFFFFFFFF}, 2, 1);
+        assertTrue(line.contains("FACET_JM_DRAW_READBACK seat=window frame=300"));
+        assertTrue(line.contains("mean=127,127,127,255"));
+        assertTrue(line.contains("nonWhite=1/2"));
+    }
 }
