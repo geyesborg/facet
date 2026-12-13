@@ -1126,6 +1126,13 @@ final class CopyReadSide {
                     funnel.flushPendingBeforeGlDraw();
                     return funnel.facet$ensureFrameRecording();
                 });
+                // C-03: the opener above drains the queue only when it opens the
+                // recording. A main-target direct-GL draw that arrives while a
+                // recording is already open (the standing case once a world or a
+                // window has opened the frame) drains it through this seat
+                // instead, before its own recording - see the sink's
+                // pendingImmediateFlush.
+                funnel.directGlSink.setPendingImmediateFlush(funnel::flushPendingBeforeGlDraw);
             }
         }
         return funnel.textureRegistry;

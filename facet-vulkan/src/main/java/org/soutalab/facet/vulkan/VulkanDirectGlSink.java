@@ -185,6 +185,45 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     /**
+     * Serves the Lane 2 immediate groups queued before a main-target draw,
+     * installed by the funnel that owns them (the C-03 ordering seat). Lane 3
+     * records synchronously at issue time, while a Lane 2 group is only queued
+     * at offer time and recorded at a serve boundary - a bind, a clear, the
+     * end of the world pass, the frame boundary. The GL draw boundary this
+     * class is never was one of those seats, so a main-target draw issued
+     * after Lane 2 geometry in program order was recorded UNDER that geometry:
+     * in the C-03 scene the screen's queued background gradient and markers
+     * were served at the frame boundary, over the raw-GL shapes the same
+     * drawScreen had already drawn. The frame-recording opener above drains
+     * the queue only when it has to open the recording; this seat drains it
+     * before every main-target draw that records into an already-open frame.
+     * The funnel's own guards (window busy, capture hold, framebuffer
+     * replacement) decide whether a serve happens, so the call is inert
+     * exactly where a serve would be wrong, and capture-held draws never
+     * reach it - their emit at the settle follows the capture contract, not
+     * this seat.
+     */
+    private Runnable pendingImmediateFlush;
+
+    /** Installs the funnel's pending-group serve; see {@link #pendingImmediateFlush}. */
+    public void setPendingImmediateFlush(Runnable flush) {
+        this.pendingImmediateFlush = flush;
+    }
+
+    /**
+     * Runs the installed pending-group serve, if one is installed. Package
+     * private so the ordering contract test can drive this seat on an
+     * unconstructed sink: the full submitDraw path to this seat needs a live
+     * device, which the test documents instead.
+     */
+    void flushPendingImmediateBeforeMainDraw() {
+        Runnable flush = this.pendingImmediateFlush;
+        if (flush != null) {
+            flush.run();
+        }
+    }
+
+    /**
      * The open frame's slot, opening the recording first when none is open and an opener is
      * installed. Returns -1 when no recording could be opened (the caller refuses NO_FRAME,
      * as before). The command buffer is re-read by the caller after this returns, since an
@@ -453,6 +492,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     sideOpen = true;
                     this.dynamicStateLedger.invalidate();
                 } else {
+                    // The C-03 ordering seat: Lane 2 groups offered before this draw
+                    // in program order are served first, so this draw records over
+                    // them - the order GL promises - instead of being painted over
+                    // when the queue drains at the frame boundary.
+                    flushPendingImmediateBeforeMainDraw();
                     // The pack window's Lane 3 overlay (Q-B ruling): a direct-GL mod's draw
                     // on the main target passes during the window - ordinary mods keep
                     // working outranks the depth fidelity the overlay loses against the
