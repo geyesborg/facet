@@ -225,10 +225,10 @@ class BakeCensusAccumulationContractTest {
         Class<?> quadsClass = Class.forName(
                 "org.soutalab.facet.forge.terrain.ForgeBlockFaceData$StateQuads");
         Constructor<?> ctor = quadsClass.getDeclaredConstructor(float[].class, int[].class,
-                int[].class, byte[].class, byte[].class, byte[].class, int.class, long.class);
+                int[].class, byte[].class, byte[].class, byte[].class, int.class, int[].class, long.class);
         ctor.setAccessible(true);
         return ctor.newInstance(new float[12], new int[4], new int[4],
-                new byte[1], new byte[1], new byte[1], 1, 0L);
+                new byte[1], new byte[1], new byte[1], 1, null, 0L);
     }
 
     private static String captureStdout(Runnable action) {

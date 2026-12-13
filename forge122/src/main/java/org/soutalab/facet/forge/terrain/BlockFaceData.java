@@ -110,6 +110,24 @@ public interface BlockFaceData {
     }
 
     /**
+     * The looks this axis face picks from by position when no variant class describes them (other
+     * sprites, uneven weights), or null when it has only one. The array is shared: do not write.
+     */
+    default FaceLook[] faceLooks(int state, int dir) {
+        return null;
+    }
+
+    /**
+     * One look of an axis face.
+     *
+     * @param texture     as {@link #faceTexture}
+     * @param cell        as {@link #faceCell}
+     * @param orientation the {@link org.soutalab.facet.core.geometry.FaceVariants} orientation
+     */
+    record FaceLook(int texture, int cell, int orientation) {
+    }
+
+    /**
      * Whether this full-cube state's face on side {@code dir} escapes the axis path into the
      * general pool: the face's baked quads carry partial-rectangle or rotated/flipped UVs (or
      * the face has more than one quad), which the packed axis form cannot express. The mesher
@@ -225,9 +243,19 @@ public interface BlockFaceData {
 
     /**
      * The number of general (baked-model) quads this state emits; 0 for air and for full cubes
-     * whose faces all stay on the axis path (escaped faces contribute their quads here).
+     * whose faces all stay on the axis path (escaped faces contribute their quads here). With
+     * {@link #generalVariants} this counts the quads of every variant.
      */
     int generalQuadCount(int state);
+
+    /**
+     * The quad ranges this state's general geometry picks from by position, as pairs of first quad
+     * and quad count, or null when every quad belongs to the one look. The array is shared: do not
+     * write.
+     */
+    default int[] generalVariants(int state) {
+        return null;
+    }
 
     /**
      * Reads general quad {@code quadIndex} of {@code state} into {@code out} (reused across
