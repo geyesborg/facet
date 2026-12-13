@@ -283,7 +283,7 @@ public class FacetConfig {
         /** Tick percentile report (harness tickPercentiles). FramePassTimings. */
         public boolean tickPercentiles = false;
 
-        /** Log lines admitted per [Facet] tag before the limiter cuts a tag. FacetLogLimiter. */
+        /** Log lines admitted per bounded [Facet] tag before the limiter cuts it; unlisted tags print in full. FacetLogLimiter. */
         public int logLinesPerTag = 16;
 
         /** Khronos Vulkan validation layer at instance creation (next start). VulkanContext. */

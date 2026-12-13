@@ -771,6 +771,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     public Lane1TerrainFrontend(VulkanContext context) {
         this.context = context;
+        // q-facet-v040-1695: the occlusion census line carries the vanilla Hi-Z
+        // gate's buildsAllowed/buildsSkipped/state, so a leg can judge how much
+        // of the vanilla frame the HIZ_BUILD stage actually ran.
+        this.occlusionManager.bindVanillaHiZGate(this.vanillaHiZGate);
         boolean packActive = ShaderPackRuntime.builtInPackActive();
         this.gpuCullExplicit = System.getProperty("facet.lane1.gpuCull");
         this.hiZExplicit = System.getProperty("facet.lane1.hiZ");
@@ -782,6 +786,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 context.deviceType(), packActive);
         this.hiZExplicitlyForced = DebugProps.parse(System.getProperty("facet.lane1.hiZ"), false);
         this.computeQueue = this.gpuCull && supportsCompute(context);
+        // q-facet-shadow-0110: one construction-time line carrying every input of
+        // canCull(), so a leg log alone proves whether an explicit gpuCull flag
+        // actually arrived (the HD BSL leg of q-facet-shadow-0103 ran the whole
+        // frame on the CPU path with gpuCullShadowDraws=0 while the flag's JVM
+        // delivery was only ever verified on the Complementary run's cmdline).
+        System.out.println("[Facet] FACET_GPU_CULL_STATE gpuCull=" + this.gpuCull
+                + " gpuCullExplicit=" + (this.gpuCullExplicit != null)
+                + " hiZ=" + this.hiZ
+                + " computeQueue=" + this.computeQueue
+                + " deviceType=" + this.resolutionDeviceType
+                + " drawIndirectCount=" + context.drawIndirectCountEnabled()
+                + " multiDrawIndirect=" + context.multiDrawIndirectEnabled()
+                + " drawIndirectFirstInstance=" + context.drawIndirectFirstInstanceEnabled()
+                + " maxDrawIndirectCount=" + Integer.toUnsignedLong(context.maxDrawIndirectCount())
+                + " canCull=" + canCull());
         // VulkanSlabSpace wraps VulkanHostBuffer, which prefers HOST_CACHED system RAM rather
         // than DEVICE_LOCAL VRAM. On any discrete GPU (both DGPU_STAGED and DGPU_REBAR), use
         // DeviceLocalSlabSpace so terrain vertex/quad/aux pulls hit local VRAM instead of PCIe.

@@ -414,8 +414,8 @@ public abstract class GlStateManagerMixin {
             } catch (Throwable ignored) {
                 // The table's stack is bounded at the same depth; same rule as the mirror's below.
             }
-            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
-                    org.soutalab.facet.core.FacetGllessHint.MATRIX_PUSH;
+            // #1541/#1542/#1130: info.cancel() skips vanilla GL11.glPushMatrix(), so do not arm
+            // vanillaMatrixCall or the next mod raw GL11.glPushMatrix() will be silently dropped.
             info.cancel();
             return;
         }
@@ -443,8 +443,6 @@ public abstract class GlStateManagerMixin {
             } catch (Throwable ignored) {
                 // Same rule as the mirror's below: an underflow keeps the base matrix.
             }
-            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
-                    org.soutalab.facet.core.FacetGllessHint.MATRIX_POP;
             info.cancel();
             return;
         }
@@ -500,8 +498,6 @@ public abstract class GlStateManagerMixin {
             } catch (Throwable ignored) {
                 // An unknown mode value is vanilla's own business; the table keeps its mode.
             }
-            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
-                    org.soutalab.facet.core.FacetGllessHint.MATRIX_MODE;
             info.cancel();
             return;
         }
@@ -524,8 +520,6 @@ public abstract class GlStateManagerMixin {
     private static void facet$loadIdentity(CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().loadIdentity();
-            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
-                    org.soutalab.facet.core.FacetGllessHint.MATRIX_IDENTITY;
             info.cancel();
             return;
         }
@@ -545,8 +539,6 @@ public abstract class GlStateManagerMixin {
                                       CallbackInfo info) {
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             facet$table().ortho(left, right, bottom, top, near, far);
-            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
-                    org.soutalab.facet.core.FacetGllessHint.MATRIX_ORTHO;
             info.cancel();
             return;
         }
@@ -563,9 +555,10 @@ public abstract class GlStateManagerMixin {
 
     @Inject(method = "func_179137_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$translate(double x, double y, double z, CallbackInfo info) {
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_TRANSLATE;
         if (facet$translate((float) x, (float) y, (float) z)) {
             info.cancel();
+        } else {
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_TRANSLATE;
         }
     }
 
@@ -581,9 +574,10 @@ public abstract class GlStateManagerMixin {
      */
     @Inject(method = "func_179109_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$translateFloat(float x, float y, float z, CallbackInfo info) {
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_TRANSLATE;
         if (facet$translate((float) x, (float) y, (float) z)) {
             info.cancel();
+        } else {
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_TRANSLATE;
         }
     }
 
@@ -593,9 +587,10 @@ public abstract class GlStateManagerMixin {
      */
     @Inject(method = "func_179139_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$scaleDouble(double x, double y, double z, CallbackInfo info) {
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_SCALE;
         if (facet$scale((float) x, (float) y, (float) z)) {
             info.cancel();
+        } else {
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_SCALE;
         }
     }
 
@@ -648,9 +643,10 @@ public abstract class GlStateManagerMixin {
 
     @Inject(method = "func_179114_b", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$rotate(float angle, float x, float y, float z, CallbackInfo info) {
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_ROTATE;
         if (facet$rotate(angle, x, y, z)) {
             info.cancel();
+        } else {
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_ROTATE;
         }
     }
 
@@ -738,9 +734,10 @@ public abstract class GlStateManagerMixin {
 
     @Inject(method = "func_179152_a", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$scale(float x, float y, float z, CallbackInfo info) {
-        org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_SCALE;
         if (facet$scale(x, y, z)) {
             info.cancel();
+        } else {
+            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall = org.soutalab.facet.core.FacetGllessHint.MATRIX_SCALE;
         }
     }
 
@@ -1165,10 +1162,6 @@ public abstract class GlStateManagerMixin {
             if (matrix != null) {
                 facet$table().multMatrix(matrix);
             }
-            // The native glMultMatrixf route applies mod-originated multiplies; this one is vanilla's, already
-            // recorded here, so it marks itself and the route skips exactly one call.
-            org.soutalab.facet.core.FacetGllessHint.vanillaMatrixCall =
-                    org.soutalab.facet.core.FacetGllessHint.MATRIX_MULT;
             return true;
         }
         if (matrix != null) {

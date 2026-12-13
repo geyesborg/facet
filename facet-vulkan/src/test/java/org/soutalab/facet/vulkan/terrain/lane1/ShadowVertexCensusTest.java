@@ -111,6 +111,7 @@ class ShadowVertexCensusTest {
         assertTrue(line.contains("cpuShadowVertices4x=1000"), line);
         assertTrue(line.contains("cpuShadowIndices6x=1500"), line);
         assertTrue(line.contains("gpuCullShadowDraws=1"), line);
+        assertTrue(line.contains("cullPath=gpu"), line);
     }
 
     @Test
@@ -162,14 +163,119 @@ class ShadowVertexCensusTest {
         ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
         assertTrue(ShadowVertexCensus.reportShadowPassIfDue(2L));
 
-        // Suppressed until SHADOW_PASS_LOG_CADENCE more samples arrive.
+        // Suppressed until SHADOW_PASS_LOG_CADENCE more samples arrive, except on
+        // the frame-cadence fallback (frame 200, q-facet-shadow-0110): the sample
+        // count moved since the first line, so the fallback fires exactly there.
         for (int i = 0; i < ShadowVertexCensus.SHADOW_PASS_LOG_CADENCE - 1; i++) {
             ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
-            assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(3L + i));
+            long frame = 3L + i;
+            assertEquals(frame == 200L, ShadowVertexCensus.reportShadowPassIfDue(frame),
+                    "frame " + frame);
         }
 
-        // Fires again on sample 301.
+        // The frame-200 fallback re-based the report, so sample 301 alone is not
+        // a sample-cadence event; the frame-400 fallback fires because the count
+        // moved again since frame 200.
         ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
         assertTrue(ShadowVertexCensus.reportShadowPassIfDue(400L));
+    }
+
+    @Test
+    void shadowPassFrameCadenceFallbackReportsSlowSampleGrowth() {
+        // q-facet-shadow-0110: completed samples are counted per shadow-cull
+        // (re)dispatch, rationed by shadow-map reuse, so a leg may collect only
+        // a handful of samples in hundreds of frames. The frame-cadence fallback
+        // must still surface a late-run line carrying the current sample values.
+        ShadowVertexCensus.noteGpuShadowCullSample(256, 1L, 2L, 1094L);
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(6L));
+
+        ShadowVertexCensus.noteGpuShadowCullSample(256, 300L, 500L, 60_000L);
+        ShadowVertexCensus.noteGpuShadowCullSample(256, 310L, 520L, 62_000L);
+        assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(199L));
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(200L));
+        assertTrue(ShadowVertexCensus.formatShadowPassLine(200L).contains("samples=3"));
+        assertTrue(ShadowVertexCensus.formatShadowPassLine(200L).contains("shadowSections=310"));
+
+        // No new sample: the next frame-cadence point stays silent.
+        assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(400L));
+    }
+
+    @Test
+    void cpuShadowCullSampleAggregatesOpaqueLayersPerFrameAndFormatsLine() {
+        // One shadow pass on CPU path (iGPU K3 retreat): SHADOW_SOLID + SHADOW_CUTOUT share frameId=10.
+        ShadowVertexCensus.noteCpuShadowCullSample(10L, 422, 180L, 300L, 50_000L);
+        ShadowVertexCensus.noteCpuShadowCullSample(10L, 422, 180L, 120L, 11_852L);
+        ShadowVertexCensus.noteStagePass(true, 420, 61_852L);
+        ShadowVertexCensus.noteSinkDraw(true, 420, 371_112L);
+        ShadowVertexCensus.noteMeasuredShadowPipelineStats(371_112L, 123_704L, 247_408L);
+
+        assertEquals(1L, ShadowVertexCensus.cpuShadowSamples());
+        assertEquals(422L, ShadowVertexCensus.lastCpuShadowResidentSections());
+        assertEquals(180L, ShadowVertexCensus.lastCpuShadowSections());
+        assertEquals(180L, ShadowVertexCensus.cpuShadowSectionsTotal());
+        assertEquals(420L, ShadowVertexCensus.lastCpuShadowCommands());
+        assertEquals(61_852L, ShadowVertexCensus.lastCpuShadowQuads());
+        assertEquals(247_408L, ShadowVertexCensus.lastCpuShadowVertices4x());
+        assertEquals(371_112L, ShadowVertexCensus.lastCpuShadowIndices6x());
+
+        String line = ShadowVertexCensus.formatShadowPassLine(10L);
+        assertTrue(line.startsWith("[Facet] FACET_SHADOW_PASS frame=10"), line);
+        assertTrue(line.contains("samples=1"), line);
+        assertTrue(line.contains("residentSections=422"), line);
+        assertTrue(line.contains("shadowSections=180"), line);
+        assertTrue(line.contains("shadowSectionsMean=180"), line);
+        assertTrue(line.contains("shadowCommands=420"), line);
+        assertTrue(line.contains("shadowQuads=61852"), line);
+        assertTrue(line.contains("shadowVertices4x=247408"), line);
+        assertTrue(line.contains("shadowIndices6x=371112"), line);
+        assertTrue(line.contains("verticesPerQuad=4"), line);
+        assertTrue(line.contains("indexed=true"), line);
+        assertTrue(line.contains("gpuCullShadowDraws=0"), line);
+        assertTrue(line.contains("measuredSamples=1"), line);
+        assertTrue(line.contains("gpuShadowVsPerQuadMeasured=4.000"), line);
+        assertTrue(line.contains("cullPath=cpu"), line);
+
+        // Next shadow frame advances samples and mean; negative inputs clamp to zero.
+        ShadowVertexCensus.noteCpuShadowCullSample(11L, 422, 200L, 450L, 70_000L);
+        assertEquals(2L, ShadowVertexCensus.cpuShadowSamples());
+        assertEquals(380L, ShadowVertexCensus.cpuShadowSectionsTotal());
+        assertTrue(ShadowVertexCensus.formatShadowPassLine(11L).contains("shadowSectionsMean=190"));
+
+        ShadowVertexCensus.noteCpuShadowCullSample(12L, -5, -1L, -2L, -3L);
+        assertEquals(3L, ShadowVertexCensus.cpuShadowSamples());
+        assertEquals(0L, ShadowVertexCensus.lastCpuShadowResidentSections());
+        assertEquals(0L, ShadowVertexCensus.lastCpuShadowSections());
+        assertEquals(0L, ShadowVertexCensus.lastCpuShadowCommands());
+        assertEquals(0L, ShadowVertexCensus.lastCpuShadowQuads());
+    }
+
+    @Test
+    void cpuShadowPassCadenceFiresUnconditionallyWithoutGpuSamples() {
+        // Silent when neither GPU nor CPU shadow pass has run (vanilla).
+        assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(1L));
+
+        // Fires unconditionally on the first CPU opaque shadow pass (iGPU K3 retreat).
+        ShadowVertexCensus.noteCpuShadowCullSample(2L, 422, 180L, 300L, 50_000L);
+        ShadowVertexCensus.noteCpuShadowCullSample(2L, 422, 180L, 120L, 11_852L);
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(2L));
+
+        // Suppressed until SHADOW_PASS_LOG_CADENCE more CPU shadow frames arrive,
+        // except on the frame-cadence fallback (frame 200, q-facet-shadow-0110).
+        for (int i = 0; i < ShadowVertexCensus.SHADOW_PASS_LOG_CADENCE - 1; i++) {
+            long frame = 3L + i;
+            ShadowVertexCensus.noteCpuShadowCullSample(frame, 422, 180L, 420L, 61_852L);
+            assertEquals(frame == 200L, ShadowVertexCensus.reportShadowPassIfDue(frame),
+                    "frame " + frame);
+        }
+
+        // Sample 301 after the frame-200 fallback: the frame-400 fallback fires
+        // because the count moved since frame 200.
+        ShadowVertexCensus.noteCpuShadowCullSample(400L, 422, 180L, 420L, 61_852L);
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(400L));
+
+        // Switching to GPU cull path reports immediately on first GPU sample and prefers cullPath=gpu.
+        ShadowVertexCensus.noteGpuShadowCullSample(422, 175L, 410L, 60_000L);
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(401L));
+        assertTrue(ShadowVertexCensus.formatShadowPassLine(401L).contains("cullPath=gpu"));
     }
 }

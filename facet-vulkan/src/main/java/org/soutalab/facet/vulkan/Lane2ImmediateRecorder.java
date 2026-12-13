@@ -22296,9 +22296,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Cap for {@code FACET_MENU_GROUP}, the menu-phase group texture census. Sized to
      * outlast the loading phase: in the 2026-12-07 FTB session the previous cap of 24 was
      * consumed entirely by frame-0 loading groups, so no menu-phase line - the phase the
-     * census exists for - was ever printed. {@code FacetLogLimiter} raises the tag's
-     * per-tag limit to this same value; the pair is the bound, and raising one without
-     * the other re-creates the cut.
+     * census exists for - was ever printed. This cap is the tag's only bound:
+     * {@code FacetLogLimiter} leaves the tag unlisted (its stream-era per-tag limit
+     * cut the census inside the loading phase, the failure this cap replaced).
      * <p>
      * The cap counts distinct (texture, format) pairs, not groups: raising it to 512 was
      * not enough, because the item 14-kei leg (q-facet-v040-1064) spent 510 of the 512

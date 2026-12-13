@@ -122,4 +122,30 @@ final class VanillaHiZAdaptiveGate {
     long buildsSkipped() {
         return buildsSkipped;
     }
+
+    /** Current gate state as the token the census prints ({@code ACTIVE} / {@code BACKOFF} / {@code PROBE_WAIT}). */
+    String stateName() {
+        return switch (state) {
+            case STATE_ACTIVE -> "ACTIVE";
+            case STATE_BACKOFF -> "BACKOFF";
+            case STATE_PROBE_WAIT -> "PROBE_WAIT";
+            default -> "UNKNOWN";
+        };
+    }
+
+    /**
+     * The gate's FACET_OCCLUSION_CENSUS fragment (q-facet-v040-1695): cumulative
+     * builds allowed / skipped since construction plus the instantaneous state, so a
+     * leg can read "how many frames actually built the vanilla Hi-Z pyramid, and was
+     * the gate backed off" from the log instead of inferring it. Counters are
+     * cumulative for the gate's lifetime ({@link #reset()} restarts the state machine
+     * on world change but deliberately keeps the totals, matching the census's own
+     * cumulative counters).
+     */
+    String censusFragment() {
+        return String.format(java.util.Locale.ROOT,
+                "hiZGateState=%s hiZGateBuildsAllowed=%d hiZGateBuildsSkipped=%d"
+                        + " hiZGateLowYieldStreak=%d",
+                stateName(), buildsAllowed, buildsSkipped, lowYieldStreak);
+    }
 }

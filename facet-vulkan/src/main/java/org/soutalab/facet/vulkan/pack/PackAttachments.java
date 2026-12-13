@@ -1486,6 +1486,34 @@ final class PackAttachments implements AutoCloseable {
         return activeTargets(outputNames, clear, outputNames, null);
     }
 
+    /** The format shape of one output set: colour formats in output order, plus the depth format (0 when none). */
+    record FormatShape(List<Integer> colorFormats, int depthFormat) {
+    }
+
+    /**
+     * The {@link FormatShape} of {@code outputNames}, read from the target
+     * specs only - for pipeline prewarm (q-facet-v040-1697). Unlike
+     * {@link #activeTargets} this touches no per-frame state (clearArmed,
+     * mip dirtiness, flip parity), so asking for the shape never changes what
+     * the pass that later builds the real targets does.
+     */
+    FormatShape formatShapeOf(List<String> outputNames) {
+        List<Integer> colors = new ArrayList<>();
+        int depthFormat = 0;
+        for (String name : outputNames) {
+            Target target = targets.get(name);
+            if (target == null) {
+                continue;
+            }
+            if (isDepth(target.spec)) {
+                depthFormat = target.spec.format();
+            } else {
+                colors.add(target.spec.format());
+            }
+        }
+        return new FormatShape(colors, depthFormat);
+    }
+
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear, Collection<String> alternateOutputs) {
         return activeTargets(outputNames, clear, alternateOutputs, null);
     }

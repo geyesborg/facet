@@ -1794,6 +1794,32 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean attachmentReadbackRecorded = false;
         boolean seenDeferred = false;
         boolean lodComposedThisFrame = false;
+        // Pack pipeline prewarm (q-facet-v040-1697): submit this frame's
+        // fullscreen passes' base pipelines to the factory's background pool
+        // before the loop starts recording, so their compiles overlap the
+        // shadow/gbuffer work ahead of them. Passes the loop will divert to
+        // the half-res path are skipped - their requests are built from the
+        // half-res targets, not these.
+        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
+                prewarmFullscreenPipeline(passKey(begin.name()), begin.program().orElse(null),
+                        begin.outputTargets(), null);
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
+                prewarmFullscreenPipeline(passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
+                        shadowcomp.outputTargets(), null);
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
+                prewarmFullscreenPipeline(passKey(prepare.name()), prepare.program().orElse(null),
+                        prepare.outputTargets(), prepare.blendSpec());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred
+                    && !shouldRunHalfRes(deferred.halfResPlan(), deferred.outputTargets())) {
+                prewarmFullscreenPipeline(passKey(deferred.name()), deferred.program().orElse(null),
+                        deferred.outputTargets(), deferred.blendSpec());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite
+                    && !shouldRunHalfRes(composite.halfResPlan(), composite.outputTargets())) {
+                prewarmFullscreenPipeline(passKey(composite.name()), composite.program().orElse(null),
+                        composite.outputTargets(), composite.blendSpec());
+            }
+        }
         List<PackExecutionPlan.OrderedPass> orderedPasses = pack.executionPlan().passes();
         for (int passIdx = 0; passIdx < orderedPasses.size(); passIdx++) {
             PackExecutionPlan.OrderedPass pass = orderedPasses.get(passIdx);
@@ -4047,6 +4073,53 @@ public final class PackFrameExecutor implements AutoCloseable {
             i += wc;
         }
         return false;
+    }
+
+    /**
+     * Pack pipeline prewarm (q-facet-v040-1697, seat: issue #1654): hands the
+     * factory one fullscreen pass' base request at the head of the frame's
+     * pass loop, so its driver compile overlaps the shadow and gbuffer
+     * recording that runs before the pass instead of stalling the pass on the
+     * client thread (single lazy creations measured up to 148 ms). The
+     * request mirrors the fullscreen seat's base case exactly - same cache
+     * key, same words, layout, formats and state - so a warmed pipeline is
+     * the pipeline the seat would have created; the seat's early-Z variants
+     * (whose keys carry the {@code #roDepth*} suffixes) and the half-res
+     * diversion keep their synchronous creation, and any prewarm failure
+     * leaves the seat's own creation and error untouched. The format shape
+     * comes from {@link PackAttachments#formatShapeOf}, which reads specs
+     * only and consumes no per-frame state.
+     */
+    private void prewarmFullscreenPipeline(String key,
+            org.soutalab.facet.core.shader.SpirvModuleBundle program,
+            List<String> outputs, BlendStateSpec blendSpec) {
+        if (program == null) {
+            return;
+        }
+        try {
+            PackAttachments.FormatShape shape = attachments.formatShapeOf(outputs);
+            List<Integer> colorFormats = shape.colorFormats();
+            int depthFormat = shape.depthFormat();
+            String cacheKey = key + "@" + colorFormats + "/" + depthFormat
+                    + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
+            if (pipelines.isGraphicsPipelineCached(cacheKey)) {
+                return;
+            }
+            PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
+                    cacheKey,
+                    program.vertexWords(),
+                    stateVariantFragmentWords(key, program.fragmentWords()), null,
+                    descriptors.pipelineLayout(key),
+                    colorFormats, depthFormat,
+                    blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
+                    false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                    org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT,
+                    true, false, 0.0f, SKY_EARLY_Z_MAX_DEPTH_BOUNDS, true);
+            pipelines.prewarmGraphicsPipeline(request);
+        } catch (RuntimeException speculative) {
+            // Prewarm is speculative: the seat re-derives the request on its
+            // own path and surfaces any real failure there.
+        }
     }
 
     private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
