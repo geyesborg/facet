@@ -45,6 +45,18 @@ public final class PanoramaStageReadback {
 
     static final String[] STAGE_NAMES = {"faces", "blur", "composite"};
 
+    /** Faces copied back by the K2 upload readback (the two faces with flat-diag legs). */
+    public static final int[] UPLOAD_READBACK_FACES = {0, 2};
+
+    /** Diag push mode (push.data.z): sampled {@code texture()} identity arm. */
+    public static final int DIAG_MODE_TEXTURE = 1;
+
+    /** Diag push mode (push.data.z): {@code texelFetch} identity arm (K3). */
+    public static final int DIAG_MODE_TEXEL_FETCH = 2;
+
+    /** Probes token selecting the diag arm: {@code facet.debug.panoramaFacesDiagMode=2}. */
+    public static final String DIAG_MODE_PROBE = "facet.debug.panoramaFacesDiagMode";
+
     private PanoramaStageReadback() {
     }
 
@@ -148,6 +160,47 @@ public final class PanoramaStageReadback {
         }
         double denom = pixelCount;
         return new MeanRgba(sumR / denom, sumG / denom, sumB / denom, sumA / denom, pixelCount);
+    }
+
+    /**
+     * Computes exact mean RGBA for packed ARGB pixels (the host-side decoded
+     * face form handed to the sink), in the same channel order the upload
+     * writes to staging: R=(px>>16), G=(px>>8), B=px, A=(px>>>24). K1.
+     */
+    public static MeanRgba computeMeanArgb(int[] argb) {
+        if (argb == null || argb.length == 0) {
+            throw new IllegalArgumentException("argb must be non-empty");
+        }
+        long sumR = 0L;
+        long sumG = 0L;
+        long sumB = 0L;
+        long sumA = 0L;
+        for (int px : argb) {
+            sumR += (px >> 16) & 0xFF;
+            sumG += (px >> 8) & 0xFF;
+            sumB += px & 0xFF;
+            sumA += (px >>> 24) & 0xFF;
+        }
+        double denom = argb.length;
+        return new MeanRgba(sumR / denom, sumG / denom, sumB / denom, sumA / denom, argb.length);
+    }
+
+    /** Formats one {@code FACET_PANORAMA_DECODED} log line (K1 host decode mean). */
+    public static String formatDecodedLine(int face, long generation, MeanRgba mean) {
+        return String.format(Locale.ROOT,
+                "[Facet] FACET_PANORAMA_DECODED face=%d gen=%d pixels=%d"
+                        + " meanR=%.3f meanG=%.3f meanB=%.3f meanA=%.3f",
+                face, generation, mean.pixels(),
+                mean.meanR(), mean.meanG(), mean.meanB(), mean.meanA());
+    }
+
+    /** Formats one {@code FACET_PANORAMA_UPLOAD} log line (K2 device-side upload readback mean). */
+    public static String formatUploadLine(int face, long generation, MeanRgba mean) {
+        return String.format(Locale.ROOT,
+                "[Facet] FACET_PANORAMA_UPLOAD face=%d gen=%d pixels=%d"
+                        + " meanR=%.3f meanG=%.3f meanB=%.3f meanA=%.3f",
+                face, generation, mean.pixels(),
+                mean.meanR(), mean.meanG(), mean.meanB(), mean.meanA());
     }
 
     /** Formats one {@code FACET_PANORAMA_STAGE} log line with root-locale decimals. */

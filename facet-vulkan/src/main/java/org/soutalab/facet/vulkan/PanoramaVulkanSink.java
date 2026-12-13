@@ -170,6 +170,9 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     private long compositeView;
     private long readbackBuffer;
     private long readbackMemory;
+    private long uploadReadbackBuffer;
+    private long uploadReadbackMemory;
+    private boolean uploadReadbackPending;
     private FullscreenPassPipeline facePipeline;
     private FullscreenPassPipeline blurPipeline;
     private FullscreenPassPipeline compositePipeline;
@@ -277,10 +280,13 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     double yawDeg = -panoramaTimer * 0.1;
                     int diagFace = FacetDebugFlags.probeInt(
                             "facet.debug.panoramaFacesDiagFace", -1);
+                    int diagMode = FacetDebugFlags.probeInt(
+                            PanoramaStageReadback.DIAG_MODE_PROBE,
+                            PanoramaStageReadback.DIAG_MODE_TEXTURE);
                     push.asFloatBuffer()
                             .put(0, (float) Math.toRadians(pitchDeg))
                             .put(1, (float) Math.toRadians(yawDeg))
-                            .put(2, diagFace >= 0 ? 1.0f : 0.0f)
+                            .put(2, diagFace >= 0 ? (float) diagMode : 0.0f)
                             .put(3, (float) Math.max(diagFace, 0));
                     facePipeline.draw(cmd, stack, null, push, set);
                 } finally {
@@ -400,6 +406,10 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         stageReadbackThisFrame = false;
         try {
             context.endCommands(finished);
+            if (uploadReadbackPending) {
+                uploadReadbackPending = false;
+                emitUploadReadback(frameStack);
+            }
             if (doReadback) {
                 emitStageReadback(frameStack);
             }
@@ -427,7 +437,8 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         }
         if (faceImage == 0) {
             long[] image = createImage(PanoramaNativeGate.FACE_COUNT,
-                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, stack);
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                            | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, stack);
             faceImage = image[0];
             faceMemory = image[1];
             faceArrayView = createView(faceImage, VK_IMAGE_VIEW_TYPE_2D_ARRAY,
@@ -537,6 +548,12 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                 if (argb == null || argb.length != SIZE * SIZE) {
                     throw new IllegalStateException("face " + face + " pixels missing or wrong size");
                 }
+                if (PanoramaStageReadback.isEnabled()) {
+                    // K1: host decode mean of the exact argb handed to staging.
+                    System.out.println(PanoramaStageReadback.formatDecodedLine(
+                            face, faces.generation(),
+                            PanoramaStageReadback.computeMeanArgb(argb)));
+                }
                 ByteBuffer faceBuffer = mapped.slice();
                 faceBuffer.position(face * FACE_BYTES);
                 for (int px : argb) {
@@ -560,6 +577,29 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             }
             vkCmdCopyBufferToImage(cmd, staging, faceImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
             uploadedGeneration = faces.generation();
+            if (PanoramaStageReadback.isEnabled()) {
+                // K2: copy faces 0/2 back from the device image in the same
+                // command buffer; the mean is emitted after the submit fence.
+                if (uploadReadbackBuffer == 0) {
+                    createUploadReadbackBuffer(stack);
+                }
+                transition(stack, faceImage, PanoramaNativeGate.FACE_COUNT,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+                VkBufferImageCopy.Buffer uploadRegions = VkBufferImageCopy.calloc(
+                        PanoramaStageReadback.UPLOAD_READBACK_FACES.length, stack);
+                for (int slot = 0; slot < PanoramaStageReadback.UPLOAD_READBACK_FACES.length; slot++) {
+                    uploadRegions.get(slot).bufferOffset((long) slot * FACE_BYTES)
+                            .bufferRowLength(0).bufferImageHeight(0);
+                    uploadRegions.get(slot).imageSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                            PanoramaStageReadback.UPLOAD_READBACK_FACES[slot], 1);
+                    uploadRegions.get(slot).imageExtent().set(SIZE, SIZE, 1);
+                }
+                vkCmdCopyImageToBuffer(cmd, faceImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        uploadReadbackBuffer, uploadRegions);
+                uploadReadbackPending = true;
+            }
             // Staging is freed by the retire queue after the submit completes:
             // endCommands waits on its fence, so by the next beginFrame this is idle.
             long s = staging;
@@ -618,6 +658,68 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     private static void check(int result, String what) {
         if (result != VK_SUCCESS) {
             throw new IllegalStateException(what + " failed with Vulkan result " + result);
+        }
+    }
+
+    private void createUploadReadbackBuffer(MemoryStack stack) {
+        long buffer = 0;
+        long memory = 0;
+        try {
+            LongBuffer handle = stack.mallocLong(1);
+            int total = FACE_BYTES * PanoramaStageReadback.UPLOAD_READBACK_FACES.length;
+            VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack).sType$Default()
+                    .size(total).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
+            check(vkCreateBuffer(device, bufferInfo, null, handle), "panorama upload readback buffer");
+            buffer = handle.get(0);
+            VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
+            vkGetBufferMemoryRequirements(device, buffer, requirements);
+            VkMemoryAllocateInfo allocate = VkMemoryAllocateInfo.calloc(stack).sType$Default()
+                    .allocationSize(requirements.size())
+                    .memoryTypeIndex(context.memoryTypeIndex(requirements.memoryTypeBits(),
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            "panorama upload readback"));
+            check(VulkanContext.allocateMemory(device, allocate, handle, "panoramaUploadReadback"),
+                    "panorama upload readback memory");
+            memory = handle.get(0);
+            check(vkBindBufferMemory(device, buffer, memory, 0), "panorama upload readback bind");
+            uploadReadbackBuffer = buffer;
+            uploadReadbackMemory = memory;
+            buffer = 0;
+            memory = 0;
+        } finally {
+            if (buffer != 0) {
+                vkDestroyBuffer(device, buffer, null);
+            }
+            if (memory != 0) {
+                VulkanContext.freeMemory(device, memory);
+            }
+        }
+    }
+
+    /** Maps the K2 upload readback buffer after the submit fence; never throws into the frame path. */
+    private void emitUploadReadback(MemoryStack stack) {
+        int total = FACE_BYTES * PanoramaStageReadback.UPLOAD_READBACK_FACES.length;
+        boolean mapped = false;
+        try {
+            org.lwjgl.PointerBuffer data = stack.mallocPointer(1);
+            check(vkMapMemory(device, uploadReadbackMemory, 0, total, 0, data),
+                    "panorama upload readback map");
+            mapped = true;
+            ByteBuffer bytes = MemoryUtil.memByteBuffer(data.get(0), total);
+            for (int slot = 0; slot < PanoramaStageReadback.UPLOAD_READBACK_FACES.length; slot++) {
+                PanoramaStageReadback.MeanRgba mean = PanoramaStageReadback.computeMeanRgba(
+                        bytes, slot * FACE_BYTES, SIZE * SIZE);
+                System.out.println(PanoramaStageReadback.formatUploadLine(
+                        PanoramaStageReadback.UPLOAD_READBACK_FACES[slot],
+                        uploadedGeneration, mean));
+            }
+        } catch (Throwable failure) {
+            System.out.println("[Facet] FACET_PANORAMA_UPLOAD failed: " + failure);
+        } finally {
+            if (mapped) {
+                vkUnmapMemory(device, uploadReadbackMemory);
+            }
         }
     }
 
@@ -712,6 +814,14 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
 
     /** Destroys device objects; call only when the device is idle. */
     public void close() {
+        if (uploadReadbackBuffer != 0) {
+            vkDestroyBuffer(device, uploadReadbackBuffer, null);
+            uploadReadbackBuffer = 0;
+        }
+        if (uploadReadbackMemory != 0) {
+            VulkanContext.freeMemory(device, uploadReadbackMemory);
+            uploadReadbackMemory = 0;
+        }
         if (readbackBuffer != 0) {
             vkDestroyBuffer(device, readbackBuffer, null);
             readbackBuffer = 0;
