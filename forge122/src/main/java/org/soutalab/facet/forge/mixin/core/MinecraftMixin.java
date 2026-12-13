@@ -111,12 +111,11 @@ public class MinecraftMixin {
         }
         GameLoopTiming.blitStarted();
         try {
-            boolean borrowLive = facet$mainPresentBorrowLive();
-            // q-facet-v040-1764 (#1654): file the borrow state beside the blit bracket, so a
-            // strong type-B frame's FACET_FRAME_TAIL row says whether its closing blit was
-            // skipped over a live borrow or fell through to the immediate-path composite.
-            org.soutalab.facet.vulkan.FrameBudgetTimings.restBorrowObserved(borrowLive);
-            if (SKIP_SELF_COMPOSITE_BLIT && borrowLive) {
+            if (SKIP_SELF_COMPOSITE_BLIT && facet$mainPresentBorrowLive()) {
+                // q-facet-v040-1764 (#1654): file the borrow state beside the blit bracket, so a
+                // strong type-B frame's FACET_FRAME_TAIL row says whether its closing blit was
+                // skipped over a live borrow or fell through to the immediate-path composite.
+                org.soutalab.facet.vulkan.FrameBudgetTimings.restBorrowObserved(true);
                 // Final-form Step 3: the frame drew straight into the borrowed swapchain image, so the
                 // composite's only possible output - the main image copied onto itself - is one the
                 // compositor already refuses downstream (NativeFramebufferCompositor's self-copy skip).
@@ -129,6 +128,7 @@ public class MinecraftMixin {
                 }
                 return;
             }
+            org.soutalab.facet.vulkan.FrameBudgetTimings.restBorrowObserved(false);
             org.soutalab.facet.vulkan.FrameBudgetTimings.restBracketBegin(
                     org.soutalab.facet.vulkan.FrameBudgetTimings.REST_BRACKET_BLIT);
             try {
