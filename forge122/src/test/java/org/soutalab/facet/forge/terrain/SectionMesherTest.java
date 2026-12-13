@@ -479,8 +479,29 @@ class SectionMesherTest {
     }
 
     @Test
+    void netherrackMergesLikeAPlainBlock() {
+        Stub stub = new Stub();
+        stub.rows[STONE].variantClass = FaceVariants.TUMBLED;
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 0; x < 16; x++) {
+            for (int z = 0; z < 16; z++) {
+                set(snap, x, 0, z, STONE);
+            }
+        }
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, out.axisCount(0));
+        for (int i = 0; i < 6; i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            assertEquals(FaceVariants.TUMBLED, q.variantClass());
+            assertEquals(0, q.orientation());
+            assertEquals(16, q.extentU());
+            assertEquals(q.axis() == 1 ? 16 : 1, q.extentV());
+        }
+    }
+
+    @Test
     void singleBlockFacesCarryVanillasPickForTheirPosition() {
-        for (int variantClass = 1; variantClass <= 3; variantClass++) {
+        for (int variantClass = 1; variantClass <= 4; variantClass++) {
             Stub stub = new Stub();
             stub.rows[STONE].variantClass = variantClass;
             WorldSectionSnapshot snap = snapshot();
@@ -498,9 +519,10 @@ class SectionMesherTest {
                 }
                 horizontals++;
                 int blockY = q.negativeFacing() ? q.minY() : q.minY() - 1;
-                int pick = FaceVariants.pick(snap.sectionX() * 16 + q.minX(),
-                        snap.sectionY() * 16 + blockY, snap.sectionZ() * 16 + q.minZ());
-                assertEquals(FaceVariants.orientation(variantClass, true, pick), q.orientation());
+                int pick = FaceVariants.positionPick(snap.sectionX() * 16 + q.minX(),
+                        snap.sectionY() * 16 + blockY, snap.sectionZ() * 16 + q.minZ()) % FaceVariants.variants(variantClass);
+                assertEquals(FaceVariants.orientation(variantClass, q.negativeFacing() ? 0 : 1, pick),
+                        q.orientation());
                 assertEquals(1, q.extentV(), "the swap bit stays out of the extent");
                 assertEquals(stub.rows[STONE].texture, q.textureIndex());
                 seen |= 1 << pick;

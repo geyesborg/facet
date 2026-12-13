@@ -278,7 +278,7 @@ public final class FacetTerrainFetch {
                     if (mirrorU) {
                         corner.x = 1.0 - corner.x;
                     }
-                    uint extentU = (q.y & 31u) + 1u;
+                    uint extentU = (q.y & 15u) + 1u;
                     uint extentV = ((q.y >> 6) & 15u) + 1u;
                     vec3 local = minCorner;
                     if (axis == 0u) {
@@ -736,7 +736,7 @@ public final class FacetTerrainFetch {
                 if (mirrorU) {
                     corner.x = 1.0 - corner.x;
                 }
-                uint extentU = (q.y & 31u) + 1u;
+                uint extentU = (q.y & 15u) + 1u;
                 uint extentV = ((q.y >> 6) & 15u) + 1u;
                 vec3 local = minCorner;
                 if (axis == 0u) {

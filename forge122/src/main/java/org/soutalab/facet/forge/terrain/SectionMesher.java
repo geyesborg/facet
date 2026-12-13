@@ -858,9 +858,10 @@ public final class SectionMesher {
         if (variantClass != FaceVariants.NONE) {
             if (extentU == 1 && extentV == 1) {
                 // One block: pick here, so no vertex has to repeat the position hash.
-                int orientation = FaceVariants.orientation(variantClass, axis == 1, FaceVariants.pick(
-                        snapshot.sectionX() * 16 + cellX, snapshot.sectionY() * 16 + cellY,
-                        snapshot.sectionZ() * 16 + cellZ));
+                int pick = FaceVariants.positionPick(snapshot.sectionX() * 16 + cellX,
+                        snapshot.sectionY() * 16 + cellY, snapshot.sectionZ() * 16 + cellZ);
+                int orientation = FaceVariants.orientation(variantClass, dir,
+                        pick % FaceVariants.variants(variantClass));
                 w0 = PackedAxisQuad.withOrientationFlips(w0, orientation);
                 w1 = PackedAxisQuad.withOrientationSwap(w1, orientation);
             } else {

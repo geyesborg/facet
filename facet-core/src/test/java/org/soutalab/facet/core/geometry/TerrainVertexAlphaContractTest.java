@@ -60,7 +60,7 @@ class TerrainVertexAlphaContractTest {
         for (int alpha = 0; alpha <= 255; alpha++) {
             PackedAxisQuad quad = PackedAxisQuad.of(
                     63, 63, 63, 2, true,
-                    32, 16, (1 << 20) - 1,
+                    16, 16, (1 << 20) - 1,
                     PackedAxisQuad.CELL_MASK, PackedAxisQuad.CELL_MASK, 15, 15, 255,
                     255, 255, 255, PackedAxisQuad.FLAG_TINT_PRESENT, alpha);
             assertEquals(alpha, quad.alpha(), "alpha " + alpha);

@@ -30,14 +30,14 @@ class CutoutFragmentSeparationContractTest {
                 "the axis vertex stage forwards the record's first two words");
         assertTrue(Lane1Shaders.AXIS_VERTEX.contains("fragFaceWords = q.xy;"),
                 "the words are forwarded untouched");
-        assertTrue(FaceVariants.MERGED_GLSL.contains("FACET_MERGED_MASK = 0x3DFu;"),
+        assertTrue(FaceVariants.MERGED_GLSL.contains("FACET_MERGED_MASK = 0x3CFu;"),
                 "the mask the fragment stages test");
         int everyOtherBit = PackedAxisQuad.withVariantClass(
-                PackedAxisQuad.withOrientationSwap(PackedAxisQuad.packWord1(1, 1, (1 << 20) - 1), 7), 3);
-        assertEquals(0, everyOtherBit & 0x3DF, "a single-cell quad never reads as merged");
+                PackedAxisQuad.withOrientationSwap(PackedAxisQuad.packWord1(1, 1, (1 << 20) - 1), 7), 7);
+        assertEquals(0, everyOtherBit & 0x3CF, "a single-cell quad never reads as merged");
         for (int extent = 2; extent <= 16; extent++) {
-            assertTrue((PackedAxisQuad.packWord1(extent, 1, 0) & 0x3DF) != 0);
-            assertTrue((PackedAxisQuad.packWord1(1, extent, 0) & 0x3DF) != 0);
+            assertTrue((PackedAxisQuad.packWord1(extent, 1, 0) & 0x3CF) != 0);
+            assertTrue((PackedAxisQuad.packWord1(1, extent, 0) & 0x3CF) != 0);
         }
     }
 

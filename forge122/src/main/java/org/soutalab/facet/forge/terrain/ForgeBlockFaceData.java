@@ -1950,24 +1950,21 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return hasFullSpriteUv(quad, dir, 0);
     }
 
-    /** Seeds tried per face; far above the four variants a class describes. */
-    private static final int VARIANT_PROBES = 32;
-
     /**
      * The {@link FaceVariants} class of one axis face. Vanilla picks a weighted variant as
      * {@code abs((int) seed >> 16) % totalWeight}, so the seeds {@code k << 16} walk through the
-     * variants in order. A class applies only when that walk repeats every four steps and the
-     * variants differ in nothing but the orientation of the same full sprite. Any other face keeps
-     * its first variant.
+     * variants in order. A class applies only when the variants differ in nothing but the
+     * orientation of the same full sprite. Any other face keeps its first variant.
      */
     static int variantClassOf(IBakedModel model, IBlockState state, int dir) {
-        if (!(model instanceof WeightedBakedModel)) {
+        if (!(model instanceof WeightedBakedModel weighted)
+                || weighted.totalWeight > FaceVariants.MAX_VARIANTS) {
             return FaceVariants.NONE;
         }
         EnumFacing facing = EnumFacing.VALUES[dir];
-        int[] orientations = new int[FaceVariants.VARIANTS];
+        int[] orientations = new int[weighted.totalWeight];
         BakedQuad first = null;
-        for (int k = 0; k < VARIANT_PROBES; k++) {
+        for (int k = 0; k < orientations.length; k++) {
             List<BakedQuad> quads = safeQuads(model, state, facing, (long) k << 16);
             if (quads.size() != 1) {
                 return FaceVariants.NONE;
@@ -1979,17 +1976,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     || bakedAlphaByte(quad) != bakedAlphaByte(first)) {
                 return FaceVariants.NONE;
             }
-            int orientation = fullSpriteOrientation(quad, dir);
-            if (orientation < 0) {
-                return FaceVariants.NONE;
-            }
-            if (k < FaceVariants.VARIANTS) {
-                orientations[k] = orientation;
-            } else if (orientations[k % FaceVariants.VARIANTS] != orientation) {
+            orientations[k] = fullSpriteOrientation(quad, dir);
+            if (orientations[k] < 0) {
                 return FaceVariants.NONE;
             }
         }
-        return FaceVariants.classify(TerrainDirs.AXIS[dir] == 1, orientations);
+        return FaceVariants.classify(dir, orientations);
     }
 
     /** How a full-sprite face is turned or mirrored against its canonical form, or -1. */

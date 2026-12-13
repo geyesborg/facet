@@ -8,8 +8,10 @@ import net.minecraft.client.renderer.block.model.ItemOverrideList;
 import net.minecraft.client.renderer.block.model.WeightedBakedModel;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.init.Bootstrap;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.block.state.IBlockState;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.FaceVariants;
 
@@ -31,6 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * assignments escape to the general pool per the UV ruling's section 5.3 invariant.
  */
 class ForgeBlockFaceDataCanonicalUvTest {
+
+    @BeforeAll
+    static void bootstrapRegistries() {
+        Bootstrap.register();
+    }
 
     /** FaceBakery's per-facing corner positions (x, y, z per corner, vertex order). */
     private static final float[][][] FACE_CORNERS = {
@@ -322,5 +329,18 @@ class ForgeBlockFaceDataCanonicalUvTest {
                 .add(cube(sprite, 0, 3), 1).add(cube(sprite, 1, 2), 1).build();
         assertEquals(FaceVariants.NONE, classOf(otherSprite, TerrainDirs.SOUTH));
         assertEquals(FaceVariants.NONE, classOf(cube(sprite, 0, 0), TerrainDirs.SOUTH));
+    }
+
+    @Test
+    void sixteenTurnsAreOneClass() {
+        TextureAtlasSprite sprite = sprite();
+        WeightedBakedModel.Builder netherrack = new WeightedBakedModel.Builder();
+        for (int v = 0; v < 16; v++) {
+            netherrack.add(cube(sprite, FaceVariants.orientation(FaceVariants.TUMBLED, TerrainDirs.SOUTH, v),
+                    FaceVariants.orientation(FaceVariants.TUMBLED, TerrainDirs.UP, v)), 1);
+        }
+        IBakedModel model = netherrack.build();
+        assertEquals(FaceVariants.TUMBLED, classOf(model, TerrainDirs.SOUTH));
+        assertEquals(FaceVariants.TUMBLED, classOf(model, TerrainDirs.UP));
     }
 }

@@ -1,12 +1,12 @@
 package org.soutalab.facet.core.geometry;
 
 /**
- * The random orientation vanilla gives the faces of blocks such as stone, dirt, sand and grass.
+ * The random orientation vanilla gives the faces of blocks such as stone, dirt and netherrack.
  *
- * <p>Their block states list four equally weighted variants that differ only in how each face's
+ * <p>Their block states list equally weighted variants that differ only in how each face's
  * sprite is turned or mirrored, and vanilla picks one from the block position. A
- * single-block face carries the picked orientation. A greedy-merged face carries only a two-bit
- * class (which list of four orientations it follows), and the fragment stage repeats vanilla's
+ * single-block face carries the picked orientation. A greedy-merged face carries only a
+ * class (which list of orientations it follows), and the fragment stage repeats vanilla's
  * pick for each block. Faces with different orientations therefore still merge, and the record
  * does not grow.
  *
@@ -17,7 +17,9 @@ package org.soutalab.facet.core.geometry;
  *   <li>1: mirrored variants with a half turn (stone, bedrock). The half turn is about the Y axis,
  *       so it shows on the horizontal faces only;</li>
  *   <li>2 and 3: quarter turns about the Y axis (dirt, sand, grass top), in the two directions the
- *       up and down faces see. Horizontal faces only.</li>
+ *       up and down faces see. Horizontal faces only;</li>
+ *   <li>4: the sixteen quarter turns about X and then Y (netherrack). Every face turns, and each
+ *       side follows its own list.</li>
  * </ul>
  */
 public final class FaceVariants {
@@ -30,15 +32,22 @@ public final class FaceVariants {
     public static final int MIRRORED = 1;
     public static final int TURNED = 2;
     public static final int TURNED_REVERSE = 3;
+    public static final int TUMBLED = 4;
 
-    /** The number of variants every class describes. */
-    public static final int VARIANTS = 4;
+    /** The most variants a class describes. */
+    public static final int MAX_VARIANTS = 16;
 
     /** Orientation of variant {@code i} in bits {@code 4 * i .. 4 * i + 2}. */
     private static final int MIRRORED_SIDE = pack(0, FLIP_U, 0, FLIP_U);
     private static final int MIRRORED_HORIZONTAL = pack(0, FLIP_U, FLIP_U | FLIP_V, FLIP_V);
     private static final int TURNED_TABLE = pack(0, SWAP | FLIP_U, FLIP_U | FLIP_V, SWAP | FLIP_V);
     private static final int TURNED_REVERSE_TABLE = pack(0, SWAP | FLIP_V, FLIP_U | FLIP_V, SWAP | FLIP_U);
+
+    /** The orientation of 0 to 3 quarter turns, 4 bits each. */
+    private static final int QUARTER_TURNS = TURNED_TABLE;
+    /** {@link #TUMBLED}: the quarter turns of variant {@code i} in bits {@code 2 * i}, per side (D, U, N, S, W, E). */
+    private static final int[] TUMBLED_TABLE = {
+            0xF7A25D08, 0xD52A7F80, 0x6C20E4A8, 0xE4A86C20, 0xA86C20E4, 0x20E4A86C};
 
     /**
      * The shader side of this class, shared by the built-in and the shader-pack vertex stages.
@@ -49,13 +58,18 @@ public final class FaceVariants {
                 if (variantClass == 1u) return horizontal ? %du : %du;
                 return variantClass == 2u ? %du : %du;
             }
-            // MathHelper.getPositionRandom; only its low 32 bits reach the pick.
-            uint facet_pickOrientation(uint table, uint xTerm, uint y, uint zTerm) {
-                uint h = xTerm ^ zTerm ^ y;
+            // Class 4: quarter turns of the sixteen variants, 2 bits each.
+            uint facet_tumbledTable(uint axis, bool negativeFacing) {
+                if (axis == 0u) return negativeFacing ? %du : %du;
+                if (axis == 1u) return negativeFacing ? %du : %du;
+                return negativeFacing ? %du : %du;
+            }
+            // MathHelper.getPositionRandom, then WeightedBakedModel's abs((int) random >> 16).
+            // Only the low 32 bits of the random reach it.
+            uint facet_positionPick(ivec3 block) {
+                uint h = (uint(block.x) * 3129871u) ^ (uint(block.z) * 116129781u) ^ uint(block.y);
                 h = h * (h * 42317861u + 11u);
-                // WeightedBakedModel: abs((int) random >> 16) %% total weight.
-                uint pick = uint(abs(int(h) >> 16)) & 3u;
-                return (table >> (pick * 4u)) & 7u;
+                return uint(abs(int(h) >> 16));
             }
             // A single-block face carries its own orientation, every other face carries 0.
             uint facet_unitOrientation(uint word0, uint word1) {
@@ -67,7 +81,8 @@ public final class FaceVariants {
                 if ((orientation & 2u) != 0u) uv.y = 1.0 - uv.y;
                 return uv;
             }
-            """.formatted(MIRRORED_HORIZONTAL, MIRRORED_SIDE, TURNED_TABLE, TURNED_REVERSE_TABLE);
+            """.formatted(MIRRORED_HORIZONTAL, MIRRORED_SIDE, TURNED_TABLE, TURNED_REVERSE_TABLE,
+            unsigned(4), unsigned(5), unsigned(0), unsigned(1), unsigned(2), unsigned(3));
 
     /**
      * The fragment side of a greedy-merged face: the pick for the block under each fragment, from
@@ -76,9 +91,9 @@ public final class FaceVariants {
      */
     public static final String MERGED_GLSL = """
             // The extent bits of word1: any set one means the face spans several blocks.
-            const uint FACET_MERGED_MASK = 0x3DFu;
+            const uint FACET_MERGED_MASK = 0x3CFu;
             // The variant class of a merged face, in word1.
-            const uint FACET_CLASS_MASK = 0xC00u;
+            const uint FACET_CLASS_MASK = 0xC10u;
             uint facet_mergedOrientation(uint word0, uint word1, ivec3 section, vec2 localUv) {
                 uint axis = (word0 >> 18u) & 3u;
                 bool negativeFacing = ((word0 >> 20u) & 1u) != 0u;
@@ -90,21 +105,29 @@ public final class FaceVariants {
                 bool flipU = (axis == 0u && !negativeFacing) || (axis == 2u && negativeFacing);
                 bool flipV = (axis != 1u) || negativeFacing;
                 ivec2 tile = ivec2(floor(localUv));
-                if (flipU) tile.x = int(word1 & 31u) - tile.x;
+                if (flipU) tile.x = int(word1 & 15u) - tile.x;
                 if (flipV) tile.y = int((word1 >> 6u) & 15u) - tile.y;
                 if (axis == 0u) block += ivec3(plane, tile.y, tile.x);
                 else if (axis == 1u) block += ivec3(tile.x, plane, tile.y);
                 else block += ivec3(tile.x, tile.y, plane);
-                return facet_pickOrientation(facet_variantTable((word1 >> 10u) & 3u, axis == 1u),
-                        uint(block.x) * 3129871u, uint(block.y), uint(block.z) * 116129781u);
+                uint pick = facet_positionPick(block);
+                if ((word1 & 16u) != 0u) {
+                    uint turns = (facet_tumbledTable(axis, negativeFacing) >> ((pick & 15u) * 2u)) & 3u;
+                    return (%du >> (turns * 4u)) & 7u;
+                }
+                return (facet_variantTable((word1 >> 10u) & 3u, axis == 1u) >> ((pick & 3u) * 4u)) & 7u;
             }
-            """;
+            """.formatted(QUARTER_TURNS);
 
     private FaceVariants() {
     }
 
     private static int pack(int v0, int v1, int v2, int v3) {
         return v0 | (v1 << 4) | (v2 << 8) | (v3 << 12);
+    }
+
+    private static long unsigned(int side) {
+        return Integer.toUnsignedLong(TUMBLED_TABLE[side]);
     }
 
     private static int table(int variantClass, boolean horizontal) {
@@ -116,34 +139,50 @@ public final class FaceVariants {
         };
     }
 
-    /** The orientation of variant {@code variant} of a class. */
-    public static int orientation(int variantClass, boolean horizontal, int variant) {
-        return (table(variantClass, horizontal) >>> (variant * 4)) & 7;
+    /** The number of variants a class picks from. */
+    public static int variants(int variantClass) {
+        return variantClass == TUMBLED ? MAX_VARIANTS : 4;
     }
 
     /**
-     * The class whose four orientations are exactly {@code orientations}, or {@link #NONE} when the
-     * record cannot express them (the face then keeps its first variant).
+     * The orientation of variant {@code variant} of a class.
+     *
+     * @param side the facing in {@code EnumFacing} order (down, up, north, south, west, east)
      */
-    public static int classify(boolean horizontal, int[] orientations) {
-        if (orientations.length != VARIANTS) {
-            return NONE;
+    public static int orientation(int variantClass, int side, int variant) {
+        if (variantClass == TUMBLED) {
+            int turns = (TUMBLED_TABLE[side] >>> (variant * 2)) & 3;
+            return (QUARTER_TURNS >>> (turns * 4)) & 7;
         }
-        int packed = pack(orientations[0], orientations[1], orientations[2], orientations[3]);
-        int last = horizontal ? TURNED_REVERSE : MIRRORED;
-        for (int variantClass = MIRRORED; variantClass <= last; variantClass++) {
-            if (table(variantClass, horizontal) == packed) {
+        return (table(variantClass, side < 2) >>> (variant * 4)) & 7;
+    }
+
+    /**
+     * The class whose orientations on this side are exactly {@code orientations}, or {@link #NONE}
+     * when no class matches (the face then keeps its first variant).
+     */
+    public static int classify(int side, int[] orientations) {
+        for (int variantClass = MIRRORED; variantClass <= TUMBLED; variantClass++) {
+            boolean horizontalOnly = variantClass == TURNED || variantClass == TURNED_REVERSE;
+            if (orientations.length != variants(variantClass) || (horizontalOnly && side >= 2)) {
+                continue;
+            }
+            boolean same = true;
+            for (int variant = 0; same && variant < orientations.length; variant++) {
+                same = orientations[variant] == orientation(variantClass, side, variant);
+            }
+            if (same) {
                 return variantClass;
             }
         }
         return NONE;
     }
 
-    /** The variant vanilla picks at a block position, as the shader computes it. */
-    public static int pick(int x, int y, int z) {
+    /** Vanilla's position pick, to be taken modulo the total weight, as the shader computes it. */
+    public static int positionPick(int x, int y, int z) {
         int h = (x * 3129871) ^ (z * 116129781) ^ y;
         h = h * h * 42317861 + h * 11;
-        return Math.abs(h >> 16) & (VARIANTS - 1);
+        return Math.abs(h >> 16);
     }
 
     /** Applies an orientation to a sprite-local UV, writing the result into {@code out}. */
