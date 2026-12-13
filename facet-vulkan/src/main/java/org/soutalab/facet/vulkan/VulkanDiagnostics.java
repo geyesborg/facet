@@ -1,6 +1,5 @@
 package org.soutalab.facet.vulkan;
 
-import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.harness.HarnessConfig;
 
 /**
@@ -23,17 +22,31 @@ public final class VulkanDiagnostics {
     public static final String PROPERTY = "facet.vulkan.diagnostics";
 
     /**
-     * The switch, the Vulkan validation layer, and nothing else.
+     * The switch, the Vulkan validation layer, and nothing else - with the switch's explicit value
+     * winning over the layer term.
      * <p>
      * {@code facet.validation} used to count as a trigger, and it is the acceptance fixture's own switch - the leg
      * runner always passes it - so every KPI leg ran with the renderer's repeating censuses on: the target census
      * alone is documented at ~0.5-1.0 ms a frame for this scene. A fixture switch is not a reason to spend that in the
      * frame being measured. A run that wants the lines asks for them with {@code facet.vulkan.diagnostics}, which the
      * leg runner can pass when a leg's purpose is the census rather than the frame time.
+     * <p>
+     * The layer term reintroduced the same spend through the back door: the harness defaults
+     * {@code vulkanValidation} on, so a KPI leg that kept the Khronos layer for correctness also kept every
+     * census - and an explicit {@code -Dfacet.vulkan.diagnostics=false} was silently ignored, because the
+     * resolution was a plain OR. Measured on the title screen (RTX 4080, 3840x2160, issue #1561): the
+     * diagnostics-plus-batch-timings spend is a large share of the remaining gap to the 240 Hz line, so a
+     * frame-time leg needs a way to decline the instruments without declining the validation layer.
+     * An explicit property value is that decline (or request); only a run that names no value falls
+     * back to the layer term, so census legs keep their current default.
      */
-    private static final boolean ENABLED =
-            DebugProps.bool(PROPERTY)
-                    || HarnessConfig.bool("vulkanValidation", true);
+    private static final boolean ENABLED = facet$resolveEnabled(
+            System.getProperty(PROPERTY), HarnessConfig.bool("vulkanValidation", true));
+
+    /** The launch-time resolution: an explicit property value wins; absent, the validation term decides. */
+    static boolean facet$resolveEnabled(String explicit, boolean validationRequested) {
+        return explicit != null ? Boolean.parseBoolean(explicit.trim()) : validationRequested;
+    }
 
     /**
      * The video settings screen's override, or null when unset: the launch-time
