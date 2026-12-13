@@ -153,6 +153,59 @@ public final class CaptureUploadContext implements TextureUploadContext {
         }
         System.out.println("[Facet] FACET_BIND seat=" + seat + " target=0x"
                 + Integer.toHexString(target) + " texture=" + texture);
+        if ("gsm-mixin".equals(seat)) {
+            facet$bindCallerCensus(texture);
+        }
+    }
+
+    private static final AtomicInteger BIND_CALLER_CENSUS_LINES = new AtomicInteger(8192);
+
+    /**
+     * The caller census for #1608 (q-1656), seated on the bind census's gsm-mixin seat only:
+     * q-1654 proved the established tile IS bound in a patch context (165 binds, all gsm-mixin)
+     * yet no patch upload follows, while its siblings bind about twice as often and do upload.
+     * The remaining discriminator is WHO binds each watched name: the mod's draw path (binding
+     * a tile to render it) or its upload path (binding a tile to write dirty chunks into it).
+     * Every watched gsm-mixin bind therefore also prints its caller signature - the first
+     * non-infrastructure frames above the bind, with full class names so the mod's own packages
+     * stay readable - and a leg can split the established tile's binds from the siblings' by
+     * caller. The stack is only walked for watched names at this one seat, and the line budget
+     * matches the bind census's own. Armed by the same probe as the filing census.
+     */
+    private static void facet$bindCallerCensus(int texture) {
+        if (BIND_CALLER_CENSUS_LINES.getAndDecrement() <= 0) {
+            return;
+        }
+        System.out.println("[Facet] FACET_BIND_CALLER seat=gsm-mixin texture=" + texture
+                + " callers=[" + facet$bindCallerSignature(Thread.currentThread().getStackTrace()) + "]");
+    }
+
+    /**
+     * The caller signature {@link #facet$bindCallerCensus} prints: up to six frames above the
+     * bind, skipping the census's own frames, the mixin/GL infrastructure the bind arrives
+     * through (Facet, SpongePowered, LWJGL, and the vanilla {@code GlStateManager} frame the
+     * mixin replaces), formatted as {@code full.ClassName.method} joined by {@code " <- "}.
+     * Line numbers are left out so repeated binds from one call site aggregate to one signature.
+     */
+    static String facet$bindCallerSignature(StackTraceElement[] stack) {
+        StringBuilder callers = new StringBuilder();
+        int taken = 0;
+        for (StackTraceElement frame : stack) {
+            String className = frame.getClassName();
+            if (className.startsWith("org.soutalab.facet.") || className.startsWith("org.spongepowered.")
+                    || className.startsWith("org.lwjgl.") || className.startsWith("java.lang.")
+                    || className.equals("net.minecraft.client.renderer.GlStateManager")) {
+                continue;
+            }
+            if (taken > 0) {
+                callers.append(" <- ");
+            }
+            callers.append(className).append('.').append(frame.getMethodName());
+            if (++taken >= 6) {
+                break;
+            }
+        }
+        return callers.toString();
     }
 
     /** Bounded: a run reports the first few large re-specifications and deletions. */
