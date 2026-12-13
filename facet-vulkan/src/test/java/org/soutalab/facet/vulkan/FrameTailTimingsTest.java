@@ -51,6 +51,12 @@ class FrameTailTimingsTest {
         row.outsideOtherCpuNanos = 2_500_000L;
         row.outsideTopOtherCpuNanos = 2_000_000L;
         row.outsideTopThreadName = "Chunk Batcher 0";
+        row.tailClientCpuNanos = 1_000_000L;
+        row.tailServerCpuNanos = 200_000L;
+        row.tailOtherCpuNanos = 600_000L;
+        row.tailTopOtherCpuNanos = 500_000L;
+        row.tailTopThreadName = "Chunk Batcher 0";
+        row.tailUnnamedNanos = 0L;
         row.serverCpuNanos = 9_000_000L;
         row.prevTickServerCpuNanos = 85_000_000L;
         row.residualNanos = 10_000_000L;
@@ -99,6 +105,8 @@ class FrameTailTimingsTest {
         assertTrue(line.contains("outsidePartsMs[pacing=1.0 events=2.0 display=0.5 loopRest=8.5]"), line);
         assertTrue(line.contains("loopRestCpuMs[client=4.0 server=1.5 others=2.5 topOther=2.0"
                 + " topThread=Chunk_Batcher_0 wait=8.0]"), line);
+        assertTrue(line.contains("loopTailCpuMs[client=1.0 server=0.2 others=0.6 topOther=0.5"
+                + " topThread=Chunk_Batcher_0 wait=2.0 unnamed=0.0]"), line);
         assertTrue(line.contains("residualMs=10.0"), line);
         assertTrue(line.contains(
                 "tailPartsMs[record=4.0 batch=1.5 submit=2.5 slot=0.3 present=0.7 acquire=0.1]"), line);
@@ -109,6 +117,38 @@ class FrameTailTimingsTest {
         assertTrue(line.contains("packExecMs=35.5"), line);
         assertTrue(line.contains("packExecPartsMs[shadow=10.1 gbuffers=17.9 fullscreen=8.0]"), line);
         assertTrue(line.contains("packGpuMs[shadow=4.2 gbuffers=12.0 fullscreen=6.5]"), line);
+    }
+
+    @Test
+    void theTailUnnamedSubtractsFenceNamedSpansAndPackExec() {
+        // The 1728 type-B leg's hand computation, filed by the instrument itself:
+        // tail 371.1 - fence 106.9 - named parts 1.5 - packExec 12.8 = 249.9.
+        long[] split = new long[12];
+        split[1] = 1_000_000L;
+        split[2] = 200_000L;
+        split[3] = 100_000L;
+        split[5] = 100_000L;
+        split[6] = 100_000L;
+        split[7] = 0L;
+        assertEquals(249_900_000L, FrameTailTimings.tailUnnamedNanos(
+                371_100_000L, 106_900_000L, split, 12_800_000L));
+        assertEquals(-1L, FrameTailTimings.tailUnnamedNanos(-1L, 106_900_000L, split, 12_800_000L));
+        assertEquals(-1L, FrameTailTimings.tailUnnamedNanos(371_100_000L, 106_900_000L, split, -1L));
+    }
+
+    @Test
+    void fillTailThreadCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillTailThreadCpu(row,
+                new long[] {30_000_000L, 2_000_000L, 5_000_000L, 4_000_000L}, "Chunk Batcher 0");
+        assertEquals(30_000_000L, row.tailClientCpuNanos);
+        assertEquals(2_000_000L, row.tailServerCpuNanos);
+        assertEquals(5_000_000L, row.tailOtherCpuNanos);
+        assertEquals(4_000_000L, row.tailTopOtherCpuNanos);
+        assertEquals("Chunk Batcher 0", row.tailTopThreadName);
+        FrameTailTimings.fillTailThreadCpu(row, null, null);
+        assertEquals(-1L, row.tailClientCpuNanos);
+        assertEquals(null, row.tailTopThreadName);
     }
 
     @Test
