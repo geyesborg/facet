@@ -588,6 +588,32 @@ public final class FrameBudgetTimings {
     private static long tailStageSwapCpu = -1L;
     /** Client-thread CPU clock at the current tail's boundary submit; -1 until {@link #tailStageSubmitDone()}. */
     private static long tailStageSubmitCpu = -1L;
+    /**
+     * The render stage's own split, filed beside each tail sample for
+     * {@link FrameTailTimings}' {@code loopTailRenderStageCpuMs}
+     * (q-facet-v040-1751): the client CPU clock at the {@code renderWorld}
+     * return inside the render stage, plus the accumulated CPU of the hand,
+     * GUI and screen brackets that run inside the stage. The 1749 leg filed
+     * five of five strong type-B rows to the render stage as a whole; these
+     * marks say which seat inside it burned the CPU.
+     */
+    private static final long[] loopRenderStageWorldPassEndCpuRing = new long[CAPACITY];
+    private static final long[] loopRenderStageHandCpuRing = new long[CAPACITY];
+    private static final long[] loopRenderStagePostWorldCpuRing = new long[CAPACITY];
+    private static final long[] loopRenderStageGuiCpuRing = new long[CAPACITY];
+    private static final long[] loopRenderStageScreenCpuRing = new long[CAPACITY];
+    private static final long[] loopRenderStageRestCpuRing = new long[CAPACITY];
+    /** Client-thread CPU clock at the current tail's renderWorld return; -1 until {@link #renderStageWorldEnded()}. */
+    private static long renderStageWorldEndCpu = -1L;
+    /** Bracket kinds for {@link #renderStageBracketBegin(int)}: hand, GUI overlay, open screen. */
+    public static final int RENDER_BRACKET_HAND = 0;
+    public static final int RENDER_BRACKET_GUI = 1;
+    public static final int RENDER_BRACKET_SCREEN = 2;
+    /** Open-bracket CPU stamps and depths, per kind; only the outermost pair of a kind measures. */
+    private static final long[] renderStageBracketStartCpu = {-1L, -1L, -1L};
+    private static final int[] renderStageBracketDepth = new int[3];
+    /** Accumulated bracket CPU inside the current tail interval, per kind; 0 when the bracket never ran. */
+    private static final long[] renderStageBracketCpu = new long[3];
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -708,6 +734,71 @@ public final class FrameBudgetTimings {
         tailStageSubmitCpu = WinHeadSlowTimings.currentThreadCpuNanos();
     }
 
+    /**
+     * {@return the most recently filed tail sample's render-stage split}, in
+     * {@link FrameTailTimings#renderStageSegments} order (worldPassEnd, hand,
+     * postWorld, gui, screen, rest) - or all -1 when no tail sample has been
+     * filed yet, or its render checkpoints were not all taken.
+     */
+    static long[] lastRenderStageCpu() {
+        if (loopTailSamples <= 0) {
+            return new long[] {-1L, -1L, -1L, -1L, -1L, -1L};
+        }
+        int slot = (loopTailSamples - 1) % CAPACITY;
+        return new long[] {loopRenderStageWorldPassEndCpuRing[slot], loopRenderStageHandCpuRing[slot],
+                loopRenderStagePostWorldCpuRing[slot], loopRenderStageGuiCpuRing[slot],
+                loopRenderStageScreenCpuRing[slot], loopRenderStageRestCpuRing[slot]};
+    }
+
+    /**
+     * Marks the render stage's world-pass boundary: {@code renderWorld} has
+     * returned, so the capture remainder and the world pass end here and the
+     * post-world remainder (updateCameraAndRender's glue, the HUD overlay, an
+     * open screen) begins. Called from the renderWorld return hook, on the
+     * client thread, once per world frame; the first mark inside an open tail
+     * interval wins. A no-op under the same conditions as
+     * {@link #tailStageSwapStarted()}.
+     */
+    public static void renderStageWorldEnded() {
+        if (loopBoundaryNanos == 0L || renderStageWorldEndCpu >= 0L || !FrameTailTimings.armed()) {
+            return;
+        }
+        renderStageWorldEndCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+    }
+
+    /**
+     * Opens one of the render stage's named brackets (hand, GUI overlay, open
+     * screen) for CPU accumulation inside the current tail interval. Called
+     * from the same mixin seats that time the pass split's brackets of those
+     * names, on the client thread. Nested pairs of one kind (a container
+     * screen's draw calling the base screen draw) measure only at the
+     * outermost pair, so a bracket never counts itself twice. A no-op while
+     * no tail interval is open or the tail instrument is unarmed.
+     */
+    public static void renderStageBracketBegin(int kind) {
+        if (loopBoundaryNanos == 0L || !FrameTailTimings.armed()
+                || kind < 0 || kind >= renderStageBracketDepth.length) {
+            return;
+        }
+        if (renderStageBracketDepth[kind]++ == 0) {
+            renderStageBracketStartCpu[kind] = WinHeadSlowTimings.currentThreadCpuNanos();
+        }
+    }
+
+    /** Closes a bracket opened by {@link #renderStageBracketBegin(int)}; see it for the nesting rule. */
+    public static void renderStageBracketEnd(int kind) {
+        if (kind < 0 || kind >= renderStageBracketDepth.length || renderStageBracketDepth[kind] <= 0) {
+            return;
+        }
+        if (--renderStageBracketDepth[kind] == 0 && renderStageBracketStartCpu[kind] >= 0L) {
+            long endCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+            if (endCpu >= renderStageBracketStartCpu[kind]) {
+                renderStageBracketCpu[kind] += endCpu - renderStageBracketStartCpu[kind];
+            }
+            renderStageBracketStartCpu[kind] = -1L;
+        }
+    }
+
     /** {@return the name of the thread behind the last tail sample's topOther CPU}, or null. */
     static String lastTailTopThreadName() {
         if (loopTailSamples <= 0) {
@@ -781,6 +872,10 @@ public final class FrameBudgetTimings {
                 ? WinHeadSlowTimings.currentThreadCpuNanos() : -1L;
         tailStageSwapCpu = -1L;
         tailStageSubmitCpu = -1L;
+        renderStageWorldEndCpu = -1L;
+        java.util.Arrays.fill(renderStageBracketStartCpu, -1L);
+        java.util.Arrays.fill(renderStageBracketDepth, 0);
+        java.util.Arrays.fill(renderStageBracketCpu, 0L);
         if (loopOutsideSamples > 0 && loopOutsideSamples % REPORT_EVERY_FRAMES == 0
                 && loopSpanLines < MAX_LINES) {
             loopSpanLines++;
@@ -816,6 +911,18 @@ public final class FrameBudgetTimings {
                 loopTailStageFlushSubmitCpuRing[slot] = stageCpu[1];
                 loopTailStagePresentCpuRing[slot] = stageCpu[2];
                 loopTailStageRestCpuRing[slot] = stageCpu[3];
+                long[] renderCpu = FrameTailTimings.renderStageSegments(tailStageCpuStart,
+                        renderStageWorldEndCpu, tailStageSwapCpu,
+                        renderStageBracketCpu[RENDER_BRACKET_HAND],
+                        renderStageBracketCpu[RENDER_BRACKET_GUI],
+                        renderStageBracketCpu[RENDER_BRACKET_SCREEN], stageCpu[0]);
+                loopRenderStageWorldPassEndCpuRing[slot] = renderCpu[0];
+                loopRenderStageHandCpuRing[slot] = renderCpu[1];
+                loopRenderStagePostWorldCpuRing[slot] = renderCpu[2];
+                loopRenderStageGuiCpuRing[slot] = renderCpu[3];
+                loopRenderStageScreenCpuRing[slot] = renderCpu[4];
+                loopRenderStageRestCpuRing[slot] = renderCpu[5];
+                renderStageWorldEndCpu = -1L;
                 tailStageCpuStart = -1L;
                 tailStageSwapCpu = -1L;
                 tailStageSubmitCpu = -1L;
