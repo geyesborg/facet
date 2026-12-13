@@ -1210,7 +1210,27 @@ public final class VulkanTextureRegistry {
     /** {@return the mirror already held for this GL name}, never creating one; {@code null} when there is none. */
     public VulkanGlTexture existing(int glTextureId) {
         Entry entry = this.entries.get((int) glTextureId);
-        return entry == null ? null : entry.texture;
+        VulkanGlTexture texture = entry == null ? null : entry.texture;
+        traceSamplingResolve("existing", glTextureId, texture);
+        return texture;
+    }
+
+    /**
+     * The #1646 sampling-resolution trace's one seat in this class: when the
+     * trace is armed, every bare-name door below reports the name it was asked
+     * for, the entry it answered with and the source filed under that name, so
+     * a draw sampling through a stale binding is visible at the moment it
+     * resolves. Disarmed, this is one boolean read and no allocation.
+     */
+    private void traceSamplingResolve(String door, int glTextureId, VulkanGlTexture resolved) {
+        if (!SamplingResolveTrace.enabled()) {
+            return;
+        }
+        String source = this.mirrorSourceById.get(glTextureId);
+        if (source == null && resolved != null && resolved == this.externalImages.get(glTextureId)) {
+            source = "published-image";
+        }
+        SamplingResolveTrace.trace(door, glTextureId, resolved, source);
     }
 
     /** {@return the published external image wrapper for {@code glTextureId}, or {@code null} if none}. */
@@ -1261,6 +1281,7 @@ public final class VulkanTextureRegistry {
             // not hear about that, so it is refreshed against the mirror's current key here.
             facet$bindlessRefresh(glTextureId, this.entries.get((int) glTextureId));
             this.memoHits++;
+            traceSamplingResolve("get-memo", glTextureId, remembered);
             return remembered;
         }
         this.memoMisses++;
@@ -1285,6 +1306,7 @@ public final class VulkanTextureRegistry {
         Entry entry = this.entries.get((int) (glTextureId));
         if (entry != null) {
             AtlasWriteJournal.watch(entry.texture, glTextureId);
+            traceSamplingResolve("imageFor-hit", glTextureId, entry.texture);
             return entry.texture;
         }
         // A re-created name whose filed content is identical to a retired mirror's adopts that mirror
@@ -3172,6 +3194,7 @@ public final class VulkanTextureRegistry {
             return reason;
         }
         this.blitsInto++;
+        traceSamplingResolve("blitInto", glTextureId, entry.texture);
         return null;
     }
 
@@ -3295,6 +3318,7 @@ public final class VulkanTextureRegistry {
         VulkanGlTexture external = this.externalImages.get(glTextureId);
         if (external != null) {
             HIT_CALLS++;
+            traceSamplingResolve("get-external", glTextureId, external);
             return external;
         }
         Entry samplerEntry = null;
@@ -3326,6 +3350,7 @@ public final class VulkanTextureRegistry {
             if (current != 0 && current == consumed && cachedEntry != null) {
                 ANNOUNCED_SKIPS++;
                 HIT_CALLS++;
+                traceSamplingResolve("get-announced-hit", glTextureId, cachedEntry.texture);
                 return cachedEntry.texture;
             }
             long announcedStart = System.nanoTime();
@@ -3338,6 +3363,7 @@ public final class VulkanTextureRegistry {
                     // Release the AWT BufferedImage immediately now that its pixels live on the GPU mirror;
                     // keeping it pinned in announcedImages held hundreds of MB of heap across 250 mods.
                     removeAnnouncedImage(glTextureId);
+                    traceSamplingResolve("get-announced", glTextureId, converted);
                     return converted;
                 }
                 // The announcement could not become an image - an unreadable size, a buffer that would not fit, a
@@ -3359,6 +3385,7 @@ public final class VulkanTextureRegistry {
                     // that is not the directly held atlas or light map) still re-read GL on every animated write.
                     consumeReadback(glTextureId);
                     HIT_CALLS++;
+                    traceSamplingResolve("get-hit", glTextureId, existing.texture);
                     return existing.texture;
                 }
                 // No readback can refresh this mirror, so the pixels the game handed over are the only source - and
@@ -3368,6 +3395,7 @@ public final class VulkanTextureRegistry {
                 // ever filled.
                 if (fillFromCapture(glTextureId, nearestFilter, false)) {
                     HIT_CALLS++;
+                    traceSamplingResolve("get-hit", glTextureId, existing.texture);
                     return existing.texture;
                 }
                 this.readbacksSkippedWithoutContent++;
@@ -3393,9 +3421,11 @@ public final class VulkanTextureRegistry {
                         + " no usable captured upload; the mirror keeps its " + existing.width + "x" + existing.height
                         + " content (full=" + existing.texture.hasFullContent() + ")");
                 HIT_CALLS++;
+                traceSamplingResolve("get-hit", glTextureId, existing.texture);
                 return existing.texture;
             }
             HIT_CALLS++;
+            traceSamplingResolve("get-hit", glTextureId, existing.texture);
             return existing.texture;
         }
         // Under the stub the readback below would copy memory GL never filled: the pixels of this process exist in
@@ -3417,6 +3447,7 @@ public final class VulkanTextureRegistry {
         }
         if (fillFromCapture(glTextureId, nearestFilter, false)) {
             HIT_CALLS++;
+            traceSamplingResolve("get-capture", glTextureId, this.entries.get(glTextureId).texture);
             return this.entries.get(glTextureId).texture;
         }
         // Nothing announced, nothing captured, and no readback either: remember that this name had no source at this
