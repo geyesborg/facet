@@ -3,7 +3,9 @@ package org.soutalab.facet.forge.mixin.core;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.client.renderer.BufferBuilder;
 import net.minecraft.entity.Entity;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.World;
+import org.soutalab.facet.impl.render.FacetRenderSettings;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -21,11 +23,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * angle==0 case emits vertices with no Vec3d allocation and no basis math at all. Rotating particles
  * fall through to the original method unchanged.</li>
  * <li><b>Light lookup caching.</b> {@code getBrightnessForRender} is deliberately not intercepted
- * (item 378): its vanilla body runs as written - including the {@code BlockPos} it allocates - and
- * its {@code World#getCombinedLight} call is answered by the per-tick cache inside that method
- * (the funnel, {@code WorldCombinedLightMixin}). A HEAD cancel used to sit on the method instead;
- * it silently disabled addons injecting on it - their injections applied but never ran - for no
- * remaining benefit, since the funnel serves the same cache.</li>
+ * (item 378, addon surface R2): no mixin injection sits on {@code getBrightnessForRender} or
+ * {@code World#getCombinedLight} here. Inside the {@code renderParticle} fast path below, particles that
+ * inherit vanilla {@code Particle#getBrightnessForRender} without overriding it consult the per-tick
+ * thread-safe {@link org.soutalab.facet.impl.render.particle.FacetParticleLightCache} (issue #429 section 12,
+ * advanced at each {@code ParticleManager#updateEffects} tick boundary) keyed by block cell, calling through
+ * to {@code self.getBrightnessForRender(partialTicks)} on misses (or when disabled) so the funnel cache and
+ * any addon injections still run; subclasses that override {@code getBrightnessForRender} bypass the cache
+ * and call their own implementation directly.</li>
  * </ol>
  *
  * Injected on {@link Particle} itself: subclasses that override these methods keep their own paths,
@@ -92,7 +97,7 @@ public abstract class ParticleMixin {
         float f5 = (float) (this.prevPosX + (this.posX - this.prevPosX) * partialTicks - interpPosX);
         float f6 = (float) (this.prevPosY + (this.posY - this.prevPosY) * partialTicks - interpPosY);
         float f7 = (float) (this.prevPosZ + (this.posZ - this.prevPosZ) * partialTicks - interpPosZ);
-        int i = facet$brightness((Particle) (Object) this, partialTicks);
+        int i = facet$brightness((Particle) (Object) this, partialTicks, this.posX, this.posY, this.posZ);
         int j = i >> 16 & 65535;
         int k = i & 65535;
         float[] b = facet$basis;
@@ -152,8 +157,42 @@ public abstract class ParticleMixin {
         v[at + 6] = light;
     }
 
-    /** The same call the original makes; the vanilla method's getCombinedLight call is answered by the funnel cache. */
-    private static int facet$brightness(Particle self, float partialTicks) {
-        return self.getBrightnessForRender(partialTicks);
+    /**
+     * Caches per particle class whether it inherits {@code Particle#getBrightnessForRender} unchanged.
+     * Subclasses that override it (e.g. fullbright flame/portal or custom mod particles) bypass the
+     * block-cell light cache so their custom brightness logic is never conflated with world light.
+     */
+    @org.spongepowered.asm.mixin.Unique
+    private static final ClassValue<Boolean> FACET_DEFAULT_BRIGHTNESS = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("getBrightnessForRender", float.class).getDeclaringClass() == Particle.class;
+            } catch (NoSuchMethodException e) {
+                try {
+                    return type.getMethod("func_189214_a", float.class).getDeclaringClass() == Particle.class;
+                } catch (NoSuchMethodException ignored) {
+                    return Boolean.FALSE;
+                }
+            }
+        }
+    };
+
+    /**
+     * Routes default-{@code getBrightnessForRender} particles through the per-tick thread-safe
+     * {@link org.soutalab.facet.impl.render.particle.FacetParticleLightCache} (issue #429 section 12),
+     * falling back to {@code self.getBrightnessForRender(partialTicks)} on cache misses, when disabled, or
+     * when a subclass overrides brightness.
+     */
+    @org.spongepowered.asm.mixin.Unique
+    private static int facet$brightness(Particle self, float partialTicks, double posX, double posY, double posZ) {
+        if (!FACET_DEFAULT_BRIGHTNESS.get(self.getClass())) {
+            return self.getBrightnessForRender(partialTicks);
+        }
+        return FacetRenderSettings.particleLightCache().getOrCompute(
+                MathHelper.floor(posX),
+                MathHelper.floor(posY),
+                MathHelper.floor(posZ),
+                () -> self.getBrightnessForRender(partialTicks));
     }
 }
