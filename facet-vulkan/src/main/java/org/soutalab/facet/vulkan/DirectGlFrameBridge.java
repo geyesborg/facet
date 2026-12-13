@@ -53,6 +53,14 @@ public final class DirectGlFrameBridge {
         frame = new Frame(buffer, targets, images, nextGeneration++);
     }
 
+    /** Rebinds the open frame to a new active primary command buffer after a mid-frame splice. */
+    public static void rebindCommandBuffer(VkCommandBuffer buffer) {
+        Frame current = frame;
+        if (current != null && buffer != null) {
+            frame = new Frame(buffer, current.targets(), current.images(), nextGeneration++);
+        }
+    }
+
     /** Monotonic identifier of the currently bound frame recording, or 0 when unbound. */
     static long frameGeneration() {
         Frame current = frame;

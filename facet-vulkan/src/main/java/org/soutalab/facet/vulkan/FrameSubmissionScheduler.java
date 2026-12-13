@@ -39,7 +39,7 @@ public final class FrameSubmissionScheduler {
      * The count is read from the {@code facet.vulkan.frameSlots} property (item 393's measurement knob, clamped to
      * 1..4); unset, it is exactly the shipped two, and nothing in the shipping configuration sets it.
      */
-    public static final int FRAME_SLOTS = clampSlots(Integer.getInteger("facet.vulkan.frameSlots", 2).intValue());
+    public static final int FRAME_SLOTS = clampSlots(Integer.getInteger("facet.vulkan.frameSlots", 3).intValue());
 
     /** Item 393's measurement knob: clamps the requested slot count to 1..4 (above 4 only fences and buffers grow). */
     private static int clampSlots(int requested) {

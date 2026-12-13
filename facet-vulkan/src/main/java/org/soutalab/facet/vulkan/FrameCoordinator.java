@@ -348,6 +348,54 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 state != null && state.recording(), this.frameId);
     }
 
+    @Override
+    public VkCommandBuffer spliceExternalPrimary(VkCommandBuffer cachedPrimary) {
+        if (cachedPrimary == null || !this.frameBufferOpen || this.gpuStalled
+                || this.commandBuffer == null || this.commandState == null
+                || !this.commandState.recording()) {
+            return null;
+        }
+        int slot = this.frameSlot;
+        int used = this.slotAuxUsed[slot];
+        VkCommandBuffer[] auxRow = this.slotAuxCommandBuffers[slot];
+        if (used >= auxRow.length || auxRow[used] == null) {
+            return null;
+        }
+        VkCommandBuffer current = this.commandBuffer;
+        VkCommandBuffer next = auxRow[used];
+        DirectGlFrameBridge.closeConverterRendering(current);
+        long[] waitArray = facet$presentAcquireWait();
+        int[] stageArray = waitArray != null ? new int[] {
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+        } : null;
+        try {
+            check(vkEndCommandBuffer(current), "vkEndCommandBuffer(splice)");
+            VulkanGlTexture.commitLayoutRecording(current);
+            this.funnel.targetRegistry.commitNamedTargetLayoutRecording(current.address());
+            this.context.facet$submitDeferredExternal(current, waitArray, stageArray, null);
+            this.context.facet$submitDeferredExternal(cachedPrimary, (long[]) null, null, null);
+        } catch (RuntimeException | Error failure) {
+            if (waitArray != null) {
+                this.funnel.frameTarget.facet$restorePresentAcquireWait();
+            }
+            throw failure;
+        }
+        this.slotAuxUsed[slot] = used + 1;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            check(vkResetCommandBuffer(next, 0), "vkResetCommandBuffer(aux)");
+            VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo.calloc(stack).sType$Default()
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+            check(vkBeginCommandBuffer(next, begin), "vkBeginCommandBuffer(aux)");
+        }
+        VulkanPushCache.SHARED.invalidate();
+        DirectGlFrameBridge.rebindCommandBuffer(next);
+        DirectGlFrameBridge.invalidateConverterDynamicState();
+        this.commandBuffer = next;
+        VulkanGlTexture.beginLayoutRecording(next);
+        this.funnel.targetRegistry.beginNamedTargetLayoutRecording(next.address());
+        return next;
+    }
+
     /** Whether the pack window is open on this frame. */
     public boolean packWindowOpen() {
         return this.packWindowOpen;
@@ -1071,7 +1119,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // The frame's buffer is still recording: a later segment (window, terrain pass) continues into it
             // without paying the slot wait, the reset/begin pair, the query reset or the indirect-page rebind -
             // the ~150-250 microseconds each recording was paying in cycle overhead, ~8-9 times a frame.
-            this.commandBuffer = this.slotCommandBuffers[this.frameSlot];
+            if (this.slotAuxUsed[this.frameSlot] == 0) {
+                this.commandBuffer = this.slotCommandBuffers[this.frameSlot];
+            }
             this.fence = this.slotFences[this.frameSlot];
             this.commandState = this.slotCommandStates[this.frameSlot];
             return;
@@ -1082,6 +1132,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // buffer there was no such choice: the previous submission always had to finish first.
         this.frameSlot = this.nextFrameSlot;
         this.nextFrameSlot = (this.nextFrameSlot + 1) % FRAME_SLOTS;
+        this.slotAuxUsed[this.frameSlot] = 0;
         this.commandBuffer = this.slotCommandBuffers[this.frameSlot];
         this.fence = this.slotFences[this.frameSlot];
         this.commandState = this.slotCommandStates[this.frameSlot];
@@ -3150,7 +3201,10 @@ public void setLastFrameReachedQueue(boolean reached) {
     /** The frame slots, owned by the scheduler (refactoring plan R6). */
     static final int FRAME_SLOTS = FrameSubmissionScheduler.FRAME_SLOTS;
 
+    static final int MAX_AUX_BUFFERS_PER_SLOT = 6;
     final VkCommandBuffer[] slotCommandBuffers = new VkCommandBuffer[FRAME_SLOTS];
+    final VkCommandBuffer[][] slotAuxCommandBuffers = new VkCommandBuffer[FRAME_SLOTS][MAX_AUX_BUFFERS_PER_SLOT];
+    final int[] slotAuxUsed = new int[FRAME_SLOTS];
 
     final long[] slotFences = new long[FRAME_SLOTS];
 
@@ -3212,11 +3266,22 @@ public void setLastFrameReachedQueue(boolean reached) {
                     .commandBufferCount(FRAME_SLOTS);
             org.lwjgl.PointerBuffer buffers = stack.mallocPointer(FRAME_SLOTS);
             check(vkAllocateCommandBuffers(this.context.device(), allocate, buffers), "vkAllocateCommandBuffers");
+            VkCommandBufferAllocateInfo auxAlloc = VkCommandBufferAllocateInfo.calloc(stack).sType$Default()
+                    .commandPool(this.commandPool)
+                    .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+                    .commandBufferCount(FRAME_SLOTS * MAX_AUX_BUFFERS_PER_SLOT);
+            org.lwjgl.PointerBuffer auxBuffers = stack.mallocPointer(FRAME_SLOTS * MAX_AUX_BUFFERS_PER_SLOT);
+            check(vkAllocateCommandBuffers(this.context.device(), auxAlloc, auxBuffers), "vkAllocateCommandBuffers(aux)");
             for (int slot = 0; slot < FRAME_SLOTS; slot++) {
                 // One buffer, one fence and one recording-lifecycle guard per frame slot: a slot is only reset or
                 // re-recorded once its own submission has completed (see beginCommands), which is what lets several
                 // frames be in flight without either one touching a buffer the other is reading.
                 this.slotCommandBuffers[slot] = new VkCommandBuffer(buffers.get(slot), this.context.device());
+                for (int aux = 0; aux < MAX_AUX_BUFFERS_PER_SLOT; aux++) {
+                    this.slotAuxCommandBuffers[slot][aux] = new VkCommandBuffer(
+                            auxBuffers.get(slot * MAX_AUX_BUFFERS_PER_SLOT + aux), this.context.device());
+                }
+                this.slotAuxUsed[slot] = 0;
                 VkFenceCreateInfo slotFenceInfo = VkFenceCreateInfo.calloc(stack).sType$Default();
                 check(vkCreateFence(this.context.device(), slotFenceInfo, null, handle), "vkCreateFence(slot " + slot + ")");
                 this.slotFences[slot] = handle.get(0);
@@ -3314,6 +3379,8 @@ public void setLastFrameReachedQueue(boolean reached) {
                 this.scheduler.releaseOnSlotReset(slot);
             }
             this.slotCommandBuffers[slot] = null;
+            java.util.Arrays.fill(this.slotAuxCommandBuffers[slot], null);
+            this.slotAuxUsed[slot] = 0;
             this.slotCommandStates[slot] = null;
         }
         // this.fence is an alias of one of the slot fences destroyed above, not a fourth handle: clearing it here is

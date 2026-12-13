@@ -96,6 +96,18 @@ public interface PackFrameSink {
         return null;
     }
 
+    /**
+     * Splices an already-ended pre-recorded primary command buffer into the current frame's
+     * deferred submission batch without issuing an extra {@code vkQueueSubmit}: ends the
+     * currently recording frame command buffer, queues it followed by {@code cachedPrimary},
+     * and opens and returns a fresh auxiliary primary command buffer for the remainder of
+     * the frame. Returns {@code null} when splicing is unavailable.
+     */
+    default org.lwjgl.vulkan.VkCommandBuffer spliceExternalPrimary(
+            org.lwjgl.vulkan.VkCommandBuffer cachedPrimary) {
+        return null;
+    }
+
     /** One seat-state reading: the raw recording truth and the reader's current frame id. */
     record SeatBufferRead(boolean recording, long currentFrameId) {
     }
