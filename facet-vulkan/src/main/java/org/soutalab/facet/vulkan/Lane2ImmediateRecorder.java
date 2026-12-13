@@ -9213,6 +9213,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         System.out.println(HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_FRONT,
                 this.frame.frameId, frontFace, hudTarget.width(), hudTarget.height(), pixels,
                 HudFrontFaceReadback.readbackRect()));
+        // #1608 back-face stage (q-facet-v040-1754): read the non-front face at the same seat.
+        // This frame's capture pass into that face finished at the frame tail before the
+        // composite seat runs, so the line names the capture build as the capture stage left
+        // it: a white disc already present here indicts the capture (its clear or its draw
+        // target); a clean back face beside a white post line indicts the flip/composite side.
+        int backFace = frontFace == org.soutalab.facet.vulkan.hud.HudCacheTarget.FRONT
+                ? org.soutalab.facet.vulkan.hud.HudCacheTarget.BACK
+                : org.soutalab.facet.vulkan.hud.HudCacheTarget.FRONT;
+        if (hudTarget.faceImage(backFace) != 0L
+                && hudTarget.faceLayout(backFace) != VK_IMAGE_LAYOUT_UNDEFINED) {
+            int[] backPixels = this.owner.facet$readImageRectangle(hudTarget.faceImage(backFace),
+                    0, 0, hudTarget.width(), hudTarget.height(), hudTarget.faceLayout(backFace));
+            if (backPixels != null) {
+                System.out.println(HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_BACK,
+                        this.frame.frameId, backFace, hudTarget.width(), hudTarget.height(),
+                        backPixels, HudFrontFaceReadback.readbackRect()));
+            }
+        }
     }
 
     /**
