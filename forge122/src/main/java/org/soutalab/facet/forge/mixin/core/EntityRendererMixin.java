@@ -239,10 +239,24 @@ public abstract class EntityRendererMixin {
         org.soutalab.facet.vulkan.FramePassTimings.end("wpWorldBorder");
     }
 
+    private float facet$handSavedLightmapX;
+    private float facet$handSavedLightmapY;
+    private boolean facet$handSavedLightmapUnitEnabled;
+    private boolean facet$handSavedStateValid;
+
     @Inject(method = "func_78476_b", at = @At("HEAD"), require = 0)
     private void facet$handPassTimedBegin(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("hand");
+        try {
+            this.facet$handSavedLightmapX = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessX;
+            this.facet$handSavedLightmapY = net.minecraft.client.renderer.OpenGlHelper.lastBrightnessY;
+            FacetBackend backend = FacetBackends.current();
+            this.facet$handSavedLightmapUnitEnabled = backend != null && backend.isLightmapUnitEnabled();
+            this.facet$handSavedStateValid = true;
+        } catch (Throwable ignored) {
+            this.facet$handSavedStateValid = false;
+        }
         facet$seedHandLightmapFromPlayer();
     }
 
@@ -307,6 +321,24 @@ public abstract class EntityRendererMixin {
     @Inject(method = "func_78476_b", at = @At("RETURN"), require = 0)
     private void facet$handPassTimedEnd(float partialTicks, int pass,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        // #1541/#1545: Restore the pre-hand lightmap state saved at HEAD so first-person mod
+        // renderers (e.g. GVCR2 guns) cannot leak lightmap coords or the unit enable into the
+        // subsequent HUD / hotbar pass or next frame; the canonical GL resets follow in
+        // facet$restoreHandExitState().
+        if (this.facet$handSavedStateValid) {
+            this.facet$handSavedStateValid = false;
+            try {
+                net.minecraft.client.renderer.OpenGlHelper.setLightmapTextureCoords(
+                        net.minecraft.client.renderer.OpenGlHelper.lightmapTexUnit,
+                        this.facet$handSavedLightmapX,
+                        this.facet$handSavedLightmapY);
+                FacetBackend backend = FacetBackends.current();
+                if (backend != null) {
+                    backend.setLightmapUnitEnabled(this.facet$handSavedLightmapUnitEnabled);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         facet$restoreHandExitState();
         org.soutalab.facet.vulkan.FramePassTimings.end("hand");
     }

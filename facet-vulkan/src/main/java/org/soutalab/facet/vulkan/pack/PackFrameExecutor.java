@@ -22,10 +22,12 @@ import org.soutalab.facet.shader.compiler.NamedDescriptorBinding;
 import org.soutalab.facet.shader.compiler.NonTerrainProgramCatalog;
 import org.soutalab.facet.shader.shaderpack.FilledIndirectPointer;
 import org.soutalab.facet.shader.shaderpack.IndirectPointer;
+import org.soutalab.facet.vulkan.DirectGlFrameBridge;
 import org.soutalab.facet.vulkan.FrameCoordinator;
 import org.soutalab.facet.vulkan.GpuPassTimingReport;
 import org.soutalab.facet.vulkan.PresentFlip;
 import org.soutalab.facet.vulkan.VulkanContext;
+import org.soutalab.facet.vulkan.VulkanDepthFormat;
 import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.soutalab.facet.vulkan.terrain.lane1.Lane1CommandStream;
 

@@ -595,6 +595,11 @@ public interface FacetBackend {
     default void setLightmapUnitEnabled(boolean enabled) {
     }
 
+    /** {@return whether the light-map texture unit is currently enabled in the backend mirror (#1541/#1545)}. */
+    default boolean isLightmapUnitEnabled() {
+        return false;
+    }
+
     /**
      * {@return whether a bind of {@code glTextureId} on the active unit would leave the mirror unchanged, in which case
      * the {@code GlStateManager.bindTexture} hook skips it}.

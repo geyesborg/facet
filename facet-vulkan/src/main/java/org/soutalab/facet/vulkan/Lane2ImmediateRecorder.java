@@ -12523,7 +12523,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     && this.currentGroupStateKey == stateKey
                     && this.currentGroupTextureImage != null
                     && liveTextureImage == this.currentGroupTextureImage
-                    && ((formatId != 1 && formatId != 3 && formatId != 5)
+                    && ((formatId != 1 && formatId != 3 && formatId != VulkanImmediateFormats.ITEM && formatId != 5)
                             || this.lightmapTexture == this.currentGroupLightmapImage)
                     && facet$groupMaterialMatches(formatId)
                     // No write to *this group's* texture since its mirror was taken, which is where raw GL writes are
@@ -14302,7 +14302,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.facet$materialMatrixKnown = true;
         return modelViewMatches;
     }
-
 
     /** {@code -Dfacet.debug.noAffineBake}, read once: the pre-transform check asks it per offer. */
     static final boolean NO_AFFINE_BAKE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.noAffineBake");
