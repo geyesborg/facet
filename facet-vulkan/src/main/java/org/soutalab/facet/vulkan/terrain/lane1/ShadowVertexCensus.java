@@ -367,7 +367,13 @@ public final class ShadowVertexCensus {
      * on the first completed GPU shadow-cull sample and then every
      * {@link #SHADOW_PASS_LOG_CADENCE} samples, matching {@code FACET_SHADOW_CACHE} cadence,
      * so G4 legs always record S-1 surviving shadow sections and S-2 indexed vertex
-     * invocations (x4). When no shadow pass has run, nothing is printed.
+     * invocations (x4). When no shadow pass has run, nothing is printed. Because a
+     * completed sample is counted only per shadow-cull (re)dispatch and the pack
+     * executor dispatches only on shadow FULL_RENDER frames (rationed by the
+     * shadow-map reuse controller), the line additionally prints on the
+     * {@link #MAIN_PASS_LOG_CADENCE} frame cadence whenever the sample count moved
+     * since the last line, so a leg records a late-run line even when the sample
+     * cadence is never reached.
      *
      * <p>The {@code FACET_PASS_VERTICES} line prints unconditionally too, every
      * {@link #MAIN_PASS_LOG_CADENCE} frames, so G4 legs always record the terrain
@@ -400,9 +406,22 @@ public final class ShadowVertexCensus {
         if (frameId <= 0L || activeSamples <= 0L) {
             return false;
         }
-        if (lastReportedShadowPassSamples > 0L
-                && lastReportedShadowPassWasGpu == gpuPath
-                && (activeSamples - lastReportedShadowPassSamples) < SHADOW_PASS_LOG_CADENCE) {
+        boolean sampleCadenceDue = lastReportedShadowPassSamples <= 0L
+                || lastReportedShadowPassWasGpu != gpuPath
+                || (activeSamples - lastReportedShadowPassSamples) >= SHADOW_PASS_LOG_CADENCE;
+        // Frame-cadence fallback (q-facet-shadow-0110): a completed sample is counted
+        // only per shadow-cull (re)dispatch - on the GPU path the drain runs inside the
+        // dispatch recorders, on the CPU path samples aggregate per prepared shadow
+        // view - and the pack executor prepares both only on shadow FULL_RENDER
+        // frames, which the shadow-map reuse controller rations (interval cadence,
+        // static reuse). A leg can therefore end far below the 300-sample cadence
+        // with no steady-state line at all (HD leg of q-facet-shadow-0103: the only
+        // GPU line was the frame=6 first sample). On the FACET_PASS_VERTICES frame
+        // cadence, print whenever the sample count moved since the last line, so
+        // every leg of 200+ frames records a late-run S-1 line with current values.
+        boolean frameCadenceDue = frameId % MAIN_PASS_LOG_CADENCE == 0L
+                && activeSamples != lastReportedShadowPassSamples;
+        if (!sampleCadenceDue && !frameCadenceDue) {
             return false;
         }
         lastReportedShadowPassSamples = activeSamples;

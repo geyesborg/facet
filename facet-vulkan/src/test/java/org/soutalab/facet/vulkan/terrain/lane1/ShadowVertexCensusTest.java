@@ -163,15 +163,41 @@ class ShadowVertexCensusTest {
         ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
         assertTrue(ShadowVertexCensus.reportShadowPassIfDue(2L));
 
-        // Suppressed until SHADOW_PASS_LOG_CADENCE more samples arrive.
+        // Suppressed until SHADOW_PASS_LOG_CADENCE more samples arrive, except on
+        // the frame-cadence fallback (frame 200, q-facet-shadow-0110): the sample
+        // count moved since the first line, so the fallback fires exactly there.
         for (int i = 0; i < ShadowVertexCensus.SHADOW_PASS_LOG_CADENCE - 1; i++) {
             ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
-            assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(3L + i));
+            long frame = 3L + i;
+            assertEquals(frame == 200L, ShadowVertexCensus.reportShadowPassIfDue(frame),
+                    "frame " + frame);
         }
 
-        // Fires again on sample 301.
+        // The frame-200 fallback re-based the report, so sample 301 alone is not
+        // a sample-cadence event; the frame-400 fallback fires because the count
+        // moved again since frame 200.
         ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
         assertTrue(ShadowVertexCensus.reportShadowPassIfDue(400L));
+    }
+
+    @Test
+    void shadowPassFrameCadenceFallbackReportsSlowSampleGrowth() {
+        // q-facet-shadow-0110: completed samples are counted per shadow-cull
+        // (re)dispatch, rationed by shadow-map reuse, so a leg may collect only
+        // a handful of samples in hundreds of frames. The frame-cadence fallback
+        // must still surface a late-run line carrying the current sample values.
+        ShadowVertexCensus.noteGpuShadowCullSample(256, 1L, 2L, 1094L);
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(6L));
+
+        ShadowVertexCensus.noteGpuShadowCullSample(256, 300L, 500L, 60_000L);
+        ShadowVertexCensus.noteGpuShadowCullSample(256, 310L, 520L, 62_000L);
+        assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(199L));
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(200L));
+        assertTrue(ShadowVertexCensus.formatShadowPassLine(200L).contains("samples=3"));
+        assertTrue(ShadowVertexCensus.formatShadowPassLine(200L).contains("shadowSections=310"));
+
+        // No new sample: the next frame-cadence point stays silent.
+        assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(400L));
     }
 
     @Test
@@ -233,14 +259,17 @@ class ShadowVertexCensusTest {
         ShadowVertexCensus.noteCpuShadowCullSample(2L, 422, 180L, 120L, 11_852L);
         assertTrue(ShadowVertexCensus.reportShadowPassIfDue(2L));
 
-        // Suppressed until SHADOW_PASS_LOG_CADENCE more CPU shadow frames arrive.
+        // Suppressed until SHADOW_PASS_LOG_CADENCE more CPU shadow frames arrive,
+        // except on the frame-cadence fallback (frame 200, q-facet-shadow-0110).
         for (int i = 0; i < ShadowVertexCensus.SHADOW_PASS_LOG_CADENCE - 1; i++) {
             long frame = 3L + i;
             ShadowVertexCensus.noteCpuShadowCullSample(frame, 422, 180L, 420L, 61_852L);
-            assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(frame));
+            assertEquals(frame == 200L, ShadowVertexCensus.reportShadowPassIfDue(frame),
+                    "frame " + frame);
         }
 
-        // Fires again on sample 301.
+        // Sample 301 after the frame-200 fallback: the frame-400 fallback fires
+        // because the count moved since frame 200.
         ShadowVertexCensus.noteCpuShadowCullSample(400L, 422, 180L, 420L, 61_852L);
         assertTrue(ShadowVertexCensus.reportShadowPassIfDue(400L));
 
