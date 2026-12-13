@@ -2,6 +2,10 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class FacetLogLimiterTest {
@@ -15,102 +19,108 @@ class FacetLogLimiterTest {
     }
 
     @Test
-    void crumbDumpLinesAreNeverLimited() {
-        // Item 414: of 128 crumbs only the first 16 reached latest.log, because the dump prints one FACET_CRUMB
-        // line per ring entry through the same stream the limiter bounds. The whole dump - header, crumbs and the
-        // footer that shares the header's tag - must pass however far past the limit it goes.
+    void unlistedTagsPassFarPastTheLimit() {
+        // The inversion: the default is pass-through. The stream-era limiter cut every
+        // tag at LIMIT until it earned an exemption, and the cut removed diagnostic
+        // evidence three recorded times (item 414's crumb dump, the 2026-12-03 terrain
+        // census, the 2026-12-07 menu census). A tag with no measured flood history
+        // now prints in full however far past the limit it goes.
+        String line = "[Facet] FACET_LIMITER_TEST_TAG n";
+        for (int i = 0; i < FacetLogLimiter.LIMIT * 20; i++) {
+            assertTrue(FacetLogLimiter.admit(line));
+        }
+        assertFalse(FacetLogLimiter.isBounded("FACET_LIMITER_TEST_TAG"));
+        assertFalse(FacetLogLimiter.isBounded(null));
+        assertTrue(FacetLogLimiter.admit("not the renderer's line"));
+    }
+
+    @Test
+    void formerlyExemptTagsPassByDefault() {
+        // The old exemption set is absorbed into the default: the crumb dump (item 414:
+        // only 16 of 128 crumbs reached the log), the pipeline-creation identity line,
+        // the present heartbeat (cut at the same call in every run once its thinning
+        // exhausted the 16) and the terrain census (cut fifteen seconds into the
+        // 2026-12-03 Android run) are not bounded tags, so no list has to name them
+        // for their lines to survive a session.
         for (int i = 0; i < FacetLogLimiter.LIMIT + 128; i++) {
             assertTrue(FacetLogLimiter.admit("[Facet] FACET_CRUMB #" + i + " window target=0x1 groups=2"));
             assertTrue(FacetLogLimiter.admit("[Facet] FACET_CRASH_BREADCRUMBS trigger=x count=128"));
-        }
-        assertTrue(FacetLogLimiter.isUnlimited("FACET_CRUMB"));
-        assertTrue(FacetLogLimiter.isUnlimited("FACET_CRASH_BREADCRUMBS"));
-        assertFalse(FacetLogLimiter.isUnlimited("FACET_CRUMB_EXTRA"));
-        assertFalse(FacetLogLimiter.isUnlimited(null));
-    }
-
-    @Test
-    void pipelineCreateLinesAreNeverLimited() {
-        // A creation the limiter cut is a generation no diagnosis can name (item 414, hole 2), so the identity
-        // tag shares the crumb exemption; generations past the ordinary limit must still print.
-        for (int i = 0; i < FacetLogLimiter.LIMIT + 40; i++) {
             assertTrue(FacetLogLimiter.admit(
                     "[Facet] FACET_PIPELINE_CREATE generation=" + i + " site=terrain pipeline=0x1"));
-        }
-        assertTrue(FacetLogLimiter.isUnlimited("FACET_PIPELINE_CREATE"));
-    }
-
-    @Test
-    void presentHeartbeatLinesAreNeverLimited() {
-        // The heartbeat prints on its own thinning (hookCalls <= 3, then every 300), so the per-tag limit of 16
-        // landed on the same call in every run - the thirteenth thinned line is hookCalls=3900 - and the present
-        // path's end state went unread for the rest of the session (B2 freeze desk analysis, 2026-11-26). The tag
-        // shares the exemption; its volume stays bounded by the thinning, not by this limit.
-        for (int i = 0; i < FacetLogLimiter.LIMIT + 40; i++) {
             assertTrue(FacetLogLimiter.admit(
                     "[Facet] FACET_PRESENT hookCalls=" + (300 * i) + " attempts=0 presented=0"));
-        }
-        assertTrue(FacetLogLimiter.isUnlimited("FACET_PRESENT"));
-    }
-
-    @Test
-    void terrainCensusLinesAreNeverLimited() {
-        // The census prints once a second while a world is set, so the per-tag limit of 16 covered the first
-        // fifteen seconds of the 2026-12-03 Android run and the silence after it was misread as the terrain
-        // setup path stopping - the census stopping was the limit, not the terrain
-        // (FIX-ANDROID-TERRAIN7-2026-12-03). The tag shares the exemption; its volume stays bounded by its
-        // own one-second throttle, not by this limit.
-        for (int i = 0; i < FacetLogLimiter.LIMIT + 120; i++) {
             assertTrue(FacetLogLimiter.admit(
                     "[Facet] FACET_TERRAIN_CENSUS driver resident=245 terrainSetupCalls=" + i));
         }
-        assertTrue(FacetLogLimiter.isUnlimited("FACET_TERRAIN_CENSUS"));
+        assertFalse(FacetLogLimiter.isBounded("FACET_CRUMB"));
+        assertFalse(FacetLogLimiter.isBounded("FACET_PIPELINE_CREATE"));
+        assertFalse(FacetLogLimiter.isBounded("FACET_PRESENT"));
+        assertFalse(FacetLogLimiter.isBounded("FACET_TERRAIN_CENSUS"));
     }
 
     @Test
-    void menuGroupCensusPassesUpToItsRaisedLimit() {
-        // The recorder caps the menu census at 512 lines; the global per-tag limit of 16
-        // cut it off inside the loading phase of the 2026-12-07 FTB session (every admitted
-        // line was frame 0), so the tag carries a raised limit matched to the recorder's
-        // cap - finite, not the unlimited set - and neighbouring tags keep the global one.
-        int raised = FacetLogLimiter.limitFor("FACET_MENU_GROUP");
-        assertTrue(raised > FacetLogLimiter.LIMIT);
-        assertEquals(FacetLogLimiter.limit(), FacetLogLimiter.limitFor("FACET_MENU_GROUP_NEIGHBOUR"));
-        int admitted = 0;
-        for (int i = 0; i < raised + 50; i++) {
-            if (FacetLogLimiter.admit("[Facet] FACET_MENU_GROUP frame=0 texture=" + i)) {
-                admitted++;
-            }
+    void emissionSideCensusTagsPassByDefault() {
+        // The raised-limit pair is absorbed the same way: the menu group census and the
+        // mirror-draw census carry their bounds at the recorder (512 distinct pairs,
+        // 64 distinct textures), so the limiter leaves both tags alone.
+        for (int i = 0; i < FacetLogLimiter.LIMIT * 20; i++) {
+            assertTrue(FacetLogLimiter.admit("[Facet] FACET_MENU_GROUP frame=0 texture=" + i));
+            assertTrue(FacetLogLimiter.admit("[Facet] FACET_MIRROR_DRAW frame=0 groupTexture=" + i));
         }
-        assertEquals(raised, admitted);
+        assertFalse(FacetLogLimiter.isBounded("FACET_MENU_GROUP"));
+        assertFalse(FacetLogLimiter.isBounded("FACET_MIRROR_DRAW"));
     }
 
     @Test
-    void mirrorDrawPassesUpToItsRaisedLimit() {
-        // One FACET_MIRROR_DRAW line per distinct group texture, capped at 64 in the
-        // recorder; the global per-tag limit of 16 would cut it before a menu's texture
-        // set is named (item 14-kei leg q-facet-v040-1064 printed no menu-phase line).
-        int raised = FacetLogLimiter.limitFor("FACET_MIRROR_DRAW");
-        assertTrue(raised > FacetLogLimiter.LIMIT);
-        int admitted = 0;
-        for (int i = 0; i < raised + 50; i++) {
-            if (FacetLogLimiter.admit("[Facet] FACET_MIRROR_DRAW frame=0 groupTexture=" + i)) {
-                admitted++;
-            }
-        }
-        assertEquals(raised, admitted);
-    }
-
-    @Test
-    void eachTagPassesItsLimitAndNoMore() {
-        String line = "[Facet] FACET_LIMITER_TEST_TAG n";
+    void boundedTagPassesItsLimitAndNoMore() {
+        // FACET_DRAWS is in the measured bounded set (137 suppressed lines in the
+        // recorded session): its lines pass up to the limit in force and no further.
+        assertTrue(FacetLogLimiter.isBounded("FACET_DRAWS"));
         int admitted = 0;
         for (int i = 0; i < FacetLogLimiter.LIMIT + 50; i++) {
-            if (FacetLogLimiter.admit(line)) {
+            if (FacetLogLimiter.admit("[Facet] FACET_DRAWS draws=" + i)) {
                 admitted++;
             }
         }
-        assertEquals(FacetLogLimiter.LIMIT, admitted);
-        assertTrue(FacetLogLimiter.admit("not the renderer's line"));
+        assertEquals(FacetLogLimiter.limit(), admitted);
+    }
+
+    @Test
+    void suppressionSummaryCountsOnlyBoundedOverruns() {
+        // FACET_SWAPPOINT is bounded; LIMIT + 7 admissions leave exactly 7 over.
+        // Unlisted tags admitted in the other tests never enter the counts, so the
+        // summary names bounded tags only.
+        for (int i = 0; i < FacetLogLimiter.LIMIT + 7; i++) {
+            FacetLogLimiter.admit("[Facet] FACET_SWAPPOINT point=" + i);
+        }
+        String summary = FacetLogLimiter.suppressionSummary();
+        assertTrue(summary.startsWith("logLimitSuppressed="));
+        assertTrue(summary.contains("FACET_SWAPPOINT=7"),
+                "summary counts the bounded tag's overrun: " + summary);
+        assertFalse(summary.contains("FACET_LIMITER_TEST_TAG"),
+                "unlisted tags are never counted: " + summary);
+    }
+
+    @Test
+    void emitWritesAdmittedLinesToThePlainSystemOut() {
+        PrintStream original = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            FacetLogLimiter.emit("[Facet] FACET_EMIT_TEST_TAG hello");
+            // FACET_RECORD is bounded: the first LIMIT lines reach the stream, the
+            // rest of this burst does not.
+            for (int i = 0; i < FacetLogLimiter.LIMIT + 5; i++) {
+                FacetLogLimiter.emit("[Facet] FACET_RECORD probe-" + i);
+            }
+        } finally {
+            System.setOut(original);
+        }
+        String out = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(out.contains("FACET_EMIT_TEST_TAG hello"),
+                "an unlisted tag's line is printed as given");
+        assertTrue(out.contains("probe-0"), "a bounded tag's early lines are printed");
+        assertFalse(out.contains("probe-" + (FacetLogLimiter.LIMIT + 4)),
+                "a bounded tag's lines past the limit are not printed");
     }
 }
