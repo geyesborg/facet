@@ -1,9 +1,16 @@
 package org.soutalab.facet.forge.mixin.core;
 
+import net.minecraft.client.particle.Particle;
 import net.minecraft.client.particle.ParticleManager;
+import org.soutalab.facet.impl.render.FacetRenderSettings;
+import org.soutalab.facet.impl.render.particle.FacetParticleTickPolicy;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.util.Queue;
 
 /**
  * Times particle rendering, measured inside the world pass and reported but never subtracted from the residual.
@@ -16,6 +23,30 @@ import org.spongepowered.asm.mixin.injection.Inject;
  */
 @Mixin(ParticleManager.class)
 public abstract class ParticleManagerMixin {
+
+    @Shadow
+    private void tickParticle(Particle particle) {
+        throw new AssertionError();
+    }
+
+    /**
+     * Opt-in bounded async particle tick dispatch (issue #429 section 12).
+     * <p>
+     * Default OFF ({@code asyncParticleTick = false}): {@link FacetParticleTickPolicy#tickQueue} returns
+     * {@code false} on its first branch with zero allocations and vanilla's synchronous loop runs unchanged.
+     * When enabled and a layer queue contains at least {@link FacetParticleTickPolicy#MIN_ASYNC_BATCH}
+     * exact-class allowlisted vanilla particles, sync-required particles run on the client main thread via
+     * {@link #tickParticle} and async-eligible particles run in bounded worker chunks before pruning expired
+     * entries on the main thread.
+     */
+    @Inject(method = { "func_187240_a", "tickParticleList" }, at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$tickParticleListAsync(Queue<Particle> queue, CallbackInfo info) {
+        FacetParticleTickPolicy policy = FacetRenderSettings.particleTickPolicy();
+        if (policy.tickQueue(queue, p -> p.getClass().getName(), this::tickParticle,
+                Particle::onUpdate, Particle::isAlive)) {
+            info.cancel();
+        }
+    }
 
     /**
      * The element toggle for particles (issue #429 section 13): with the setting off both particle passes are

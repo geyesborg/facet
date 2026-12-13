@@ -2,8 +2,10 @@ package org.soutalab.facet.impl.render.particle;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -85,6 +87,139 @@ class FacetParticleAsyncTest {
             assertEquals(19, policy.asyncParticlesTicked());
             assertEquals(1, policy.workerFaults());
             assertEquals(5, policy.asyncBatchesDispatched());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    static final class FakeParticle {
+        final String className;
+        int ticks;
+        boolean alive = true;
+        Thread tickedOn;
+
+        FakeParticle(String className) {
+            this.className = className;
+        }
+    }
+
+    @Test
+    void tickQueueDefaultsToVanillaSyncWithoutDispatchingOrMutatingQueue() {
+        FacetParticleTickPolicy policy = new FacetParticleTickPolicy();
+        Queue<FakeParticle> queue = new ArrayDeque<>();
+        for (int i = 0; i < FacetParticleTickPolicy.MIN_ASYNC_BATCH + 10; i++) {
+            queue.add(new FakeParticle("net.minecraft.client.particle.ParticleSmokeNormal"));
+        }
+        AtomicInteger syncCalls = new AtomicInteger();
+        AtomicInteger asyncCalls = new AtomicInteger();
+
+        boolean handled = policy.tickQueue(
+                queue,
+                p -> p.className,
+                p -> syncCalls.incrementAndGet(),
+                p -> asyncCalls.incrementAndGet(),
+                p -> p.alive,
+                Runnable::run);
+
+        assertFalse(handled, "flag OFF must leave vanilla synchronous loop untouched");
+        assertEquals(0, syncCalls.get());
+        assertEquals(0, asyncCalls.get());
+        assertEquals(0, policy.asyncBatchesDispatched());
+        assertEquals(FacetParticleTickPolicy.MIN_ASYNC_BATCH + 10, queue.size());
+    }
+
+    @Test
+    void tickQueueFallsBackToVanillaSyncWhenAllowlistedCountIsBelowThreshold() {
+        FacetParticleTickPolicy policy = new FacetParticleTickPolicy();
+        policy.setAsyncTickEnabled(true);
+        Queue<FakeParticle> queue = new ArrayDeque<>();
+        // 63 allowlisted + 20 mod particles => total >= 64, but eligible < 64.
+        for (int i = 0; i < FacetParticleTickPolicy.MIN_ASYNC_BATCH - 1; i++) {
+            queue.add(new FakeParticle("net.minecraft.client.particle.ParticleFlame"));
+        }
+        for (int i = 0; i < 20; i++) {
+            queue.add(new FakeParticle("com.example.mod.CustomFlameParticle"));
+        }
+        AtomicInteger syncCalls = new AtomicInteger();
+        AtomicInteger asyncCalls = new AtomicInteger();
+
+        boolean handled = policy.tickQueue(
+                queue,
+                p -> p.className,
+                p -> syncCalls.incrementAndGet(),
+                p -> asyncCalls.incrementAndGet(),
+                p -> p.alive,
+                Runnable::run);
+
+        assertFalse(handled, "fewer than MIN_ASYNC_BATCH allowlisted particles must stay on vanilla sync loop");
+        assertEquals(0, syncCalls.get());
+        assertEquals(0, asyncCalls.get());
+        assertEquals(0, policy.asyncBatchesDispatched());
+    }
+
+    @Test
+    void tickQueuePartitionsDispatchesAsyncAndPrunesExpiredOnMainThread() {
+        FacetParticleTickPolicy policy = new FacetParticleTickPolicy();
+        policy.setAsyncTickEnabled(true);
+        Queue<FakeParticle> queue = new ArrayDeque<>();
+        List<FakeParticle> allowlisted = new ArrayList<>();
+        List<FakeParticle> modParticles = new ArrayList<>();
+        for (int i = 0; i < FacetParticleTickPolicy.MIN_ASYNC_BATCH + 6; i++) {
+            FakeParticle p = new FakeParticle("net.minecraft.client.particle.ParticleSmokeNormal");
+            allowlisted.add(p);
+            queue.add(p);
+        }
+        for (int i = 0; i < 5; i++) {
+            FakeParticle p = new FakeParticle("com.example.mod.CustomParticle");
+            modParticles.add(p);
+            queue.add(p);
+        }
+
+        Thread mainThread = Thread.currentThread();
+        ExecutorService pool = Executors.newFixedThreadPool(2, r -> {
+            Thread t = new Thread(r, "test-particle-worker");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            boolean handled = policy.tickQueue(
+                    queue,
+                    p -> p.className,
+                    p -> {
+                        p.ticks++;
+                        p.tickedOn = Thread.currentThread();
+                        if (p == modParticles.get(0)) {
+                            p.alive = false;
+                        }
+                    },
+                    p -> {
+                        p.ticks++;
+                        p.tickedOn = Thread.currentThread();
+                        if (p == allowlisted.get(0) || p == allowlisted.get(1)) {
+                            p.alive = false;
+                        }
+                    },
+                    p -> p.alive,
+                    pool);
+
+            assertTrue(handled);
+            for (FakeParticle p : modParticles) {
+                assertEquals(1, p.ticks);
+                assertEquals(mainThread, p.tickedOn, "mod particles must tick on the calling main thread");
+            }
+            for (FakeParticle p : allowlisted) {
+                assertEquals(1, p.ticks);
+                assertTrue(p.tickedOn != mainThread, "allowlisted particles must tick on worker threads");
+            }
+            assertEquals(5, policy.syncParticlesTicked());
+            assertEquals(FacetParticleTickPolicy.MIN_ASYNC_BATCH + 6, policy.asyncParticlesTicked());
+            assertTrue(policy.asyncBatchesDispatched() >= 2);
+            assertEquals(0, policy.workerFaults());
+            assertEquals(FacetParticleTickPolicy.MIN_ASYNC_BATCH + 6 + 5 - 3, queue.size(),
+                    "expired particles from both sync and async buckets must be pruned");
+            assertFalse(queue.contains(modParticles.get(0)));
+            assertFalse(queue.contains(allowlisted.get(0)));
+            assertFalse(queue.contains(allowlisted.get(1)));
         } finally {
             pool.shutdownNow();
         }

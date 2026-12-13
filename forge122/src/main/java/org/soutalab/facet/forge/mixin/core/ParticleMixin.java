@@ -1,9 +1,13 @@
 package org.soutalab.facet.forge.mixin.core;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.minecraft.client.particle.Particle;
 import net.minecraft.client.renderer.BufferBuilder;
 import net.minecraft.entity.Entity;
+import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.World;
+import org.soutalab.facet.impl.render.FacetRenderSettings;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -20,12 +24,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * coefficients are computed once per distinct argument set (once per frame in practice) and the
  * angle==0 case emits vertices with no Vec3d allocation and no basis math at all. Rotating particles
  * fall through to the original method unchanged.</li>
- * <li><b>Light lookup caching.</b> {@code getBrightnessForRender} is deliberately not intercepted
- * (item 378): its vanilla body runs as written - including the {@code BlockPos} it allocates - and
- * its {@code World#getCombinedLight} call is answered by the per-tick cache inside that method
- * (the funnel, {@code WorldCombinedLightMixin}). A HEAD cancel used to sit on the method instead;
- * it silently disabled addons injecting on it - their injections applied but never ran - for no
- * remaining benefit, since the funnel serves the same cache.</li>
+ * <li><b>Light lookup caching.</b> {@code getBrightnessForRender} is deliberately not HEAD-cancelled
+ * (item 378): its vanilla body runs as written so addon injections on it still apply and run, while its
+ * {@code World#getCombinedLight} call is wrapped by the per-tick thread-safe
+ * {@link org.soutalab.facet.impl.render.particle.FacetParticleLightCache} (issue #429 section 12, advanced at
+ * each {@code ParticleManager#updateEffects} tick boundary), falling through to {@code WorldCombinedLightMixin}
+ * / vanilla on cache misses or when {@code particleLightCache} is disabled.</li>
  * </ol>
  *
  * Injected on {@link Particle} itself: subclasses that override these methods keep their own paths,
@@ -152,7 +156,25 @@ public abstract class ParticleMixin {
         v[at + 6] = light;
     }
 
-    /** The same call the original makes; the vanilla method's getCombinedLight call is answered by the funnel cache. */
+    /**
+     * Routes {@code Particle#getBrightnessForRender}'s {@code World#getCombinedLight} call through the
+     * per-tick thread-safe {@link org.soutalab.facet.impl.render.particle.FacetParticleLightCache} (issue #429
+     * section 12) without HEAD-cancelling {@code getBrightnessForRender}.
+     */
+    @WrapOperation(
+            method = { "func_189214_a", "getBrightnessForRender" },
+            at = @At(value = "INVOKE",
+                    target = "Lnet/minecraft/world/World;func_175626_b(Lnet/minecraft/util/math/BlockPos;I)I"),
+            require = 0)
+    private int facet$particleLightLookup(World world, BlockPos pos, int lightValue, Operation<Integer> original) {
+        if (lightValue != 0 || pos == null) {
+            return original.call(world, pos, lightValue);
+        }
+        return FacetRenderSettings.particleLightCache().getOrCompute(
+                pos.getX(), pos.getY(), pos.getZ(), () -> original.call(world, pos, lightValue));
+    }
+
+    /** The same call the original makes; the vanilla method's getCombinedLight call is answered by the caches. */
     private static int facet$brightness(Particle self, float partialTicks) {
         return self.getBrightnessForRender(partialTicks);
     }
