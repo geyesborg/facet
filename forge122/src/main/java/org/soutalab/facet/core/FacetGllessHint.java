@@ -2607,6 +2607,8 @@ public final class FacetGllessHint {
      */
     public static void glTexImage2D(int target, int level, int internal, int width, int height, int border, int format,
             int type, long pixels) {
+        // Dispatch census (#1608, q-1651): name-resolved, seated before the capture entry.
+        org.soutalab.facet.vulkan.CaptureUploadContext.current().facet$dispatchCensus("hint", "glTexImage2D", target, level, 0, 0, width, height);
         org.soutalab.facet.vulkan.VulkanTextureRegistry.captureStore().texImagePixels(
                 org.soutalab.facet.vulkan.CaptureUploadContext.current(), "glTexImage2D", target, level, internal,
                 width, height, border, format, type, pixels);
@@ -2615,6 +2617,9 @@ public final class FacetGllessHint {
     /** Sub-image writes, the other half of the same family. */
     public static void glTexSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height,
             int format, int type, long pixels) {
+        // Dispatch census (#1608, q-1651): name-resolved, seated before the capture entry.
+        org.soutalab.facet.vulkan.CaptureUploadContext.current().facet$dispatchCensus("hint", "glTexSubImage2D", target, level, xOffset, yOffset,
+                        width, height);
         org.soutalab.facet.vulkan.VulkanTextureRegistry.captureStore().texSubImage(
                 org.soutalab.facet.vulkan.CaptureUploadContext.current(), target, level, xOffset, yOffset, width,
                 height, format, type, pixels);

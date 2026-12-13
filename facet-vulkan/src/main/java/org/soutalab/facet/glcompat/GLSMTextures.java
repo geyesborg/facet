@@ -671,6 +671,9 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, ByteBuffer pixels) {
         rejectExitCapture();
+        // Dispatch census (#1608, q-1651): the GlStateManager route never passes the Hint dispatch.
+        org.soutalab.facet.vulkan.CaptureUploadContext.facet$dispatchCensusBound("glsm", "glTexSubImage2D",
+                target, level, xoffset, yoffset, width, height, getBoundTextureForServerState());
         final int pixelType = remapPixelTypeForGLES(format, type);
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromByteBuffer(target, level, xoffset, yoffset, width, height, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
@@ -695,6 +698,9 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, IntBuffer pixels) {
         rejectExitCapture();
+        // Dispatch census (#1608, q-1651): the GlStateManager route never passes the Hint dispatch.
+        org.soutalab.facet.vulkan.CaptureUploadContext.facet$dispatchCensusBound("glsm", "glTexSubImage2D",
+                target, level, xoffset, yoffset, width, height, getBoundTextureForServerState());
         final int pixelType = remapPixelTypeForGLES(format, type);
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordComplexCommand(TexSubImage2DCmd.fromIntBuffer(target, level, xoffset, yoffset, width, height, format, pixelType, pixels, ctx().pixelUnpackState)));
         if (mode == RecordMode.COMPILE) return;
@@ -712,6 +718,9 @@ public final class GLSMTextures {
 
     public static void glTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, int type, long pixels_buffer_offset) {
         rejectExitCapture();
+        // Dispatch census (#1608, q-1651): the GlStateManager route never passes the Hint dispatch.
+        org.soutalab.facet.vulkan.CaptureUploadContext.facet$dispatchCensusBound("glsm", "glTexSubImage2D",
+                target, level, xoffset, yoffset, width, height, getBoundTextureForServerState());
         final int pixelType = remapPixelTypeForGLES(format, type);
         requireNotRecording("glTexSubImage2D with buffer offset in display lists not yet supported");
         runGpuBracket(GpuCommandType.TEX_SUB_IMAGE_2D, () -> getBoundTextureForGpuDiagnostics(), () -> packDimensions(width, height), false, () -> {
