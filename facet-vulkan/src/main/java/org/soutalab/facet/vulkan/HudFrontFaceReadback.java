@@ -69,6 +69,16 @@ public final class HudFrontFaceReadback {
     /** Stage name for the frame target read at the first seat after the composite. */
     public static final String STAGE_POST = "post";
 
+    /**
+     * Stage name for the back (non-front) face read at the composite seat (q-facet-v040-1754).
+     * The composite seat runs at the frame tail, after this frame's capture pass into the back
+     * face has completed, so this line names the capture build exactly as the capture stage
+     * left it - before any later flip or composite can touch it. On a frame whose capture
+     * pass completed the cycle, the faces have already flipped and this reads the previous
+     * front face; on a frame mid-cycle it reads the partial build of the current cycle.
+     */
+    public static final String STAGE_BACK = "back";
+
     private HudFrontFaceReadback() {
     }
 
