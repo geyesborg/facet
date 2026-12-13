@@ -12770,10 +12770,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     || this.groupChange.facet$fogMoved()
                     || !java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     || lightParamsMoved
-                    || this.groupChange.facet$lightmapCoordsMoved(
-                            (this.currentGroupState != null && this.currentGroupState.length > 8
-                                    && this.currentGroupState[8] != 0)
-                            || (this.currentGroupStateKey & ITEM_LIGHTMAP_KEY_BIT) != 0)
+                    || facet$openGroupLightmapMoved()
                     // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
                     // batch offered to a group that already holds a batch starts a new group, so a group's
                     // vertex list is always a single primitive stream and the draw side's whole-list
@@ -14236,6 +14233,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean facet$materialMatrixMoved;
 
     boolean facet$materialMatrixKnown;
+
+    /**
+     * #1130: Whether the open group samples the lightmap and the live lightmap coordinate pair
+     * moved since the group opened. Kept out of {@code submitImmediateBatchBody} so that method
+     * stays under the HotSpot huge-method limit.
+     */
+    boolean facet$openGroupLightmapMoved() {
+        return this.groupChange.facet$lightmapCoordsMoved(
+                (this.currentGroupState != null && this.currentGroupState.length > 8
+                        && this.currentGroupState[8] != 0)
+                || (this.currentGroupStateKey & ITEM_LIGHTMAP_KEY_BIT) != 0);
+    }
 
     boolean facet$groupMaterialMatches(int formatId) {
         this.facet$materialMatrixKnown = false;
