@@ -99,6 +99,26 @@ class WinHeadSlowTimingsTest {
     }
 
     @Test
+    void theWindowTickIsTheFrameTailInstrumentsOwnCounter() {
+        // The frameTail/frameSlow defect's last sibling (issue #1654): the recorder sourced
+        // this window's tick from TickTimings.currentTickIndex(), which stays 0 while
+        // TickTimings' own switches are off - and this instrument arms on its own probe plus
+        // a frame instrument alone, independently of those switches, so a winheadSlow-only
+        // run printed tick=0 on every line. The supply is now FrameTailTimings' own counter:
+        // it advances on a world tick's head hook even on this unarmed test JVM, and a window
+        // filed with it prints that value as its tick=.
+        long before = FrameTailTimings.currentTickIndex();
+        FrameTailTimings.tickStarted(true);
+        long tickIndex = FrameTailTimings.currentTickIndex();
+        assertEquals(before + 1L, tickIndex,
+                "a world tick must advance the supply counter even unarmed");
+        WinHeadSlowTimings.Window window = window();
+        window.tick = tickIndex;
+        String line = WinHeadSlowTimings.formatLine(window, 104_800_000L, 90_000_000L, 0L, 0L, 0L, 0L);
+        assertTrue(line.contains("tick=" + tickIndex), line);
+    }
+
+    @Test
     void theLineBudgetPrintsBoundedLinesAndCountsTheRest() {
         WinHeadSlowTimings.LineBudget budget = new WinHeadSlowTimings.LineBudget();
         for (int i = 0; i < WinHeadSlowTimings.MAX_LINES; i++) {

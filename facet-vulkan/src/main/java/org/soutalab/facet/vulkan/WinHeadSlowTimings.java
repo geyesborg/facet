@@ -286,6 +286,14 @@ public final class WinHeadSlowTimings {
     /** One window head's measured parts, filled by the recorder at the head's close. */
     static final class Window {
         long frameId;
+        /**
+         * The tick the printed line names: {@link FrameTailTimings}' own counter, which advances
+         * on every world tick whether or not any tick instrument is armed. It must never be
+         * sourced from {@link TickTimings#currentTickIndex()}: that counter stays 0 while
+         * {@code TickTimings}' own switches are off, and this instrument arms independently of
+         * them, so a winheadSlow-only run would print {@code tick=0} on every line (issue #1654).
+         * Print-only: no budget or classification reads this field.
+         */
         long tick;
         long identity;
         boolean chain;

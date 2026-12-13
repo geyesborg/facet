@@ -19837,7 +19837,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (whCapture != null) {
                 WinHeadSlowTimings.Window whWindow = new WinHeadSlowTimings.Window();
                 whWindow.frameId = this.frame.frameId;
-                whWindow.tick = TickTimings.currentTickIndex();
+                // The tick is FrameTailTimings' own counter, never TickTimings': that counter
+                // stays 0 while TickTimings' own switches are off, and this instrument arms on
+                // its own probe plus a frame instrument alone, so a winheadSlow-only run printed
+                // tick=0 on every line (issue #1654, the frameTail/frameSlow defect's sibling).
+                whWindow.tick = FrameTailTimings.currentTickIndex();
                 whWindow.identity = this.targetRegistry.currentIdentity();
                 whWindow.chain = chainIdentity;
                 whWindow.hudBack = hudBackFaceWindow;
