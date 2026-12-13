@@ -168,6 +168,23 @@ import java.util.Locale;
  *     something no thread burned CPU for - the next seat to name - while a large
  *     {@code topOther} names the thread that was running instead. All parts file
  *     -1.0 when either snapshot was unmeasured;</li>
+ * <li>{@code loopTailStageCpuMs} subdivides that same client CPU by the tail's
+ *     three processing stages, checkpointed on the client thread itself
+ *     (q-facet-v040-1735, the follow-up the 1732 leg's identity forced):
+ *     {@code render} is the boundary-to-swap-point stage (the frame's own
+ *     rendering: the world and GUI passes and the named record/batch spans
+ *     inside them), {@code flushSubmit} is the swap-point boundary flush up to
+ *     the frame-boundary submit's completion (the pending-window flush, the
+ *     native passes and {@code finishFrameBuffer}), and {@code present} is the
+ *     submit's completion to the present mark (the batched-submit flush, the
+ *     retired cleanups and the present body itself). {@code rest} is the client
+ *     CPU the three checkpoints do not cover, floored at zero. The 1732 leg
+ *     proved the type-B {@code unnamed} remainder is client CPU burned outside
+ *     the named tail spans and outside {@code packExec} (88-98% of it); this
+ *     split says which stage burned it, so the next leg reads the seat off the
+ *     row instead of re-deriving it. All parts file -1.0 when any checkpoint
+ *     was not taken (a present that never passed the swap-point flush, or an
+ *     unsupported thread CPU clock);</li>
  * <li>{@code packGpuMs} is the executor's stage-timestamp harvest: GPU durations read back
  *     from the query pool when a frame slot's fence completed, so they belong to a frame
  *     some frames earlier - the same readback lag the budget's {@code terrainGpu} column
@@ -659,6 +676,54 @@ public final class FrameTailTimings {
      * offsets and double counts {@link #residualNanos} documents, so a small
      * negative remainder is that bias, and -1 stays reserved for unmeasured.
      */
+    /**
+     * {@return the tail interval's client CPU split by processing stage}, as
+     * {@code [render, flushSubmit, present, rest]}: the client thread's own CPU
+     * clock read at the boundary that opens the tail, at the swap-point flush
+     * that ends the rendering stage, at the frame-boundary submit's completion,
+     * and at the present that closes the tail. {@code rest} is the interval's
+     * total client CPU (the {@code loopTailCpuMs} client part, from the
+     * all-thread snapshot diff) minus the three stages, floored at zero - the
+     * two clocks read the same thread over the same interval, so a small
+     * negative residue is read noise between them, and -1 stays reserved for
+     * unmeasured. Any missing checkpoint (a negative read, or a stage mark the
+     * frame never took) files every part -1: a stage split with a hole in the
+     * middle would silently charge the missing stage to its neighbour.
+     */
+    static long[] tailStageSegments(long startCpuNanos, long swapCpuNanos, long submitCpuNanos,
+            long presentCpuNanos, long clientCpuNanos) {
+        long[] unmeasured = {-1L, -1L, -1L, -1L};
+        if (startCpuNanos < 0L || swapCpuNanos < 0L || submitCpuNanos < 0L
+                || presentCpuNanos < 0L || clientCpuNanos < 0L) {
+            return unmeasured;
+        }
+        long render = Math.max(0L, swapCpuNanos - startCpuNanos);
+        long flushSubmit = Math.max(0L, submitCpuNanos - swapCpuNanos);
+        long present = Math.max(0L, presentCpuNanos - submitCpuNanos);
+        long rest = Math.max(0L, clientCpuNanos - render - flushSubmit - present);
+        return new long[] {render, flushSubmit, present, rest};
+    }
+
+    /**
+     * Files the tail interval's stage CPU split into {@code row} from
+     * {@code stageCpu}, in {@link #tailStageSegments} order (render,
+     * flushSubmit, present, rest). A short or missing array leaves every part
+     * unmeasured rather than guessing.
+     */
+    static void fillTailStageCpu(Row row, long[] stageCpu) {
+        if (stageCpu == null || stageCpu.length < 4) {
+            row.tailStageRenderCpuNanos = -1L;
+            row.tailStageFlushSubmitCpuNanos = -1L;
+            row.tailStagePresentCpuNanos = -1L;
+            row.tailStageRestCpuNanos = -1L;
+            return;
+        }
+        row.tailStageRenderCpuNanos = stageCpu[0];
+        row.tailStageFlushSubmitCpuNanos = stageCpu[1];
+        row.tailStagePresentCpuNanos = stageCpu[2];
+        row.tailStageRestCpuNanos = stageCpu[3];
+    }
+
     static long tailUnnamedNanos(long tailNanos, long fenceNanos, long[] split, long packExecNanos) {
         if (tailNanos < 0L || packExecNanos < 0L) {
             return -1L;
@@ -754,6 +819,7 @@ public final class FrameTailTimings {
         row.tailNanos = FrameBudgetTimings.lastTailNanos();
         fillTailThreadCpu(row, FrameBudgetTimings.lastTailThreadCpu(),
                 FrameBudgetTimings.lastTailTopThreadName());
+        fillTailStageCpu(row, FrameBudgetTimings.lastTailStageCpu());
         row.tailUnnamedNanos = tailUnnamedNanos(row.tailNanos, row.fenceNanos, split,
                 FramePassTimings.lastFrameBracketNanos("packExec"));
         row.residualNanos = residualNanos(frameNanos, row.outsideNanos, row.tailNanos, split);
@@ -849,6 +915,10 @@ public final class FrameTailTimings {
                         : r.tailTopThreadName.replace(' ', '_'))
                 + " wait=" + msOrUnmeasured(outsideWaitNanos(r.tailNanos, r.tailClientCpuNanos))
                 + " unnamed=" + msOrUnmeasured(r.tailUnnamedNanos) + "]"
+                + " loopTailStageCpuMs[render=" + msOrUnmeasured(r.tailStageRenderCpuNanos)
+                + " flushSubmit=" + msOrUnmeasured(r.tailStageFlushSubmitCpuNanos)
+                + " present=" + msOrUnmeasured(r.tailStagePresentCpuNanos)
+                + " rest=" + msOrUnmeasured(r.tailStageRestCpuNanos) + "]"
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
                 + " batch=" + msOrUnmeasured(r.tailBatchNanos)
                 + " submit=" + msOrUnmeasured(r.tailSubmitNanos)
@@ -981,6 +1051,11 @@ public final class FrameTailTimings {
         String tailTopThreadName;
         /** The tail's unnamed remainder (see {@link #tailUnnamedNanos}); -1 when unmeasured. */
         long tailUnnamedNanos = -1L;
+        /** The tail's client CPU by processing stage (see {@link #tailStageSegments}); -1 each when unmeasured. */
+        long tailStageRenderCpuNanos = -1L;
+        long tailStageFlushSubmitCpuNanos = -1L;
+        long tailStagePresentCpuNanos = -1L;
+        long tailStageRestCpuNanos = -1L;
         /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
         long tailRecordNanos = -1L;
         long tailBatchNanos = -1L;

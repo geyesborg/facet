@@ -57,6 +57,10 @@ class FrameTailTimingsTest {
         row.tailTopOtherCpuNanos = 500_000L;
         row.tailTopThreadName = "Chunk Batcher 0";
         row.tailUnnamedNanos = 0L;
+        row.tailStageRenderCpuNanos = 600_000L;
+        row.tailStageFlushSubmitCpuNanos = 200_000L;
+        row.tailStagePresentCpuNanos = 100_000L;
+        row.tailStageRestCpuNanos = 100_000L;
         row.serverCpuNanos = 9_000_000L;
         row.prevTickServerCpuNanos = 85_000_000L;
         row.residualNanos = 10_000_000L;
@@ -107,6 +111,8 @@ class FrameTailTimingsTest {
                 + " topThread=Chunk_Batcher_0 wait=8.0]"), line);
         assertTrue(line.contains("loopTailCpuMs[client=1.0 server=0.2 others=0.6 topOther=0.5"
                 + " topThread=Chunk_Batcher_0 wait=2.0 unnamed=0.0]"), line);
+        assertTrue(line.contains("loopTailStageCpuMs[render=0.6 flushSubmit=0.2 present=0.1 rest=0.1]"),
+                line);
         assertTrue(line.contains("residualMs=10.0"), line);
         assertTrue(line.contains(
                 "tailPartsMs[record=4.0 batch=1.5 submit=2.5 slot=0.3 present=0.7 acquire=0.1]"), line);
@@ -149,6 +155,45 @@ class FrameTailTimingsTest {
         FrameTailTimings.fillTailThreadCpu(row, null, null);
         assertEquals(-1L, row.tailClientCpuNanos);
         assertEquals(null, row.tailTopThreadName);
+    }
+
+    @Test
+    void theTailStageSegmentsSplitClientCpuAtTheCheckpoints() {
+        // Checkpoints at cumulative client CPU 10.0 / 130.0 / 150.0 / 190.0 ms with
+        // the snapshot diff's client total at 200.0 ms: the stages are the three
+        // checkpoint diffs and the rest is what the checkpoints do not cover.
+        long[] stages = FrameTailTimings.tailStageSegments(
+                10_000_000L, 130_000_000L, 150_000_000L, 190_000_000L, 200_000_000L);
+        assertEquals(120_000_000L, stages[0]);
+        assertEquals(20_000_000L, stages[1]);
+        assertEquals(40_000_000L, stages[2]);
+        assertEquals(20_000_000L, stages[3]);
+        // A missing checkpoint files every part unmeasured, never a partial split.
+        long[] missing = FrameTailTimings.tailStageSegments(
+                10_000_000L, -1L, 150_000_000L, 190_000_000L, 200_000_000L);
+        assertEquals(-1L, missing[0]);
+        assertEquals(-1L, missing[1]);
+        assertEquals(-1L, missing[2]);
+        assertEquals(-1L, missing[3]);
+        // A client total below the stage sum (the two clocks' read noise) floors
+        // the rest at zero instead of filing a negative stage.
+        long[] floored = FrameTailTimings.tailStageSegments(
+                0L, 100_000_000L, 100_000_000L, 100_000_000L, 90_000_000L);
+        assertEquals(0L, floored[3]);
+    }
+
+    @Test
+    void fillTailStageCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillTailStageCpu(row,
+                new long[] {120_000_000L, 20_000_000L, 40_000_000L, 20_000_000L});
+        assertEquals(120_000_000L, row.tailStageRenderCpuNanos);
+        assertEquals(20_000_000L, row.tailStageFlushSubmitCpuNanos);
+        assertEquals(40_000_000L, row.tailStagePresentCpuNanos);
+        assertEquals(20_000_000L, row.tailStageRestCpuNanos);
+        FrameTailTimings.fillTailStageCpu(row, null);
+        assertEquals(-1L, row.tailStageRenderCpuNanos);
+        assertEquals(-1L, row.tailStageRestCpuNanos);
     }
 
     @Test
