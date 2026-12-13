@@ -232,6 +232,52 @@ class FrameTailTimingsTest {
     }
 
     @Test
+    void warmClassificationStartsAtTheWarmTick() {
+        FrameTailTimings.Row row = rebuiltFrame();
+        row.prevTickIndex = FrameTailTimings.WARM_TICK - 1L;
+        assertTrue(FrameTailTimings.ticked(row));
+        assertFalse(FrameTailTimings.warm(row), "the tick before the warm window is early, not warm");
+        row.prevTickIndex = FrameTailTimings.WARM_TICK;
+        assertTrue(FrameTailTimings.warm(row), "the warm window's first tick is warm");
+        row.prevTickIndex = 0L;
+        assertFalse(FrameTailTimings.warm(row), "a pre-tick frame is never warm");
+    }
+
+    @Test
+    void warmRowsSurviveExhaustionOfTheEarlyTickedBudget() {
+        // The 1718 leg's shape (issue #1654): the 25 ms threshold sits below the steady
+        // ~45 ms frame, so early ticked frames spend the whole MAX_LINES budget before the
+        // warm window opens. Warm rows must still print against their own budget.
+        FrameTailTimings.LineBudget budget = new FrameTailTimings.LineBudget();
+        for (int i = 0; i < FrameTailTimings.MAX_LINES; i++) {
+            FrameTailTimings.Row early = rebuiltFrame();
+            early.prevTickIndex = 100L;
+            org.junit.jupiter.api.Assertions.assertNotNull(FrameTailTimings.evaluate(early, budget));
+        }
+        FrameTailTimings.Row spent = rebuiltFrame();
+        spent.prevTickIndex = 100L;
+        assertNull(FrameTailTimings.evaluate(spent, budget),
+                "the early ticked budget is spent: the row must be suppressed");
+        FrameTailTimings.Row warm = rebuiltFrame();
+        warm.prevTickIndex = FrameTailTimings.WARM_TICK;
+        org.junit.jupiter.api.Assertions.assertNotNull(FrameTailTimings.evaluate(warm, budget),
+                "a warm row must print even after the early ticked budget ran dry");
+    }
+
+    @Test
+    void theWarmBudgetIsBoundedAndSeparateBothWays() {
+        FrameTailTimings.LineBudget budget = new FrameTailTimings.LineBudget();
+        for (int i = 0; i < FrameTailTimings.MAX_WARM_LINES; i++) {
+            assertTrue(budget.claim(true, true), "warm row " + i + " must print");
+        }
+        assertFalse(budget.claim(true, true), "the warm row past its budget must not print");
+        assertTrue(budget.claim(true), "the early ticked budget must be untouched by warm rows");
+        assertTrue(budget.claim(false), "the pre-tick budget must be untouched by warm rows");
+        assertEquals(FrameTailTimings.MAX_WARM_LINES + 2, budget.printed());
+        assertEquals(1, budget.suppressed());
+    }
+
+    @Test
     void anUnknownBracketNameIsUnmeasured() {
         // Deterministic in any JVM state: a name that is not a bracket can never have a value.
         assertEquals(-1L, FramePassTimings.lastFrameBracketNanos("noSuchBracket"));

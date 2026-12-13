@@ -129,7 +129,10 @@ import java.util.Locale;
  * taken only when the caller already computed the values for its own instruments. Printing
  * is bounded by {@link #MAX_LINES} for ticked frames with a separate small pre-tick budget,
  * the split {@link FrameSlowTimings} adopted for issue #1654, and slow frames past the
- * budget are counted for the summary.
+ * budget are counted for the summary. Frames inside the warm window (tick at or past
+ * {@link #WARM_TICK}) draw on their own larger {@link #MAX_WARM_LINES} budget, so the
+ * pre-window frames - nearly all of them over the 25 ms threshold on HD Comp - cannot spend
+ * the lines the warm tail is read from (the 1718 leg's exhaustion defect, issue #1654).
  * <p>
  * The line is evidence for release gate (2)/(3), not a verdict: it names which frames paid
  * for the shadow rebuild, what the fence did around them, and what the preceding tick was
@@ -150,6 +153,29 @@ public final class FrameTailTimings {
 
     /** Lines printed per run for frames filed before the first tick completes ({@code tick=0}). */
     static final int MAX_PRE_TICK_LINES = 8;
+
+    /**
+     * The first tick of the warm window ({@code facet.vulkan.frameTailWarmTick} in the probe
+     * tokens, default 320: the quickbench warm window the tail legs read starts at tick 320).
+     * Ticked frames at or past it draw on the dedicated {@link #MAX_WARM_LINES} budget instead
+     * of {@link #MAX_LINES}.
+     */
+    static final long WARM_TICK = org.soutalab.facet.core.FacetDebugFlags
+            .probeLong("facet.vulkan.frameTailWarmTick", 320L).longValue();
+
+    /**
+     * Lines printed per run for frames inside the warm window (tick at or past
+     * {@link #WARM_TICK}); slow frames past the budget are counted, not printed. This budget is
+     * separate from {@link #MAX_LINES} on purpose: the 1718 leg (issue #1654) showed the 25 ms
+     * threshold sits below the steady ~45 ms HD Comp frame, so nearly every frame before the
+     * warm window consumes a ticked line and the old shared 256-line budget ran dry at tick
+     * ~309-321, before or just as the warm window opened - the warm tail rows the leg exists
+     * to read were the ones suppressed, and the surviving warm sample skewed per run. Early
+     * ticked frames can no longer spend this budget, and at 1024 lines it covers the whole
+     * warm window of a standard leg (ticks 320-410 at ~45 ms is about 90 frames) many times
+     * over, rebuilt cadence frames included.
+     */
+    static final int MAX_WARM_LINES = 1024;
 
     /** Shadow decision codes published by the pack executor; see {@link #noteShadowDecision(int)}. */
     public static final int SHADOW_UNKNOWN = -1;
@@ -407,12 +433,22 @@ public final class FrameTailTimings {
         return row.prevTickIndex > 0L;
     }
 
+    /**
+     * {@return whether this frame sits inside the warm window}: ticked, and the last
+     * completed tick - the same instrument counter {@link #ticked(Row)} reads, never the
+     * caller-supplied {@code tickIndex} - has reached {@link #WARM_TICK}. Warm frames draw
+     * on the dedicated {@link #MAX_WARM_LINES} budget.
+     */
+    static boolean warm(Row row) {
+        return ticked(row) && row.prevTickIndex >= WARM_TICK;
+    }
+
     /** Applies the threshold and the line budget to one frame and formats its line. */
     static String evaluate(Row row, LineBudget budget) {
         if (!overThreshold(row.wallNanos)) {
             return null;
         }
-        if (!budget.claim(ticked(row))) {
+        if (!budget.claim(ticked(row), warm(row))) {
             return null;
         }
         installSummaryHook();
@@ -557,15 +593,37 @@ public final class FrameTailTimings {
     /**
      * The line budget, split by tick state in the shape {@link FrameSlowTimings.LineBudget}
      * established for issue #1654: ticked frames draw on {@link #MAX_LINES}, pre-tick frames
-     * on {@link #MAX_PRE_TICK_LINES}, and refusals are counted either way.
+     * on {@link #MAX_PRE_TICK_LINES}, and refusals are counted either way. Warm-window
+     * frames (tick at or past {@link #WARM_TICK}) draw on the dedicated
+     * {@link #MAX_WARM_LINES} budget, which neither pre-tick nor early ticked frames can
+     * spend. {@link #printed()} reports the sum across all three budgets, so the summary
+     * line's fields keep their meaning for existing readers.
      */
     static final class LineBudget {
         private int printedTicked;
         private int printedPreTick;
+        private int printedWarm;
         private int suppressed;
 
+        /** Claims a line for a frame outside the warm window; see {@link #claim(boolean, boolean)}. */
         boolean claim(boolean ticked) {
-            if (ticked) {
+            return claim(ticked, false);
+        }
+
+        /**
+         * {@return whether this slow frame may print}; a refusal is itself counted.
+         *
+         * @param ticked whether at least one tick had completed when the frame was filed
+         * @param warm   whether the frame sits inside the warm window (implies {@code ticked});
+         *               warm frames draw on {@link #MAX_WARM_LINES} alone
+         */
+        boolean claim(boolean ticked, boolean warm) {
+            if (warm) {
+                if (this.printedWarm < MAX_WARM_LINES) {
+                    this.printedWarm++;
+                    return true;
+                }
+            } else if (ticked) {
                 if (this.printedTicked < MAX_LINES) {
                     this.printedTicked++;
                     return true;
@@ -579,7 +637,7 @@ public final class FrameTailTimings {
         }
 
         int printed() {
-            return this.printedTicked + this.printedPreTick;
+            return this.printedTicked + this.printedPreTick + this.printedWarm;
         }
 
         int suppressed() {
