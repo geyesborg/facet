@@ -1046,6 +1046,9 @@ public final class FacetGllessHint {
         if (index == 0) {
             org.soutalab.facet.glcompat.GLSMBlend.glBlendFunc(src, dst);
             org.soutalab.facet.vulkan.NativeRasterState.current().blendFunc(src, dst, src, dst);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendFunc(src, dst);
+            }
         }
     }
 
@@ -1053,6 +1056,10 @@ public final class FacetGllessHint {
         if (index == 0) {
             org.soutalab.facet.glcompat.GLSMBlend.glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
             org.soutalab.facet.vulkan.NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                        .setBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            }
         }
     }
 
@@ -1060,6 +1067,9 @@ public final class FacetGllessHint {
         if (index == 0) {
             org.soutalab.facet.glcompat.GLSMBlend.glBlendEquation(mode);
             org.soutalab.facet.vulkan.NativeRasterState.current().blendEquation(mode, mode);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(mode, mode);
+            }
         }
     }
 
@@ -1067,6 +1077,9 @@ public final class FacetGllessHint {
         if (index == 0) {
             org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
             org.soutalab.facet.vulkan.NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(modeRgb, modeAlpha);
+            }
         }
     }
 
