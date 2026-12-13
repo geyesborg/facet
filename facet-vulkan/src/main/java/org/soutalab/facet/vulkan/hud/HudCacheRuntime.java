@@ -342,7 +342,7 @@ public final class HudCacheRuntime {
      * composite seat is wired, and a completed front face stands allocated. No-op when OFF.
      */
     public static synchronized void compositeFrontIfReady() {
-        if (!enabled || compositeSeat == null || !presentable()) {
+        if (!enabled || ridingActive || compositeSeat == null || !presentable()) {
             return;
         }
         compositeSeat.compositeHudCacheFront(target, scheduler.frontFace());

@@ -3164,6 +3164,32 @@ public class GLStateManager {
         return ctx().colorGeneration;
     }
 
+    /**
+     * Bumps {@code lightingGeneration} after a direct-GL excursion entry seeds GLSM lighting state
+     * from Lane 2's {@code Lane2ImmediateState} (#1541 / #1130), so {@code Uniforms.uploadLighting()}
+     * re-uploads the updated light directions, diffuse, and ambient parameters.
+     */
+    public static void bumpLightingGeneration() {
+        ctx().lightingGeneration++;
+    }
+
+    /**
+     * Value-guarded excursion-entry seed for the GLSM current color from Lane 2's
+     * {@code Lane2ImmediateState} (#1130 / #1541): updates {@code ctx().color} and bumps
+     * {@code colorGeneration} without recording display-list traffic or firing exit capture.
+     */
+    public static void seedCurrentColor(float red, float green, float blue, float alpha) {
+        red = Color4.clamp01(red);
+        green = Color4.clamp01(green);
+        blue = Color4.clamp01(blue);
+        alpha = Color4.clamp01(alpha);
+        final GLContextState glCtx = ctx();
+        if (red != glCtx.color.getRed() || green != glCtx.color.getGreen()
+                || blue != glCtx.color.getBlue() || alpha != glCtx.color.getAlpha()) {
+            storeCurrentColor(red, green, blue, alpha);
+        }
+    }
+
 
     public static int getClipPlaneGeneration() {
         return ctx().clipPlaneGeneration;

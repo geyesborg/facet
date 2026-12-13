@@ -3952,13 +3952,6 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
         this.slotDeferredTokens[slot] = 0;
         this.scheduler.noteCompleted(slot, this.scheduler.slotSubmitSequence(slot));
-        // Stage 2's reset gate, seated at the confirmation itself: the slot's linear-ring slices are the
-        // GPU's no longer, whichever route observed the completion. The wait-only wiring this replaces
-        // left poll-confirmed slots unrecycled - the poll is the dominant confirmation route and never
-        // enters the wait - so their ring cursor accumulated across reuses until the slot pinned at
-        // capacity and every record of a window was refused (the stage-4 legs' droppedDraws). The reset
-        // stays hold-aware: a consumer still holding slices of this slot defers it to its last release.
-        this.context.facet$resetFrameLinearSlot(slot);
         // Queue order: this submission's completion implies every earlier one finished too, and the
         // scheduler's noteCompleted records exactly that.
         if (this.slotCommandStates[slot].state() == VulkanCommandBufferState.State.PENDING) {
@@ -3969,6 +3962,12 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
         VulkanContext.noteCompletionConfirmed(lostDevice);
         facet$onSubmissionConfirmed();
+        // Stage 2's reset gate, seated AFTER facet$onSubmissionConfirmed() (#1541/#1542/#1130):
+        // releaseRetiredImmediateGroups() inside facet$onSubmissionConfirmed() releases the retired
+        // ring holds for this slot first so the slot reset below reclaims the cursor
+        // immediately instead of deferring while retired holds are still live (which caused slot 0
+        // to grow monotonically to 32 MiB and throw FrameRingExhaustedException on even frames).
+        this.context.facet$resetFrameLinearSlot(slot);
     }
 
 

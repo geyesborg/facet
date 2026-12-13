@@ -10735,7 +10735,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private FontBatch.Run mappedFontRun;
 
     private FontBatch.MappedRun facet$allocateFontSlice(int capacity, int stride) {
-        if (this.frame.frameArena == null) {
+        if (this.frame.frameArena == null || !this.frame.frameBufferOpen) {
             return null;
         }
         try {
@@ -19641,7 +19641,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.frame.frameArena == null) {
             this.frame.frameArena = new VulkanFrameArena(this.context);
         }
-        if (this.targetRegistry.currentIsMain()) {
+        if (this.targetRegistry.currentIsMain() && this.frame.frameBufferOpen) {
             try {
                 VulkanDynamicMesh ringMesh = this.frame.frameArena.openRingMesh(
                         this.context.facet$frameLinearRing(), this.frame.frameSlot);

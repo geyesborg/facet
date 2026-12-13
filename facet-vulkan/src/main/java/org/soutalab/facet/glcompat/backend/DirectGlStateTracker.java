@@ -352,6 +352,9 @@ public final class DirectGlStateTracker {
             // disableLighting(). Without this seed, Lane 3 FFP guns shade dark/flicker black and
             // aircraft glow parts stay lit instead of unlit.
             syncLightingFromImmediate(immediate);
+            GLStateManager.seedCurrentColor(
+                    immediate.colorRed(), immediate.colorGreen(),
+                    immediate.colorBlue(), immediate.colorAlpha());
         } else {
             float[] matrix = new float[16];
             register.currentMatrix(matrix);
@@ -364,17 +367,26 @@ public final class DirectGlStateTracker {
      * excursion entry (#1541 / #1130), value-guarded so unchanged lighting causes zero stack churn.
      */
     private static void syncLightingFromImmediate(Lane2ImmediateState immediate) {
+        boolean changed = false;
         boolean lightingEnabled = immediate.lightingEnabled();
-        GLStateManager.getLightingState().setEnabled(lightingEnabled);
-        if (lightingEnabled) {
+        if (GLStateManager.getLightingState().isEnabled() != lightingEnabled) {
+            GLStateManager.getLightingState().setEnabled(lightingEnabled);
+            changed = true;
+        }
+        if (lightingEnabled && !GLStateManager.getColorMaterial().isEnabled()) {
             GLStateManager.getColorMaterial().setEnabled(true);
+            changed = true;
         }
         org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStates = GLStateManager.getLightStates();
         org.soutalab.facet.glcompat.stacks.LightStateStack[] lightData = GLStateManager.getLightDataStates();
         float[] dirs = immediate.lightDirections();
         float[] diffuse = immediate.lightDiffuse();
         for (int i = 0; i < 2 && i < lightStates.length && i < lightData.length; i++) {
-            lightStates[i].setEnabled(immediate.lightEnabled(i));
+            boolean wantLight = immediate.lightEnabled(i);
+            if (lightStates[i].isEnabled() != wantLight) {
+                lightStates[i].setEnabled(wantLight);
+                changed = true;
+            }
             int base = i * 3;
             org.soutalab.facet.glcompat.stacks.LightStateStack ls = lightData[i];
             float dx = dirs[base], dy = dirs[base + 1], dz = dirs[base + 2];
@@ -386,6 +398,7 @@ public final class DirectGlStateTracker {
                 ls.position.set(dx, dy, dz, 0.0f);
                 ls.diffuse.set(dr, dg, db, 1.0f);
                 ls.ambient.set(0.0f, 0.0f, 0.0f, 1.0f);
+                changed = true;
             }
         }
         float[] ambient = immediate.lightAmbient();
@@ -394,6 +407,10 @@ public final class DirectGlStateTracker {
                 || lms.ambient.z != ambient[2] || lms.ambient.w != 1.0f) {
             lms.beforeModify();
             lms.ambient.set(ambient[0], ambient[1], ambient[2], 1.0f);
+            changed = true;
+        }
+        if (changed) {
+            GLStateManager.bumpLightingGeneration();
         }
         lightingSyncCount++;
     }

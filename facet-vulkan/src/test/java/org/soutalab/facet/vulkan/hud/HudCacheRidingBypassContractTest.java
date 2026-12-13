@@ -80,5 +80,12 @@ final class HudCacheRidingBypassContractTest {
                 "BackendDiagnostics must emit lightmapCoordSplits");
         assertTrue(diag.contains("lane3LightingSyncs="),
                 "BackendDiagnostics must emit lane3LightingSyncs");
+
+        String runtime = Files.readString(vulkanSrc.resolve("hud/HudCacheRuntime.java"));
+        int compStart = runtime.indexOf("public static synchronized void compositeFrontIfReady()");
+        assertTrue(compStart >= 0, "compositeFrontIfReady must exist");
+        String compWindow = runtime.substring(compStart, Math.min(runtime.length(), compStart + 350));
+        assertTrue(compWindow.contains("ridingActive"),
+                "#1130: compositeFrontIfReady must guard on ridingActive");
     }
 }
