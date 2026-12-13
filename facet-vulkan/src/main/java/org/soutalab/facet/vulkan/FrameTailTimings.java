@@ -868,6 +868,53 @@ public final class FrameTailTimings {
         row.postWorldRestCpuNanos = postWorldCpu[1];
     }
 
+    /**
+     * {@return the post-world rest's own client CPU split}, as
+     * {@code [blit, fmlEnd, glue]} (q-facet-v040-1764, issue #1654): {@code blit} is the
+     * accumulated CPU of the closing framebuffer blit bracket
+     * ({@code MinecraftMixin.facet$timedFramebufferRender}'s fall-through call), {@code fmlEnd}
+     * is the accumulated CPU of the FML render-tick-end bracket, and {@code glue} is what the
+     * rest leaves after both, floored at zero - the vanilla/Forge glue neither bracket names.
+     * A negative rest (the parent post-world split unmeasured) files all parts -1; a bracket
+     * that never ran files a real zero.
+     */
+    static long[] restSegments(long restCpuNanos, long blitCpuNanos, long fmlEndCpuNanos) {
+        if (restCpuNanos < 0L) {
+            return new long[] {-1L, -1L, -1L};
+        }
+        long blit = Math.max(0L, blitCpuNanos);
+        long fmlEnd = Math.max(0L, fmlEndCpuNanos);
+        long glue = Math.max(0L, restCpuNanos - blit - fmlEnd);
+        return new long[] {blit, fmlEnd, glue};
+    }
+
+    /**
+     * Files the rest split into {@code row} from {@code restCpu}, in
+     * {@link #restSegments} order (blit, fmlEnd, glue). A short or missing
+     * array leaves every part unmeasured rather than guessing.
+     */
+    static void fillRestCpu(Row row, long[] restCpu) {
+        if (restCpu == null || restCpu.length < 3) {
+            row.restBlitCpuNanos = -1L;
+            row.restFmlEndCpuNanos = -1L;
+            row.restGlueCpuNanos = -1L;
+            return;
+        }
+        row.restBlitCpuNanos = restCpu[0];
+        row.restFmlEndCpuNanos = restCpu[1];
+        row.restGlueCpuNanos = restCpu[2];
+    }
+
+    /** {@return the present-borrow state name a correlation row prints for {@code state}}. */
+    static String borrowName(int state) {
+        return switch (state) {
+            case FrameBudgetTimings.BORROW_LIVE -> "live";
+            case FrameBudgetTimings.BORROW_MISS -> "miss";
+            case FrameBudgetTimings.BORROW_NONE -> "none";
+            default -> "-";
+        };
+    }
+
     static long tailUnnamedNanos(long tailNanos, long fenceNanos, long[] split, long packExecNanos) {
         if (tailNanos < 0L || packExecNanos < 0L) {
             return -1L;
@@ -966,6 +1013,8 @@ public final class FrameTailTimings {
         fillTailStageCpu(row, FrameBudgetTimings.lastTailStageCpu());
         fillRenderStageCpu(row, FrameBudgetTimings.lastRenderStageCpu());
         fillPostWorldCpu(row, FrameBudgetTimings.lastPostWorldCpu());
+        fillRestCpu(row, FrameBudgetTimings.lastRestCpu());
+        row.restBorrowState = FrameBudgetTimings.lastRestBorrow();
         row.tailUnnamedNanos = tailUnnamedNanos(row.tailNanos, row.fenceNanos, split,
                 FramePassTimings.lastFrameBracketNanos("packExec"));
         row.residualNanos = residualNanos(frameNanos, row.outsideNanos, row.tailNanos, split);
@@ -1076,6 +1125,10 @@ public final class FrameTailTimings {
                 + " rest=" + msOrUnmeasured(r.renderStageRestCpuNanos) + "]"
                 + " loopTailPostWorldCpuMs[packEnd=" + msOrUnmeasured(r.postWorldPackEndCpuNanos)
                 + " rest=" + msOrUnmeasured(r.postWorldRestCpuNanos) + "]"
+                + " loopTailRestCpuMs[blit=" + msOrUnmeasured(r.restBlitCpuNanos)
+                + " fmlEnd=" + msOrUnmeasured(r.restFmlEndCpuNanos)
+                + " glue=" + msOrUnmeasured(r.restGlueCpuNanos) + "]"
+                + " borrow=" + borrowName(r.restBorrowState)
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
                 + " batch=" + msOrUnmeasured(r.tailBatchNanos)
                 + " submit=" + msOrUnmeasured(r.tailSubmitNanos)
@@ -1223,6 +1276,12 @@ public final class FrameTailTimings {
         /** The post-world span's own split (see {@link #postWorldSegments}); -1 each when unmeasured. */
         long postWorldPackEndCpuNanos = -1L;
         long postWorldRestCpuNanos = -1L;
+        /** The post-world rest's own split (see {@link #restSegments}); -1 each when unmeasured. */
+        long restBlitCpuNanos = -1L;
+        long restFmlEndCpuNanos = -1L;
+        long restGlueCpuNanos = -1L;
+        /** Present-borrow state of the frame's closing blit; see {@link FrameBudgetTimings}' BORROW_*. */
+        int restBorrowState = -1;
         /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
         long tailRecordNanos = -1L;
         long tailBatchNanos = -1L;
