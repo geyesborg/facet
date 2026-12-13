@@ -103,7 +103,8 @@ final class HudFrontFaceReadbackTest {
                 0xFF102030, 0xFF405060  // presented row 0 (top)
         };
         long[] sums = HudFrontFaceReadback.channelSums(pixels);
-        assertArrayEquals(new long[] {0x10 + 0x40, 0x20 + 0x50, 0x30 + 0x60, 4L * 0xFF, 3L}, sums);
+        assertArrayEquals(new long[] {0xFF + 0x10 + 0x40, 0xFF + 0x20 + 0x50, 0xFF + 0x30 + 0x60,
+                4L * 0xFF, 3L}, sums);
 
         // The presented top-left texel is 0xFF102030: presented (0,0) maps to array row 1.
         long[] topLeft = HudFrontFaceReadback.channelSumsRect(pixels, 2, 2, new int[] {0, 0, 1, 1});
