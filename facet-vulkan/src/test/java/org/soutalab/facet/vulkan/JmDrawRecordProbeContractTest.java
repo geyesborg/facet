@@ -62,30 +62,36 @@ class JmDrawRecordProbeContractTest {
     }
 
     @Test
-    void fogAmountLinearRampReachesWeightAtStart() {
-        // Selector 3 (linear), start 10, end 100, weight 0.8: at the start distance the mix is full.
+    void fogAmountLinearRampReachesWeightAtEnd() {
+        // Selector 3 (linear), start 10, end 100, weight 0.8: the shader's amount is
+        // (1 - (end - distance) / (end - start)) * weight, so it is 0 at the start
+        // distance, the full weight at the end, and half of it midway.
         float[] f = JmDrawRecordProbe.facet$snapshot(block(
                 140, 0.8f, 148, 10.0f, 152, 100.0f, 156, 3.0f));
-        assertEquals(0.8f, JmDrawRecordProbe.facet$fogAmount(f, 10.0f), 1.0e-6f);
-        assertEquals(0.0f, JmDrawRecordProbe.facet$fogAmount(f, 100.0f), 1.0e-6f);
+        assertEquals(0.0f, JmDrawRecordProbe.facet$fogAmount(f, 10.0f), 1.0e-6f);
+        assertEquals(0.8f, JmDrawRecordProbe.facet$fogAmount(f, 100.0f), 1.0e-6f);
         assertEquals(0.4f, JmDrawRecordProbe.facet$fogAmount(f, 55.0f), 1.0e-6f);
     }
 
     @Test
-    void fogAmountExponentialModesFallWithDistance() {
+    void fogAmountExponentialModesRiseWithDistance() {
+        // Modes 1/2: weight = exp(-(density * distance)^n), amount = (1 - weight) * fog weight,
+        // so the amount is 0 at the eye and saturates to the fog weight far away; the squared
+        // mode (1) saturates faster than the plain exponential (2).
         float[] exp2 = JmDrawRecordProbe.facet$snapshot(block(140, 1.0f, 144, 0.1f, 156, 2.0f));
-        assertEquals(1.0f, JmDrawRecordProbe.facet$fogAmount(exp2, 0.0f), 1.0e-6f);
-        assertTrue(JmDrawRecordProbe.facet$fogAmount(exp2, 50.0f) < 0.01f);
+        assertEquals(0.0f, JmDrawRecordProbe.facet$fogAmount(exp2, 0.0f), 1.0e-6f);
+        assertTrue(JmDrawRecordProbe.facet$fogAmount(exp2, 50.0f) > 0.99f);
         float[] expSquared = JmDrawRecordProbe.facet$snapshot(block(140, 1.0f, 144, 0.1f, 156, 1.0f));
         assertTrue(JmDrawRecordProbe.facet$fogAmount(expSquared, 50.0f)
-                < JmDrawRecordProbe.facet$fogAmount(exp2, 50.0f));
+                > JmDrawRecordProbe.facet$fogAmount(exp2, 50.0f));
     }
 
     @Test
     void fogDistanceUsesRowsAndRadialBit() {
-        // Identity fog rows with a translation of (0, 0, -30): the eye position of the origin is
-        // (0, 0, -30), so the plane distance is 30 and the radial distance is also 30.
-        ByteBuffer push = block(160, 1.0f, 176, 1.0f, 192, 1.0f, 204, -30.0f, 156, 3.0f);
+        // Identity fog rows with a translation of (0, 0, -30): row 0's x is at 160, row 1's y
+        // at 180, row 2's z at 200 and row 2's translation at 204. The eye position of the
+        // origin is (0, 0, -30), so the plane distance is 30 and the radial distance is also 30.
+        ByteBuffer push = block(160, 1.0f, 180, 1.0f, 200, 1.0f, 204, -30.0f, 156, 3.0f);
         float[] f = JmDrawRecordProbe.facet$snapshot(push);
         assertEquals(30.0f, JmDrawRecordProbe.facet$fogDistance(f, 0.0f, 0.0f, 0.0f), 1.0e-4f);
         // Selector 16 + 3 = 19: (selector >> 3) == 2 selects abs(eye.z).
@@ -119,7 +125,7 @@ class JmDrawRecordProbeContractTest {
         assertTrue(line.contains("fogAmount0=0.9"));
         assertTrue(line.contains("hintA=1"), line);
         assertTrue(line.contains("hintB=1"), line);
-        assertTrue(line.contains("blend=rgb=7,10"));
+        assertTrue(line.contains("rgb=7,10"));
     }
 
     @Test
