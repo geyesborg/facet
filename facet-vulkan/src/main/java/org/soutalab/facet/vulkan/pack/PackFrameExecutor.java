@@ -4,7 +4,12 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.PointerBuffer;
 import org.lwjgl.vulkan.VkCommandBuffer;
+import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
+import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
+import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
@@ -433,6 +438,51 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static final String GBUFFERS_TIMING_PREFIX = "gbuffers:";
     static final String SKIP_STAGES_PROPERTY = "facet.debug.packSkipStages";
     private long timestampPool;
+    private static final boolean FULLSCREEN_CHAIN_CACHE_ENABLED =
+            !DebugProps.bool("facet.vulkan.disableFullscreenChainCache");
+    private static final int FS_CHAIN_MAX_VARIANTS_PER_SLOT = 8;
+    private PackFrameSink activeFrameSink;
+    private long[] fsCacheCommandPools;
+    private final java.util.Map<Integer, CachedFullscreenChainSlot[]> fsChainCache =
+            new java.util.HashMap<>();
+    private long fsChainHits;
+    private long fsChainMisses;
+    private boolean recordingFsChain;
+    private boolean fsChainUsedMutableSet;
+
+    private static final class CachedFullscreenChain {
+        final VkCommandBuffer cmd;
+        PackAttachments.StateSnapshot entryState;
+        PackAttachments.StateSnapshot postState;
+        long combinedStructureStamp;
+        long graphEpoch;
+        int stateBucketOrdinal;
+        long swapchainColorView;
+        int swapchainWidth;
+        int swapchainHeight;
+        int swapchainColorFormat;
+        int swapchainLoadOp;
+        int swapchainStoreOp;
+        boolean mainTargetBorrowed;
+        int nearPlaneBits;
+        int farPlaneBits;
+        int fogRBits;
+        int fogGBits;
+        int fogBBits;
+        boolean seenDeferred;
+        boolean finalDrawn;
+        int skippedFinalCount;
+        boolean valid;
+
+        CachedFullscreenChain(VkCommandBuffer cmd) {
+            this.cmd = cmd;
+        }
+    }
+
+    private static final class CachedFullscreenChainSlot {
+        final CachedFullscreenChain[] variants = new CachedFullscreenChain[FS_CHAIN_MAX_VARIANTS_PER_SLOT];
+        int nextEvict;
+    }
     private double timestampPeriodNanos = 1.0;
     private long timestampMask = ~0L;
     private long timingSpansDroppedCapacity;
@@ -1442,6 +1492,10 @@ public final class PackFrameExecutor implements AutoCloseable {
      *         the two facts are the promotion conditions of the Q-B ruling, and a frame
      *         that recorded without its final must not be promoted.
      */
+    public void setActiveFrameSink(PackFrameSink sink) {
+        this.activeFrameSink = sink;
+    }
+
     public boolean executeFrame(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
                                 long seatFrameId, int seatFrameSlot) {
         // The packExec interior brackets (FramePassTimings' INSIDE table has carried the
@@ -1766,7 +1820,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                         composite.outputTargets(), composite.blendSpec());
             }
         }
-        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+        List<PackExecutionPlan.OrderedPass> orderedPasses = pack.executionPlan().passes();
+        for (int passIdx = 0; passIdx < orderedPasses.size(); passIdx++) {
+            PackExecutionPlan.OrderedPass pass = orderedPasses.get(passIdx);
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
                     && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
                     && !setupDue) {
@@ -1807,6 +1863,35 @@ public final class PackFrameExecutor implements AutoCloseable {
                     env.lane2().skipShadowForCacheReuse();
                 }
                 continue;
+            }
+            PackFrameSink sink = this.activeFrameSink;
+            if (FULLSCREEN_CHAIN_CACHE_ENABLED
+                    && sink != null
+                    && attachmentReadback == null
+                    && diagnosticSkipStages.isEmpty()
+                    && slot >= 0 && slot < framesInFlight
+                    && isCacheableFullscreenPass(pass, swapchain)) {
+                int endIdx = findCacheableFullscreenChainEnd(
+                        orderedPasses, passIdx, swapchain,
+                        !lodComposedThisFrame && activeLod != null && activeLod.isLodActive(),
+                        seenDeferred);
+                if (endIdx >= passIdx) {
+                    VkCommandBuffer spliced = tryReplayOrRecordFullscreenChain(
+                            cmd, sink, orderedPasses, passIdx, endIdx, slot, env, swapchain,
+                            stagesRan);
+                    if (spliced != null) {
+                        cmd = spliced;
+                        if (lastChainSeenDeferred) {
+                            seenDeferred = true;
+                        }
+                        if (lastChainFinalDrawn) {
+                            finalDrawn = true;
+                        }
+                        skippedFinalPasses += lastChainSkippedFinal;
+                        passIdx = endIdx;
+                        continue;
+                    }
+                }
             }
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
@@ -4972,6 +5057,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 && tryGraphBind(cmd, bindPoint, programKey, info, flag, slot, env, slice)) {
             return;
         }
+        if (recordingFsChain) {
+            fsChainUsedMutableSet = true;
+        }
         long stamp = 0L;
         if (cacheable) {
             // U-2: while every input resolution reads is unchanged since the
@@ -5295,7 +5383,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * exactly the stamp's soundness contract.
      */
     private long structureStamp(ProgramInfo info, int slot, PackFrameEnvironment env) {
-        long stamp = structureBase();
+        long stamp = structureBase() * 31 + (attachments.isShadowTex1AliasedToShadowTex0() ? 1L : 0L);
         if (env != null) {
             stamp = stamp * 31 + envTextureStamp(env);
         }
@@ -6856,14 +6944,380 @@ public final class PackFrameExecutor implements AutoCloseable {
         return "pack executor: programs=" + programs.size()
                 + " skippedCompute=" + skippedComputePasses
                 + " skippedFinal=" + skippedFinalPasses
+                + " fsChainHits=" + fsChainHits
+                + " fsChainMisses=" + fsChainMisses
                 + " openRenderingDepth=" + renderingDepth
                 + " stageTimings=" + stageTimingsNanos.keySet()
                 + " shadowCache=[" + shadowReuse.diagnosticsSummary() + "]"
                 + " correspondence=[" + PackFrameCorrespondence.summary() + "]";
     }
 
+    private boolean lastChainSeenDeferred;
+    private boolean lastChainFinalDrawn;
+    private int lastChainSkippedFinal;
+
+    private boolean isCacheableFullscreenPass(PackExecutionPlan.OrderedPass pass,
+                                              ActiveRenderTargets swapchain) {
+        if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass b) {
+            return b.program().isPresent();
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass sc) {
+            return sc.program().isPresent();
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass p) {
+            return p.program().isPresent();
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass d) {
+            return d.program().isPresent();
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass c) {
+            return c.program().isPresent();
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass f) {
+            return swapchain != null && !swapchain.colorAttachments().isEmpty()
+                    && f.program().isPresent();
+        }
+        return false;
+    }
+
+    private int findCacheableFullscreenChainEnd(
+            List<PackExecutionPlan.OrderedPass> passes, int startIdx,
+            ActiveRenderTargets swapchain,
+            boolean lodPending,
+            boolean seenDeferredBefore) {
+        boolean chainHasDeferred = seenDeferredBefore
+                || passes.get(startIdx) instanceof PackExecutionPlan.OrderedPass.DeferredPass;
+        int endIdx = startIdx;
+        for (int i = startIdx + 1; i < passes.size(); i++) {
+            PackExecutionPlan.OrderedPass next = passes.get(i);
+            if (!isCacheableFullscreenPass(next, swapchain)) {
+                break;
+            }
+            if (lodPending && chainHasDeferred
+                    && !(next instanceof PackExecutionPlan.OrderedPass.DeferredPass)) {
+                break;
+            }
+            if (next instanceof PackExecutionPlan.OrderedPass.DeferredPass) {
+                chainHasDeferred = true;
+            }
+            endIdx = i;
+        }
+        return endIdx;
+    }
+
+    private long computeChainStructureStamp(List<PackExecutionPlan.OrderedPass> passes,
+                                            int startIdx, int endIdx,
+                                            int slot, PackFrameEnvironment env) {
+        long h = 0x517CC1B727220A95L;
+        for (int i = startIdx; i <= endIdx; i++) {
+            String key = passKey(passes.get(i).name());
+            ProgramInfo info = programs.get(key);
+            if (info == null) {
+                return 0L;
+            }
+            h = Long.rotateLeft(h ^ structureStamp(info, slot, env), 13) * 0xBF58476D1CE4E5B9L;
+        }
+        return h;
+    }
+
+    private long ensureFsCachePool(int slot) {
+        if (fsCacheCommandPools == null) {
+            fsCacheCommandPools = new long[framesInFlight];
+        }
+        long pool = fsCacheCommandPools[slot];
+        if (pool != 0L) {
+            return pool;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkCommandPoolCreateInfo poolInfo = VkCommandPoolCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO)
+                    .flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT)
+                    .queueFamilyIndex(context.queueFamilyIndex());
+            java.nio.LongBuffer handle = stack.mallocLong(1);
+            int res = vkCreateCommandPool(context.device(), poolInfo, null, handle);
+            if (res != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateCommandPool(fsChain) failed: " + res);
+            }
+            pool = handle.get(0);
+            fsCacheCommandPools[slot] = pool;
+            return pool;
+        }
+    }
+
+    private VkCommandBuffer allocateFsCacheCmd(int slot) {
+        long pool = ensureFsCachePool(slot);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkCommandBufferAllocateInfo alloc = VkCommandBufferAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO)
+                    .commandPool(pool)
+                    .level(VK_COMMAND_BUFFER_LEVEL_PRIMARY)
+                    .commandBufferCount(1);
+            PointerBuffer ptr = stack.mallocPointer(1);
+            int res = vkAllocateCommandBuffers(context.device(), alloc, ptr);
+            if (res != VK_SUCCESS) {
+                throw new IllegalStateException("vkAllocateCommandBuffers(fsChain) failed: " + res);
+            }
+            return new VkCommandBuffer(ptr.get(0), context.device());
+        }
+    }
+
+    private VkCommandBuffer tryReplayOrRecordFullscreenChain(
+            VkCommandBuffer cmd, PackFrameSink sink,
+            List<PackExecutionPlan.OrderedPass> passes, int startIdx, int endIdx,
+            int slot, PackFrameEnvironment env, ActiveRenderTargets swapchain,
+            List<String> stagesRan) {
+        // Ensure no barriers from earlier passes remain un-flushed before splitting cmd,
+        // and drain retired image views so graphPoolRetires reflects any view retirement.
+        attachments.flushBarriers(cmd);
+        checkGraphRetirements();
+
+        long structureHash = computeChainStructureStamp(passes, startIdx, endIdx, slot, env);
+        int bucketOrd = stateSpecEnabled ? currentFrameBucket : 0;
+        var chainFs = pack.frameState();
+        int nearBits = Float.floatToRawIntBits(chainFs.nearPlane);
+        int farBits = Float.floatToRawIntBits(chainFs.farPlane);
+        int fogRBits = Float.floatToRawIntBits(chainFs.fogColor.x);
+        int fogGBits = Float.floatToRawIntBits(chainFs.fogColor.y);
+        int fogBBits = Float.floatToRawIntBits(chainFs.fogColor.z);
+        boolean hasFinal = false;
+        for (int i = startIdx; i <= endIdx; i++) {
+            if (passes.get(i) instanceof PackExecutionPlan.OrderedPass.FinalPass) {
+                hasFinal = true;
+                break;
+            }
+        }
+        long scView = 0L;
+        int scW = 0, scH = 0, scFmt = 0, scLoad = 0, scStore = 0;
+        boolean mainBorrowed = false;
+        if (hasFinal && swapchain != null && !swapchain.colorAttachments().isEmpty()) {
+            ActiveRenderTargets.RenderTargetView rv = swapchain.colorAttachments().get(0);
+            scView = rv.imageViewHandle();
+            scW = swapchain.width();
+            scH = swapchain.height();
+            scFmt = rv.format();
+            scLoad = rv.loadOp().ordinal();
+            scStore = rv.storeOp().ordinal();
+            mainBorrowed = org.soutalab.facet.vulkan.FrameCoordinator.mainTargetBorrowedAny();
+        }
+
+        CachedFullscreenChainSlot[] bySlot = fsChainCache.get(startIdx);
+        if (bySlot == null) {
+            bySlot = new CachedFullscreenChainSlot[framesInFlight];
+            fsChainCache.put(startIdx, bySlot);
+        }
+        CachedFullscreenChainSlot slotBucket = bySlot[slot];
+        if (slotBucket == null) {
+            slotBucket = new CachedFullscreenChainSlot();
+            bySlot[slot] = slotBucket;
+        }
+
+        // Fast lookup across the per-slot variants (handles rotating swapchain image views).
+        CachedFullscreenChain hit = null;
+        for (int v = 0; v < FS_CHAIN_MAX_VARIANTS_PER_SLOT; v++) {
+            CachedFullscreenChain cand = slotBucket.variants[v];
+            if (cand != null && cand.valid
+                    && cand.graphEpoch == graphPoolRetires
+                    && cand.combinedStructureStamp == structureHash
+                    && cand.stateBucketOrdinal == bucketOrd
+                    && cand.swapchainColorView == scView
+                    && cand.swapchainWidth == scW
+                    && cand.swapchainHeight == scH
+                    && cand.swapchainColorFormat == scFmt
+                    && cand.swapchainLoadOp == scLoad
+                    && cand.swapchainStoreOp == scStore
+                    && cand.mainTargetBorrowed == mainBorrowed
+                    && cand.nearPlaneBits == nearBits
+                    && cand.farPlaneBits == farBits
+                    && cand.fogRBits == fogRBits
+                    && cand.fogGBits == fogGBits
+                    && cand.fogBBits == fogBBits
+                    && attachments.matchesStateSnapshot(cand.entryState)) {
+                hit = cand;
+                break;
+            }
+        }
+
+        if (hit != null) {
+            int chainStart = writeTimestamp(cmd, slot);
+            org.soutalab.facet.vulkan.FramePassTimings.begin("packExecFullscreen");
+            VkCommandBuffer nextCmd = sink.spliceExternalPrimary(hit.cmd);
+            if (nextCmd == null) {
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
+                return null;
+            }
+            attachments.applyStateSnapshot(hit.postState);
+            for (int i = startIdx; i <= endIdx; i++) {
+                stagesRan.add(stageNameOf(passes.get(i)));
+            }
+            lastChainSeenDeferred = hit.seenDeferred;
+            lastChainFinalDrawn = hit.finalDrawn;
+            lastChainSkippedFinal = hit.skippedFinalCount;
+            fsChainHits++;
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
+            int chainEnd = writeTimestamp(nextCmd, slot);
+            if (chainStart >= 0 && chainEnd >= 0) {
+                recordStageSpan(passes.get(startIdx), chainStart, chainEnd);
+            }
+            return nextCmd;
+        }
+
+        // Cache miss: select an empty or round-robin variant slot and record the chain once.
+        int targetIdx = -1;
+        for (int v = 0; v < FS_CHAIN_MAX_VARIANTS_PER_SLOT; v++) {
+            if (slotBucket.variants[v] == null) {
+                targetIdx = v;
+                break;
+            }
+        }
+        if (targetIdx < 0) {
+            targetIdx = slotBucket.nextEvict;
+            slotBucket.nextEvict = (slotBucket.nextEvict + 1) % FS_CHAIN_MAX_VARIANTS_PER_SLOT;
+        }
+        CachedFullscreenChain entry = slotBucket.variants[targetIdx];
+        if (entry == null) {
+            entry = new CachedFullscreenChain(allocateFsCacheCmd(slot));
+            slotBucket.variants[targetIdx] = entry;
+        }
+        entry.valid = false;
+        PackAttachments.StateSnapshot entryState = attachments.captureStateSnapshot();
+        VkCommandBuffer cachedCmd = entry.cmd;
+        int chainStart = writeTimestamp(cmd, slot);
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packExecFullscreen");
+        boolean recordedOk = false;
+        boolean chainSeenDeferred = false;
+        boolean chainFinalDrawn = false;
+        int chainSkippedFinal = 0;
+        long epochBefore = graphPoolRetires;
+        recordingFsChain = true;
+        fsChainUsedMutableSet = false;
+        try {
+            int resetRes = vkResetCommandBuffer(cachedCmd, 0);
+            if (resetRes != VK_SUCCESS) {
+                throw new IllegalStateException("vkResetCommandBuffer(fsChain) failed: " + resetRes);
+            }
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkCommandBufferBeginInfo beginInfo = VkCommandBufferBeginInfo.calloc(stack)
+                        .sType(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO)
+                        .flags(0);
+                int beginRes = vkBeginCommandBuffer(cachedCmd, beginInfo);
+                if (beginRes != VK_SUCCESS) {
+                    throw new IllegalStateException("vkBeginCommandBuffer(fsChain) failed: " + beginRes);
+                }
+            }
+            for (int i = startIdx; i <= endIdx; i++) {
+                PackExecutionPlan.OrderedPass p = passes.get(i);
+                if (p instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
+                    runFullscreenPass(cachedCmd, passKey(begin.name()),
+                            begin.program().orElse(null),
+                            begin.inputTargets(), begin.outputTargets(), begin.barrier(),
+                            slot, env, null, begin.flipTargets(), null,
+                            begin.viewport(), null, begin.deadOutputs());
+                } else if (p instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
+                    runFullscreenPass(cachedCmd, passKey(shadowcomp.name()),
+                            shadowcomp.program().orElse(null),
+                            shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
+                            slot, env, null, shadowcomp.flipTargets(), null,
+                            shadowcomp.viewport(), null, shadowcomp.deadOutputs());
+                } else if (p instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
+                    runFullscreenPass(cachedCmd, passKey(prepare.name()),
+                            prepare.program().orElse(null),
+                            prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
+                            slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
+                            prepare.viewport(), null, prepare.deadOutputs());
+                } else if (p instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
+                    chainSeenDeferred = true;
+                    runFullscreenPass(cachedCmd, passKey(deferred.name()),
+                            deferred.program().orElse(null),
+                            deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
+                            slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
+                            deferred.viewport(), deferred.halfResPlan(), deferred.deadOutputs());
+                } else if (p instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
+                    runFullscreenPass(cachedCmd, passKey(composite.name()),
+                            composite.program().orElse(null),
+                            composite.inputTargets(), composite.outputTargets(), composite.barrier(),
+                            slot, env, null, composite.flipTargets(), composite.blendSpec(),
+                            composite.viewport(), composite.halfResPlan(), composite.deadOutputs());
+                } else if (p instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
+                    if (swapchain == null) {
+                        chainSkippedFinal++;
+                    } else if (runFullscreenPass(cachedCmd, passKey(finalPass.name()),
+                            finalPass.program().orElse(null),
+                            finalPass.inputTargets(), List.of(), finalPass.barrier(),
+                            slot, env, swapchain, List.of(), finalPass.blendSpec(),
+                            finalPass.viewport(), null, List.of())) {
+                        chainFinalDrawn = true;
+                    } else {
+                        chainSkippedFinal++;
+                    }
+                }
+            }
+            attachments.flushBarriers(cachedCmd);
+            int endRes = vkEndCommandBuffer(cachedCmd);
+            if (endRes != VK_SUCCESS) {
+                throw new IllegalStateException("vkEndCommandBuffer(fsChain) failed: " + endRes);
+            }
+            recordedOk = true;
+        } finally {
+            recordingFsChain = false;
+            if (!recordedOk) {
+                vkResetCommandBuffer(cachedCmd, 0);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
+            }
+        }
+        entry.entryState = entryState;
+        entry.postState = attachments.captureStateSnapshot();
+        entry.combinedStructureStamp = structureHash;
+        entry.graphEpoch = graphPoolRetires;
+        entry.stateBucketOrdinal = bucketOrd;
+        entry.swapchainColorView = scView;
+        entry.swapchainWidth = scW;
+        entry.swapchainHeight = scH;
+        entry.swapchainColorFormat = scFmt;
+        entry.swapchainLoadOp = scLoad;
+        entry.swapchainStoreOp = scStore;
+        entry.mainTargetBorrowed = mainBorrowed;
+        entry.nearPlaneBits = nearBits;
+        entry.farPlaneBits = farBits;
+        entry.fogRBits = fogRBits;
+        entry.fogGBits = fogGBits;
+        entry.fogBBits = fogBBits;
+        entry.seenDeferred = chainSeenDeferred;
+        entry.finalDrawn = chainFinalDrawn;
+        entry.skippedFinalCount = chainSkippedFinal;
+        entry.valid = (graphPoolRetires == epochBefore && !fsChainUsedMutableSet);
+
+        VkCommandBuffer nextCmd = sink.spliceExternalPrimary(cachedCmd);
+        if (nextCmd == null) {
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
+            attachments.applyStateSnapshot(entryState);
+            return null;
+        }
+        for (int i = startIdx; i <= endIdx; i++) {
+            stagesRan.add(stageNameOf(passes.get(i)));
+        }
+        lastChainSeenDeferred = chainSeenDeferred;
+        lastChainFinalDrawn = chainFinalDrawn;
+        lastChainSkippedFinal = chainSkippedFinal;
+        fsChainMisses++;
+        org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
+        int chainEnd = writeTimestamp(nextCmd, slot);
+        if (chainStart >= 0 && chainEnd >= 0) {
+            recordStageSpan(passes.get(startIdx), chainStart, chainEnd);
+        }
+        return nextCmd;
+    }
+
     @Override
     public void close() {
+        if (fsCacheCommandPools != null) {
+            for (int i = 0; i < fsCacheCommandPools.length; i++) {
+                if (fsCacheCommandPools[i] != 0L) {
+                    vkDestroyCommandPool(context.device(), fsCacheCommandPools[i], null);
+                    fsCacheCommandPools[i] = 0L;
+                }
+            }
+            fsChainCache.clear();
+        }
         if (timestampPool != 0L) {
             vkDestroyQueryPool(context.device(), timestampPool, null);
             timestampPool = 0L;

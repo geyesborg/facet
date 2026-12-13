@@ -83,8 +83,9 @@ class UploadCopyGroupingContractTest {
         String body = flushUploadsBody();
         assertTrue(body.contains("int maxBatchRegions = Math.min(64, this.pendingUploads.size());"),
                 "the 64-region cap per vkCmdCopyBuffer is unchanged");
-        assertTrue(body.contains("if (batchCount == maxBatchRegions)"),
-                "a full chunk is flushed before recording the next region of the same destination");
+        assertTrue(body.contains("if (batchCount == maxBatchRegions || overlaps)"),
+                "a full chunk is flushed before recording the next region of the same destination"
+                        + " (Wave 6C: an overlapping destination range flushes through the same seat)");
     }
 
     @Test

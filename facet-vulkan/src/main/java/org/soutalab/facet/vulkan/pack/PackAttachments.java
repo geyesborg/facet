@@ -1305,6 +1305,155 @@ final class PackAttachments implements AutoCloseable {
         return target == null ? 0 : target.height;
     }
 
+    /**
+     * Exact snapshot of all mutable CPU-side attachment state (ping-pong read indices,
+     * image layouts, read-stage visibility, pending attachment writes, clear-armed flags,
+     * mip-dirty flags, shadowtex1 alias flag, and resize generation) used to validate and
+     * replay pre-recorded primary command buffers for fullscreen pass chains.
+     */
+    static final class StateSnapshot {
+        final long resizeGen;
+        final boolean shadowTex1Aliased;
+        final int[] readIndices;
+        final int[] layouts;
+        final long[] visibleReadStages;
+        final long[] readStagesUsed;
+        final boolean[] attachmentWritePending;
+        final boolean[] clearArmed;
+        final boolean[] mipDirty;
+        final long[] halfResKeys;
+        final int[] halfResLayouts;
+
+        StateSnapshot(long resizeGen, boolean shadowTex1Aliased,
+                      int[] readIndices, int[] layouts,
+                      long[] visibleReadStages, long[] readStagesUsed,
+                      boolean[] attachmentWritePending, boolean[] clearArmed,
+                      boolean[] mipDirty,
+                      long[] halfResKeys, int[] halfResLayouts) {
+            this.resizeGen = resizeGen;
+            this.shadowTex1Aliased = shadowTex1Aliased;
+            this.readIndices = readIndices;
+            this.layouts = layouts;
+            this.visibleReadStages = visibleReadStages;
+            this.readStagesUsed = readStagesUsed;
+            this.attachmentWritePending = attachmentWritePending;
+            this.clearArmed = clearArmed;
+            this.mipDirty = mipDirty;
+            this.halfResKeys = halfResKeys;
+            this.halfResLayouts = halfResLayouts;
+        }
+    }
+
+    StateSnapshot captureStateSnapshot() {
+        int targetCount = distinctTargets.length;
+        int imageCount = 0;
+        for (int i = 0; i < targetCount; i++) {
+            imageCount += distinctTargets[i].images.length;
+        }
+        int[] readIndices = new int[targetCount];
+        int[] layouts = new int[imageCount];
+        long[] visibleReadStages = new long[imageCount];
+        long[] readStagesUsed = new long[imageCount];
+        boolean[] attachmentWritePending = new boolean[imageCount];
+        boolean[] clearArmed = new boolean[imageCount];
+        boolean[] mipDirty = new boolean[imageCount];
+        int imgIdx = 0;
+        for (int i = 0; i < targetCount; i++) {
+            Target t = distinctTargets[i];
+            readIndices[i] = t.readIndex;
+            for (TargetImage img : t.images) {
+                layouts[imgIdx] = img.layout;
+                visibleReadStages[imgIdx] = img.visibleReadStages;
+                readStagesUsed[imgIdx] = img.readStagesUsed;
+                attachmentWritePending[imgIdx] = img.attachmentWritePending;
+                clearArmed[imgIdx] = img.clearArmed;
+                mipDirty[imgIdx] = img.mipDirty;
+                imgIdx++;
+            }
+        }
+        int hrCount = halfResPool.size();
+        long[] hrKeys = new long[hrCount];
+        int[] hrLayouts = new int[hrCount];
+        int hrIdx = 0;
+        for (Map.Entry<Long, HalfResScratch> e : halfResPool.entrySet()) {
+            hrKeys[hrIdx] = e.getKey();
+            hrLayouts[hrIdx] = e.getValue().layout;
+            hrIdx++;
+        }
+        return new StateSnapshot(resizeGeneration, shadowTex1AliasedToShadowTex0,
+                readIndices, layouts, visibleReadStages, readStagesUsed,
+                attachmentWritePending, clearArmed, mipDirty, hrKeys, hrLayouts);
+    }
+
+    boolean matchesStateSnapshot(StateSnapshot snap) {
+        if (snap == null || snap.resizeGen != resizeGeneration
+                || snap.shadowTex1Aliased != shadowTex1AliasedToShadowTex0
+                || snap.readIndices.length != distinctTargets.length) {
+            return false;
+        }
+        int imgIdx = 0;
+        for (int i = 0; i < distinctTargets.length; i++) {
+            Target t = distinctTargets[i];
+            if (snap.readIndices[i] != t.readIndex) {
+                return false;
+            }
+            for (TargetImage img : t.images) {
+                if (snap.layouts[imgIdx] != img.layout
+                        || snap.visibleReadStages[imgIdx] != img.visibleReadStages
+                        || snap.readStagesUsed[imgIdx] != img.readStagesUsed
+                        || snap.attachmentWritePending[imgIdx] != img.attachmentWritePending
+                        || snap.clearArmed[imgIdx] != img.clearArmed
+                        || snap.mipDirty[imgIdx] != img.mipDirty) {
+                    return false;
+                }
+                imgIdx++;
+            }
+        }
+        if (snap.halfResKeys.length != halfResPool.size()) {
+            return false;
+        }
+        for (int i = 0; i < snap.halfResKeys.length; i++) {
+            HalfResScratch s = halfResPool.get(snap.halfResKeys[i]);
+            if (s == null || s.layout != snap.halfResLayouts[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void applyStateSnapshot(StateSnapshot snap) {
+        int imgIdx = 0;
+        boolean changed = false;
+        for (int i = 0; i < distinctTargets.length; i++) {
+            Target t = distinctTargets[i];
+            if (t.readIndex != snap.readIndices[i]) {
+                t.readIndex = snap.readIndices[i];
+                if (t.spec.pingPong()) {
+                    pingPongState.toggle(t.pingPongBit);
+                }
+                changed = true;
+            }
+            for (TargetImage img : t.images) {
+                img.layout = snap.layouts[imgIdx];
+                img.visibleReadStages = snap.visibleReadStages[imgIdx];
+                img.readStagesUsed = snap.readStagesUsed[imgIdx];
+                img.attachmentWritePending = snap.attachmentWritePending[imgIdx];
+                img.clearArmed = snap.clearArmed[imgIdx];
+                img.mipDirty = snap.mipDirty[imgIdx];
+                imgIdx++;
+            }
+        }
+        for (int i = 0; i < snap.halfResKeys.length; i++) {
+            HalfResScratch s = halfResPool.get(snap.halfResKeys[i]);
+            if (s != null) {
+                s.layout = snap.halfResLayouts[i];
+            }
+        }
+        if (changed) {
+            attachmentVersion++;
+        }
+    }
+
     /** Advances a ping-pong target: what was just written becomes what is read. */
     void flip(String name) {
         Target target = targets.get(name);

@@ -7746,10 +7746,32 @@ public final class VulkanContext {
                             continue;
                         }
                         PendingUpload pending = this.pendingUploads.get(i);
-                        if (batchCount == maxBatchRegions) {
+                        boolean overlaps = false;
+                        long pStart = pending.destinationOffset;
+                        long pEnd = pStart + pending.size;
+                        for (int k = 0; k < batchCount; k++) {
+                            long kStart = copyRegions.get(k).dstOffset();
+                            long kEnd = kStart + copyRegions.get(k).size();
+                            if (pStart < kEnd && kStart < pEnd) {
+                                overlaps = true;
+                                break;
+                            }
+                        }
+                        if (batchCount == maxBatchRegions || overlaps) {
                             copyRegions.position(0).limit(batchCount);
                             vkCmdCopyBuffer(commandBuffer, batchSource, batchDestination, copyRegions);
                             batchCount = 0;
+                            if (overlaps) {
+                                org.lwjgl.vulkan.VkMemoryBarrier.Buffer waw =
+                                        org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
+                                waw.get(0).sType$Default()
+                                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                                        .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+                                BackendCallCounters.noteBarrier();
+                                vkCmdPipelineBarrier(commandBuffer,
+                                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                        0, waw, null, null);
+                            }
                         }
                         copyRegions.limit(maxBatchRegions);
                         copyRegions.get(batchCount).srcOffset(pending.stagingOffset)

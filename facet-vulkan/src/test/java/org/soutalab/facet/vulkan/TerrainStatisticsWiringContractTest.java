@@ -76,10 +76,12 @@ class TerrainStatisticsWiringContractTest {
                         "String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(kind);"),
                 "the statistics bracket must file under the same lane1_* name as the pass timing bracket");
         assertTrue(begin > 0, "the layer seat must open the statistics query");
-        assertTrue(begin < beginRendering, "begin must precede beginRendering so the query brackets the draws");
+        assertTrue(beginRendering > 0 && begin > beginRendering,
+                "begin must follow beginRendering: Wave 6C moved the statistics bracket inside the"
+                        + " rendering scope so the query stays balanced when the main pass coalesces open (VUID-07007)");
         assertTrue(record > begin && record < end, "the pass recording must sit inside the bracket");
-        assertTrue(endRendering > 0 && end > endRendering,
-                "end must follow endRendering, mirroring the timestamp bracket's close");
+        assertTrue(endRendering > 0 && end < endRendering,
+                "end must precede endRendering, closing the query inside the rendering scope (Wave 6C)");
     }
 
     @Test

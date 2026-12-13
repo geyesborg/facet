@@ -466,6 +466,7 @@ public final class ShaderPackRuntime {
             executor.notePackIdentity(activePackName);
             org.soutalab.facet.vulkan.FacetBackend activeBackend = org.soutalab.facet.vulkan.FacetBackends.current();
             executor.setLodDriver(activeBackend == null ? null : activeBackend.facet$lane4PackDriver());
+            executor.setActiveFrameSink(seatState.seatSink);
             boolean recorded = executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());
             if (recorded && executor.lastFrameFinalCompleted()) {

@@ -576,15 +576,14 @@ final class PackBilateralUpsampler implements AutoCloseable {
             float farPlane) {
         ensureSharedObjects();
         long pipeline = pipelineFor(mode, dstFormat);
-        long set = nextDescriptorSet(slot, frameId, fullWidth, fullHeight);
-
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             long colorSampler = linearSampler;
             long depthView = fullDepthView != VK_NULL_HANDLE ? fullDepthView : halfColorView;
             long guideView = fullGuideView != VK_NULL_HANDLE ? fullGuideView : halfColorView;
+            long set = acquireDescriptorSet(slot, fullWidth, fullHeight, halfColorView, depthView, guideView, 0L, 0L);
 
-            if (needsDescriptorUpdate(halfColorView, depthView, guideView, 0L, 0L)) {
+            if (lastSetNeedsUpdate) {
                 VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(3, stack);
                 infos.get(0).sampler(colorSampler).imageView(halfColorView)
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -672,11 +671,10 @@ final class PackBilateralUpsampler implements AutoCloseable {
             float farPlane) {
         ensureSharedObjects();
         long pipeline = fusedPipelineFor(guidedDstFormat, auxDstFormat);
-        long set = nextDescriptorSet(slot, frameId, fullWidth, fullHeight);
-
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            if (needsDescriptorUpdate(halfGuidedView, fullDepthView, fullGuideView, halfAuxView, 0L)) {
+            long set = acquireDescriptorSet(slot, fullWidth, fullHeight, halfGuidedView, fullDepthView, fullGuideView, halfAuxView, 0L);
+            if (lastSetNeedsUpdate) {
                 VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(4, stack);
                 infos.get(0).sampler(linearSampler).imageView(halfGuidedView)
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -775,11 +773,10 @@ final class PackBilateralUpsampler implements AutoCloseable {
             float farPlane) {
         ensureSharedObjects();
         long pipeline = fused3PipelineFor(guidedDstFormat, aux0DstFormat, aux1DstFormat);
-        long set = nextDescriptorSet(slot, frameId, fullWidth, fullHeight);
-
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            if (needsDescriptorUpdate(halfGuidedView, fullDepthView, fullGuideView, halfAux0View, halfAux1View)) {
+            long set = acquireDescriptorSet(slot, fullWidth, fullHeight, halfGuidedView, fullDepthView, fullGuideView, halfAux0View, halfAux1View);
+            if (lastSetNeedsUpdate) {
                 VkDescriptorImageInfo.Buffer infos = VkDescriptorImageInfo.calloc(5, stack);
                 infos.get(0).sampler(linearSampler).imageView(halfGuidedView)
                         .imageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
@@ -858,34 +855,40 @@ final class PackBilateralUpsampler implements AutoCloseable {
         }
     }
 
-    private long nextDescriptorSet(int slot, long frameId, int fullWidth, int fullHeight) {
-        if (cachedFullWidth != fullWidth || cachedFullHeight != fullHeight) {
+    private boolean lastSetNeedsUpdate;
+    private long cachedRetireGeneration = -1L;
+
+    private long acquireDescriptorSet(int slot, int fullWidth, int fullHeight,
+                                      long v0, long v1, long v2, long v3, long v4) {
+        long retireGen = context.imageViewRetireGeneration();
+        if (cachedFullWidth != fullWidth || cachedFullHeight != fullHeight || cachedRetireGeneration != retireGen) {
             cachedFullWidth = fullWidth;
             cachedFullHeight = fullHeight;
+            cachedRetireGeneration = retireGen;
             for (int i = 0; i < framesInFlight; i++) {
                 java.util.Arrays.fill(slotWrittenViews[i], 0L);
+                slotCursor[i] = 0;
             }
         }
         int s = Math.floorMod(slot, framesInFlight);
-        if (slotFrameIds[s] != frameId) {
-            slotFrameIds[s] = frameId;
-            slotCursor[s] = 0;
+        long[] cache = slotWrittenViews[s];
+        int used = Math.min(slotCursor[s], SETS_PER_SLOT);
+        for (int i = 0; i < used; i++) {
+            int base = i * 5;
+            if (cache[base] == v0 && cache[base + 1] == v1 && cache[base + 2] == v2
+                    && cache[base + 3] == v3 && cache[base + 4] == v4) {
+                lastSlotIndex = s;
+                lastSetIndex = i;
+                lastSetNeedsUpdate = false;
+                return slotSets[s][i];
+            }
         }
-        int idx = slotCursor[s];
-        if (idx >= SETS_PER_SLOT) {
-            idx = idx % SETS_PER_SLOT;
-        }
-        slotCursor[s] = idx + 1;
+        int idx = slotCursor[s] % SETS_PER_SLOT;
+        slotCursor[s] = slotCursor[s] + 1;
         lastSlotIndex = s;
         lastSetIndex = idx;
+        lastSetNeedsUpdate = true;
         return slotSets[s][idx];
-    }
-
-    private boolean needsDescriptorUpdate(long v0, long v1, long v2, long v3, long v4) {
-        long[] cache = slotWrittenViews[lastSlotIndex];
-        int base = lastSetIndex * 5;
-        return cache[base] != v0 || cache[base + 1] != v1 || cache[base + 2] != v2
-                || cache[base + 3] != v3 || cache[base + 4] != v4;
     }
 
     private void recordDescriptorUpdate(long v0, long v1, long v2, long v3, long v4) {
