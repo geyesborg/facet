@@ -28,8 +28,22 @@ class FrameTailTimingsTest {
         row.frameIndex = 212L;
         row.tickIndex = 212L;
         row.wallNanos = 71_500_000L;
+        row.cpuNanos = 40_000_000L;
+        row.dGcCount = 0L;
+        row.dGcMs = 0L;
         row.shadowDecision = FrameTailTimings.SHADOW_REBUILT;
         row.fenceNanos = 25_800_000L;
+        row.fencePrevNanos = 5_000_000L;
+        row.outsideNanos = 12_000_000L;
+        row.tailNanos = 3_000_000L;
+        row.residualNanos = 10_000_000L;
+        row.prevTickIndex = 377L;
+        row.prevTickWallNanos = 88_980_000L;
+        row.prevTickCpuNanos = 2_000_000L;
+        row.prevTickGcCount = 1L;
+        row.prevTickGcMs = 86L;
+        row.fixtureTickIndex = 377L;
+        row.fixtureTickNanos = 88_500_000L;
         row.packExecNanos = 35_500_000L;
         row.packExecShadowNanos = 10_100_000L;
         row.packExecGbuffersNanos = 17_900_000L;
@@ -58,11 +72,60 @@ class FrameTailTimingsTest {
         String line = FrameTailTimings.formatLine(rebuiltFrame());
         assertTrue(line.startsWith("[Facet] FACET_FRAME_TAIL frame=212 tick=212"), line);
         assertTrue(line.contains("wallMs=71.5"), line);
+        assertTrue(line.contains("cpuMs=40.0"), line);
+        assertTrue(line.contains("offCpuMs=31.5"), line);
+        assertTrue(line.contains("dGc=0/0"), line);
         assertTrue(line.contains("shadow=rebuilt"), line);
         assertTrue(line.contains("fenceMs=25.8"), line);
+        assertTrue(line.contains("fencePrevMs=5.0"), line);
+        assertTrue(line.contains("loopMs[outside=12.0 tail=3.0]"), line);
+        assertTrue(line.contains("residualMs=10.0"), line);
+        assertTrue(line.contains("prevTick[tick=377 wall=89.0 cpu=2.0 gc=1/86 fixture=88.5 fixtureTick=377]"),
+                line);
         assertTrue(line.contains("packExecMs=35.5"), line);
         assertTrue(line.contains("packExecPartsMs[shadow=10.1 gbuffers=17.9 fullscreen=8.0]"), line);
         assertTrue(line.contains("packGpuMs[shadow=4.2 gbuffers=12.0 fullscreen=6.5]"), line);
+    }
+
+    @Test
+    void theTickSpikeShapeReadsAsGcOnTheRow() {
+        // facet-tailseat-1213's comp1 shape, read through the tickspike decision table: the
+        // tick's wall is ~89 ms, its thread CPU is ~2 ms and its GC delta is ~86 ms - the GC
+        // row of the table. The test pins that the three numbers the table reads are the ones
+        // the row prints, in the units it reads them in.
+        String line = FrameTailTimings.formatLine(rebuiltFrame());
+        assertTrue(line.contains("prevTick[tick=377 wall=89.0 cpu=2.0 gc=1/86"), line);
+    }
+
+    @Test
+    void theResidualSubtractsLoopPartsAndNamedSpans() {
+        // split order: frame, record, batch, submit, fence, slot, present, acquire,
+        // packRecord, gpu, terrainGpu, other. The named spans are indices 1..8.
+        long[] split = new long[12];
+        split[1] = 10_000_000L;
+        split[4] = 25_000_000L;
+        split[8] = 5_000_000L;
+        assertEquals(71_500_000L - 12_000_000L - 3_000_000L - 40_000_000L,
+                FrameTailTimings.residualNanos(71_500_000L, 12_000_000L, 3_000_000L, split));
+    }
+
+    @Test
+    void theResidualIsUnmeasuredWhenEitherLoopPartIs() {
+        long[] split = new long[12];
+        assertEquals(-1L, FrameTailTimings.residualNanos(71_500_000L, -1L, 3_000_000L, split));
+        assertEquals(-1L, FrameTailTimings.residualNanos(71_500_000L, 12_000_000L, -1L, split));
+    }
+
+    @Test
+    void unmeasuredTickAndFixturePartsFileMinusOne() {
+        FrameTailTimings.Row row = rebuiltFrame();
+        row.prevTickWallNanos = -1L;
+        row.prevTickCpuNanos = -1L;
+        row.prevTickGcCount = -1L;
+        row.fixtureTickNanos = -1L;
+        row.fixtureTickIndex = -1L;
+        String line = FrameTailTimings.formatLine(row);
+        assertTrue(line.contains("wall=-1.0 cpu=-1.0 gc=-1/-1 fixture=-1.0 fixtureTick=-1"), line);
     }
 
     @Test

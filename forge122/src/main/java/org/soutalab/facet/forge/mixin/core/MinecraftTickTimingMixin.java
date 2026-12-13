@@ -22,6 +22,12 @@ public abstract class MinecraftTickTimingMixin {
 
     @Inject(method = {"runTick", "func_71407_l"}, at = @At("HEAD"), require = 0)
     private void facet$tickStarted(CallbackInfo ci) {
+        // The tail correlation instrument (FrameTailTimings) snapshots the tick's wall / CPU /
+        // GC state at this same head hook, so a tail frame's row can carry the preceding
+        // tick's own parts; it gates itself on its own arming and counts only world ticks,
+        // like the tick split below.
+        org.soutalab.facet.vulkan.FrameTailTimings.tickStarted(
+                net.minecraft.client.Minecraft.getMinecraft().world != null);
         GameLoopTiming.tickStarted();
         // The tick split (TickTimings): the tick runs between frames, so the frame brackets cannot see it, and the
         // paired KPI's largest Facet-specific difference is inside this span. A tick without a world (the title
@@ -33,6 +39,7 @@ public abstract class MinecraftTickTimingMixin {
     @Inject(method = {"runTick", "func_71407_l"}, at = @At("RETURN"), require = 0)
     private void facet$tickEnded(CallbackInfo ci) {
         org.soutalab.facet.vulkan.TickTimings.endTick();
+        org.soutalab.facet.vulkan.FrameTailTimings.tickEnded();
         GameLoopTiming.tickEnded();
     }
 }

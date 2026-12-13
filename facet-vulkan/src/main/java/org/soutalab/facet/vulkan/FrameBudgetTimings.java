@@ -562,6 +562,21 @@ public final class FrameBudgetTimings {
      * The phase offset the parts carry is the one the rings' comment states (a sample's event pump
      * is the pump of the present that opened it).
      */
+    /**
+     * {@return the loop span's most recently filed tail sample} (a frame boundary to the
+     * present that follows it), or -1 when no tail sample has been filed yet. Read by
+     * {@link FrameTailTimings} at a frame's filing, for the same re-windowing the outside
+     * sample serves: the validation report's frame interval is present to present, so a
+     * boundary-to-boundary row needs both loop parts on it before its wall can be compared
+     * against that interval.
+     */
+    static long lastTailNanos() {
+        if (loopTailSamples <= 0) {
+            return -1L;
+        }
+        return loopTailRing[(loopTailSamples - 1) % CAPACITY];
+    }
+
     static long[] lastOutsideParts() {
         if (loopOutsideSamples <= 0) {
             return new long[] {-1L, -1L, -1L, -1L, -1L};
@@ -738,7 +753,7 @@ public final class FrameBudgetTimings {
             // its pack-side parts are read from the instruments that own them (see
             // FrameTailTimings' class comment for the phase each part carries).
             String tailRow = FrameTailTimings.noteFrame(written, TickTimings.currentTickIndex(),
-                    frameNanos, sample);
+                    frameNanos, sample, lastOutsideParts());
             if (tailRow != null) {
                 System.out.println(tailRow);
             }

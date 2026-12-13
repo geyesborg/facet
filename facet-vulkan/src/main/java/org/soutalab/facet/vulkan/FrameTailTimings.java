@@ -19,22 +19,79 @@ import java.util.Locale;
  * prints at most {@code MAX_LINES} slow frames, which the tail leg of 2026-12-13
  * (issue #1654) showed can be spent before the warm window even starts.
  * <p>
+ * The tailseat separation (facet-tailseat-1213) then moved the question: the only two warm
+ * frames at or above 100 ms on the Wave 6 tip were not driven by their own rendering work
+ * at all - each followed a single-tick spike of ~87-89 ms in the preceding tick, and
+ * 71 / 54 ms of each frame's wall sat outside every named span. The tickspike audit
+ * (facet-tickspike-1213) cleared the harness seat (the fixture's tick timer closes before
+ * the harness's own tick work runs, and no periodic or fixed-tick harness work exists in
+ * the warm window) and narrowed the game side to three candidates: a GC safepoint, CPU/IO
+ * contention with the integrated server thread, and a genuine single-tick burst of world
+ * work. Separating those three needs the tick's own GC and CPU deltas, which no instrument
+ * took at tick level - the frame-level GC read cannot attribute a pause to the tick.
+ * <p>
  * This instrument joins the sides on one line. For every frame whose wall time crosses the
  * threshold it prints the frame index, the tick index, the shadow decision the pack executor
  * took for that frame ({@code rebuilt} / {@code reused} / {@code partial} / {@code none}),
- * the frame's fence wait, the frame's pack executor CPU time and its shadow / gbuffers /
- * fullscreen parts (the {@code packExec*} brackets of {@link FramePassTimings}), and the
- * most recently harvested pack GPU stage times (shadow / gbuffers / fullscreen) from the
- * executor's own stage timestamp pool. The reading the leg design (facet-comptail-1213
- * RESULT section 5) asks for is then a grep, not a reconstruction: do the warm tail frames
- * carry {@code shadow=rebuilt}, and does {@code fenceMs} grow on the frames that follow
- * them?
+ * the frame's fence wait and the previous frame's fence wait, the loop span's outside and
+ * tail for the frame's boundary pair and the wall-minus-loop residual they leave, the
+ * previous tick's wall time with its own thread-CPU time and GC delta and the fixture's
+ * measurement of the same tick, the frame's own GC delta and thread-CPU time, the frame's
+ * pack executor CPU time and its shadow / gbuffers / fullscreen parts (the
+ * {@code packExec*} brackets of {@link FramePassTimings}), and the most recently harvested
+ * pack GPU stage times (shadow / gbuffers / fullscreen) from the executor's own stage
+ * timestamp pool.
  * <p>
+ * The tick columns carry the tickspike audit's decision table (its RESULT section 4), read
+ * on the row whose {@code prevTick} is the spike:
+ * <ul>
+ * <li>{@code prevTick.wall} near {@code prevTick.cpu} with {@code prevTick.gcMs} near zero:
+ *     the thread was on-CPU in tick work - a genuine burst of game-side tick work;</li>
+ * <li>{@code prevTick.gcMs} near {@code prevTick.wall} with {@code prevTick.cpu} far below
+ *     it: a stop-the-world collection paid for the tick - a JVM event, separable from any
+ *     rendering defect in the gate's reading;</li>
+ * <li>{@code prevTick.wall} far above {@code prevTick.cpu} with {@code prevTick.gcMs} near
+ *     zero: the thread was descheduled or contended - on the fixture machine the integrated
+ *     server thread is the named candidate.</li>
+ * </ul>
  * Provenance and phase, stated plainly because the columns are not all the same frame's
  * measurement in the same sense:
  * <ul>
  * <li>{@code fenceMs} and {@code wallMs} are this frame's own, from
  *     {@link FrameBudgetTimings}' filing - the same values its window line aggregates;</li>
+ * <li>{@code fencePrevMs} is the previous filed frame's fence wait, carried on this row for
+ *     the window question the tailseat separation left open (its H2): the budget's window
+ *     is boundary to boundary and the fence wait is filed at the frame's head, inside the
+ *     window that the filing at the next boundary closes, while the validation report's
+ *     frame interval is present to present - so the same wait sits in the budget frame
+ *     that this row names and in the validation frame whose interval ends at this frame's
+ *     present. With {@code fenceMs}, {@code fencePrevMs} and the loop span's
+ *     {@code outside} / {@code tail} on one row, both windows' readings of the wait are
+ *     recoverable arithmetically instead of by a second instrument;</li>
+ * <li>{@code loopMs[outside]} is the loop span's outside sample this boundary filed
+ *     (present to boundary) and {@code loopMs[tail]} the most recent tail sample (boundary
+ *     to present); {@code residualMs} is what neither they nor the budget's named spans
+ *     account for: {@code wall - outside - tail - (record + batch + submit + fence + slot
+ *     + present + acquire + packRecord)}. It is not floored - the {@code batch} span can
+ *     wrap a flush also counted in {@code submit}, so a small negative residual is that
+ *     double count showing itself, the same bias {@link FrameBudgetTimings} documents for
+ *     its {@code other}. Either loop part unmeasured files the residual as -1.0;</li>
+ * <li>{@code prevTick} is the last tick that completed before this frame's filing, measured
+ *     by this instrument's own snapshots at the {@code runTick} head/return hooks (the same
+ *     hooks {@link TickTimings} brackets from, but taken whenever this instrument is armed,
+ *     independent of that instrument's switch and window): {@code wall} is the tick's
+ *     head-to-return time, {@code cpu} the client thread's CPU time inside it,
+ *     {@code gc} the GC beans' collection count/time delta inside it. The fixture's tick
+ *     interval (the validation client's ClientTickEvent START to END span) sits inside the
+ *     {@code runTick} interval, so a pause inside the fixture's span is inside this one;
+ *     {@code fixture} is the fixture's own measurement of its span for the tick it names in
+ *     {@code fixtureTick}, published by the validation client, so the two tick clocks can
+ *     be compared on the row rather than reconciled by hand from separate reports - the
+ *     manual cross-reference the tailseat separation had to do. A run without the
+ *     validation client files {@code fixture} as -1.0;</li>
+ * <li>{@code dGc} and {@code cpuMs} / {@code offCpuMs} are this frame's own, taken with the
+ *     same snapshot discipline as {@link FrameSlowTimings}: the snapshots advance on every
+ *     armed frame, printed or not, so a printed row's deltas are that frame's own;</li>
  * <li>{@code shadow} is the decision {@code PackFrameExecutor} published for the pack frame
  *     it executed inside this budget frame (see {@link #noteShadowDecision}); a run with no
  *     shadow pass files {@code none}, and a frame the executor never visited keeps the last
@@ -53,8 +110,9 @@ import java.util.Locale;
  *     the executor has no stage literally named fullscreen.</li>
  * </ul>
  * A value of {@code -1.0} is unmeasured, never zero: no harvest yet, a stage absent from the
- * harvested frame, or the pass split off. A harvested shadow time of {@code 0.0} is a real
- * measurement - the executor files 0 for a reuse frame, whose shadow stage never ran.
+ * harvested frame, the pass split off, no tick measured yet, an unsupported CPU clock, or
+ * no fixture publishing. A harvested shadow time of {@code 0.0} is a real measurement - the
+ * executor files 0 for a reuse frame, whose shadow stage never ran.
  * <p>
  * Off unless asked for twice over, the rule {@link FrameSlowTimings} states for its own
  * arming: {@code -Dfacet.debug.probes=facet.vulkan.frameTail} arms it, and it only measures
@@ -63,16 +121,20 @@ import java.util.Locale;
  * {@code facet.vulkan.frameTailMs} in the probe tokens (default 25 ms: the steady HD Comp
  * frame is ~45 ms of which the tail frames are the ones above the pack's own cadence swing,
  * and 25 ms keeps the line count at the cadence's rebuilt frames plus the true tail rather
- * than every frame). While unarmed the frame path reads two static booleans per frame; the
- * executor's two publish calls are one volatile store each, taken only when the caller
- * already computed the values for its own instruments. Printing is bounded by
- * {@link #MAX_LINES} for ticked frames with a separate small pre-tick budget, the split
- * {@link FrameSlowTimings} adopted for issue #1654, and slow frames past the budget are
- * counted for the summary.
+ * than every frame). While unarmed the frame path reads two static booleans per frame and
+ * the tick hooks read one; while armed the per-frame price is the budget filing's own reads
+ * plus one thread CPU read and one GC bean walk - the price the window-head instrument
+ * already pays per window head - and the per-tick price is the same pair of reads at the
+ * tick's head and return. The executor's two publish calls are one volatile store each,
+ * taken only when the caller already computed the values for its own instruments. Printing
+ * is bounded by {@link #MAX_LINES} for ticked frames with a separate small pre-tick budget,
+ * the split {@link FrameSlowTimings} adopted for issue #1654, and slow frames past the
+ * budget are counted for the summary.
  * <p>
  * The line is evidence for release gate (2)/(3), not a verdict: it names which frames paid
- * for the shadow rebuild and what the fence did around them, and the leg's percentiles over
- * the {@code shadow} split are what confirms or refutes the cadence amplifier.
+ * for the shadow rebuild, what the fence did around them, and what the preceding tick was
+ * doing while the frame waited - and the leg's reading of those columns, not the line
+ * itself, is what confirms or refutes a seat.
  */
 public final class FrameTailTimings {
 
@@ -111,6 +173,34 @@ public final class FrameTailTimings {
     private static volatile long gpuShadowNanos = -1L;
     private static volatile long gpuGbuffersNanos = -1L;
     private static volatile long gpuFullscreenNanos = -1L;
+
+    /** The previous filed frame's fence wait, for the next row's {@code fencePrevMs}. */
+    private static long prevFenceNanos;
+    private static boolean prevFenceValid;
+
+    // Frame-level CPU/GC snapshots, advancing on every armed frame (see FrameSlowTimings).
+    private static boolean frameSnapshotValid;
+    private static long prevFrameCpuNanos;
+    private static long prevFrameGcCount;
+    private static long prevFrameGcTimeMs;
+
+    // Tick-level snapshots and the last completed tick's measured parts.
+    private static boolean tickOpen;
+    private static long tickStartWallNanos;
+    private static long tickStartCpuNanos;
+    private static long tickStartGcCount;
+    private static long tickStartGcTimeMs;
+    /** Ticks with a world loaded, counted by this instrument's own hook (the fixture's unit). */
+    private static long tickCounter;
+    private static long lastTickIndex = -1L;
+    private static long lastTickWallNanos = -1L;
+    private static long lastTickCpuNanos = -1L;
+    private static long lastTickGcCount = -1L;
+    private static long lastTickGcMs = -1L;
+
+    /** The fixture's own last tick span, published by the validation client; -1 until it does. */
+    private static volatile long fixtureTickNanos = -1L;
+    private static volatile long fixtureTickIndex = -1L;
 
     private FrameTailTimings() {
     }
@@ -156,6 +246,63 @@ public final class FrameTailTimings {
         gpuFullscreenNanos = fullscreenNanos;
     }
 
+    /**
+     * Publishes the validation client's own measurement of one tick: its ClientTickEvent
+     * START-to-END span and the tick number the fixture counts it under ({@code worldTicks},
+     * the same number its {@code warmTickSlowest} series is keyed by). Called reflectively by
+     * the validation client, which cannot name this class at compile time; a run without the
+     * fixture never calls it and the rows file the fixture columns as unmeasured.
+     */
+    public static void noteFixtureTick(long tickIndex, long nanos) {
+        fixtureTickIndex = tickIndex;
+        fixtureTickNanos = nanos;
+    }
+
+    /**
+     * Opens this instrument's tick bracket at the {@code runTick} head hook. Snapshots the
+     * wall clock, the client thread's CPU clock and the GC beans' totals; {@link #tickEnded()}
+     * turns them into the tick's own parts. A tick without a world is not counted, so the tick
+     * numbers mean what the fixture's {@code worldTicks} mean. Does nothing while unarmed.
+     *
+     * @param hasWorld whether a client world exists at the tick's head
+     */
+    public static void tickStarted(boolean hasWorld) {
+        if (!armed()) {
+            return;
+        }
+        if (!hasWorld) {
+            tickOpen = false;
+            return;
+        }
+        tickCounter++;
+        tickOpen = true;
+        tickStartWallNanos = System.nanoTime();
+        tickStartCpuNanos = WinHeadSlowTimings.currentThreadCpuNanos();
+        long[] gc = WinHeadSlowTimings.gcTotals();
+        tickStartGcCount = gc[0];
+        tickStartGcTimeMs = gc[1];
+    }
+
+    /**
+     * Closes the tick bracket at the {@code runTick} return hook and files the tick's parts as
+     * the {@code prevTick} the next printed frame row carries. Does nothing while unarmed or
+     * when no tick is open (a return whose head the instrument did not see).
+     */
+    public static void tickEnded() {
+        if (!armed() || !tickOpen) {
+            return;
+        }
+        tickOpen = false;
+        long cpuNow = WinHeadSlowTimings.currentThreadCpuNanos();
+        long[] gcNow = WinHeadSlowTimings.gcTotals();
+        lastTickIndex = tickCounter;
+        lastTickWallNanos = Math.max(0L, System.nanoTime() - tickStartWallNanos);
+        lastTickCpuNanos = tickStartCpuNanos >= 0L && cpuNow >= 0L
+                ? Math.max(0L, cpuNow - tickStartCpuNanos) : -1L;
+        lastTickGcCount = Math.max(0L, gcNow[0] - tickStartGcCount);
+        lastTickGcMs = Math.max(0L, gcNow[1] - tickStartGcTimeMs);
+    }
+
     /** {@return the shadow decision name a correlation row prints for {@code decision}}. */
     static String shadowName(int decision) {
         return switch (decision) {
@@ -167,25 +314,69 @@ public final class FrameTailTimings {
     }
 
     /**
+     * {@return the wall-minus-loop residual of one frame}: the wall time neither the loop
+     * span's outside and tail nor the budget's named spans account for. -1 when either loop
+     * part is unmeasured - a residual computed against a missing part would name time the
+     * loop span may well hold. Not floored: the {@code batch} span's documented double count
+     * (it can wrap a flush also counted in {@code submit}) biases the result low, and a small
+     * negative value is that bias showing itself rather than an error to clamp away.
+     *
+     * @param split the frame's budget split, in {@link FrameBudgetTimings#split} order
+     */
+    static long residualNanos(long wallNanos, long outsideNanos, long tailNanos, long[] split) {
+        if (outsideNanos < 0L || tailNanos < 0L) {
+            return -1L;
+        }
+        long spans = 0L;
+        for (int i = 1; i <= 8; i++) {
+            spans += split[i];
+        }
+        return wallNanos - outsideNanos - tailNanos - spans;
+    }
+
+    /**
      * Files one frame and returns its {@code FACET_FRAME_TAIL} line, or {@code null} when the
      * frame was not over the threshold, or was over it past the line budget (counted for the
      * summary instead).
      * <p>
      * Called from {@link FrameBudgetTimings}' filing path on the client thread, once per
-     * frame, only while {@link #armed()}. The pack CPU parts are read from
-     * {@link FramePassTimings}' last filed pass frame at this moment; the shadow decision and
-     * the GPU stage times are the latest values the executor published (see the class comment
-     * for the phase each one carries).
+     * frame, only while {@link #armed()}. The CPU/GC snapshots advance on every armed frame,
+     * printed or not: the deltas a printed row reports must be that frame's own, not the sum
+     * since the last printed line. The pack CPU parts are read from
+     * {@link FramePassTimings}' last filed pass frame at this moment; the shadow decision,
+     * the GPU stage times, the previous tick's parts and the fixture's tick are the latest
+     * values their owners published (see the class comment for the phase each one carries).
      *
-     * @param split the frame's budget split, in {@link FrameBudgetTimings#split} order
+     * @param split        the frame's budget split, in {@link FrameBudgetTimings#split} order
+     * @param outsideParts the loop span's outside sample this boundary filed, in
+     *                     {@link FrameBudgetTimings#lastOutsideParts} order; negative entries
+     *                     are unmeasured
      */
-    static String noteFrame(long frameIndex, long tickIndex, long frameNanos, long[] split) {
+    static String noteFrame(long frameIndex, long tickIndex, long frameNanos, long[] split,
+            long[] outsideParts) {
+        long cpuNow = WinHeadSlowTimings.currentThreadCpuNanos();
+        long[] gcNow = WinHeadSlowTimings.gcTotals();
         Row row = new Row();
         row.frameIndex = frameIndex;
         row.tickIndex = tickIndex;
         row.wallNanos = frameNanos;
+        row.cpuNanos = frameSnapshotValid && cpuNow >= 0L && prevFrameCpuNanos >= 0L
+                ? Math.max(0L, cpuNow - prevFrameCpuNanos) : -1L;
+        row.dGcCount = frameSnapshotValid ? Math.max(0L, gcNow[0] - prevFrameGcCount) : -1L;
+        row.dGcMs = frameSnapshotValid ? Math.max(0L, gcNow[1] - prevFrameGcTimeMs) : -1L;
         row.shadowDecision = lastShadowDecision;
         row.fenceNanos = split[4];
+        row.fencePrevNanos = prevFenceValid ? prevFenceNanos : -1L;
+        row.outsideNanos = outsideParts[0];
+        row.tailNanos = FrameBudgetTimings.lastTailNanos();
+        row.residualNanos = residualNanos(frameNanos, row.outsideNanos, row.tailNanos, split);
+        row.prevTickIndex = lastTickIndex;
+        row.prevTickWallNanos = lastTickWallNanos;
+        row.prevTickCpuNanos = lastTickCpuNanos;
+        row.prevTickGcCount = lastTickGcCount;
+        row.prevTickGcMs = lastTickGcMs;
+        row.fixtureTickIndex = fixtureTickIndex;
+        row.fixtureTickNanos = fixtureTickNanos;
         row.packExecNanos = FramePassTimings.lastFrameBracketNanos("packExec");
         row.packExecShadowNanos = FramePassTimings.lastFrameBracketNanos("packExecShadow");
         row.packExecGbuffersNanos = FramePassTimings.lastFrameBracketNanos("packExecGbuffers");
@@ -193,6 +384,12 @@ public final class FrameTailTimings {
         row.gpuShadowNanos = gpuShadowNanos;
         row.gpuGbuffersNanos = gpuGbuffersNanos;
         row.gpuFullscreenNanos = gpuFullscreenNanos;
+        prevFrameCpuNanos = cpuNow;
+        prevFrameGcCount = gcNow[0];
+        prevFrameGcTimeMs = gcNow[1];
+        frameSnapshotValid = true;
+        prevFenceNanos = split[4];
+        prevFenceValid = true;
         return evaluate(row, BUDGET);
     }
 
@@ -213,8 +410,21 @@ public final class FrameTailTimings {
         return "[Facet] FACET_FRAME_TAIL frame=" + r.frameIndex
                 + " tick=" + r.tickIndex
                 + " wallMs=" + ms(r.wallNanos)
+                + " cpuMs=" + msOrUnmeasured(r.cpuNanos)
+                + " offCpuMs=" + msOrUnmeasured(offCpuNanos(r.wallNanos, r.cpuNanos))
+                + " dGc=" + (r.dGcCount < 0L ? "-1/-1" : r.dGcCount + "/" + r.dGcMs)
                 + " shadow=" + shadowName(r.shadowDecision)
                 + " fenceMs=" + ms(r.fenceNanos)
+                + " fencePrevMs=" + msOrUnmeasured(r.fencePrevNanos)
+                + " loopMs[outside=" + msOrUnmeasured(r.outsideNanos)
+                + " tail=" + msOrUnmeasured(r.tailNanos) + "]"
+                + " residualMs=" + msOrUnmeasured(r.residualNanos)
+                + " prevTick[tick=" + r.prevTickIndex
+                + " wall=" + msOrUnmeasured(r.prevTickWallNanos)
+                + " cpu=" + msOrUnmeasured(r.prevTickCpuNanos)
+                + " gc=" + (r.prevTickGcCount < 0L ? "-1/-1" : r.prevTickGcCount + "/" + r.prevTickGcMs)
+                + " fixture=" + msOrUnmeasured(r.fixtureTickNanos)
+                + " fixtureTick=" + r.fixtureTickIndex + "]"
                 + " packExecMs=" + msOrUnmeasured(r.packExecNanos)
                 + " packExecPartsMs[shadow=" + msOrUnmeasured(r.packExecShadowNanos)
                 + " gbuffers=" + msOrUnmeasured(r.packExecGbuffersNanos)
@@ -222,6 +432,18 @@ public final class FrameTailTimings {
                 + " packGpuMs[shadow=" + msOrUnmeasured(r.gpuShadowNanos)
                 + " gbuffers=" + msOrUnmeasured(r.gpuGbuffersNanos)
                 + " fullscreen=" + msOrUnmeasured(r.gpuFullscreenNanos) + "]";
+    }
+
+    /**
+     * {@return the off-CPU remainder of one frame}: the wall time the client thread was not
+     * on CPU. -1 when the CPU clock was unmeasured - a missing clock must fake neither an
+     * on-CPU reading nor a blocked one (the same rule {@link FrameSlowTimings} states).
+     */
+    static long offCpuNanos(long wallNanos, long cpuNanos) {
+        if (cpuNanos < 0L) {
+            return -1L;
+        }
+        return Math.max(0L, wallNanos - cpuNanos);
     }
 
     /**
@@ -285,8 +507,30 @@ public final class FrameTailTimings {
         long frameIndex;
         long tickIndex;
         long wallNanos;
+        /** The client thread's CPU time inside the frame interval; -1 when unmeasured. */
+        long cpuNanos;
+        /** GC collections inside the frame interval; -1 when unmeasured (the first armed frame). */
+        long dGcCount;
+        long dGcMs;
         int shadowDecision;
         long fenceNanos;
+        /** The previous filed frame's fence wait; -1 on the first armed frame. */
+        long fencePrevNanos;
+        /** The loop span's outside sample for this boundary; -1 when none has been filed. */
+        long outsideNanos;
+        /** The loop span's most recent tail sample; -1 when none has been filed. */
+        long tailNanos;
+        /** The wall-minus-loop residual; -1 when either loop part is unmeasured. */
+        long residualNanos;
+        /** The last completed tick's parts; wall/cpu -1 and gc -1/-1 until a tick is measured. */
+        long prevTickIndex;
+        long prevTickWallNanos;
+        long prevTickCpuNanos;
+        long prevTickGcCount;
+        long prevTickGcMs;
+        /** The fixture's last published tick span and the tick number it counts it under. */
+        long fixtureTickIndex;
+        long fixtureTickNanos;
         long packExecNanos;
         long packExecShadowNanos;
         long packExecGbuffersNanos;
