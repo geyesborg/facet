@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -150,6 +151,45 @@ class JmDrawRecordProbeContractTest {
         assertEquals(0x30 + 0xFF + 0x00, sums[2]);
         assertEquals(3L * 0xFF, sums[3]);
         assertEquals(2L, sums[4]);
+    }
+
+    @Test
+    void readbackRectSumsUsePresentedCoordinatesTopLeftOrigin() {
+        // The read-back array is bottom-up relative to the presented dump, so array index 2 of a
+        // 2x2 target is the presented top-left pixel. A rect named in presented coordinates must
+        // aggregate that pixel, not the array's first pixel.
+        int[] pixels = {0xFFFFFFFF, 0xFFFFFFFF, 0xFF102030, 0xFFFFFFFF};
+        long[] sums = JmDrawRecordProbe.facet$channelSumsRect(pixels, 2, 2, new int[] {0, 0, 1, 1});
+        assertEquals(0x10, sums[0]);
+        assertEquals(0x20, sums[1]);
+        assertEquals(0x30, sums[2]);
+        assertEquals(0xFF, sums[3]);
+        assertEquals(1L, sums[4]);
+        long[] bottom = JmDrawRecordProbe.facet$channelSumsRect(pixels, 2, 2, new int[] {0, 1, 2, 1});
+        assertEquals(0L, bottom[4]);
+    }
+
+    @Test
+    void readbackRectIsClampedToTheTarget() {
+        int[] clamped = JmDrawRecordProbe.facet$clampReadbackRect(new int[] {-1, -1, 3, 3}, 2, 2);
+        assertEquals(0, clamped[0]);
+        assertEquals(0, clamped[1]);
+        assertEquals(2, clamped[2]);
+        assertEquals(2, clamped[3]);
+        assertNull(JmDrawRecordProbe.facet$clampReadbackRect(new int[] {5, 5, 2, 2}, 2, 2));
+        assertNull(JmDrawRecordProbe.facet$clampReadbackRect(null, 2, 2));
+    }
+
+    @Test
+    void readbackLineWithRectAppendsTheRectSection() {
+        int[] pixels = {0xFFFFFFFF, 0xFFFFFFFF, 0xFF102030, 0xFFFFFFFF};
+        String line = JmDrawRecordProbe.facet$jmReadbackLine("window", 300L, 7, pixels, 2, 2,
+                new int[] {0, 0, 1, 1});
+        assertTrue(line.contains("rect=0,0,1,1"));
+        assertTrue(line.contains("rectMean=16,32,48,255"));
+        assertTrue(line.contains("rectNonWhite=1/1"));
+        String plain = JmDrawRecordProbe.facet$jmReadbackLine("window", 300L, 7, pixels, 2, 2);
+        assertFalse(plain.contains("rect="));
     }
 
     @Test

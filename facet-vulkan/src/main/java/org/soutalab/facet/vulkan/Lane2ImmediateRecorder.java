@@ -7601,6 +7601,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * synchronous path the sky frame probe uses and print its channel means. Comparing this line
      * with the presented dump of the same frame separates the tile draw's own output from any
      * additive stage that runs after it. Off unless {@code facet.jm.drawReadback} is armed.
+     * When a rectangle is configured ({@code facet.jm.drawReadbackRect*}), the same line also
+     * carries that rectangle's means, in presented-image dump coordinates.
      */
     void facet$jmDrawReadbackIfPending(String seat) {
         if (!JmDrawRecordProbe.READBACK_ENABLED || !this.jmTileDrewPending
@@ -7619,7 +7621,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (framePixels != null) {
             System.out.println(JmDrawRecordProbe.facet$jmReadbackLine(seat, this.frame.frameId,
                     this.immediateStatistics.immediateWindowsThisFrame(), framePixels,
-                    this.targetWidth, this.targetHeight));
+                    this.targetWidth, this.targetHeight, JmDrawRecordProbe.READBACK_RECT));
         }
     }
 
