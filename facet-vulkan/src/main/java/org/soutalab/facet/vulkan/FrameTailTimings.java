@@ -206,7 +206,8 @@ import java.util.Locale;
  * frame is ~45 ms of which the tail frames are the ones above the pack's own cadence swing,
  * and 25 ms keeps the line count at the cadence's rebuilt frames plus the true tail rather
  * than every frame). While unarmed the frame path reads two static booleans per frame and
- * the tick hooks read one; while armed the per-frame price is the budget filing's own reads
+ * the tick hooks read one and, on a world tick, advance the instrument's own tick counter;
+ * while armed the per-frame price is the budget filing's own reads
  * plus one thread CPU read and one GC bean walk - the price the window-head instrument
  * already pays per window head - and the per-tick price is the same pair of reads at the
  * tick's head and return. The executor's two publish calls are one volatile store each,
@@ -384,22 +385,40 @@ public final class FrameTailTimings {
     }
 
     /**
+     * {@return this instrument's own tick counter}: the number of world ticks whose head
+     * hook this instrument has seen, counted whether or not it is armed, so the count is
+     * continuous across a mid-run arming change. This is the counter a correlation row
+     * prints as its {@code tick=}: the filing path in {@link FrameBudgetTimings} passes
+     * this value to {@link #noteFrame}. It must never be sourced from
+     * {@link TickTimings#currentTickIndex()} instead: that counter advances only inside
+     * {@code TickTimings.beginTick}, which returns early while {@code TickTimings}' own
+     * switches are off, so a frameTail-only run printed {@code tick=0} on every row (all
+     * 1671 rows of the g4comp4 leg at tip {@code e4e3471d7}, issue #1654) and the warm
+     * window could not be read off the printed field at all.
+     */
+    public static long currentTickIndex() {
+        return tickCounter;
+    }
+
+    /**
      * Opens this instrument's tick bracket at the {@code runTick} head hook. Snapshots the
      * wall clock, the client thread's CPU clock and the GC beans' totals; {@link #tickEnded()}
      * turns them into the tick's own parts. A tick without a world is not counted, so the tick
-     * numbers mean what the fixture's {@code worldTicks} mean. Does nothing while unarmed.
+     * numbers mean what the fixture's {@code worldTicks} mean. The counting itself is not
+     * gated on arming (see {@link #currentTickIndex()}); the snapshots are.
      *
      * @param hasWorld whether a client world exists at the tick's head
      */
     public static void tickStarted(boolean hasWorld) {
-        if (!armed()) {
-            return;
-        }
         if (!hasWorld) {
             tickOpen = false;
             return;
         }
         tickCounter++;
+        if (!armed()) {
+            tickOpen = false;
+            return;
+        }
         tickOpen = true;
         tickStartWallNanos = System.nanoTime();
         tickStartCpuNanos = WinHeadSlowTimings.currentThreadCpuNanos();
@@ -849,12 +868,15 @@ public final class FrameTailTimings {
     /**
      * {@return whether this frame is ticked (warm)}: at least one tick has completed under
      * this instrument's own counter. The classification reads the row's {@code prevTickIndex}
-     * - this instrument's own {@code lastTickIndex}, filed by {@link #noteFrame} - and never
-     * the row's {@code tickIndex}, which the caller takes from
-     * {@link TickTimings#currentTickIndex()}: that counter does not advance while
+     * - this instrument's own {@code lastTickIndex}, filed by {@link #noteFrame} - rather
+     * than the row's {@code tickIndex}. The {@code tickIndex} the caller originally took
+     * from {@link TickTimings#currentTickIndex()} does not advance while
      * {@code TickTimings} itself is disabled, so classifying on it filed every warm frame of
      * a frameTail-only run as pre-tick and spent the whole output on the first
-     * {@link #MAX_PRE_TICK_LINES} cold frames (issue #1654, facet-1711leg2-1213).
+     * {@link #MAX_PRE_TICK_LINES} cold frames (issue #1654, facet-1711leg2-1213); the caller
+     * now passes this instrument's own {@link #currentTickIndex()} for the printed field,
+     * but classification stays on the last <em>completed</em> tick, the phase the window
+     * question is asked in.
      */
     static boolean ticked(Row row) {
         return row.prevTickIndex > 0L;

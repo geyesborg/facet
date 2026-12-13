@@ -450,6 +450,27 @@ class FrameTailTimingsTest {
     }
 
     @Test
+    void thePrintedTickIndexIsTheInstrumentsOwnCounter() {
+        // The g4comp4 leg's defect (issue #1654): the filing path sourced the row's
+        // printed tick= from TickTimings.currentTickIndex(), which stays 0 while
+        // TickTimings' own switches are off, so a frameTail-only run printed tick=0 on
+        // every row. The printed field must be this instrument's own counter, and the
+        // counting must not be gated on arming - this test JVM never arms the
+        // instrument, yet a world tick's head hook still advances the counter, while a
+        // tick without a world (the title screen) is not counted.
+        long before = FrameTailTimings.currentTickIndex();
+        FrameTailTimings.tickStarted(false);
+        assertEquals(before, FrameTailTimings.currentTickIndex(),
+                "a tick without a world must not be counted");
+        FrameTailTimings.tickStarted(true);
+        assertEquals(before + 1L, FrameTailTimings.currentTickIndex(),
+                "a world tick must advance the instrument's own counter even unarmed");
+        FrameTailTimings.tickEnded();
+        assertEquals(before + 1L, FrameTailTimings.currentTickIndex(),
+                "closing the bracket must not count the tick twice");
+    }
+
+    @Test
     void aForeignTickIndexAloneDoesNotMakeAFrameTicked() {
         // The converse: a TickTimings index above zero must not promote a frame no tick
         // has completed under this instrument's own counter into the warm budget.
