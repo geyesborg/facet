@@ -411,7 +411,6 @@ public interface FacetBackend {
     default void beginWorldPass() {
     }
 
-    /** The world pass has ended; batches after this are not drawn from the world snapshot. */
     /**
      * #1542: Snapshots vanilla world depth into the Hi-Z pyramid immediately before
      * {@code EntityRenderer.renderWorldPass} clears depth for {@code renderHand}.
@@ -419,6 +418,7 @@ public interface FacetBackend {
     default void recordPreHandWorldHiZ() {
     }
 
+    /** The world pass has ended; batches after this are not drawn from the world snapshot. */
     default void endWorldPass() {
     }
 
