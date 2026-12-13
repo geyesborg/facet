@@ -197,6 +197,21 @@ import java.util.Locale;
  *     their own accumulated CPU inside that remainder, so the next leg reads
  *     which of the named seats - fence-side world work, hand, GUI, screen, or
  *     the glue between them - the render stage's CPU actually went to;</li>
+ * <li>{@code loopTailPostWorldCpuMs} subdivides the {@code postWorld} part of
+ *     {@code loopTailRenderStageCpuMs} (q-facet-v040-1757, the follow-up the
+ *     1753 leg's verdict forced: two of two strong type-B rows sat in
+ *     {@code postWorld} at 95.5-98.6% of the render stage, while the row's
+ *     {@code packExecMs} on the strongest frame was 11.5 ms against a 438.0 ms
+ *     {@code postWorld} - so the seat is inside the post-world span but
+ *     outside the pack executor's bracket). Its parts are
+ *     {@link #postWorldSegments}': {@code packEnd} is the accumulated CPU of
+ *     the pack pass-end bracket ({@code ShaderPackAccess.onWorldPassEnd}:
+ *     the frame environment build, the seated capture's finish outside the
+ *     {@code packExec} bracket - its seal, settle and promote - and the pack
+ *     window close), and {@code rest} is the post-world remainder (the
+ *     {@code updateCameraAndRender} return glue, the run loop's render-tick
+ *     end and the swap point's head), so the next leg reads which of the two
+ *     the post-world CPU actually went to;</li>
  * <li>{@code packGpuMs} is the executor's stage-timestamp harvest: GPU durations read back
  *     from the query pool when a frame slot's fence completed, so they belong to a frame
  *     some frames earlier - the same readback lag the budget's {@code terrainGpu} column
@@ -819,6 +834,40 @@ public final class FrameTailTimings {
         row.renderStageRestCpuNanos = renderCpu[5];
     }
 
+    /**
+     * {@return the post-world span's own client CPU split}, as
+     * {@code [packEnd, rest]}: {@code packEnd} is the accumulated CPU of the
+     * pack pass-end bracket inside the span (filed beside the span rather
+     * than subtracted from a checkpoint diff, the same shape as the render
+     * stage's {@code hand} part), and {@code rest} is what the span leaves
+     * after it, floored at zero. A negative span (the parent render split
+     * unmeasured) files both parts -1; a bracket that never ran files a real
+     * zero.
+     */
+    static long[] postWorldSegments(long postWorldCpuNanos, long packEndCpuNanos) {
+        if (postWorldCpuNanos < 0L) {
+            return new long[] {-1L, -1L};
+        }
+        long packEnd = Math.max(0L, packEndCpuNanos);
+        long rest = Math.max(0L, postWorldCpuNanos - packEnd);
+        return new long[] {packEnd, rest};
+    }
+
+    /**
+     * Files the post-world split into {@code row} from {@code postWorldCpu},
+     * in {@link #postWorldSegments} order (packEnd, rest). A short or missing
+     * array leaves both parts unmeasured rather than guessing.
+     */
+    static void fillPostWorldCpu(Row row, long[] postWorldCpu) {
+        if (postWorldCpu == null || postWorldCpu.length < 2) {
+            row.postWorldPackEndCpuNanos = -1L;
+            row.postWorldRestCpuNanos = -1L;
+            return;
+        }
+        row.postWorldPackEndCpuNanos = postWorldCpu[0];
+        row.postWorldRestCpuNanos = postWorldCpu[1];
+    }
+
     static long tailUnnamedNanos(long tailNanos, long fenceNanos, long[] split, long packExecNanos) {
         if (tailNanos < 0L || packExecNanos < 0L) {
             return -1L;
@@ -916,6 +965,7 @@ public final class FrameTailTimings {
                 FrameBudgetTimings.lastTailTopThreadName());
         fillTailStageCpu(row, FrameBudgetTimings.lastTailStageCpu());
         fillRenderStageCpu(row, FrameBudgetTimings.lastRenderStageCpu());
+        fillPostWorldCpu(row, FrameBudgetTimings.lastPostWorldCpu());
         row.tailUnnamedNanos = tailUnnamedNanos(row.tailNanos, row.fenceNanos, split,
                 FramePassTimings.lastFrameBracketNanos("packExec"));
         row.residualNanos = residualNanos(frameNanos, row.outsideNanos, row.tailNanos, split);
@@ -1024,6 +1074,8 @@ public final class FrameTailTimings {
                 + " gui=" + msOrUnmeasured(r.renderStageGuiCpuNanos)
                 + " screen=" + msOrUnmeasured(r.renderStageScreenCpuNanos)
                 + " rest=" + msOrUnmeasured(r.renderStageRestCpuNanos) + "]"
+                + " loopTailPostWorldCpuMs[packEnd=" + msOrUnmeasured(r.postWorldPackEndCpuNanos)
+                + " rest=" + msOrUnmeasured(r.postWorldRestCpuNanos) + "]"
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
                 + " batch=" + msOrUnmeasured(r.tailBatchNanos)
                 + " submit=" + msOrUnmeasured(r.tailSubmitNanos)
@@ -1168,6 +1220,9 @@ public final class FrameTailTimings {
         long renderStageGuiCpuNanos = -1L;
         long renderStageScreenCpuNanos = -1L;
         long renderStageRestCpuNanos = -1L;
+        /** The post-world span's own split (see {@link #postWorldSegments}); -1 each when unmeasured. */
+        long postWorldPackEndCpuNanos = -1L;
+        long postWorldRestCpuNanos = -1L;
         /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
         long tailRecordNanos = -1L;
         long tailBatchNanos = -1L;

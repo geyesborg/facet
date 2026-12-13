@@ -614,6 +614,23 @@ public final class FrameBudgetTimings {
     private static final int[] renderStageBracketDepth = new int[3];
     /** Accumulated bracket CPU inside the current tail interval, per kind; 0 when the bracket never ran. */
     private static final long[] renderStageBracketCpu = new long[3];
+    /**
+     * The post-world span's own split (q-facet-v040-1757): the accumulated
+     * client CPU of the pack pass-end bracket inside the current tail
+     * interval, filed beside the render stage's split for
+     * {@link FrameTailTimings}' {@code loopTailPostWorldCpuMs}. The bracket
+     * wraps {@code ShaderPackAccess.onWorldPassEnd} - the one Facet-owned
+     * heavy seat inside the post-world span - so its CPU is separated from
+     * the vanilla/Forge glue that fills the rest of the span.
+     */
+    private static final long[] loopPostWorldPackEndCpuRing = new long[CAPACITY];
+    private static final long[] loopPostWorldRestCpuRing = new long[CAPACITY];
+    /** Open pack pass-end bracket CPU stamp; -1 when no bracket is open. */
+    private static long postWorldBracketStartCpu = -1L;
+    /** Open pack pass-end bracket depth; only the outermost pair measures. */
+    private static int postWorldBracketDepth;
+    /** Accumulated pack pass-end bracket CPU inside the current tail interval; 0 when it never ran. */
+    private static long postWorldBracketCpu;
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -701,6 +718,51 @@ public final class FrameBudgetTimings {
         int slot = (loopTailSamples - 1) % CAPACITY;
         return new long[] {loopTailStageRenderCpuRing[slot], loopTailStageFlushSubmitCpuRing[slot],
                 loopTailStagePresentCpuRing[slot], loopTailStageRestCpuRing[slot]};
+    }
+
+    /**
+     * {@return the most recently filed tail sample's post-world split}, in
+     * {@link FrameTailTimings#postWorldSegments} order (packEnd, rest) - or
+     * all -1 when no tail sample has been filed yet, or its post-world span
+     * was unmeasured.
+     */
+    static long[] lastPostWorldCpu() {
+        if (loopTailSamples <= 0) {
+            return new long[] {-1L, -1L};
+        }
+        int slot = (loopTailSamples - 1) % CAPACITY;
+        return new long[] {loopPostWorldPackEndCpuRing[slot], loopPostWorldRestCpuRing[slot]};
+    }
+
+    /**
+     * Opens the post-world span's pack pass-end bracket for CPU accumulation
+     * inside the current tail interval. Called from the renderWorld return
+     * hook around {@code ShaderPackAccess.onWorldPassEnd}, on the client
+     * thread. Nested pairs measure only at the outermost pair, the same rule
+     * as {@link #renderStageBracketBegin(int)}. A no-op while no tail
+     * interval is open or the tail instrument is unarmed.
+     */
+    public static void postWorldBracketBegin() {
+        if (loopBoundaryNanos == 0L || !FrameTailTimings.armed()) {
+            return;
+        }
+        if (postWorldBracketDepth++ == 0) {
+            postWorldBracketStartCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+        }
+    }
+
+    /** Closes a bracket opened by {@link #postWorldBracketBegin()}; see it for the nesting rule. */
+    public static void postWorldBracketEnd() {
+        if (postWorldBracketDepth <= 0) {
+            return;
+        }
+        if (--postWorldBracketDepth == 0 && postWorldBracketStartCpu >= 0L) {
+            long endCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+            if (endCpu >= postWorldBracketStartCpu) {
+                postWorldBracketCpu += endCpu - postWorldBracketStartCpu;
+            }
+            postWorldBracketStartCpu = -1L;
+        }
     }
 
     /**
@@ -876,6 +938,9 @@ public final class FrameBudgetTimings {
         java.util.Arrays.fill(renderStageBracketStartCpu, -1L);
         java.util.Arrays.fill(renderStageBracketDepth, 0);
         java.util.Arrays.fill(renderStageBracketCpu, 0L);
+        postWorldBracketStartCpu = -1L;
+        postWorldBracketDepth = 0;
+        postWorldBracketCpu = 0L;
         if (loopOutsideSamples > 0 && loopOutsideSamples % REPORT_EVERY_FRAMES == 0
                 && loopSpanLines < MAX_LINES) {
             loopSpanLines++;
@@ -922,6 +987,10 @@ public final class FrameBudgetTimings {
                 loopRenderStageGuiCpuRing[slot] = renderCpu[3];
                 loopRenderStageScreenCpuRing[slot] = renderCpu[4];
                 loopRenderStageRestCpuRing[slot] = renderCpu[5];
+                long[] postWorldCpu = FrameTailTimings.postWorldSegments(renderCpu[2],
+                        postWorldBracketCpu);
+                loopPostWorldPackEndCpuRing[slot] = postWorldCpu[0];
+                loopPostWorldRestCpuRing[slot] = postWorldCpu[1];
                 renderStageWorldEndCpu = -1L;
                 tailStageCpuStart = -1L;
                 tailStageSwapCpu = -1L;
