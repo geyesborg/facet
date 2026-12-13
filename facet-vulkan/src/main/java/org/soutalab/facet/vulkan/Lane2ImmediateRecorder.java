@@ -7252,6 +7252,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         double depth = FramebufferClearState.current().depth();
         int channelMask = NativeRasterState.current().colorMask();
         long main = this.targetRegistry.mainIdentity();
+        if (this.currentGroupUsed && (this.currentGroupTarget == main || this.currentGroupTarget == 0L)) {
+            // A group still open here was offered before this clear (the carry can refuse it for a scissor, say).
+            // Closing it first keeps the clear from attaching in front of draws it comes after.
+            closeCurrentImmediateGroup();
+        }
         int drawFbo = FramebufferBindings.current().drawFramebuffer();
         this.deferredMainPreClear = new QueuedClear(effective, rgba.clone(), depth, channelMask);
         // The C-03 arm census's deferral seat: a deferred main depth clear now
@@ -18600,6 +18605,29 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
+     * Hands the deferred main depth clear, if one is waiting, to a group about to be queued (item 29 (a)).
+     * <p>
+     * The clear's GL position is in front of the first main group queued after it (see
+     * {@link #facet$deferDepthOnlyMainClear}), so every path that adds to the queue must ask here. The accept
+     * path's close did not: the clear stayed pending past the groups it orders and attached to the next model
+     * group instead. JourneyMap's 0.0 minimap clear over an open inventory landed in front of the player model
+     * that way, and every later depth-tested draw of the screen (slot items, labels) failed against 0.0.
+     */
+    void facet$attachDeferredMainPreClear(ImmediateGroup group) {
+        if (this.deferredMainPreClear == null
+                || (group.target != this.targetRegistry.mainIdentity() && group.target != 0L)) {
+            return;
+        }
+        if (group.preClears == null) {
+            group.preClears = new java.util.ArrayList<QueuedClear>(1);
+        }
+        group.preClears.add(this.deferredMainPreClear);
+        this.deferredMainPreClear = null;
+        Lane3ArmCensus.noteDeferredClearConsumed(FrameCoordinator.currentFrameIdAny(), "lane2");
+    }
+
+
+    /**
      * Queues one group and advances the mutation stamp with the add.
      * <p>
      * For the paths that build their own group instead of closing an open immediate batch: the native framebuffer
@@ -18608,17 +18636,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * answered with a 0 that no longer described the queue.
      */
     void facet$queueImmediateGroup(ImmediateGroup group) {
-        if (this.deferredMainPreClear != null
-                && (group.target == this.targetRegistry.mainIdentity() || group.target == 0L)) {
-            // Item 29 (a): the deferred depth clear takes its GL position in front of the
-            // first main group queued after it (see facet$deferDepthOnlyMainClear).
-            if (group.preClears == null) {
-                group.preClears = new java.util.ArrayList<QueuedClear>(1);
-            }
-            group.preClears.add(this.deferredMainPreClear);
-            this.deferredMainPreClear = null;
-            Lane3ArmCensus.noteDeferredClearConsumed(FrameCoordinator.currentFrameIdAny(), "lane2");
-        }
+        facet$attachDeferredMainPreClear(group);
         this.immediateGroups.add(group);
         this.groupQueueMutation++;
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
@@ -20036,6 +20054,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     group.geometryLease != null, this.worldEpoch);
             this.groupQueueMutation++;
             facet$noteJmBracketGroup(group, groupVertices);
+            facet$attachDeferredMainPreClear(group);
                     this.immediateGroups.add(group);
             if (this.currentGroupTarget != this.targetRegistry.mainIdentity()
                     && this.groupCloseDebugLines < 12) {
