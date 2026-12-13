@@ -56,6 +56,84 @@ final class JmDrawRecordProbe {
     /** The frame the read-back fires on; a negative value means every frame (line-capped). */
     static final long READBACK_FRAME = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.jm.drawReadbackFrame", -1L).longValue();
 
+    /**
+     * The optional read-back rectangle ({@code facet.jm.drawReadbackRectX} / {@code RectY} /
+     * {@code RectW} / {@code RectH}, all four required): when set, each read-back line also carries
+     * the channel means and the non-white count of that rectangle alone, so a leg can read the
+     * values of one local cluster (the #1608 disc) instead of only the whole-target means the
+     * full-frame line averages it away into. Null when any of the four keys is missing or the
+     * extent is not positive, in which case the line is exactly the pre-rectangle line.
+     * <p>
+     * The rectangle is named in <b>presented-image dump coordinates</b>: origin at the dump PNG's
+     * top-left corner, x to the right, y downwards - the coordinates a leg's presented-dump pixel
+     * analysis (for example the disc cluster census of q-facet-v040-1738) already works in, usable
+     * verbatim. The read-back pixel array is bottom-up relative to the presented dump (measured:
+     * {@code flipud} of one side differs on 0 of 921,600 pixels; see {@code CopyReadSide}), so the
+     * aggregation maps presented row {@code y} to array row {@code height - 1 - y}.
+     */
+    static final int[] READBACK_RECT = facet$readbackRect();
+
+    /** {@return the configured read-back rectangle as {x, y, w, h} in presented coordinates, or null}. */
+    static int[] facet$readbackRect() {
+        Integer x = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.drawReadbackRectX");
+        Integer y = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.drawReadbackRectY");
+        Integer w = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.drawReadbackRectW");
+        Integer h = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.drawReadbackRectH");
+        if (x == null || y == null || w == null || h == null || w.intValue() <= 0 || h.intValue() <= 0) {
+            return null;
+        }
+        return new int[] {x.intValue(), y.intValue(), w.intValue(), h.intValue()};
+    }
+
+    /**
+     * {@return the rectangle clamped to the {@code width}x{@code height} target, or null when it
+     * does not intersect the target at all}. The returned rectangle stays in presented coordinates.
+     */
+    static int[] facet$clampReadbackRect(int[] rect, int width, int height) {
+        if (rect == null || width <= 0 || height <= 0) {
+            return null;
+        }
+        int x0 = Math.max(0, rect[0]);
+        int y0 = Math.max(0, rect[1]);
+        int x1 = Math.min(width, rect[0] + rect[2]);
+        int y1 = Math.min(height, rect[1] + rect[3]);
+        if (x1 <= x0 || y1 <= y0) {
+            return null;
+        }
+        return new int[] {x0, y0, x1 - x0, y1 - y0};
+    }
+
+    /**
+     * {@return the per-channel sums and the non-white count of one rectangle of a read-back, as
+     * {r, g, b, a, nonWhite}}. The rectangle is in presented coordinates (top-left origin, y down);
+     * the pixel array is row-major bottom-up, so presented row {@code y} is array row
+     * {@code height - 1 - y}. The rectangle is clamped first; an empty intersection sums to zero.
+     */
+    static long[] facet$channelSumsRect(int[] pixels, int width, int height, int[] rect) {
+        long red = 0L;
+        long green = 0L;
+        long blue = 0L;
+        long alpha = 0L;
+        long nonWhite = 0L;
+        int[] clamped = facet$clampReadbackRect(rect, width, height);
+        if (pixels != null && clamped != null) {
+            for (int row = 0; row < clamped[3]; row++) {
+                int base = (height - 1 - (clamped[1] + row)) * width + clamped[0];
+                for (int col = 0; col < clamped[2]; col++) {
+                    int pixel = pixels[base + col];
+                    red += (pixel >> 16) & 0xFF;
+                    green += (pixel >> 8) & 0xFF;
+                    blue += pixel & 0xFF;
+                    alpha += (pixel >>> 24) & 0xFF;
+                    if ((pixel & 0xFFFFFF) != 0xFFFFFF) {
+                        nonWhite++;
+                    }
+                }
+            }
+        }
+        return new long[] {red, green, blue, alpha, nonWhite};
+    }
+
     /** {@return the per-channel sums and the non-white count of a read-back rectangle, as {r, g, b, a, nonWhite}}. */
     static long[] facet$channelSums(int[] pixels) {
         long red = 0L;
@@ -79,12 +157,32 @@ final class JmDrawRecordProbe {
 
     /** One post-draw read-back line: the main target's channel means right after the tile draw's window. */
     static String facet$jmReadbackLine(String seat, long frameId, int afterWindows, int[] pixels, int width, int height) {
+        return facet$jmReadbackLine(seat, frameId, afterWindows, pixels, width, height, null);
+    }
+
+    /**
+     * The same line with the optional rectangle section appended. The full-frame section is built
+     * exactly as before, so a run without a rectangle configured prints the identical line; the
+     * rectangle section names the clamped rectangle actually aggregated, in presented coordinates.
+     */
+    static String facet$jmReadbackLine(String seat, long frameId, int afterWindows, int[] pixels, int width,
+            int height, int[] rect) {
         long[] sums = facet$channelSums(pixels);
         int count = Math.max(1, pixels == null ? 0 : pixels.length);
-        return "[Facet] FACET_JM_DRAW_READBACK seat=" + seat + " frame=" + frameId
+        String line = "[Facet] FACET_JM_DRAW_READBACK seat=" + seat + " frame=" + frameId
                 + " afterWindows=" + afterWindows + " " + width + "x" + height
                 + " mean=" + (sums[0] / count) + "," + (sums[1] / count) + "," + (sums[2] / count)
                 + "," + (sums[3] / count) + " nonWhite=" + sums[4] + "/" + (pixels == null ? 0 : pixels.length);
+        int[] clamped = facet$clampReadbackRect(rect, width, height);
+        if (clamped != null && pixels != null) {
+            long[] rectSums = facet$channelSumsRect(pixels, width, height, clamped);
+            int rectCount = clamped[2] * clamped[3];
+            line += " rect=" + clamped[0] + "," + clamped[1] + "," + clamped[2] + "," + clamped[3]
+                    + " rectMean=" + (rectSums[0] / rectCount) + "," + (rectSums[1] / rectCount)
+                    + "," + (rectSums[2] / rectCount) + "," + (rectSums[3] / rectCount)
+                    + " rectNonWhite=" + rectSums[4] + "/" + rectCount;
+        }
+        return line;
     }
 
     private static int jmDrawRecordPrintLimit() {
