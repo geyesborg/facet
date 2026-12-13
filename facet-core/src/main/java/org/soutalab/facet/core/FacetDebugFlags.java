@@ -21,7 +21,7 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 113 registered keys -> ceil(113 / 16) * 16 + 16 = 128.
+     * Current basis: 113 registered keys -> ceil(113 / 16) * 16 + 16 = 144.
      * (112th/113th keys: {@code facet.vulkan.disableFullscreenChainCache} and
      * {@code facet.vulkan.disableMainPassCoalesce}, PR #1657 Wave 6: opt-outs for the
      * pre-recorded pack fullscreen chain cache and the main-pass coalescing.)
@@ -57,7 +57,7 @@ public final class FacetDebugFlags {
      * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
      * for {@code facet.vulkan.shadowUpdateInterval}, #429-9.)
      */
-    public static final int MAX_DIRECT_PROPERTIES = 128;
+    public static final int MAX_DIRECT_PROPERTIES = 144;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
