@@ -47,8 +47,36 @@ public final class TextureCaptureStore {
     private long residentCaptureBytes;
     private long evictedCaptures;
     private long evictedCaptureBytes;
+    /**
+     * Levels whose capture this store dropped while the texture lives on, mapped to the lease it was dropped under.
+     * <p>
+     * The mirror holds the only whole copy of such a level. A later {@code glTexSubImage2D} must therefore reach it
+     * as a region write through {@link #texPatchBacklog}: pasting the patch into a freshly laid undefined surface
+     * would file a whole record of zeros, and the mirror would take that over the image it holds. Filing a new
+     * record for the level ends the mark, and a lease that no longer matches is a reused name. Only level 0 is
+     * marked, because level 0 is the only backlog the mirror replays.
+     */
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectMap<Object> droppedCaptureLeases =
+            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+
+    /** Marks a level whose capture was dropped to save memory; see {@link #droppedCaptureLeases}. */
+    private void noteCaptureDropped(long key, TexCapture capture) {
+        if ((key & 0xFFL) == 0L) {
+            this.droppedCaptureLeases.put(key, capture.leaseToken);
+        }
+    }
+
+    /** {@return whether the level's capture was dropped under the name's current lease}. */
+    private boolean captureWasDropped(long key, int name) {
+        Object lease = this.droppedCaptureLeases.get(key);
+        return lease != null && lease == this.captureLeaseTokens.get(name);
+    }
 
     private void putCapture(long key, TexCapture capture) {
+        if (this.droppedCaptureLeases.remove(key) != null) {
+            // Patches that waited for the mirror are older than this record and must not be replayed over it.
+            dropBacklog(key);
+        }
         TexCapture prev = this.texCaptures.put(key, capture);
         if (prev != null) {
             this.residentCaptureBytes -= prev.data.capacity();
@@ -73,6 +101,30 @@ public final class TextureCaptureStore {
             }
         }
         return removed;
+    }
+
+    /**
+     * Drops the waiting patches of a dropped level that cover exactly the region about to be written again. A
+     * texture that is patched every tick but never sampled then waits with one patch per region.
+     */
+    private void dropSupersededPatches(java.util.List<TexCapture> pending, int x, int y, int width, int height) {
+        for (java.util.Iterator<TexCapture> it = pending.iterator(); it.hasNext();) {
+            TexCapture older = it.next();
+            if (older.x == x && older.y == y && older.width == width && older.height == height) {
+                this.texPatchBytes -= older.data.capacity();
+                it.remove();
+            }
+        }
+    }
+
+    /** Drops the level's waiting patches and settles the patch-byte total. */
+    private void dropBacklog(long key) {
+        java.util.List<TexCapture> pending = this.texPatchBacklog.remove(key);
+        if (pending != null) {
+            for (TexCapture capture : pending) {
+                this.texPatchBytes -= capture.data.capacity();
+            }
+        }
     }
 
     private void evictCapturesToBudget(long protectKey) {
@@ -103,6 +155,7 @@ public final class TextureCaptureStore {
                 it.remove();
                 this.texCaptures.remove(candidateKey);
                 this.suppliedSerials.remove(candidateKey);
+                noteCaptureDropped(candidateKey, capture);
                 long cap = capture.data.capacity();
                 this.residentCaptureBytes -= cap;
                 this.evictedCaptures++;
@@ -130,6 +183,7 @@ public final class TextureCaptureStore {
                     it.remove();
                     this.texCaptures.remove(candidateKey);
                     this.suppliedSerials.remove(candidateKey);
+                    noteCaptureDropped(candidateKey, capture);
                     long cap = capture.data.capacity();
                     this.residentCaptureBytes -= cap;
                     this.evictedCaptures++;
@@ -319,6 +373,7 @@ public final class TextureCaptureStore {
     public void clear() {
         this.texCaptures.clear();
         this.captureLru.clear();
+        this.droppedCaptureLeases.clear();
         this.residentCaptureBytes = 0L;
         this.evictedCaptures = 0L;
         this.evictedCaptureBytes = 0L;
@@ -510,7 +565,8 @@ public final class TextureCaptureStore {
         // source read, a pending-patch snapshot's origin) must not compare current again if the
         // name is re-filed, and anything filed after this takes the new lease's stamp.
         endCaptureLease(name);
-        if (this.texCaptures.isEmpty() && this.texPatchBacklog.isEmpty() && this.suppliedSerials.isEmpty()) {
+        if (this.texCaptures.isEmpty() && this.texPatchBacklog.isEmpty() && this.suppliedSerials.isEmpty()
+                && this.droppedCaptureLeases.isEmpty()) {
             return;
         }
         for (int level = 0; level <= maxLevel; level++) {
@@ -519,12 +575,8 @@ public final class TextureCaptureStore {
             synchronized (this.suppliedSerials) {
                 this.suppliedSerials.remove(key);
             }
-            java.util.List<TexCapture> pending = this.texPatchBacklog.remove(key);
-            if (pending != null) {
-                for (TexCapture capture : pending) {
-                    this.texPatchBytes -= capture.data.capacity();
-                }
-            }
+            this.droppedCaptureLeases.remove(key);
+            dropBacklog(key);
         }
     }
 
@@ -676,9 +728,8 @@ public final class TextureCaptureStore {
         /**
          * Whether a {@code glTexSubImage2D} patch has ever been written into this record (or the record was itself
          * filed by one). The settled-capture release ({@link #releaseSettledTextureCaptures}) refuses
-         * a patched record outright: a patch that arrives after a release would be pasted into a freshly laid
-         * undefined surface and silently zero the rest of the level, so "was ever patched" is the stub's proof
-         * that a level is not a write-once image. The lightmap and the block atlas - the two levels patched every
+         * a patched record outright: "was ever patched" is the stub's proof that a level is not a write-once
+         * image. The lightmap and the block atlas - the two levels patched every
          * tick - are excluded by this flag from their first patch on. Set on the game thread, read by the release
          * on the same thread; volatile because a reader may poll the record from elsewhere.
          */
@@ -1175,8 +1226,14 @@ public final class TextureCaptureStore {
             if (extent != null && extent[0] > 0 && extent[1] > 0
                     && (x != 0 || y != 0 || width != extent[0] || height != extent[1])) {
                 long pixels2 = (long) extent[0] * extent[1];
-                if (pixels2 > MAX_CAPTURE_BYTES / 4L) {
+                boolean captureDropped = captureWasDropped(key, name);
+                if (pixels2 > MAX_CAPTURE_BYTES / 4L || captureDropped) {
                     this.patchBranchBacklog++;
+                    // A level whose capture was dropped takes the same route: the mirror holds its image, and an
+                    // extent-sized surface of zeros would replace it.
+                    if (captureDropped && this.texPatchBacklog.containsKey(key)) {
+                        dropSupersededPatches(this.texPatchBacklog.get(key), x, y, width, height);
+                    }
                     // Over the capture budget the patch goes to the per-level backlog instead of posing as the
                     // whole level - the case that built the E2E atlas's mirror at the first sprite's 1125x1125 and
                     // refused every later patch "outside the mirror". The mirror path replays the backlog as
@@ -1921,9 +1978,9 @@ public final class TextureCaptureStore {
      * rule (item 387 / 361-B). A level qualifies only when every one of these holds:
      * <ul>
      *   <li>the record holds game pixels from a full upload (not an undefined surface),</li>
-     *   <li>no {@code glTexSubImage2D} patch has ever touched the record ({@link TexCapture#patched}) - a patch
-     *   that arrives after a release would be pasted into a fresh undefined surface and zero the rest of the
-     *   level, so a level that is patched at all is treated as patched forever,</li>
+     *   <li>no {@code glTexSubImage2D} patch has ever touched the record ({@link TexCapture#patched}) - a level
+     *   that is patched at all is treated as patched forever. One whose first patch arrives after the release
+     *   takes it as a region write, see {@link #droppedCaptureLeases},</li>
      *   <li>the record covers the whole recorded extent from the origin,</li>
      *   <li>no backlog patches are waiting for the level,</li>
      *   <li>a reader has already taken exactly this serial through {@link #textureUploadRgba8} - the mirror
@@ -1970,6 +2027,7 @@ public final class TextureCaptureStore {
                 }
                 removeCapture(key);
                 this.suppliedSerials.remove(key);
+                noteCaptureDropped(key, capture);
                 levels++;
                 bytes += capture.data.capacity();
             }
