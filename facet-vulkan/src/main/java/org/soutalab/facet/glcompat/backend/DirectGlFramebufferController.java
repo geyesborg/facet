@@ -604,8 +604,8 @@ final class DirectGlFramebufferController {
         // documented zero answer for content only the GPU holds) is written there, bounded by
         // the shadow's recorded end. No bound buffer, no shadow, an unmeasurable format/type,
         // or a range past the end is a counted refusal instead of the silent no-op this was.
-        Integer bufferId = this.shell.resourceStore.boundBuffers.get(GL_PIXEL_PACK_BUFFER);
-        DirectGlRecords.Buffer rec = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        int bufferId = this.shell.resourceStore.boundBuffers.get(GL_PIXEL_PACK_BUFFER);
+        DirectGlRecords.Buffer rec = bufferId == 0 ? null : this.shell.resourceStore.buffers.get(bufferId);
         long bytes = readPixelsTransferBytes(width, height, format, type);
         if (rec == null || rec.shadow == null || bytes < 0L
                 || BufferStorageRecord.mapRangeOffset(pixelBufferOffset, bytes, rec.shadow.capacity()) < 0L) {
@@ -812,7 +812,7 @@ final class DirectGlFramebufferController {
             }
         }
         for (Map.Entry<Integer, Integer> entry : rec.renderbufferAttachments.entrySet()) {
-            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(entry.getValue());
+            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(entry.getValue().intValue());
             if (rb == null) {
                 continue;
             }

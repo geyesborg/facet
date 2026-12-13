@@ -154,9 +154,9 @@ class DirectGlTextureSeedUnitContractTest {
 
         DirectGlRuntime runtime = new DirectGlRuntime();
         // Pre-populate stale leftovers from a previous excursion on units 0, 3, and 15.
-        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(0, GL_TEXTURE_2D), 900);
-        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(3, GL_TEXTURE_2D), 903);
-        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(15, GL_TEXTURE_2D), 915);
+        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(0, GL_TEXTURE_2D), Integer.valueOf(900));
+        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(3, GL_TEXTURE_2D), Integer.valueOf(903));
+        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(15, GL_TEXTURE_2D), Integer.valueOf(915));
 
         try (LightStateRegister register = new LightStateRegister()) {
             register.setKey(RenderStateKey.builder().activeTextureUnit(3).build());

@@ -26,6 +26,7 @@ import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -202,10 +203,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return cmd == null ? -1 : this.context.directGlFrameSlot();
     }
 
-    private final Map<Long, BufferRec> buffers = new HashMap<>();
-    private final Map<Long, TextureRec> textureRecs = new HashMap<>();
-    private final Map<Long, FboRec> framebuffers = new HashMap<>();
-    private final Map<Long, ProgramRec> programs = new HashMap<>();
+    private final Long2ObjectOpenHashMap<BufferRec> buffers = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<TextureRec> textureRecs = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<FboRec> framebuffers = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectOpenHashMap<ProgramRec> programs = new Long2ObjectOpenHashMap<>();
     private final Map<PipelineKey, Long> pipelineCache = new HashMap<>();
     /** Reusable lookup key for pipelineCache so cache hits allocate zero objects (DS-3 / q-0176). */
     private final PipelineKey pipelineLookup = new PipelineKey(16);
