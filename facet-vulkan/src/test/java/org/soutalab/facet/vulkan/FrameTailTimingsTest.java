@@ -225,6 +225,38 @@ class FrameTailTimingsTest {
     }
 
     @Test
+    void thePostWorldSegmentsSplitThePostWorldSpanAtThePackPassEnd() {
+        // Post-world span 438.0 with the pack pass-end bracket at 11.5 (the
+        // 1753 leg's strongest frame shape): packEnd files the bracket and
+        // rest keeps what the bracket does not cover.
+        long[] split = FrameTailTimings.postWorldSegments(438_000_000L, 11_500_000L);
+        assertEquals(11_500_000L, split[0]);
+        assertEquals(426_500_000L, split[1]);
+        // A bracket that never ran files a real zero, not -1.
+        long[] noBracket = FrameTailTimings.postWorldSegments(80_000_000L, 0L);
+        assertEquals(0L, noBracket[0]);
+        assertEquals(80_000_000L, noBracket[1]);
+        // An unmeasured parent span files both parts unmeasured.
+        long[] missing = FrameTailTimings.postWorldSegments(-1L, 0L);
+        assertEquals(-1L, missing[0]);
+        assertEquals(-1L, missing[1]);
+        // A bracket wider than the span floors rest at zero.
+        long[] floored = FrameTailTimings.postWorldSegments(10_000_000L, 12_000_000L);
+        assertEquals(0L, floored[1]);
+    }
+
+    @Test
+    void fillPostWorldCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillPostWorldCpu(row, new long[] {11_500_000L, 426_500_000L});
+        assertEquals(11_500_000L, row.postWorldPackEndCpuNanos);
+        assertEquals(426_500_000L, row.postWorldRestCpuNanos);
+        FrameTailTimings.fillPostWorldCpu(row, null);
+        assertEquals(-1L, row.postWorldPackEndCpuNanos);
+        assertEquals(-1L, row.postWorldRestCpuNanos);
+    }
+
+    @Test
     void fillTailStageCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
         FrameTailTimings.Row row = new FrameTailTimings.Row();
         FrameTailTimings.fillTailStageCpu(row,

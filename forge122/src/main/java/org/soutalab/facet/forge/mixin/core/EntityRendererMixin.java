@@ -93,10 +93,16 @@ public abstract class EntityRendererMixin {
         // seat close is the backstop if this call somehow fails. The guard is not
         // silent (diagnosis T1-5a): the failure is counted and logged at the
         // access seat, so a pack that dies here leaves a trace and a stack.
+        // The post-world split's pack pass-end bracket (q-facet-v040-1757): this call is
+        // the one Facet-owned heavy seat inside the post-world span, so its CPU is
+        // accumulated separately from the run loop's glue around it.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.postWorldBracketBegin();
         try {
             org.soutalab.facet.forge.ui.ShaderPackAccess.onWorldPassEnd();
         } catch (Throwable failure) {
             org.soutalab.facet.forge.ui.ShaderPackAccess.noteWorldPassEndFailure(failure);
+        } finally {
+            org.soutalab.facet.vulkan.FrameBudgetTimings.postWorldBracketEnd();
         }
     }
 
