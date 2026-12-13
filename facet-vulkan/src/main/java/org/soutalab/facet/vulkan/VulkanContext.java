@@ -7767,6 +7767,7 @@ public final class VulkanContext {
                                 waw.get(0).sType$Default()
                                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                                         .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+                                BackendCallCounters.noteBarrier();
                                 vkCmdPipelineBarrier(commandBuffer,
                                         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                         0, waw, null, null);
