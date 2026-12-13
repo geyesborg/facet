@@ -62,4 +62,20 @@ class HudCacheCompositePushTest {
         assertEquals(1.0f, bottom[0]);
         assertEquals(0.0f, bottom[1]);
     }
+
+    @Test
+    void descriptorKeyRequiresTheImageNotJustTheView() {
+        // #1608: a descriptor set stores the numeric view handle, and a destroyed view's
+        // handle may be recycled for a different image. The cache key must therefore miss
+        // when the same view handle now belongs to another image, and hit only on the
+        // exact (image, view, sampler) triple.
+        org.junit.jupiter.api.Assertions.assertTrue(
+                HudCacheCompositePass.descriptorKeyMatches(11L, 22L, 33L, 11L, 22L, 33L));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                HudCacheCompositePass.descriptorKeyMatches(11L, 22L, 33L, 44L, 22L, 33L));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                HudCacheCompositePass.descriptorKeyMatches(11L, 22L, 33L, 11L, 55L, 33L));
+        org.junit.jupiter.api.Assertions.assertFalse(
+                HudCacheCompositePass.descriptorKeyMatches(11L, 22L, 33L, 11L, 22L, 66L));
+    }
 }
