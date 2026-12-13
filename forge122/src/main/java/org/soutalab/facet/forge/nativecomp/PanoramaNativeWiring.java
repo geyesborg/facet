@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntSupplier;
 
 /**
  * Live call-site wiring for the native panorama (#1609 step 2).
@@ -35,7 +36,11 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>resources — the six faces are probed through the normal resource
  *       manager, so resource packs keep working; a resource reload bumps the
  *       generation (registered as a reload listener), which invalidates the
- *       gate exactly as it invalidates texture mirrors;</li>
+ *       gate exactly as it invalidates texture mirrors. The probe result is
+ *       cached per generation: opening all six face streams on every menu
+ *       frame cost ~15% of the client thread on the #1561 spec setup
+ *       (ZipFile/JarFile entry lookup, 2026-12-12 profile), and the answer
+ *       cannot change within a generation;</li>
  *   <li>frame-reader guarantee — true only while a production
  *       {@link PanoramaCommandSink} is bound. No sink is bound yet, so today
  *       every frame declines and the menu renders through capture exactly as
@@ -57,6 +62,7 @@ public final class PanoramaNativeWiring {
     private static volatile Boolean foreignMenuLoadedCache;
     private static volatile Boolean panoramaEntryResolvedCache;
     private static volatile Field panoramaTimerField;
+    private static final FacesCache FACES_CACHE = new FacesCache();
 
     private PanoramaNativeWiring() {
     }
@@ -75,14 +81,15 @@ public final class PanoramaNativeWiring {
             }
             ensureReloadListener(mc);
             PanoramaCommandSink sink = boundSink;
+            long generation = RESOURCE_GENERATION.get();
             FrameFacts facts = PanoramaCallSite.facts(
                     screen,
                     GuiMainMenu.class,
                     panoramaEntryResolved(),
                     foreignMenuLoaded(),
                     PanoramaNativeGate.nativeEnabledFromProperty(),
-                    facesLoaded(mc),
-                    RESOURCE_GENERATION.get(),
+                    facesLoaded(mc, generation),
+                    generation,
                     sink != null,
                     panoramaTimer(screen));
             Result result = GATE.evaluate(facts);
@@ -113,20 +120,51 @@ public final class PanoramaNativeWiring {
         }
     }
 
-    /** Counts the six vanilla faces visible through the normal resource system. */
-    private static int facesLoaded(Minecraft mc) {
-        int loaded = 0;
-        for (String path : PanoramaNativeGate.FACE_RESOURCES) {
-            try (InputStream in = mc.getResourceManager()
-                    .getResource(new ResourceLocation(path)).getInputStream()) {
-                if (in != null) {
-                    loaded++;
+    /**
+     * Counts the six vanilla faces visible through the normal resource system,
+     * cached per resource generation (see the class doc). The generation is
+     * re-read after probing: if a reload landed mid-probe the result is not
+     * cached under the stale generation.
+     */
+    private static int facesLoaded(Minecraft mc, long generation) {
+        return FACES_CACHE.get(generation, () -> {
+            int loaded = 0;
+            for (String path : PanoramaNativeGate.FACE_RESOURCES) {
+                try (InputStream in = mc.getResourceManager()
+                        .getResource(new ResourceLocation(path)).getInputStream()) {
+                    if (in != null) {
+                        loaded++;
+                    }
+                } catch (Throwable t) {
+                    break;
                 }
-            } catch (Throwable t) {
-                break;
             }
+            return RESOURCE_GENERATION.get() == generation ? loaded : -1;
+        });
+    }
+
+    /**
+     * One-entry probe cache keyed by resource generation. A probe returning a
+     * negative count (generation moved mid-probe) is never cached, so the next
+     * frame re-probes at the new generation. Package-private for its test.
+     */
+    static final class FacesCache {
+        private long generation = Long.MIN_VALUE;
+        private int count = -1;
+
+        synchronized int get(long generation, IntSupplier probe) {
+            if (generation != this.generation || count < 0) {
+                int probed = probe.getAsInt();
+                if (probed < 0) {
+                    this.generation = Long.MIN_VALUE;
+                    this.count = -1;
+                    return 0;
+                }
+                this.generation = generation;
+                this.count = probed;
+            }
+            return count;
         }
-        return loaded;
     }
 
     /** True when a known custom-menu implementation class is loaded. Cached: class loading is one-way. */
