@@ -362,6 +362,24 @@ jobs:
       - name: Test facet-vulkan
         shell: bash
         run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
+      # A native crash in the test JVM writes its only record to hs_err_pid*.log
+      # (plus a .mdmp minidump on Windows) in the facet-vulkan module directory,
+      # and the runner is discarded with the job. Run 49050487528 attempt 1
+      # crashed exactly this way (EXCEPTION_ACCESS_VIOLATION in
+      # MemoryUtil.memGetFloat) and the files were lost, leaving no way to name
+      # the crashing test. failure() only: a green run uploads nothing.
+      # No retention-days, matching the other artifacts in this workflow.
+      # if-no-files-found: ignore, because most failures are ordinary test
+      # failures that produce no crash report at all.
+      - name: Upload JVM crash reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: facet-vulkan-crash-${{ runner.os }}
+          path: |
+            **/hs_err_pid*.log
+            **/hs_err_pid*.mdmp
+          if-no-files-found: ignore
 
   vulkan-macos:
     needs: changes
@@ -405,3 +423,14 @@ jobs:
       - name: Test facet-vulkan
         shell: bash
         run: ./gradlew -p build-1122 :facet-vulkan:test --console=plain --stacktrace
+      # Same crash-report upload as the Windows job above: steps in these two
+      # jobs are identical on purpose.
+      - name: Upload JVM crash reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: facet-vulkan-crash-${{ runner.os }}
+          path: |
+            **/hs_err_pid*.log
+            **/hs_err_pid*.mdmp
+          if-no-files-found: ignore
