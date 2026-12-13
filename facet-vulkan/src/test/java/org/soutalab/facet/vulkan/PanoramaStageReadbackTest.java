@@ -5,6 +5,7 @@ import org.soutalab.facet.core.FacetDebugFlags;
 
 import java.nio.ByteBuffer;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -118,6 +119,37 @@ final class PanoramaStageReadbackTest {
         assertEquals("[Facet] FACET_PANORAMA_STAGE frame=1 gen=42 stage=composite size=256x256"
                 + " pixels=65536 meanR=127.500 meanG=63.750 meanB=191.250 meanA=255.000"
                 + " meanNorm=0.500000,0.250000,0.750000,1.000000", line);
+    }
+
+    @Test
+    void computeMeanArgbUsesUploadChannelOrder() {
+        // ARGB: px0 = A=255,R=16,G=32,B=48; px1 = A=127,R=48,G=64,B=80
+        int[] argb = {0xFF102030, 0x7F304050};
+        PanoramaStageReadback.MeanRgba mean = PanoramaStageReadback.computeMeanArgb(argb);
+        assertEquals(2, mean.pixels());
+        assertEquals(32.0, mean.meanR(), 1e-9);
+        assertEquals(48.0, mean.meanG(), 1e-9);
+        assertEquals(64.0, mean.meanB(), 1e-9);
+        assertEquals(191.0, mean.meanA(), 1e-9);
+        assertThrows(IllegalArgumentException.class,
+                () -> PanoramaStageReadback.computeMeanArgb(new int[0]));
+        assertThrows(IllegalArgumentException.class,
+                () -> PanoramaStageReadback.computeMeanArgb(null));
+    }
+
+    @Test
+    void decodedAndUploadLinesEmitCanonicalFormats() {
+        PanoramaStageReadback.MeanRgba mean = new PanoramaStageReadback.MeanRgba(
+                113.71, 125.53, 179.32, 255.0, 65536);
+        assertEquals("[Facet] FACET_PANORAMA_DECODED face=0 gen=7 pixels=65536"
+                + " meanR=113.710 meanG=125.530 meanB=179.320 meanA=255.000",
+                PanoramaStageReadback.formatDecodedLine(0, 7L, mean));
+        assertEquals("[Facet] FACET_PANORAMA_UPLOAD face=2 gen=7 pixels=65536"
+                + " meanR=113.710 meanG=125.530 meanB=179.320 meanA=255.000",
+                PanoramaStageReadback.formatUploadLine(2, 7L, mean));
+        assertArrayEquals(new int[]{0, 2}, PanoramaStageReadback.UPLOAD_READBACK_FACES);
+        assertEquals(1, PanoramaStageReadback.DIAG_MODE_TEXTURE);
+        assertEquals(2, PanoramaStageReadback.DIAG_MODE_TEXEL_FETCH);
     }
 
     @Test

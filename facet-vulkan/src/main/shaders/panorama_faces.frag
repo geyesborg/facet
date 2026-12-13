@@ -52,6 +52,12 @@ vec3 faceLocal(int face, vec3 d) {
 }
 
 void main() {
+    if (push.data.z > 1.5) {
+        // K3 texelFetch arm: identity texel coordinates, no sampler/filter.
+        ivec2 texel = min(ivec2(v_Uv * vec2(256.0)), ivec2(255));
+        o_Color = vec4(texelFetch(u_Faces, ivec3(texel, int(push.data.w + 0.5)), 0).rgb, 1.0);
+        return;
+    }
     if (push.data.z > 0.5) {
         o_Color = vec4(texture(u_Faces, vec3(v_Uv, float(int(push.data.w + 0.5)))).rgb, 1.0);
         return;
