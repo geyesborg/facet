@@ -8,6 +8,10 @@ import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -55,17 +59,17 @@ final class DirectGlResourceStore {
     private int nextBuffer = 1;
     private int nextSampler = 1;
     int nextRenderbuffer = 1;
-    final Map<Integer, DirectGlRecords.Texture> textures = new HashMap<>();
-    final Map<Integer, DirectGlRecords.Buffer> buffers = new HashMap<>();
-    final Map<Integer, DirectGlRecords.Sampler> samplers = new HashMap<>();
-    final Map<Integer, DirectGlRecords.Renderbuffer> renderbuffers = new HashMap<>();
+    final Int2ObjectOpenHashMap<DirectGlRecords.Texture> textures = new Int2ObjectOpenHashMap<>();
+    final Int2ObjectOpenHashMap<DirectGlRecords.Buffer> buffers = new Int2ObjectOpenHashMap<>();
+    final Int2ObjectOpenHashMap<DirectGlRecords.Sampler> samplers = new Int2ObjectOpenHashMap<>();
+    final Int2ObjectOpenHashMap<DirectGlRecords.Renderbuffer> renderbuffers = new Int2ObjectOpenHashMap<>();
     int activeTextureUnit;
-    final Map<Long, Integer> boundTextures = new HashMap<>(); // (unit, target) -> texture id
-    final Map<Integer, Integer> boundSamplers = new HashMap<>(); // unit -> sampler id
-    final Map<Integer, Integer> boundBuffers = new HashMap<>(); // target -> buffer id
-    final Map<Long, Integer> boundIndexedBuffers = new HashMap<>(); // (target, index) -> buffer id
+    final Long2ObjectOpenHashMap<Integer> boundTextures = new Long2ObjectOpenHashMap<>(); // (unit, target) -> texture id
+    final Int2IntOpenHashMap boundSamplers = new Int2IntOpenHashMap(); // unit -> sampler id
+    final Int2IntOpenHashMap boundBuffers = new Int2IntOpenHashMap(); // target -> buffer id
+    final Long2IntOpenHashMap boundIndexedBuffers = new Long2IntOpenHashMap(); // (target, index) -> buffer id
     /** (target, index) -> {offset, size} of a glBindBufferRange binding; absent = the base form. */
-    final Map<Long, long[]> boundIndexedRanges = new HashMap<>();
+    final Long2ObjectOpenHashMap<long[]> boundIndexedRanges = new Long2ObjectOpenHashMap<>();
 
     DirectGlResourceStore(DirectGlRuntime shell) {
         this.shell = shell;
@@ -145,7 +149,7 @@ final class DirectGlResourceStore {
     }
 
     public void bindTexture(int target, int texture) {
-        this.boundTextures.put(DirectGlStateTracker.textureKey(this.activeTextureUnit, target), texture);
+        this.boundTextures.put(DirectGlStateTracker.textureKey(this.activeTextureUnit, target), Integer.valueOf(texture));
         if (texture != 0) {
             // GL creates the texture object at its first bind: a name the capture
             // adopted (SEM_GEN) without passing through genTextures gets its record
@@ -165,7 +169,7 @@ final class DirectGlResourceStore {
         // instead of being filed - and lost - under GL_TEXTURE_2D.
         DirectGlRecords.Texture rec = texture == 0 ? null : this.textures.get(texture);
         int target = rec != null && rec.target != 0 ? rec.target : GL_TEXTURE_2D;
-        this.boundTextures.put(DirectGlStateTracker.textureKey(unit, target), texture);
+        this.boundTextures.put(DirectGlStateTracker.textureKey(unit, target), Integer.valueOf(texture));
     }
 
     public void activeTexture(int texture) {
@@ -762,8 +766,8 @@ final class DirectGlResourceStore {
 
     /** Reads pixels out of the bound GL_PIXEL_UNPACK_BUFFER's shadow, when one is bound. */
     private ByteBuffer readBoundPixelBuffer(long offset, int width, int height, int format, int type) {
-        Integer bufferId = this.boundBuffers.get(0x88EC); // GL_PIXEL_UNPACK_BUFFER
-        if (bufferId == null) {
+        int bufferId = this.boundBuffers.get(0x88EC); // GL_PIXEL_UNPACK_BUFFER
+        if (bufferId == 0) {
             return null;
         }
         // The source reads through the point-of-need shadow like every other reader:
@@ -1083,8 +1087,8 @@ final class DirectGlResourceStore {
 
     /** Reads exactly {@code length} bytes out of the bound pixel unpack buffer's shadow. */
     private ByteBuffer readBoundPixelBufferBytes(long offset, int length) {
-        Integer bufferId = this.boundBuffers.get(0x88EC); // GL_PIXEL_UNPACK_BUFFER
-        if (bufferId == null || length <= 0) {
+        int bufferId = this.boundBuffers.get(0x88EC); // GL_PIXEL_UNPACK_BUFFER
+        if (bufferId == 0 || length <= 0) {
             return null;
         }
         DirectGlRecords.Buffer buffer = recordWithShadow(bufferId);
@@ -1600,7 +1604,12 @@ final class DirectGlResourceStore {
 
     public void deleteSamplers(int sampler) {
         this.samplers.remove(sampler);
-        this.boundSamplers.values().removeIf(id -> id == sampler);
+        var samplerIt = this.boundSamplers.values().iterator();
+        while (samplerIt.hasNext()) {
+            if (samplerIt.nextInt() == sampler) {
+                samplerIt.remove();
+            }
+        }
     }
 
     public boolean isSampler(int sampler) {
@@ -1697,10 +1706,15 @@ final class DirectGlResourceStore {
 
     public void deleteBuffers(int buffer) {
         DirectGlRecords.Buffer rec = this.buffers.get(buffer);
-        this.boundBuffers.values().removeIf(id -> id == buffer);
-        this.boundIndexedBuffers.entrySet().removeIf(entry -> {
-            if (entry.getValue() == buffer) {
-                this.boundIndexedRanges.remove(entry.getKey());
+        var bufferIt = this.boundBuffers.values().iterator();
+        while (bufferIt.hasNext()) {
+            if (bufferIt.nextInt() == buffer) {
+                bufferIt.remove();
+            }
+        }
+        this.boundIndexedBuffers.long2IntEntrySet().removeIf(entry -> {
+            if (entry.getIntValue() == buffer) {
+                this.boundIndexedRanges.remove(entry.getLongKey());
                 return true;
             }
             return false;
@@ -1847,8 +1861,8 @@ final class DirectGlResourceStore {
     }
 
     private DirectGlRecords.Buffer boundBuffer(int target) {
-        Integer id = this.boundBuffers.get(target);
-        return id == null || id == 0 ? null : this.buffers.get(id);
+        int id = this.boundBuffers.get(target);
+        return id == 0 ? null : this.buffers.get(id);
     }
 
     private void bufferDataImpl(DirectGlRecords.Buffer rec, ByteBuffer data, long size, int usage) {
@@ -2379,8 +2393,8 @@ final class DirectGlResourceStore {
      * caller (R-346).
      */
     private DirectGlRecords.Buffer boundRecordWithShadow(int target) {
-        Integer id = this.boundBuffers.get(target);
-        return id == null || id == 0 ? null : recordWithShadow(id);
+        int id = this.boundBuffers.get(target);
+        return id == 0 ? null : recordWithShadow(id);
     }
 
     public ByteBuffer mapBuffer(int target, int access) {
@@ -2490,8 +2504,8 @@ final class DirectGlResourceStore {
         if (data == null) {
             return 0;
         }
-        Integer id = this.boundBuffers.get(target);
-        if (id == null || id == 0) {
+        int id = this.boundBuffers.get(target);
+        if (id == 0) {
             return 0;
         }
         // The read goes through the point-of-need shadow like every other reader: a
@@ -2560,8 +2574,8 @@ final class DirectGlResourceStore {
             // The adoption resolves from the bound id directly, not through
             // boundBuffer: a mirror-only or native-only buffer may have no record
             // yet, and the materialisations inside recordWithShadow create it.
-            Integer id = this.boundBuffers.get(target);
-            rec = id == null || id == 0 ? null : recordWithShadow(id);
+            int id = this.boundBuffers.get(target);
+            rec = id == 0 ? null : recordWithShadow(id);
         } else {
             rec = boundBuffer(target);
         }
@@ -2583,8 +2597,8 @@ final class DirectGlResourceStore {
     public void copyBufferSubData(int readTarget, int writeTarget, long readOffset, long writeOffset,
                                   long size) {
         DirectGlRecords.Buffer dst = boundBuffer(writeTarget);
-        Integer srcId = this.boundBuffers.get(readTarget);
-        if (dst == null || srcId == null || srcId == 0) {
+        int srcId = this.boundBuffers.get(readTarget);
+        if (dst == null || srcId == 0) {
             return;
         }
         // The source reads through the point-of-need shadow like every other reader:

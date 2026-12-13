@@ -3829,13 +3829,7 @@ public final class FacetTerrainDriver {
          * gives the indexed path.
          */
         void considerWalked(Iterable<TileEntity> candidates) {
-            List<TileEntity> snapshot = new ArrayList<>();
-            for (TileEntity te : candidates) {
-                snapshot.add(te);
-            }
-            for (TileEntity te : snapshot) {
-                consider(te, true);
-            }
+            walkTileEntitySnapshot(candidates, te -> consider(te, true));
         }
 
         private void consider(TileEntity te, boolean requireRenderer) {
@@ -4060,9 +4054,47 @@ public final class FacetTerrainDriver {
      * semantics the per-tick index gives the main path - and when nothing mutates
      * during the walk, the visited set and order are exactly the live list's.
      */
-    static void walkLoadedTileEntities(List<TileEntity> loaded, Consumer<TileEntity> action) {
-        for (TileEntity te : new ArrayList<>(loaded)) {
-            action.accept(te);
+    private static final ThreadLocal<TileEntitySnapshotScratch> TILE_ENTITY_SNAPSHOT_SCRATCH =
+            ThreadLocal.withInitial(TileEntitySnapshotScratch::new);
+
+    private static final class TileEntitySnapshotScratch {
+        final ArrayList<TileEntity> list = new ArrayList<>();
+        boolean inUse;
+    }
+
+    private static void walkTileEntitySnapshot(Iterable<TileEntity> candidates, Consumer<TileEntity> action) {
+        TileEntitySnapshotScratch scratch = TILE_ENTITY_SNAPSHOT_SCRATCH.get();
+        if (scratch.inUse) {
+            ArrayList<TileEntity> fallback = new ArrayList<>();
+            for (TileEntity te : candidates) {
+                fallback.add(te);
+            }
+            for (int i = 0, n = fallback.size(); i < n; i++) {
+                action.accept(fallback.get(i));
+            }
+            return;
         }
+        ArrayList<TileEntity> snapshot = scratch.list;
+        scratch.inUse = true;
+        try {
+            snapshot.clear();
+            if (candidates instanceof java.util.Collection<TileEntity> col) {
+                snapshot.addAll(col);
+            } else {
+                for (TileEntity te : candidates) {
+                    snapshot.add(te);
+                }
+            }
+            for (int i = 0, n = snapshot.size(); i < n; i++) {
+                action.accept(snapshot.get(i));
+            }
+        } finally {
+            snapshot.clear();
+            scratch.inUse = false;
+        }
+    }
+
+    static void walkLoadedTileEntities(List<TileEntity> loaded, Consumer<TileEntity> action) {
+        walkTileEntitySnapshot(loaded, action);
     }
 }

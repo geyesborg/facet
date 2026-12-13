@@ -365,10 +365,36 @@ public final class PackVertexRepack {
         if (source == null) {
             return -1;
         }
-        return repackExpandedInto(
-                source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), source.byteSize(),
-                formatId, vertexCount, drawMode, attributes, entityId, constants,
-                target, targetOffset);
+        GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
+        int expanded = topologyVertexCount(drawMode, vertexCount);
+        long neededBytes = layout == null ? -1L : (long) layout.strideBytes() * vertexCount;
+        if (layout == null || expanded < 0 || target == null
+                || source.byteSize() < neededBytes) {
+            return -1;
+        }
+        int stride = expandedStrideBytes(attributes);
+        long byteSize = (long) stride * Math.max(expanded, 0);
+        if (stride == 0 || targetOffset < 0
+                || byteSize > target.byteSize() - targetOffset) {
+            return -1;
+        }
+        ByteBuffer out = target.asSlice(targetOffset, byteSize).asByteBuffer()
+                .order(ByteOrder.LITTLE_ENDIAN);
+        if (neededBytes <= MAX_SRC_SCRATCH_BYTES) {
+            RepackWork work = THREAD_WORK.get();
+            int len = (int) neededBytes;
+            byte[] staged = work.ensureSrcScratch(len);
+            if (len > 0) {
+                MemorySegment.copy(source, 0L, MemorySegment.ofArray(staged), 0L, len);
+            }
+            fillExpanded(null, staged, 0, len, out, null, out.position(), layout, expanded,
+                    attributes, entityId, constants, drawMode, vertexCount, null);
+            return expanded;
+        }
+        fillExpanded(source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), null, 0, 0,
+                out, null, out.position(), layout, expanded,
+                attributes, entityId, constants, drawMode, vertexCount, null);
+        return expanded;
     }
 
     /** The direct-input twin, writing into the caller's reusable {@code byte[]} scratch. */
@@ -379,10 +405,36 @@ public final class PackVertexRepack {
         if (source == null) {
             return -1;
         }
-        return repackExpandedInto(
-                source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), source.byteSize(),
-                formatId, vertexCount, drawMode, attributes, entityId, constants,
-                target, targetOffset);
+        GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
+        int expanded = topologyVertexCount(drawMode, vertexCount);
+        long neededBytes = layout == null ? -1L : (long) layout.strideBytes() * vertexCount;
+        if (layout == null || expanded < 0 || target == null
+                || source.byteSize() < neededBytes) {
+            return -1;
+        }
+        int stride = expandedStrideBytes(attributes);
+        long byteSize = (long) stride * Math.max(expanded, 0);
+        if (stride == 0 || targetOffset < 0
+                || byteSize > (long) target.length - targetOffset) {
+            return -1;
+        }
+        if (neededBytes <= MAX_SRC_SCRATCH_BYTES) {
+            RepackWork work = THREAD_WORK.get();
+            int len = (int) neededBytes;
+            byte[] staged = work.ensureSrcScratch(len);
+            if (len > 0) {
+                MemorySegment.copy(source, 0L, MemorySegment.ofArray(staged), 0L, len);
+            }
+            fillExpanded(null, staged, 0, len, null, target, targetOffset, layout, expanded,
+                    attributes, entityId, constants, drawMode, vertexCount, null);
+            return expanded;
+        }
+        ByteBuffer out = ByteBuffer.wrap(target, targetOffset, (int) byteSize)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        fillExpanded(source.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN), null, 0, 0,
+                out, target, targetOffset, layout, expanded,
+                attributes, entityId, constants, drawMode, vertexCount, null);
+        return expanded;
     }
 
     private static int repackExpandedInto(ByteBuffer in, long sourceByteLength,
@@ -448,10 +500,21 @@ public final class PackVertexRepack {
         if (source == null) {
             return -1;
         }
-        return repackExpandedInto(
-                ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN), source.length,
-                formatId, vertexCount, drawMode, attributes, entityId, constants,
-                target, targetOffset);
+        GlVertexLayout.Layout layout = GlVertexLayout.layout(formatId);
+        int expanded = topologyVertexCount(drawMode, vertexCount);
+        if (layout == null || expanded < 0 || target == null
+                || source.length < (long) layout.strideBytes() * vertexCount) {
+            return -1;
+        }
+        int stride = expandedStrideBytes(attributes);
+        long byteSize = (long) stride * Math.max(expanded, 0);
+        if (stride == 0 || targetOffset < 0
+                || byteSize > (long) target.length - targetOffset) {
+            return -1;
+        }
+        fillExpanded(null, source, 0, source.length, null, target, targetOffset, layout,
+                expanded, attributes, entityId, constants, drawMode, vertexCount, null);
+        return expanded;
     }
 
     /**
@@ -518,6 +581,21 @@ public final class PackVertexRepack {
                                      List<Attribute> attributes, int entityId,
                                      DrawConstants constants, int drawMode,
                                      int vertexCount, long[] outcome) {
+        byte[] src = in.hasArray() ? in.array() : null;
+        int srcOffset = src != null ? in.arrayOffset() : 0;
+        int srcLength = src != null ? in.limit() : 0;
+        byte[] dst = out.hasArray() ? out.array() : null;
+        int dstBase = dst != null ? out.arrayOffset() + out.position() : out.position();
+        fillExpanded(in, src, srcOffset, srcLength, out, dst, dstBase, layout, expanded,
+                attributes, entityId, constants, drawMode, vertexCount, outcome);
+    }
+
+    private static void fillExpanded(ByteBuffer in, byte[] src, int srcOffset, int srcLength,
+                                     ByteBuffer out, byte[] dst, int dstBase,
+                                     GlVertexLayout.Layout layout, int expanded,
+                                     List<Attribute> attributes, int entityId,
+                                     DrawConstants constants, int drawMode,
+                                     int vertexCount, long[] outcome) {
         RepackWork work = THREAD_WORK.get();
         AttributePlan plan = planFor(work, attributes);
         Semantic[] semantics = plan.semantics;
@@ -532,73 +610,60 @@ public final class PackVertexRepack {
             outcome[0] = filledMask;
             outcome[1] = plan.unknownCount;
         }
-        // Per-call caches for the two semantics whose value repeats across expanded
-        // vertices (earlyS7 rank 7): a quad's MID_TEXCOORD centroid is one value for
-        // all six expanded vertices of the quad, and a TANGENT's triangle frame (raw
-        // T/B and geometric normal) is one value for the whole triangle - only the
-        // orthogonalisation against each vertex's own smooth normal stays per vertex.
-        boolean useMidCache = plan.hasMid && drawMode == GL_QUADS && vertexCount % 4 == 0 && vertexCount > 0;
-        if (useMidCache) {
-            int quads = vertexCount / 4;
-            work.ensureMidCache(quads);
+        // Only prepare the generic-loop MID_TEXCOORD centroid cache when the generic
+        // loop will actually run for MID_TEXCOORD (src == null); fillAttributeFast
+        // handles GL_QUADS MID_TEXCOORD in a single quad-stride pass with no cache array.
+        if (src == null && plan.hasMid && drawMode == GL_QUADS && vertexCount % 4 == 0 && vertexCount > 0) {
+            work.ensureMidCache(vertexCount / 4);
         } else {
             work.activeMidQuads = 0;
         }
         float[] scratch = work.scratch;
         int stride = plan.stride;
-        int outBase = out.position();
         int[] fieldOffsets = plan.fieldOffsets;
         int[] attrComponents = plan.components;
         Scalar[] attrScalars = plan.scalars;
-        // The fast paths read the source through its backing array (both
-        // repack entries wrap the captured byte[] directly); a buffer with
-        // no array keeps the generic loop below for every attribute.
-        byte[] src = in.hasArray() ? in.array() : null;
-        // arrayOffset() throws UnsupportedOperationException on a buffer with
-        // no backing array (a direct buffer, e.g. a native MemorySegment's
-        // asByteBuffer() from the H5 segment-input overloads); only ask when
-        // the fast path can actually use the array.
-        int srcOffset = src != null ? in.arrayOffset() : 0;
         for (int i = 0; i < attrCount; i++) {
             int components = attrComponents[i];
             Scalar scalar = attrScalars[i];
             Semantic semantic = semantics[i];
-            int fieldBase = outBase + fieldOffsets[i];
+            int fieldBase = dstBase + fieldOffsets[i];
             // ENTITY_ID as an unsigned int must carry the id bit-exact, not rounded
             // through a float (ids above 2^24 would lose bits); write it directly.
             if (semantic == Semantic.ENTITY_ID && scalar != Scalar.FLOAT) {
-                for (int v = 0; v < expanded; v++) {
-                    int p = fieldBase + v * stride;
-                    out.putInt(p, entityId);
-                    for (int c = 1; c < components; c++) {
-                        out.putInt(p + c * 4, 0);
+                if (dst != null) {
+                    for (int v = 0; v < expanded; v++) {
+                        int p = fieldBase + v * stride;
+                        SRC_INTS.set(dst, p, entityId);
+                        for (int c = 1; c < components; c++) {
+                            SRC_INTS.set(dst, p + c * 4, 0);
+                        }
+                    }
+                } else {
+                    for (int v = 0; v < expanded; v++) {
+                        int p = fieldBase + v * stride;
+                        out.putInt(p, entityId);
+                        for (int c = 1; c < components; c++) {
+                            out.putInt(p + c * 4, 0);
+                        }
                     }
                 }
                 continue;
             }
             if (src != null && fillAttributeFast(src, srcOffset, layout, expanded,
                     drawMode, vertexCount, semantic, scalar, components,
-                    entityId, constants, work, out, fieldBase, stride, scratch)) {
+                    entityId, constants, work, dst, out, fieldBase, stride, scratch)) {
                 continue;
+            }
+            if (in == null) {
+                in = ByteBuffer.wrap(src, srcOffset, srcLength).order(ByteOrder.LITTLE_ENDIAN);
             }
             for (int v = 0; v < expanded; v++) {
                 int sourceVertex = expandedIndex(drawMode, vertexCount, v);
                 int sourceBase = sourceVertex * layout.strideBytes();
                 readSemantic(semantic, in, layout, sourceBase, sourceVertex, v,
                         drawMode, vertexCount, entityId, constants, scratch, work);
-                int p = fieldBase + v * stride;
-                switch (scalar) {
-                    case FLOAT -> {
-                        for (int c = 0; c < components; c++) {
-                            out.putFloat(p + c * 4, scratch[c]);
-                        }
-                    }
-                    case UINT, SINT -> {
-                        for (int c = 0; c < components; c++) {
-                            out.putInt(p + c * 4, Math.round(scratch[c]));
-                        }
-                    }
-                }
+                writeComponents(dst, out, fieldBase + v * stride, scalar, scratch, components);
             }
         }
     }
@@ -624,12 +689,30 @@ public final class PackVertexRepack {
     // offset; the forms are byte-identical by construction.
     // ------------------------------------------------------------------
 
+    private static final byte[] EMPTY_BYTES = new byte[0];
+    /** Cap on thread-local source staging for direct MemorySegment inputs (16 MiB). */
+    private static final int MAX_SRC_SCRATCH_BYTES = 16 * 1024 * 1024;
     private static final java.lang.invoke.VarHandle SRC_FLOATS =
             java.lang.invoke.MethodHandles.byteArrayViewVarHandle(
                     float[].class, ByteOrder.LITTLE_ENDIAN);
+    private static final java.lang.invoke.VarHandle SRC_INTS =
+            java.lang.invoke.MethodHandles.byteArrayViewVarHandle(
+                    int[].class, ByteOrder.LITTLE_ENDIAN);
     private static final java.lang.invoke.VarHandle SRC_SHORTS =
             java.lang.invoke.MethodHandles.byteArrayViewVarHandle(
                     short[].class, ByteOrder.LITTLE_ENDIAN);
+    /** Exact IEEE 754 lookup table for {@code (b & 0xFF) / 255.0f}. */
+    private static final float[] UNSIGNED_BYTE_TO_FLOAT = new float[256];
+    /** Exact IEEE 754 lookup table for {@code Math.max(-1.0f, Math.min(1.0f, b / 127.0f))}. */
+    private static final float[] SIGNED_BYTE_TO_FLOAT = new float[256];
+
+    static {
+        for (int i = 0; i < 256; i++) {
+            UNSIGNED_BYTE_TO_FLOAT[i] = i / 255.0f;
+            byte signed = (byte) i;
+            SIGNED_BYTE_TO_FLOAT[i] = Math.max(-1.0f, Math.min(1.0f, signed / 127.0f));
+        }
+    }
 
     private static float srcFloat(byte[] src, int index) {
         return (float) SRC_FLOATS.get(src, index);
@@ -639,8 +722,23 @@ public final class PackVertexRepack {
         return ((short) SRC_SHORTS.get(src, index)) & 0xFFFF;
     }
 
-    private static void writeComponents(ByteBuffer out, int p, Scalar scalar,
+    private static void writeComponents(byte[] dst, ByteBuffer out, int p, Scalar scalar,
                                         float[] values, int components) {
+        if (dst != null) {
+            switch (scalar) {
+                case FLOAT -> {
+                    for (int c = 0; c < components; c++) {
+                        SRC_FLOATS.set(dst, p + c * 4, values[c]);
+                    }
+                }
+                case UINT, SINT -> {
+                    for (int c = 0; c < components; c++) {
+                        SRC_INTS.set(dst, p + c * 4, Math.round(values[c]));
+                    }
+                }
+            }
+            return;
+        }
         switch (scalar) {
             case FLOAT -> {
                 for (int c = 0; c < components; c++) {
@@ -652,6 +750,40 @@ public final class PackVertexRepack {
                     out.putInt(p + c * 4, Math.round(values[c]));
                 }
             }
+        }
+    }
+
+    private static void fillConstantComponents(byte[] dst, ByteBuffer out, int fieldBase,
+                                               int stride, int expanded, Scalar scalar,
+                                               float[] values, int components) {
+        if (dst != null) {
+            switch (scalar) {
+                case FLOAT -> {
+                    for (int v = 0; v < expanded; v++) {
+                        int p = fieldBase + v * stride;
+                        for (int c = 0; c < components; c++) {
+                            SRC_FLOATS.set(dst, p + c * 4, values[c]);
+                        }
+                    }
+                }
+                case UINT, SINT -> {
+                    int i0 = Math.round(values[0]);
+                    int i1 = components > 1 ? Math.round(values[1]) : 0;
+                    int i2 = components > 2 ? Math.round(values[2]) : 0;
+                    int i3 = components > 3 ? Math.round(values[3]) : 0;
+                    for (int v = 0; v < expanded; v++) {
+                        int p = fieldBase + v * stride;
+                        SRC_INTS.set(dst, p, i0);
+                        if (components > 1) SRC_INTS.set(dst, p + 4, i1);
+                        if (components > 2) SRC_INTS.set(dst, p + 8, i2);
+                        if (components > 3) SRC_INTS.set(dst, p + 12, i3);
+                    }
+                }
+            }
+            return;
+        }
+        for (int v = 0; v < expanded; v++) {
+            writeComponents(null, out, fieldBase + v * stride, scalar, values, components);
         }
     }
 
@@ -679,16 +811,30 @@ public final class PackVertexRepack {
                                          GlVertexLayout.Layout layout, int expanded,
                                          int drawMode, int vertexCount, Scalar scalar,
                                          int components, DrawConstants constants,
-                                         ByteBuffer out, int fieldBase, int stride,
+                                         byte[] dst, ByteBuffer out, int fieldBase, int stride,
                                          float[] tmp) {
-        int layoutStride = layout.strideBytes();
         GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
         float[] constantTex = constants.texCoord();
         tmp[2] = 0.0f;
+        tmp[3] = 1.0f;
+        if (uvSpec == null) {
+            if (constantTex != null) {
+                tmp[0] = constantTex[0];
+                tmp[1] = constantTex.length > 1 ? constantTex[1] : 0.0f;
+            } else {
+                tmp[0] = 0.0f;
+                tmp[1] = 0.0f;
+            }
+            fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
+            return;
+        }
+        int layoutStride = layout.strideBytes();
+        int uvOff = srcOffset + uvSpec.offsetBytes();
         for (int v = 0; v < expanded; v++) {
-            int sb = srcOffset + expandedIndex(drawMode, vertexCount, v) * layoutStride;
-            texCoordIntoSrc(src, uvSpec, sb, constantTex, tmp);
-            writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
+            int off = uvOff + expandedIndex(drawMode, vertexCount, v) * layoutStride;
+            tmp[0] = srcFloat(src, off);
+            tmp[1] = srcFloat(src, off + 4);
+            writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
         }
     }
 
@@ -702,102 +848,111 @@ public final class PackVertexRepack {
                                              Semantic semantic, Scalar scalar,
                                              int components, int entityId,
                                              DrawConstants constants, RepackWork work,
-                                             ByteBuffer out, int fieldBase, int stride,
+                                             byte[] dst, ByteBuffer out, int fieldBase, int stride,
                                              float[] tmp) {
         int layoutStride = layout.strideBytes();
         switch (semantic) {
             case POSITION -> {
+                tmp[3] = 1.0f;
                 for (int v = 0; v < expanded; v++) {
                     int sb = srcOffset + expandedIndex(drawMode, vertexCount, v) * layoutStride;
                     tmp[0] = srcFloat(src, sb);
                     tmp[1] = srcFloat(src, sb + 4);
                     tmp[2] = srcFloat(src, sb + 8);
-                    tmp[3] = 1.0f;
-                    writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
+                    writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
                 }
                 return true;
             }
             case COLOR -> {
                 GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.COLOR);
+                if (spec != null) {
+                    int colOff = srcOffset + spec.offsetBytes();
+                    float[] lut = UNSIGNED_BYTE_TO_FLOAT;
+                    for (int v = 0; v < expanded; v++) {
+                        int off = colOff + expandedIndex(drawMode, vertexCount, v) * layoutStride;
+                        tmp[0] = lut[src[off] & 0xFF];
+                        tmp[1] = lut[src[off + 1] & 0xFF];
+                        tmp[2] = lut[src[off + 2] & 0xFF];
+                        tmp[3] = lut[src[off + 3] & 0xFF];
+                        writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
+                    }
+                    return true;
+                }
                 float[] constant = constants.color();
-                for (int v = 0; v < expanded; v++) {
-                    if (spec != null) {
-                        int off = srcOffset
-                                + expandedIndex(drawMode, vertexCount, v) * layoutStride
-                                + spec.offsetBytes();
-                        for (int c = 0; c < 4; c++) {
-                            tmp[c] = (src[off + c] & 0xFF) / 255.0f;
-                        }
-                    } else if (constant != null) {
-                        for (int c = 0; c < 4; c++) {
-                            tmp[c] = c < constant.length ? constant[c] : 0.0f;
-                        }
-                        if (constant.length < 4) {
-                            tmp[3] = 1.0f;
-                        }
-                    } else {
-                        tmp[0] = 1.0f;
-                        tmp[1] = 1.0f;
-                        tmp[2] = 1.0f;
+                if (constant != null) {
+                    for (int c = 0; c < 4; c++) {
+                        tmp[c] = c < constant.length ? constant[c] : 0.0f;
+                    }
+                    if (constant.length < 4) {
                         tmp[3] = 1.0f;
                     }
-                    writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
+                } else {
+                    tmp[0] = 1.0f;
+                    tmp[1] = 1.0f;
+                    tmp[2] = 1.0f;
+                    tmp[3] = 1.0f;
                 }
+                fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
                 return true;
             }
             case TEXCOORD -> {
                 fillTexCoordFast(src, srcOffset, layout, expanded, drawMode, vertexCount,
-                        scalar, components, constants, out, fieldBase, stride, tmp);
+                        scalar, components, constants, dst, out, fieldBase, stride, tmp);
                 return true;
             }
             case LIGHTMAP -> {
                 GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.LIGHTMAP);
-                float[] constant = constants.lightmap();
                 tmp[2] = 0.0f;
                 tmp[3] = 1.0f;
-                for (int v = 0; v < expanded; v++) {
-                    if (spec != null) {
-                        int off = srcOffset
-                                + expandedIndex(drawMode, vertexCount, v) * layoutStride
-                                + spec.offsetBytes();
+                if (spec != null) {
+                    int lmOff = srcOffset + spec.offsetBytes();
+                    for (int v = 0; v < expanded; v++) {
+                        int off = lmOff + expandedIndex(drawMode, vertexCount, v) * layoutStride;
                         tmp[0] = srcUShort(src, off);
                         tmp[1] = srcUShort(src, off + 2);
-                    } else if (constant != null) {
-                        tmp[0] = constant[0];
-                        tmp[1] = constant.length > 1 ? constant[1] : 0.0f;
-                    } else {
-                        tmp[0] = 0.0f;
-                        tmp[1] = 0.0f;
+                        writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
                     }
-                    writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
+                    return true;
                 }
+                float[] constant = constants.lightmap();
+                if (constant != null) {
+                    tmp[0] = constant[0];
+                    tmp[1] = constant.length > 1 ? constant[1] : 0.0f;
+                } else {
+                    tmp[0] = 0.0f;
+                    tmp[1] = 0.0f;
+                }
+                fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
                 return true;
             }
             case NORMAL -> {
                 GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.NORMAL);
                 tmp[3] = 0.0f;
-                for (int v = 0; v < expanded; v++) {
-                    if (spec == null) {
-                        tmp[0] = 0.0f;
-                        tmp[1] = 0.0f;
-                        tmp[2] = 0.0f;
-                    } else if (spec.storage() == GlVertexLayout.Storage.FLOAT32) {
-                        int off = srcOffset
-                                + expandedIndex(drawMode, vertexCount, v) * layoutStride
-                                + spec.offsetBytes();
+                if (spec == null) {
+                    tmp[0] = 0.0f;
+                    tmp[1] = 0.0f;
+                    tmp[2] = 0.0f;
+                    fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
+                    return true;
+                }
+                int normOff = srcOffset + spec.offsetBytes();
+                if (spec.storage() == GlVertexLayout.Storage.FLOAT32) {
+                    for (int v = 0; v < expanded; v++) {
+                        int off = normOff + expandedIndex(drawMode, vertexCount, v) * layoutStride;
                         tmp[0] = srcFloat(src, off);
                         tmp[1] = srcFloat(src, off + 4);
                         tmp[2] = srcFloat(src, off + 8);
-                    } else {
-                        int off = srcOffset
-                                + expandedIndex(drawMode, vertexCount, v) * layoutStride
-                                + spec.offsetBytes();
-                        for (int c = 0; c < 3; c++) {
-                            float value = src[off + c] / 127.0f;
-                            tmp[c] = Math.max(-1.0f, Math.min(1.0f, value));
-                        }
+                        writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
                     }
-                    writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
+                } else {
+                    float[] lut = SIGNED_BYTE_TO_FLOAT;
+                    for (int v = 0; v < expanded; v++) {
+                        int off = normOff + expandedIndex(drawMode, vertexCount, v) * layoutStride;
+                        tmp[0] = lut[src[off] & 0xFF];
+                        tmp[1] = lut[src[off + 1] & 0xFF];
+                        tmp[2] = lut[src[off + 2] & 0xFF];
+                        writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
+                    }
                 }
                 return true;
             }
@@ -805,49 +960,37 @@ public final class PackVertexRepack {
                 if (drawMode == GL_QUADS && vertexCount >= 4) {
                     GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
                     float[] constantTex = constants.texCoord();
-                    boolean midActive = work.activeMidQuads > 0;
                     tmp[2] = 0.0f;
                     tmp[3] = 0.0f;
-                    for (int v = 0; v < expanded; v++) {
-                        int sourceVertex = expandedIndex(drawMode, vertexCount, v);
-                        int quad = sourceVertex / 4;
-                        if (midActive && !work.midFilled[quad]) {
-                            int quadBase = quad * 4;
-                            float acc0 = 0.0f;
-                            float acc1 = 0.0f;
-                            for (int k = 0; k < 4; k++) {
-                                texCoordIntoSrc(src, uvSpec,
-                                        srcOffset + (quadBase + k) * layoutStride,
-                                        constantTex, work.uvScratch);
-                                acc0 += work.uvScratch[0];
-                                acc1 += work.uvScratch[1];
-                            }
-                            work.midCentroids[quad * 2] = acc0 / 4.0f;
-                            work.midCentroids[quad * 2 + 1] = acc1 / 4.0f;
-                            work.midFilled[quad] = true;
+                    int quads = vertexCount / 4;
+                    if (uvSpec == null) {
+                        float u = constantTex != null ? constantTex[0] : 0.0f;
+                        float vCoord = constantTex != null && constantTex.length > 1 ? constantTex[1] : 0.0f;
+                        tmp[0] = (((u + u) + u) + u) / 4.0f;
+                        tmp[1] = (((vCoord + vCoord) + vCoord) + vCoord) / 4.0f;
+                        fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
+                        return true;
+                    }
+                    int uvOff = srcOffset + uvSpec.offsetBytes();
+                    for (int q = 0, v = 0; q < quads; q++, v += 6) {
+                        int quadOff = uvOff + (q * 4) * layoutStride;
+                        float acc0 = 0.0f;
+                        float acc1 = 0.0f;
+                        for (int k = 0; k < 4; k++) {
+                            int off = quadOff + k * layoutStride;
+                            acc0 += srcFloat(src, off);
+                            acc1 += srcFloat(src, off + 4);
                         }
-                        if (midActive) {
-                            tmp[0] = work.midCentroids[quad * 2];
-                            tmp[1] = work.midCentroids[quad * 2 + 1];
-                        } else {
-                            int quadBase = quad * 4;
-                            float acc0 = 0.0f;
-                            float acc1 = 0.0f;
-                            for (int k = 0; k < 4; k++) {
-                                texCoordIntoSrc(src, uvSpec,
-                                        srcOffset + (quadBase + k) * layoutStride,
-                                        constantTex, work.uvScratch);
-                                acc0 += work.uvScratch[0];
-                                acc1 += work.uvScratch[1];
-                            }
-                            tmp[0] = acc0 / 4.0f;
-                            tmp[1] = acc1 / 4.0f;
+                        tmp[0] = acc0 / 4.0f;
+                        tmp[1] = acc1 / 4.0f;
+                        int baseP = fieldBase + v * stride;
+                        for (int j = 0; j < 6; j++) {
+                            writeComponents(dst, out, baseP + j * stride, scalar, tmp, components);
                         }
-                        writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
                     }
                 } else {
                     fillTexCoordFast(src, srcOffset, layout, expanded, drawMode, vertexCount,
-                            scalar, components, constants, out, fieldBase, stride, tmp);
+                            scalar, components, constants, dst, out, fieldBase, stride, tmp);
                 }
                 return true;
             }
@@ -856,9 +999,7 @@ public final class PackVertexRepack {
                 tmp[1] = 0.0f;
                 tmp[2] = 0.0f;
                 tmp[3] = 0.0f;
-                for (int v = 0; v < expanded; v++) {
-                    writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
-                }
+                fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
                 return true;
             }
             case ENTITY_INFO -> {
@@ -866,9 +1007,7 @@ public final class PackVertexRepack {
                 tmp[1] = 1.0f;
                 tmp[2] = 1.0f;
                 tmp[3] = 1.0f;
-                for (int v = 0; v < expanded; v++) {
-                    writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
-                }
+                fillConstantComponents(dst, out, fieldBase, stride, expanded, scalar, tmp, components);
                 return true;
             }
             case TANGENT -> {
@@ -883,7 +1022,7 @@ public final class PackVertexRepack {
                             layoutStride, normalSpec, sourceVertex, normal);
                     tangentSrc(src, srcOffset, layoutStride, uvSpec, v, drawMode, vertexCount,
                             work, hasNormal ? normal : null, tmp);
-                    writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
+                    writeComponents(dst, out, fieldBase + v * stride, scalar, tmp, components);
                 }
                 return true;
             }
@@ -906,9 +1045,10 @@ public final class PackVertexRepack {
             y = srcFloat(src, at + 4);
             z = srcFloat(src, at + 8);
         } else {
-            x = Math.max(-1.0f, Math.min(1.0f, src[at] / 127.0f));
-            y = Math.max(-1.0f, Math.min(1.0f, src[at + 1] / 127.0f));
-            z = Math.max(-1.0f, Math.min(1.0f, src[at + 2] / 127.0f));
+            float[] lut = SIGNED_BYTE_TO_FLOAT;
+            x = lut[src[at] & 0xFF];
+            y = lut[src[at + 1] & 0xFF];
+            z = lut[src[at + 2] & 0xFF];
         }
         float lengthSq = x * x + y * y + z * z;
         if (lengthSq < 1.0e-12f) {
@@ -1516,6 +1656,19 @@ public final class PackVertexRepack {
         int frameTri = -1;
         /** Whether {@link #frame} holds a usable (non-degenerate) frame. */
         boolean frameValid;
+        /** Reusable CPU staging for direct MemorySegment inputs (enables fillAttributeFast). */
+        byte[] srcScratch;
+
+        byte[] ensureSrcScratch(int needed) {
+            if (needed <= 0) {
+                return EMPTY_BYTES;
+            }
+            if (srcScratch == null || srcScratch.length < needed) {
+                int cap = Math.max(needed, 4096);
+                srcScratch = new byte[cap];
+            }
+            return srcScratch;
+        }
 
         void ensureMidCache(int quads) {
             if (midFilled == null || midFilled.length < quads) {

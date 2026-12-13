@@ -190,7 +190,7 @@ final class DirectGlStateTracker {
             int name = bindings.texture2d(unit);
             long unitKey = DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D);
             if (name != 0) {
-                this.shell.resourceStore.boundTextures.put(unitKey, name);
+                this.shell.resourceStore.boundTextures.put(unitKey, Integer.valueOf(name));
             } else {
                 this.shell.resourceStore.boundTextures.remove(unitKey);
             }
@@ -198,7 +198,7 @@ final class DirectGlStateTracker {
         int bound = register.boundTextureId();
         long boundKey = DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D);
         if (bound != 0) {
-            this.shell.resourceStore.boundTextures.put(boundKey, bound);
+            this.shell.resourceStore.boundTextures.put(boundKey, Integer.valueOf(bound));
         } else {
             // The seed is exact, not additive: Lane 2's truth here is "nothing bound", so a
             // leftover from an earlier excursion must not survive in the map - syncToRegister
