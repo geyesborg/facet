@@ -55,7 +55,13 @@ import java.util.Locale;
  * and nothing else: no clock, no bean, no allocation. While armed the per-frame price is one thread
  * CPU read and one GC bean walk - the price the window-head instrument already pays per window -
  * plus the snapshot stores; printing is bounded by {@link #MAX_LINES}, and slow frames past the
- * budget are counted for the summary so the tail's length is never understated.
+ * budget are counted for the summary so the tail's length is never understated. The budget is
+ * split by tick state (the tail leg of 2026-12-13, issue #1654): frames filed before the first
+ * tick completes ({@code tick=0} - loading and menu frames, whose slow shapes are startup cost,
+ * not the warm tail this instrument exists to name) draw on the small separate
+ * {@link #MAX_PRE_TICK_LINES} budget, so a run whose startup alone produces more slow frames than
+ * the whole old shared budget still prints its warm slow frames against the full
+ * {@link #MAX_LINES}.
  * <p>
  * The line is P95/P99 material for release gate (3), not a verdict: the gate reads the warm frame's
  * percentiles, and a tail that lives outside the spans moves P99 while the span means stand still.
@@ -79,8 +85,14 @@ public final class FrameSlowTimings {
     static final long THRESHOLD_NANOS = org.soutalab.facet.core.FacetDebugFlags
             .probeLong("facet.vulkan.frameSlowMs", 50L).longValue() * 1_000_000L;
 
-    /** Lines printed per run; slow frames past the budget are counted, not printed. */
+    /** Lines printed per run for ticked (warm) frames; slow frames past the budget are counted, not printed. */
     static final int MAX_LINES = 32;
+
+    /**
+     * Lines printed per run for frames filed before the first tick completes ({@code tick=0}).
+     * Startup slow frames keep a small sample for the record without consuming the warm budget.
+     */
+    static final int MAX_PRE_TICK_LINES = 8;
 
     private static final LineBudget BUDGET = new LineBudget();
 
@@ -179,7 +191,7 @@ public final class FrameSlowTimings {
         if (!overThreshold(frame.wallNanos)) {
             return null;
         }
-        if (!budget.claim()) {
+        if (!budget.claim(frame.tickIndex > 0L)) {
             return null;
         }
         installSummaryHook();
@@ -300,15 +312,31 @@ public final class FrameSlowTimings {
         long lastTickNanos;
     }
 
-    /** The line budget: the first {@link #MAX_LINES} slow frames print, the rest are counted. */
+    /**
+     * The line budget, split by tick state: the first {@link #MAX_LINES} slow ticked frames and
+     * the first {@link #MAX_PRE_TICK_LINES} slow pre-tick frames print; the rest are counted.
+     * {@link #printed()} reports the sum across both budgets, so the summary line's fields keep
+     * their meaning for existing readers.
+     */
     static final class LineBudget {
-        private int printed;
+        private int printedTicked;
+        private int printedPreTick;
         private int suppressed;
 
-        /** {@return whether this slow frame may print}; a refusal is itself counted. */
-        boolean claim() {
-            if (this.printed < MAX_LINES) {
-                this.printed++;
+        /**
+         * {@return whether this slow frame may print}; a refusal is itself counted.
+         *
+         * @param ticked whether at least one tick had completed when the frame was filed
+         *               ({@code tick > 0}); pre-tick frames draw on the separate startup budget
+         */
+        boolean claim(boolean ticked) {
+            if (ticked) {
+                if (this.printedTicked < MAX_LINES) {
+                    this.printedTicked++;
+                    return true;
+                }
+            } else if (this.printedPreTick < MAX_PRE_TICK_LINES) {
+                this.printedPreTick++;
                 return true;
             }
             this.suppressed++;
@@ -316,7 +344,7 @@ public final class FrameSlowTimings {
         }
 
         int printed() {
-            return this.printed;
+            return this.printedTicked + this.printedPreTick;
         }
 
         int suppressed() {
