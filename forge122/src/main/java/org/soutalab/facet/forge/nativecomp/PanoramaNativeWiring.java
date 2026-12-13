@@ -193,6 +193,7 @@ public final class PanoramaNativeWiring {
                         result.decision(), result.reason(), sink != null);
             }
             if (result.decision() == PanoramaNativeGate.Decision.RENDER && sink != null) {
+                sink.panoramaTimer(Float.intBitsToFloat(facts.panoramaTimer()));
                 new NativePanoramaRecorder().execute(NativePanoramaPlan.canonical(), sink);
                 // Step 3 presentation wiring: the sink's composite strands in
                 // its own image unless it is drawn into the frame's presented

@@ -18,8 +18,17 @@ public interface PanoramaCommandSink {
     /** Opens the frame's single command buffer. Called once, before any step. */
     void beginFrame();
 
-    /** Renders the six faces into the array texture (the plan's 2 draws over static geometry). */
+    /** Renders the six faces into the array texture (the plan's single cube-projection draw). */
     void renderFaces();
+
+    /**
+     * The frame's {@code panoramaTimer} value, handed over before the plan
+     * executes so the faces pass can reproduce vanilla's timer-driven
+     * rotation (pitch = sin(timer/400)*25+20 deg, yaw = -timer*0.1 deg).
+     * Default no-op: sinks that do not rotate ignore it.
+     */
+    default void panoramaTimer(float timer) {
+    }
 
     /** Copies the working image for blur iteration {@code iteration} (barrier-separated, same buffer). */
     void copyBlurInput(int iteration);

@@ -136,9 +136,10 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
      * The faces pass blend: exactly the state vanilla's {@code GuiMainMenu.drawPanorama}
      * accumulates its jittered cube passes under,
      * {@code tryBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO)} (the same
-     * tuple {@code GLSMBlend.defaultBlendFunc()} restores). The fragment shader emits
-     * the draw's jitter weight as alpha (draw 0: 1.0, draw 1: 0.5), so with this state
-     * draw 1 accumulates over draw 0 instead of replacing it. The alpha factors
+     * tuple {@code GLSMBlend.defaultBlendFunc()} restores). The faces fragment
+     * shader emits alpha 1.0, so with this state the single projection draw
+     * lands as a plain write, as vanilla's first jitter pass (weight 1.0)
+     * does. The alpha factors
      * (ONE, ZERO) make the destination alpha the source's, as in vanilla; the blur
      * averages alpha and the composite pins it opaque, so no downstream stage reads
      * a blended alpha. {@code VulkanColorBlendState.legacy()} is not this state: its
@@ -175,6 +176,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
 
     private VkCommandBuffer cmd;
     private MemoryStack frameStack;
+    private float panoramaTimer;
     private boolean stageReadbackThisFrame;
     private boolean copiedFacesThisFrame;
     private boolean copiedBlurThisFrame;
@@ -229,6 +231,11 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     }
 
     @Override
+    public void panoramaTimer(float timer) {
+        this.panoramaTimer = timer;
+    }
+
+    @Override
     public void renderFaces() {
         requireCmd();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -243,25 +250,35 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
-            // The plan's two draws over static geometry: two array layers,
-            // the second blended over the first with the jitter weight
-            // (FACES_BLEND; draw 0's weight is 1.0, so it lands as a plain
-            // write over the clear). Scope note: the plan's FACE_DRAWS is 2,
-            // so array layers 2-5 are uploaded but never sampled here; the
-            // fullscreen-quad shape cannot project the remaining cube faces,
-            // which is a plan-level question (#1609), not part of this blend fix.
-            for (int draw = 0; draw < NativePanoramaPlan.FACE_DRAWS; draw++) {
+            // The plan's single faces draw (#1178 redesign, q-facet-v040-1682):
+            // one analytic cube projection that samples whichever of the six
+            // array layers the per-texel ray lands on, under vanilla's
+            // timer-driven rotation (pitch = sin(timer/400)*25+20 deg,
+            // yaw = -timer*0.1 deg, GuiMainMenu.drawPanorama). The fragment
+            // shader emits alpha 1.0, so under FACES_BLEND the draw lands as
+            // a plain write over the clear, exactly as vanilla's first
+            // jitter pass (weight 1/(0+1)) does; the remaining 63 passes are
+            // a sub-texel jitter average of this same projection, dropped
+            // because the seven blur iterations that follow operate on a far
+            // wider kernel (discrimination: the #1178 acceptance leg with
+            // stage readback on, faces-stage mean vs the capture arm).
+            {
                 long set = facePipeline.descriptorSet(stack,
                         new FullscreenPassPipeline.Image[]{
                                 new FullscreenPassPipeline.Image(faceArrayView, sampler,
                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)},
                         0L, 0L, 0);
-                beginRendering(stack, workViewA, draw == 0);
+                beginRendering(stack, workViewA, true);
                 try {
                     FullscreenPassPipeline.viewport(cmd, stack, SIZE, SIZE);
                     ByteBuffer push = stack.malloc(PUSH_BYTES);
-                    push.asFloatBuffer().put(0, draw).put(1, draw * 0.5f).put(2, 0.25f)
-                            .put(3, draw == 0 ? 1.0f : 0.5f);
+                    double pitchDeg = Math.sin(panoramaTimer / 400.0) * 25.0 + 20.0;
+                    double yawDeg = -panoramaTimer * 0.1;
+                    push.asFloatBuffer()
+                            .put(0, (float) Math.toRadians(pitchDeg))
+                            .put(1, (float) Math.toRadians(yawDeg))
+                            .put(2, 0.0f)
+                            .put(3, 0.0f);
                     facePipeline.draw(cmd, stack, null, push, set);
                 } finally {
                     vkCmdEndRendering(cmd);

@@ -1,14 +1,68 @@
 #version 450
-// Native panorama face pass (#1609 step 3): samples one layer of the 6-layer face
-// array texture. The plan's 64 jittered cube passes collapse into FACE_DRAWS draws
-// over static geometry; each draw renders one layer with a sub-texel jitter offset
-// (push.x = layer, push.yz = jitter in texels, push.w = blend weight of this draw).
+// Native panorama faces pass (#1609 step 3, redesigned for #1178 by the
+// q-facet-v040-1682 plan): the analytic form of vanilla GuiMainMenu.drawPanorama.
+//
+// Vanilla draws the six 256x256 faces as a cube around the camera: projection
+// gluPerspective(120 deg, aspect 1), modelview per pass =
+// translate(jitter) * Rx(pitch) * Ry(yaw) * Rx(180 deg) * Rface(face), where
+// pitch = sin(timer/400)*25+20 deg, yaw = -timer*0.1 deg, and Rface rotates the
+// base quad (plane z=+1, tex u=(x+1)/2, v=(1-y)/2) by Ry(90/180/-90 deg) for
+// faces 1-3 and Rx(+90/-90 deg) for faces 4-5. The 64 passes differ only by a
+// sub-texel jitter translation and accumulate with alpha 1/(k+1), i.e. they are
+// a jittered average of one and the same projection; the seven rotate-and-blur
+// iterations that follow operate on a kernel far wider than that jitter, so
+// this pass evaluates the projection once, jitter-free, per output texel:
+//
+//   eye ray through the pixel -> undo Rx(pitch)*Ry(yaw)*Rx(180 deg) ->
+//   per face, undo Rface and perspective-divide onto the z=+1 quad.
+//
+// push.data.xy = (pitch, yaw) in radians; push.data.zw unused.
 layout(set = 0, binding = 0) uniform sampler2DArray u_Faces;
 layout(push_constant) uniform Push { vec4 data; } push;
 layout(location = 0) in vec2 v_Uv;
 layout(location = 0) out vec4 o_Color;
+
+vec3 rotX(vec3 v, float a) {
+    float c = cos(a), s = sin(a);
+    return vec3(v.x, c * v.y - s * v.z, s * v.y + c * v.z);
+}
+
+vec3 rotY(vec3 v, float a) {
+    float c = cos(a), s = sin(a);
+    return vec3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+
+// Direction in face `face`'s local frame (inverse of vanilla's Rface).
+vec3 faceLocal(int face, vec3 d) {
+    if (face == 1) return rotY(d, -1.57079632679);
+    if (face == 2) return rotY(d, 3.14159265359);
+    if (face == 3) return rotY(d, 1.57079632679);
+    if (face == 4) return rotX(d, -1.57079632679);
+    if (face == 5) return rotX(d, 1.57079632679);
+    return d;
+}
+
 void main() {
-    vec2 uv = v_Uv + push.data.yz / 256.0;
-    vec4 c = texture(u_Faces, vec3(uv, push.data.x));
-    o_Color = vec4(c.rgb, push.data.w);
+    // Work-image texel -> GL NDC of the vanilla 256x256 viewport (the work
+    // image's row 0 is the framebuffer's top row).
+    vec2 ndc = vec2(v_Uv.x * 2.0 - 1.0, 1.0 - v_Uv.y * 2.0);
+    // Eye-space ray: ndc = f * (x, y) / -z with f = 1/tan(120 deg / 2).
+    vec3 dir = vec3(ndc * 1.73205080757, -1.0);
+    // Undo the modelview rotation chain (rightmost first):
+    // inverse(Rx(pitch) * Ry(yaw) * Rx(180 deg)).
+    dir = rotX(dir, -push.data.x);
+    dir = rotY(dir, -push.data.y);
+    dir = vec3(dir.x, -dir.y, -dir.z); // Rx(180 deg), self-inverse
+
+    vec3 color = vec3(0.0);
+    for (int face = 0; face < 6; face++) {
+        vec3 local = faceLocal(face, dir);
+        if (local.z > 0.0 && abs(local.x) <= local.z && abs(local.y) <= local.z) {
+            vec2 uv = vec2(0.5 + 0.5 * local.x / local.z,
+                           0.5 - 0.5 * local.y / local.z);
+            color = texture(u_Faces, vec3(uv, float(face))).rgb;
+            break;
+        }
+    }
+    o_Color = vec4(color, 1.0);
 }
