@@ -24334,6 +24334,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.batchFallbackGroups++;
             return false;
         }
+        // The #1608 draw-record read-back (q-facet-v040-1712), stored-record half: the slice at this
+        // address is the byte string the vertex stage will fetch for this group.
+        if (JmDrawRecordProbe.ENABLED) {
+            this.jmDrawRecordProbe.facet$jmDrawRecordSlice(group, recordIndex,
+                    this.drawRecords.recordAddress(recordIndex), captureTwin, this.frame.frameId);
+        }
         Integer keyBoxed = this.batchPipelineKeys.get(captureTwin);
         int pipelineKey;
         if (keyBoxed == null) {
@@ -25939,6 +25945,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // After the viewport and before the draw: the read-back records what the command will actually fetch
                     // from the group's slice, which is the one fact the accept-time reads cannot supply.
                     this.highlightProbe.facet$probeReadBack(group, mesh);
+                    // The #1608 draw-record read-back (q-facet-v040-1712) shares this seat: the push block
+                    // holds the record bytes this group is about to be drawn with, whichever route draws it.
+                    if (JmDrawRecordProbe.ENABLED) {
+                        this.jmDrawRecordProbe.facet$jmDrawRecordPush(group, mesh, prepared, push,
+                                this.frame.frameId);
+                    }
                     prepared = this.highlightProbe.facet$probeBorrowPipeline(group, prepared);
                     // BH-11: GL's polygon offset, applied as this group's depth bias. It is command state - one
                     // pipeline serves every offset the game sets, which is why the pipelines declare
@@ -26658,6 +26670,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Split out of this class (2026-11-06); see HighlightProbe. */
     final HighlightProbe highlightProbe = new HighlightProbe(this);
+
+    /** The #1608 draw-record read-back probe (q-facet-v040-1712); see JmDrawRecordProbe. */
+    final JmDrawRecordProbe jmDrawRecordProbe = new JmDrawRecordProbe();
 
 
     /** Bounded lines of the narrow-to-full viewport transitions (see FACET_GROUP_VIEWPORT). */
