@@ -812,7 +812,7 @@ final class DirectGlFramebufferController {
             }
         }
         for (Map.Entry<Integer, Integer> entry : rec.renderbufferAttachments.entrySet()) {
-            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(entry.getValue());
+            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(entry.getValue().intValue());
             if (rb == null) {
                 continue;
             }

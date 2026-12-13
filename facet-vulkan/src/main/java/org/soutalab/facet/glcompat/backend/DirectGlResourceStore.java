@@ -178,7 +178,7 @@ final class DirectGlResourceStore {
 
     private DirectGlRecords.Texture boundTexture(int target) {
         Integer id = this.boundTextures.get(DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
-        return id == null || id == 0 ? null : this.textures.get(id);
+        return id == null || id == 0 ? null : this.textures.get(id.intValue());
     }
 
     /**

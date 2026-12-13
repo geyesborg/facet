@@ -157,11 +157,18 @@ class DirectGlBlockWiringTest {
         Class<?> storeType = Class.forName(
                 "org.soutalab.facet.glcompat.backend.DirectGlResourceStore");
         Object store = TestInstances.allocate(storeType);
-        for (String map : new String[] {"buffers", "boundBuffers", "boundIndexedBuffers", "boundIndexedRanges"}) {
-            java.lang.reflect.Field field = storeType.getDeclaredField(map);
-            field.setAccessible(true);
-            field.set(store, new java.util.HashMap<>());
-        }
+        java.lang.reflect.Field buffersField = storeType.getDeclaredField("buffers");
+        buffersField.setAccessible(true);
+        buffersField.set(store, new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>());
+        java.lang.reflect.Field boundBuffersField = storeType.getDeclaredField("boundBuffers");
+        boundBuffersField.setAccessible(true);
+        boundBuffersField.set(store, new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap());
+        java.lang.reflect.Field boundIndexedBuffersField = storeType.getDeclaredField("boundIndexedBuffers");
+        boundIndexedBuffersField.setAccessible(true);
+        boundIndexedBuffersField.set(store, new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap());
+        java.lang.reflect.Field boundIndexedRangesField = storeType.getDeclaredField("boundIndexedRanges");
+        boundIndexedRangesField.setAccessible(true);
+        boundIndexedRangesField.set(store, new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>());
         int uniformBuffer = 0x8A11;
         java.lang.reflect.Method bindRange = storeType.getMethod(
                 "bindBufferRange", int.class, int.class, int.class, long.class, long.class);
