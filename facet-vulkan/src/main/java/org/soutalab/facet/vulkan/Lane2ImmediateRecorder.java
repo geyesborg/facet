@@ -9103,6 +9103,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
                 ? (GllessFrameTarget) this.frameTarget : null;
         boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+        if (gllessTarget != null) {
+            // First-touch bootstrap (q-facet-v040-1680): on a native-RENDER menu
+            // frame this seat is the frame's first attachment of its own colour
+            // image - the capture draw that used to attach it first is
+            // suppressed - and both forms below record the acquire into a frame
+            // buffer, while recordAcquireBarriers advances the tracked layout
+            // to COLOR_RENDER_LAYOUT at record time, ahead of any submission.
+            // After a borrow-only stretch (title screens under direct present,
+            // bypassed back to the owned image by a readback frame) the owned
+            // image can still be in UNDEFINED here, and the first later draw
+            // sampling the published frame name then faces a descriptor written
+            // for COLOR_ATTACHMENT_OPTIMAL against an image no submitted
+            // command buffer has ever transitioned
+            // (VUID-vkCmdDraw-None-09600, twice on the q-1677 leg, with the
+            // stage-readback instrument on and off). The publication route's
+            // bootstrap completes that first transition in its own submission
+            // before anything here records; it is a no-op in every settled
+            // state and never runs over a live borrow.
+            gllessTarget.initializeFrameImageForSampling();
+        }
         if (this.frame.commandState.recording() && this.frame.frameBufferOpen) {
             // In-place form. The recording being open does NOT imply the frame
             // target's acquire barriers ran: the panorama wiring opens the

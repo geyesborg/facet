@@ -106,8 +106,11 @@ class FrameImageSamplingInitContractTest {
         int closure = body.indexOf("this.mainColorSampledBorrowClosedFrame = this.frame.frameId;");
         assertTrue(closure >= 0 && init > closure,
                 "the bootstrap stands after the live-borrow closure: it never runs over a borrow");
-        assertEquals(1, source.split("initializeFrameImageForSampling\\(\\)", -1).length - 1,
-                "one call site: the frame-image publication route");
+        assertEquals(2, source.split("initializeFrameImageForSampling\\(\\)", -1).length - 1,
+                "two call sites: the frame-image publication route, and the native panorama"
+                        + " present seat (compositePanoramaNative), which is the frame's first"
+                        + " attachment of its own colour image on a native-RENDER menu frame"
+                        + " (q-facet-v040-1680)");
     }
 
     /** The bootstrap is guarded by the rule and completes its own submission before publication. */
