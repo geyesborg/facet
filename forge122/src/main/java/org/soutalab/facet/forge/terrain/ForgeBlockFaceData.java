@@ -385,9 +385,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      *   <li>the block's state container is an {@link ExtendedBlockState} declaring at
      *   least one unlisted property (the structural Forge signal), or</li>
      *   <li>defensively probing {@code Block.getExtendedState(state, STUB_ACCESS, BlockPos.ORIGIN)}
-     *   returns a distinct {@link IExtendedBlockState} instance (e.g. a wrapper injected
-     *   by a connected-textures mod such as CTM whose block uses a plain
-     *   {@link BlockStateContainer} with no unlisted properties), or</li>
+     *   returns a distinct {@link IExtendedBlockState} instance (a block that assembles
+     *   its own extended state over a plain {@link BlockStateContainer}) other than
+     *   CTM's empty wrapper, or</li>
      *   <li>the baked model (including any weighted variant) belongs to CTM and
      *   needs the extended state from the live world.</li>
      * </ul>
@@ -467,10 +467,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (node == null || depth > MAX_MODEL_WRAPPER_DEPTH || !seen.add(node)) {
             return false;
         }
-        for (Class<?> type = node.getClass(); type != null; type = type.getSuperclass()) {
-            if (type.getName().startsWith("team.chisel.ctm.")) {
-                return true;
-            }
+        if (isCtmType(node.getClass())) {
+            return true;
         }
         if (node instanceof Map) {
             for (Object value : ((Map<?, ?>) node).values()) {
@@ -498,6 +496,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         if (node instanceof IBakedModel || isModelHolder(node.getClass())) {
             return unwrapModelFields(node, seen, depth);
+        }
+        return false;
+    }
+
+    private static boolean isCtmType(Class<?> type) {
+        for (; type != null; type = type.getSuperclass()) {
+            if (type.getName().startsWith("team.chisel.ctm.")) {
+                return true;
+            }
         }
         return false;
     }
@@ -541,11 +548,22 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return false;
     }
 
+    /**
+     * Whether the block answers the probe with an extended state of its own.
+     * CTM's transformer wraps the answer of every {@code Block.getExtendedState}
+     * in {@code CTMExtendedState}, so with CTM installed a distinct answer alone
+     * holds for stone and bedrock too. That wrapper forwards the wrapped state's
+     * unlisted properties and declares none when there are none; what it adds
+     * beyond them (the world and position) is read only by CTM's own models,
+     * which {@link #isCtmContextModel} detects. An empty one is therefore no
+     * signal, and one that forwards properties still is.
+     */
     private static boolean returnsDistinctExtendedState(IBlockState state) {
         try {
             IBlockState extended = state.getBlock().getExtendedState(
                     state, STUB_ACCESS, BlockPos.ORIGIN);
-            return extended != null && extended != state && extended instanceof IExtendedBlockState;
+            return extended != state && extended instanceof IExtendedBlockState answer
+                    && !(isCtmType(answer.getClass()) && answer.getUnlistedNames().isEmpty());
         } catch (Throwable ignored) {
             return false;
         }

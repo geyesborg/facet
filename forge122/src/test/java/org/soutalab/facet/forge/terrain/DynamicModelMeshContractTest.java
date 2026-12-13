@@ -217,6 +217,45 @@ class DynamicModelMeshContractTest {
                 "a plain-container block whose getExtendedState returns a distinct IExtendedBlockState must be dynamic");
     }
 
+    /** A block whose {@code getExtendedState} answer CTM's transformer wrapped. */
+    private static Block ctmWrapped(java.util.function.UnaryOperator<IBlockState> ownExtendedState) {
+        return new Block(Material.ROCK) {
+            @Override
+            public IBlockState getExtendedState(IBlockState state,
+                                                net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                return new team.chisel.ctm.client.state.CtmExtendedStateStub(ownExtendedState.apply(state));
+            }
+        };
+    }
+
+    @Test
+    void ctmWrapperAroundAPlainStateIsNotDynamic() {
+        // CTM wraps every block's state, so the wrapper alone says nothing about
+        // the block: counting it marked stone and bedrock dynamic and sent every
+        // section of a pack with CTM to the render-thread fill.
+        IBlockState state = ctmWrapped(plain -> plain).getDefaultState();
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(state, model(null, null)));
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(state, null));
+    }
+
+    @Test
+    void ctmWrapperAroundAPlainStateWithACtmModelIsStillDynamic() {
+        IBlockState state = ctmWrapped(plain -> plain).getDefaultState();
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(state, new CtmModelStub()));
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(state, new MultipartWrapperStub(
+                new team.chisel.ctm.client.model.CtmShapedModelStub())));
+    }
+
+    @Test
+    void ctmWrapperAroundAnExtendedStateIsStillDynamic() {
+        // The block assembles its own unlisted properties over a plain container;
+        // CTM's wrapper forwards them, and the model can read them.
+        IBlockState extended = extendedBlock(UNLISTED).getBlockState().getBaseState();
+        IBlockState state = ctmWrapped(plain -> extended).getDefaultState();
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(state, model(null, null)));
+    }
+
     @Test
     void throwingGetExtendedStateProbeFallsBackToStatic() {
         Block block = new Block(Material.ROCK) {
