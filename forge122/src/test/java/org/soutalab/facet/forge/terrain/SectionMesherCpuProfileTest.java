@@ -93,7 +93,7 @@ class SectionMesherCpuProfileTest {
         SectionMesher mesher = new SectionMesher();
         // More sections than the original 64: the fixed cost of submitting tasks and collecting futures
         // must be small next to the work, or the measurement is mostly overhead.
-        int sections = 128;
+        int sections = 512;
         List<WorldSectionSnapshot> work = new ArrayList<>();
         for (int i = 0; i < sections; i++) {
             work.add(snapshot(i % 16, 0, i / 16));
@@ -108,11 +108,14 @@ class SectionMesherCpuProfileTest {
 
             // A single paired sample flakes on a shared CI runner: one GC pause or a neighbour's CPU
             // burst inside either window flips the sign. Take several paired rounds, alternate which
-            // side runs first so warm-up drift cannot favour one side, and judge on the median of each
-            // side - the assertion itself (speedup above 1) is unchanged.
-            int rounds = 5;
+            // side runs first so warm-up drift cannot favour one side, and judge on the median of the
+            // per-round paired ratios - each round's serial and parallel times were measured under the
+            // same machine conditions, so their ratio cancels the load both sides shared in that round.
+            // The assertion itself (speedup above 1) is unchanged.
+            int rounds = 7;
             long[] serialSamples = new long[rounds];
             long[] parallelSamples = new long[rounds];
+            double[] ratios = new double[rounds];
             for (int round = 0; round < rounds; round++) {
                 if (round % 2 == 0) {
                     serialSamples[round] = buildSerial(mesher, work);
@@ -121,21 +124,30 @@ class SectionMesherCpuProfileTest {
                     parallelSamples[round] = buildParallel(work, pool);
                     serialSamples[round] = buildSerial(mesher, work);
                 }
+                ratios[round] = (double) serialSamples[round] / Math.max(1L, parallelSamples[round]);
             }
+            double medianRatio = medianDouble(ratios);
             long serialNanos = median(serialSamples);
             long parallelNanos = median(parallelSamples);
 
-            double speedup = (double) serialNanos / Math.max(1L, parallelNanos);
+            StringBuilder roundRatios = new StringBuilder("[");
+            for (int round = 0; round < rounds; round++) {
+                if (round > 0) {
+                    roundRatios.append(", ");
+                }
+                roundRatios.append(String.format("%.2f", ratios[round]));
+            }
+            roundRatios.append("]");
             System.out.println("FACET_MESHER_PROFILE serialMs=" + String.format("%.3f", serialNanos / 1.0e6)
                     + " parallel4Ms=" + String.format("%.3f", parallelNanos / 1.0e6)
-                    + " speedup=" + String.format("%.2f", speedup) + " sections=" + sections
-                    + " rounds=" + rounds + " (medians)");
+                    + " speedup=" + String.format("%.2f", medianRatio) + " ratios=" + roundRatios
+                    + " sections=" + sections + " rounds=" + rounds + " (median ratios)");
 
             // The scheduler's thread count only pays if the builds are independent; this pins that the mesher holds no
             // shared mutable state that would serialise them (a speedup above 1 means it does not).
             assertEquals(sections, work.size());
-            assertTrue(speedup > 1.0,
-                    "four threads must not be slower than one on independent sections (median speedup " + speedup + ")");
+            assertTrue(medianRatio > 1.0,
+                    "four threads must not be slower than one on independent sections (median speedup " + medianRatio + ")");
         } finally {
             pool.shutdownNow();
         }
@@ -151,10 +163,15 @@ class SectionMesherCpuProfileTest {
 
     private static long buildParallel(List<WorldSectionSnapshot> work, ExecutorService pool) throws Exception {
         long start = System.nanoTime();
+        // Split the work into four contiguous chunks and submit exactly one task per chunk: the fixed
+        // submission and collection cost stays constant whatever the section count, so it cannot grow
+        // to rival the work itself the way one task per section lets it.
+        int chunks = 4;
         List<Future<?>> futures = new ArrayList<>();
-        for (WorldSectionSnapshot snap : work) {
-            futures.add(pool.submit(() -> new SectionMesher().mesh(snap, new SectionMesherTest.Stub(),
-                    MesherOptions.PACK_OFF, new MeshBuffers())));
+        for (int chunk = 0; chunk < chunks; chunk++) {
+            int from = chunk * work.size() / chunks;
+            int to = (chunk + 1) * work.size() / chunks;
+            futures.add(pool.submit(() -> buildParallelChunk(work, from, to)));
         }
         for (Future<?> future : futures) {
             future.get();
@@ -162,9 +179,28 @@ class SectionMesherCpuProfileTest {
         return System.nanoTime() - start;
     }
 
+    private static void buildParallelChunk(List<WorldSectionSnapshot> work, int from, int to) {
+        // One mesher per chunk, reused for every section in it: no mesher is shared across threads, so
+        // nothing serialises the chunks, and no mesher is rebuilt per section either.
+        SectionMesher mesher = new SectionMesher();
+        for (int i = from; i < to; i++) {
+            mesher.mesh(work.get(i), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF, new MeshBuffers());
+        }
+    }
+
     private static long median(long[] samples) {
         long[] sorted = samples.clone();
         java.util.Arrays.sort(sorted);
         return sorted[sorted.length / 2];
+    }
+
+    private static double medianDouble(double[] samples) {
+        double[] sorted = samples.clone();
+        java.util.Arrays.sort(sorted);
+        int middle = sorted.length / 2;
+        if (sorted.length % 2 == 1) {
+            return sorted[middle];
+        }
+        return (sorted[middle - 1] + sorted[middle]) / 2.0;
     }
 }
