@@ -1697,6 +1697,15 @@ public final class VulkanTextureRegistry {
     private java.nio.ByteBuffer rgbaOf(java.awt.image.BufferedImage image) {
         int w = image.getWidth();
         int h = image.getHeight();
+        // The allocation size and every loop bound below are int expressions in w and h. Past 2^29 texels
+        // w * h * 4 wraps int while the w * h loop bound does not, so the conversion would write native
+        // memory far past a wrapped, undersized buffer and corrupt the allocator's heap - the failure then
+        // surfaces later, inside an unrelated allocation (issue #1626). Refuse such an image here, where
+        // the refusal is a counted registry failure, instead of allocating a size the loops cannot honour.
+        long texels = (long) w * (long) h;
+        if (w <= 0 || h <= 0 || texels > Integer.MAX_VALUE / 4) {
+            return null;
+        }
         java.nio.ByteBuffer out = org.lwjgl.system.MemoryUtil.memAlloc(w * h * 4);
         // One conversion call for the whole image and one pass over a direct buffer: the per-row getRGB plus the ByteBuffer
         // put() per component was five AWT calls per pixel (measured in a JFR of the world window: DirectColorModel.getRGB
@@ -2020,6 +2029,12 @@ public final class VulkanTextureRegistry {
             return null;
         }
         java.nio.ByteBuffer rgba = rgbaOf(image);
+        if (rgba == null) {
+            this.failureCount++;
+            this.lastFailure = "announced image for GL texture " + glTextureId + " is " + width + "x" + height
+                    + ", past the RGBA conversion size limit";
+            return null;
+        }
         try {
             Entry entry = this.entries.get((int) (glTextureId));
             VulkanGlTexture texture = entry != null ? entry.texture : null;
@@ -2483,6 +2498,12 @@ public final class VulkanTextureRegistry {
         java.awt.image.BufferedImage image = currentAnnouncedImage(glTextureId);
         if (image != null) {
             java.nio.ByteBuffer rgba = rgbaOf(image);
+            if (rgba == null) {
+                this.failureCount++;
+                this.lastFailure = "announced image for directly held GL texture " + glTextureId + " is "
+                        + image.getWidth() + "x" + image.getHeight() + ", past the RGBA conversion size limit";
+                return false;
+            }
             // The R-125 write journal arms before this fill too (see fillFromCapture): the
             // establishment supply's announced-fallback arm lands its pixels through here.
             AtlasWriteJournal.watch(target, glTextureId);
