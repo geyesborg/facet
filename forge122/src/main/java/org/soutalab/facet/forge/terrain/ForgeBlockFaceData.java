@@ -1636,7 +1636,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         boolean opaqueCube = opaque && fullBox;
         IBakedModel model = modelFor(state);
-        t.dynamicModel[id] = isDynamicModelState(state, model);
+        // The mesher draws a state with a fluid height itself and never reads its model, so
+        // the state needs no per-cell capture even when its container has unlisted properties
+        // (every Forge fluid; vanilla water and lava under the Fluidlogged API). Marked dynamic,
+        // it returned below before its fluid sprites were recorded and drew sprite 0.
+        t.dynamicModel[id] = t.fluidHeight[id] <= 0.0f && isDynamicModelState(state, model);
         // The model's AO opt-out ("ambientocclusion": false - the door and trapdoor
         // templates and kin): vanilla renders such a model through the flat lighter,
         // so the mesher's corner fields must take the flat form for this state (see
