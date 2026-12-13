@@ -27,7 +27,7 @@ class FrameStatsActivationTest {
 
     @Test
     @DisplayName("the frame-boundary note returns early while the report is inactive")
-    void noteReturnsEarlyWhileInactive() {
+    void noteReturnsEarlyWhileInactive() throws Exception {
         Assumptions.assumeFalse(Lane2ImmediateRecorder.facet$frameStatsActive(),
                 "the gate's off path is what this case executes");
         Lane2ImmediateRecorder recorder = TestInstances.allocate(Lane2ImmediateRecorder.class);
