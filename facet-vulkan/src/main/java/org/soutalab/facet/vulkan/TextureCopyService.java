@@ -1984,6 +1984,15 @@ public final class TextureCopyService {
      * @return whether the file was written
      */
     public boolean facet$dumpImage(long image, int width, int height, java.nio.file.Path path) {
+        return facet$dumpImage(image, width, height, path, 0);
+    }
+
+    /**
+     * The mip-level form of {@link #facet$dumpImage(long, int, int, java.nio.file.Path)}:
+     * {@code width}/{@code height} are the level's own extent. Diagnostic only (#1608).
+     */
+    public boolean facet$dumpImage(long image, int width, int height, java.nio.file.Path path,
+            int mipLevel) {
         // The dump reads the image from the host, so the device has to have finished with it: without this wait the file
         // showed whatever the previous frame left, which is how texture 23 was first reported to contain the overlay's
         // text.
@@ -1991,7 +2000,8 @@ public final class TextureCopyService {
         if (image == 0L || width <= 0 || height <= 0 || path == null) {
             return false;
         }
-        int[] pixels = readImageRectangle(image, 0, 0, width, height);
+        int[] pixels = readImageRectangle(image, 0, 0, width, height,
+                org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL, mipLevel);
         if (pixels == null || pixels.length < width * height) {
             return false;
         }
@@ -2053,6 +2063,29 @@ public final class TextureCopyService {
             return false;
         }
         return facet$dumpImage(texture.image(), texture.width(), texture.height(), path);
+    }
+
+    /**
+     * Writes one mip level of the mirror already held for a GL texture name to a PNG (#1608):
+     * the level the JM tile sampler can reach above 0 was never observed, because every dump
+     * read level 0. The level extent is the level-0 extent shifted by {@code mipLevel}; a
+     * level at or beyond the extent, or one the mirror does not hold, writes nothing. A mirror
+     * image always holds the full chain ({@code VulkanGlTexture.mipLevelsFor}), so the shifted
+     * extent is the only guard this diagnostic needs.
+     *
+     * @return whether the file was written
+     */
+    public boolean facet$dumpTexturePngLevel(int textureName, int mipLevel, java.nio.file.Path path) {
+        VulkanGlTexture texture = this.host.registry().existing(textureName);
+        if (texture == null || texture.image() == 0L || mipLevel <= 0) {
+            return false;
+        }
+        int levelWidth = texture.width() >> mipLevel;
+        int levelHeight = texture.height() >> mipLevel;
+        if (levelWidth <= 0 || levelHeight <= 0) {
+            return false;
+        }
+        return facet$dumpImage(texture.image(), levelWidth, levelHeight, path, mipLevel);
     }
 
     /** Bounded refusals for {@link #facet$readPixels} and the serve count for the run report. */
@@ -2485,6 +2518,19 @@ public final class TextureCopyService {
      * same caller-named form for the same reason).
      */
     public int[] readImageRectangle(long image, int x, int y, int width, int height, int restingLayout) {
+        return readImageRectangle(image, x, y, width, height, restingLayout, 0);
+    }
+
+    /**
+     * The mip-level form of {@link #readImageRectangle(long, int, int, int, int, int)}: the copy
+     * and both barriers name {@code mipLevel} instead of level 0, and {@code x}/{@code y}/
+     * {@code width}/{@code height} are in that level's texel space. Diagnostic reads of a
+     * mirror's deeper levels (#1608: the JM tile dump reads level 0 only, so what the sampler
+     * blends in at level 1 was never observed) go through this form; every production read
+     * keeps the level-0 default above.
+     */
+    public int[] readImageRectangle(long image, int x, int y, int width, int height, int restingLayout,
+            int mipLevel) {
         // This read expands 4 bytes per pixel (the buffer below is w*h*4). An image the frame target owns
         // in a format class that is not a 4-byte UNORM (QUEUE 404: a chain pair in a float class) does not
         // have 4-byte pixels: reading it this way would return half the bytes with wrong values, which is
@@ -2573,7 +2619,7 @@ public final class TextureCopyService {
                     org.lwjgl.vulkan.VkBufferImageCopy.calloc(1, stack);
             copy.get(0).bufferOffset(0).bufferRowLength(0).bufferImageHeight(0);
             copy.get(0).imageSubresource().aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                    .mipLevel(mipLevel).baseArrayLayer(0).layerCount(1);
             // The rows GL asks for, straight through. GL's copy `y` counts from the bottom of the read framebuffer and
             // this image is in that same order - memory row 0 is the picture's bottom (VulkanSwapchain flips once at
             // present) - so GL's y is the image row. The conversion that used to sit here
@@ -2595,7 +2641,7 @@ public final class TextureCopyService {
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_WRITE_BIT)
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_READ_BIT);
             toTransfer.get(0).subresourceRange().aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+                    .baseMipLevel(mipLevel).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
                     (org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT),
@@ -2614,7 +2660,7 @@ public final class TextureCopyService {
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_MEMORY_READ_BIT);
             backToGeneral.get(0).subresourceRange().aspectMask(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT)
-                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+                    .baseMipLevel(mipLevel).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
