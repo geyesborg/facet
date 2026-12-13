@@ -63,7 +63,7 @@ public final class SpecialFaceCullRules {
         LEAVES(Coverage.SAME_STATE_THINNING,
                 "leaf faces thin through the D-57 leaf boards (NativeLeafCulling) and the same-state board"),
         GLASS_AND_BREAKABLE(Coverage.SAME_STATE_THINNING,
-                "BlockBreakable rows carry cullsSameState/sameBlockCullGroup exactly as vanilla's shouldSideBeRendered"),
+                "rows carry cullsSameState/sameBlockCullGroup from vanilla's shouldSideBeRendered rule"),
         ICE_AND_TRANSLUCENT_BLOCKS(Coverage.SAME_STATE_THINNING,
                 "translucent breakables (ice, slime, glowstone-family) join the same-state board like glass"),
         LIQUID_SURFACE(Coverage.SAME_STATE_THINNING,
