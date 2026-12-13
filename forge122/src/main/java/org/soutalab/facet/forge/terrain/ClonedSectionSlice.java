@@ -32,6 +32,9 @@ final class ClonedSectionSlice {
     final IBlockState[] paletteStates = new IBlockState[256];
     final int[] paletteDenseIds = new int[256];
     final boolean[] paletteDynamic = new boolean[256];
+    /** Palette entries whose cells must be read from the live world ({@code captureLiveCells}). */
+    final boolean[] paletteLive = new boolean[256];
+    boolean hasLive;
     int paletteLength;
     byte[] skyLight;
     byte[] blockLight;

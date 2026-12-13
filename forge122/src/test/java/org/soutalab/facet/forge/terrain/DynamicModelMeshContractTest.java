@@ -805,8 +805,90 @@ class DynamicModelMeshContractTest {
         return tables;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // The fast route: live cells read on the render thread, every other cell on a worker
+    // ---------------------------------------------------------------------------------------------
+
+    private static RawSectionNeighborhood capture(ForgeBlockFaceData data, int cx, IBlockState state,
+                                                  int... cells) {
+        net.minecraft.world.chunk.storage.ExtendedBlockStorage storage =
+                new net.minecraft.world.chunk.storage.ExtendedBlockStorage(0, true);
+        for (int cell : cells) {
+            storage.set(cell & 15, cell >> 8, (cell >> 4) & 15, state);
+        }
+        ClonedSectionSlice slice = new ClonedSectionSlice();
+        assertTrue(ForgeSectionScanner.captureSectionInto(slice, storage, data),
+                "the section stays on the fast route");
+        RawSectionNeighborhood raw = new RawSectionNeighborhood();
+        raw.sectionX = 2;
+        raw.sectionY = 3;
+        raw.sectionZ = -1;
+        ForgeSectionScanner.viewSlice(raw, slice, cx, 1, 1);
+        return raw;
+    }
+
+    /** A dynamic model's cells are read at their own position, and only in the built section. */
+    @Test
+    void liveCellsReadADynamicModelAtEachOfItsCells() throws Exception {
+        List<net.minecraft.util.math.BlockPos> asked = new java.util.ArrayList<>();
+        Block block = new Block(Material.ROCK) {
+            @Override
+            protected BlockStateContainer createBlockState() {
+                return new ExtendedBlockState(this, new IProperty[0], new IUnlistedProperty<?>[] {UNLISTED});
+            }
+
+            @Override
+            public IBlockState getExtendedState(IBlockState state, net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                asked.add(pos.toImmutable());
+                return state;
+            }
+        };
+        IBlockState state = block.getDefaultState();
+        ForgeBlockFaceData data = table(net.minecraft.init.Blocks.AIR.getDefaultState(), state);
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        snapshot.fill(2, 3, -1);
+
+        ForgeSectionScanner.captureLiveCells(capture(data, 0, state, 0), snapshot, data, null);
+        assertTrue(asked.isEmpty(), "a neighbour's live cells are not read");
+
+        ForgeSectionScanner.captureLiveCells(
+                capture(data, 1, state, 0, 5 << 8 | 7 << 4 | 9), snapshot, data, null);
+        assertEquals(List.of(new net.minecraft.util.math.BlockPos(32, 48, -16),
+                new net.minecraft.util.math.BlockPos(41, 53, -9)), asked);
+    }
+
+    /** A custom colour resolved on the render thread is the one the worker writes into the cell. */
+    @Test
+    void workerTakesACustomTintFromTheLiveCells() throws Exception {
+        IBlockState state = new Block(Material.ROCK) { }.getDefaultState();
+        Object tables = tables(net.minecraft.init.Blocks.AIR.getDefaultState(), state);
+        ForgeBlockFaceData data = data(tables);
+        assertEquals(1, data.idOfState(state), "the row is filled before its tints are set");
+        ((int[][]) field(tables, "tintIndices"))[1] = new int[] {0, 2};
+        RawSectionNeighborhood raw = capture(data, 1, state, 0, 1);
+        assertTrue(raw.hasLive);
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        snapshot.fill(2, 3, -1);
+        int first = WorldSectionSnapshot.index(1, 1, 1);
+        int second = WorldSectionSnapshot.index(2, 1, 1);
+        snapshot.setExtraTint(first, 0, 0x112233);
+        snapshot.setExtraTint(first, 2, 0x445566);
+        snapshot.setExtraTint(second, 0, 0x778899);
+
+        ForgeSectionScanner.unpackRaw(raw, snapshot, data);
+
+        assertEquals(1, snapshot.stateAt(first));
+        assertEquals(0x112233, snapshot.tintAt(first, 0));
+        assertEquals(0x445566, snapshot.tintAt(first, 2));
+        assertEquals(0x778899, snapshot.tintAt(second, 0), "cells of one column keep their own colour");
+    }
+
     private static ForgeBlockFaceData table(IBlockState... states) throws Exception {
-        Object tables = tables(states);
+        return data(tables(states));
+    }
+
+    private static ForgeBlockFaceData data(Object tables) throws Exception {
         Constructor<ForgeBlockFaceData> ctor = ForgeBlockFaceData.class.getDeclaredConstructor(
                 AtlasSpriteIndex.class, tables.getClass(),
                 Class.forName("org.soutalab.facet.shader.block_rendering.BlockRenderingSettings"));
