@@ -154,6 +154,46 @@ class JmBracketContractTest {
         org.junit.jupiter.api.Assertions.assertEquals(0.0, stats[5], 0.0);
     }
 
+    /** The tile fill's colour parse (#1608): exactly eight hex digits arm the instrument. */
+    @Test
+    void tileFillArgbParsesEightHexDigits() {
+        org.junit.jupiter.api.Assertions.assertEquals(0xFFFF0000L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb("FFFF0000"));
+        org.junit.jupiter.api.Assertions.assertEquals(0xFF000000L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb("FF000000"));
+        org.junit.jupiter.api.Assertions.assertEquals(0xFF000000L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb(" ff000000 "));
+    }
+
+    /** Anything else leaves the instrument off: null, short, long and non-hex values. */
+    @Test
+    void tileFillArgbRejectsMalformed() {
+        org.junit.jupiter.api.Assertions.assertEquals(0L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb(null));
+        org.junit.jupiter.api.Assertions.assertEquals(0L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb("FF0000"));
+        org.junit.jupiter.api.Assertions.assertEquals(0L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb("FFFF00000"));
+        org.junit.jupiter.api.Assertions.assertEquals(0L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb("ZZZZ0000"));
+        org.junit.jupiter.api.Assertions.assertEquals(0L,
+                VulkanImmediateTextureRecordsPipeline.parseTileFillArgb("00000000"));
+    }
+
+    /** The clear components are the colour's channels in R, G, B, A order, normalised. */
+    @Test
+    void tileFillClearComponentsOrderChannels() {
+        float[] red = VulkanImmediateTextureRecordsPipeline.tileFillClearComponents(0xFFFF0000L);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                new float[] {1.0f, 0.0f, 0.0f, 1.0f}, red, 0.0f);
+        float[] black = VulkanImmediateTextureRecordsPipeline.tileFillClearComponents(0xFF000000L);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                new float[] {0.0f, 0.0f, 0.0f, 1.0f}, black, 0.0f);
+        float[] mixed = VulkanImmediateTextureRecordsPipeline.tileFillClearComponents(0x80513C28L);
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new float[] {
+                0x51 / 255.0f, 0x3C / 255.0f, 0x28 / 255.0f, 0x80 / 255.0f}, mixed, 0.0f);
+    }
+
     /** Null and degenerate inputs answer zeros instead of reading past the array. */
     @Test
     void discStatsDegenerateInputs() {

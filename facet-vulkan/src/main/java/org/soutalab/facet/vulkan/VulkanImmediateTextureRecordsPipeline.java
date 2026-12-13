@@ -107,6 +107,292 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 + " " + texture.samplerAttribution());
     }
 
+    /**
+     * The JM tile fill instrument (#1608, the successor of {@code mirrorPoisonFlat}): off unless
+     * {@code -Dfacet.debug.probes=facet.jm.tileFill=<AARRGGBB>}. The flat poison never reached
+     * the tiles, because it is applied only in the upload staging path
+     * ({@code VulkanGlTexture.putStagingPixels}) while a tile mirror's content is produced by
+     * FBO draw replay, which never passes through staging (facet-1725leg-1214, Arm R/K: the
+     * sampled image never changed). This instrument therefore substitutes at the one point
+     * every sampled image must pass: the descriptor write. On a set miss for a texture whose
+     * level-0 extent matches the tile extent (the bind trace's selection, default 512x512),
+     * the set binds a view of a dedicated image filled with the probe colour on every mip
+     * level, instead of the mirror's own view. The bindless caveat shapes the two seats:
+     * at capture, an eligible texture is swapped to its bindless array twin and samples
+     * the array slot, bypassing this per-texture set entirely (a {@code FACET_JM_BIND}
+     * line therefore never proved the set was sampled). The array slot, however, names
+     * the mirror's own view, so the direct mirror fill below ({@code facet$jmFillMirror})
+     * reaches the sample on both routes: it rewrites the image every route samples.
+     * The descriptor substitution is the belt-and-braces seat for the non-bindless route
+     * and for mirrors a later replay rewrites after the fill. The texture's own sampler is kept, so the
+     * sampler side of the disc's attenuation (mip reach, filtering) is measured as-is; only
+     * the sampled content is pinned. The mirror itself is never written, so the tile dump
+     * still reads the real content and the fill bind line names both views.
+     */
+    static final long JM_TILE_FILL_ARGB = parseTileFillArgb(
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.jm.tileFill"));
+    /** The mirror image the direct fill last wrote, so one mirror is filled once per instance. */
+    private static long jmTileFillMirrorImage;
+    /** The construction serial of the mirror instance the direct fill last wrote. */
+    private static long jmTileFillMirrorSerial = -1L;
+    /** The fill image's view, created lazily on the first tile-extent miss; 0 until then. */
+    private static long jmTileFillView;
+    /** The fill image itself, kept only so the create line can name it. */
+    private static long jmTileFillImage;
+    /** The extent the live fill image was created for; a different extent refuses substitution. */
+    private static int jmTileFillWidth;
+    /** The height the live fill image was created for. */
+    private static int jmTileFillHeight;
+    /** How many fill bind lines were printed, so a long run cannot flood the log. */
+    private static int jmTileFillBindLines;
+
+    /**
+     * {@return the probe colour as an ARGB long} for a {@code facet.jm.tileFill} value of
+     * exactly eight hex digits, or 0 (instrument off) for anything else. Pure, so the
+     * contract test judges it without a device.
+     */
+    static long parseTileFillArgb(String value) {
+        if (value == null) {
+            return 0L;
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() != 8) {
+            return 0L;
+        }
+        try {
+            return Long.parseLong(trimmed, 16) & 0xFFFFFFFFL;
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    /**
+     * {@return the {@code vkCmdClearColorImage} float components} for an ARGB colour, in the
+     * R8G8B8A8 channel order the mirror format uses: red, green, blue, alpha, each in
+     * {@code [0, 1]}. Pure, so the contract test judges it without a device.
+     */
+    static float[] tileFillClearComponents(long argb) {
+        return new float[] {
+                ((argb >> 16) & 0xFFL) / 255.0f,
+                ((argb >> 8) & 0xFFL) / 255.0f,
+                (argb & 0xFFL) / 255.0f,
+                ((argb >> 24) & 0xFFL) / 255.0f};
+    }
+
+    /**
+     * {@return the fill image's view for a tile-extent texture}, creating and clearing the
+     * image on first use, or 0 when the instrument is off, the texture is not tile-extent,
+     * or creation failed (the caller then binds the mirror's own view: a failed diagnostic
+     * must not take the draw down with it). Render thread only, like every descriptor write.
+     */
+    private long facet$jmTileFillView(VulkanGlTexture texture) {
+        if (JM_TILE_FILL_ARGB == 0L || texture == null) {
+            return 0L;
+        }
+        int[] extent = jmBindTraceExtent();
+        if (texture.width() != extent[0] || texture.height() != extent[1]) {
+            return 0L;
+        }
+        facet$jmFillMirror(texture);
+        if (jmTileFillView != 0L) {
+            return texture.width() == jmTileFillWidth && texture.height() == jmTileFillHeight
+                    ? jmTileFillView : 0L;
+        }
+        int levels = Math.max(1, texture.mipLevels());
+        long image = 0L;
+        long memory = 0L;
+        long view = 0L;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            LongBuffer handle = stack.mallocLong(1);
+            org.lwjgl.vulkan.VkImageCreateInfo imageInfo = org.lwjgl.vulkan.VkImageCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .imageType(VK_IMAGE_TYPE_2D)
+                    .format(VK_FORMAT_R8G8B8A8_UNORM)
+                    .mipLevels(levels)
+                    .arrayLayers(1)
+                    .samples(VK_SAMPLE_COUNT_1_BIT)
+                    .tiling(VK_IMAGE_TILING_OPTIMAL)
+                    .usage(VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE)
+                    .initialLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+            imageInfo.extent().set(texture.width(), texture.height(), 1);
+            if (vkCreateImage(this.context.device(), imageInfo, null, handle) != VK_SUCCESS) {
+                return 0L;
+            }
+            image = handle.get(0);
+            org.lwjgl.vulkan.VkMemoryRequirements requirements =
+                    org.lwjgl.vulkan.VkMemoryRequirements.calloc(stack);
+            vkGetImageMemoryRequirements(this.context.device(), image, requirements);
+            org.lwjgl.vulkan.VkMemoryAllocateInfo allocate = org.lwjgl.vulkan.VkMemoryAllocateInfo.calloc(stack)
+                    .sType$Default().allocationSize(requirements.size())
+                    .memoryTypeIndex(this.context.memoryTypeIndex(requirements.memoryTypeBits(),
+                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "the JM tile fill image"));
+            if (VulkanContext.allocateMemory(this.context.device(), allocate, handle, "jmTileFill")
+                    != VK_SUCCESS) {
+                return 0L;
+            }
+            memory = handle.get(0);
+            if (vkBindImageMemory(this.context.device(), image, memory, 0) != VK_SUCCESS) {
+                return 0L;
+            }
+            org.lwjgl.vulkan.VkImageViewCreateInfo viewInfo = org.lwjgl.vulkan.VkImageViewCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .image(image)
+                    .viewType(VK_IMAGE_VIEW_TYPE_2D)
+                    .format(VK_FORMAT_R8G8B8A8_UNORM);
+            viewInfo.subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(levels).baseArrayLayer(0).layerCount(1);
+            if (vkCreateImageView(this.context.device(), viewInfo, null, handle) != VK_SUCCESS) {
+                return 0L;
+            }
+            view = handle.get(0);
+            org.lwjgl.vulkan.VkCommandBuffer commands = this.context.beginCommands();
+            org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier =
+                    org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
+            barrier.get(0).sType$Default()
+                    .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
+                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(image)
+                    .srcAccessMask(0)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+            barrier.get(0).subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(levels).baseArrayLayer(0).layerCount(1);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+            org.lwjgl.vulkan.VkClearColorValue clear = org.lwjgl.vulkan.VkClearColorValue.calloc(stack);
+            float[] components = tileFillClearComponents(JM_TILE_FILL_ARGB);
+            clear.float32(0, components[0]).float32(1, components[1])
+                    .float32(2, components[2]).float32(3, components[3]);
+            org.lwjgl.vulkan.VkImageSubresourceRange.Buffer range =
+                    org.lwjgl.vulkan.VkImageSubresourceRange.calloc(1, stack);
+            range.get(0).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(levels).baseArrayLayer(0).layerCount(1);
+            vkCmdClearColorImage(commands, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
+            barrier.get(0).oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, null, barrier);
+            this.context.endCommands(commands, "jm-tile-fill");
+            jmTileFillImage = image;
+            jmTileFillView = view;
+            jmTileFillWidth = texture.width();
+            jmTileFillHeight = texture.height();
+            System.out.println("[Facet] FACET_JM_FILL_CREATE img=0x" + Long.toHexString(image)
+                    + " view=0x" + Long.toHexString(view)
+                    + " extent=" + texture.width() + "x" + texture.height()
+                    + " levels=" + levels
+                    + " argb=" + String.format(java.util.Locale.ROOT, "%08X", JM_TILE_FILL_ARGB));
+            return view;
+        } catch (RuntimeException | LinkageError error) {
+            if (this.context.facet$isDeviceLost()) {
+                throw error;
+            }
+            System.out.println("[Facet] FACET_JM_FILL_FAILED " + error.getClass().getSimpleName()
+                    + " (the mirror's own view is bound instead)");
+            return 0L;
+        }
+    }
+
+    /**
+     * Fills the tile mirror's own image with the probe colour, once per mirror instance
+     * (image handle plus construction serial): the direct-fill seat the task names. It runs
+     * at the tile texture's first descriptor miss of the run - after the minimap's own
+     * rendering of that texture for the frame has been captured, before the disc draw that
+     * samples it is submitted - through the context's one-shot command path, the same path
+     * the texture-copy readbacks use. Every mip level is cleared, because the tile sampler
+     * blends level 1 in. The descriptor substitution above is the second seat of the same
+     * instrument: if a later replay rewrites the mirror, the set still binds the fill view,
+     * and the {@code FACET_JM_FILL_MIRROR} / {@code FACET_JM_FILLBIND} lines keep the two
+     * seats distinguishable in the log (a tile dump after the fill shows which seat the
+     * mirror itself carries).
+     */
+    private void facet$jmFillMirror(VulkanGlTexture texture) {
+        if (texture.image() == jmTileFillMirrorImage
+                && texture.instanceSerial() == jmTileFillMirrorSerial) {
+            return;
+        }
+        int levels = Math.max(1, texture.mipLevels());
+        int restingLayout = texture.samplingLayout();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkCommandBuffer commands = this.context.beginCommands();
+            org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier =
+                    org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
+            barrier.get(0).sType$Default()
+                    .oldLayout(restingLayout)
+                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(texture.image())
+                    .srcAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK_ACCESS_MEMORY_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+            barrier.get(0).subresourceRange().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(levels).baseArrayLayer(0).layerCount(1);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(commands,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                            | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+            org.lwjgl.vulkan.VkClearColorValue clear = org.lwjgl.vulkan.VkClearColorValue.calloc(stack);
+            float[] components = tileFillClearComponents(JM_TILE_FILL_ARGB);
+            clear.float32(0, components[0]).float32(1, components[1])
+                    .float32(2, components[2]).float32(3, components[3]);
+            org.lwjgl.vulkan.VkImageSubresourceRange.Buffer range =
+                    org.lwjgl.vulkan.VkImageSubresourceRange.calloc(1, stack);
+            range.get(0).aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(levels).baseArrayLayer(0).layerCount(1);
+            vkCmdClearColorImage(commands, texture.image(),
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear, range);
+            barrier.get(0).oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .newLayout(restingLayout)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK_ACCESS_MEMORY_READ_BIT);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                            | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    0, null, null, barrier);
+            this.context.endCommands(commands, "jm-tile-fill-mirror");
+            jmTileFillMirrorImage = texture.image();
+            jmTileFillMirrorSerial = texture.instanceSerial();
+            System.out.println("[Facet] FACET_JM_FILL_MIRROR tex=" + texture.glTextureName()
+                    + " img=0x" + Long.toHexString(texture.image())
+                    + " serial=" + texture.instanceSerial()
+                    + " levels=" + levels
+                    + " argb=" + String.format(java.util.Locale.ROOT, "%08X", JM_TILE_FILL_ARGB));
+        } catch (RuntimeException | LinkageError error) {
+            if (this.context.facet$isDeviceLost()) {
+                throw error;
+            }
+            System.out.println("[Facet] FACET_JM_FILL_MIRROR_FAILED tex=" + texture.glTextureName()
+                    + " " + error.getClass().getSimpleName()
+                    + " (the descriptor substitution still pins the sample)");
+        }
+    }
+
+    /** Prints one bounded line naming a descriptor write that bound the fill view. */
+    private void facet$jmFillBindTrace(VulkanGlTexture texture, long set, long fillView, boolean lit) {
+        if (fillView == 0L || jmTileFillBindLines >= 96) {
+            return;
+        }
+        jmTileFillBindLines++;
+        System.out.println("[Facet] FACET_JM_FILLBIND tex=" + texture.glTextureName()
+                + " img=0x" + Long.toHexString(jmTileFillImage)
+                + " view=0x" + Long.toHexString(fillView)
+                + " mirrorView=0x" + Long.toHexString(texture.view())
+                + " sampler=0x" + Long.toHexString(texture.sampler())
+                + " serial=" + texture.instanceSerial()
+                + " set=0x" + Long.toHexString(set)
+                + " lit=" + lit);
+    }
+
     /** The extent the bind trace selects: the tile-dump extent probe, or 512x512. */
     private static int[] jmBindTraceExtent() {
         String value = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.jm.tileDumpExtent");
@@ -1049,9 +1335,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
             if (set == 0L) {
                 return 0L;
             }
+            long fillView = facet$jmTileFillView(texture);
             VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
             image.get(0).imageLayout(texture.samplingLayout())
-                    .imageView(texture.view())
+                    .imageView(fillView != 0L ? fillView : texture.view())
                     .sampler(texture.sampler());
             org.lwjgl.vulkan.VkWriteDescriptorSet.Buffer write =
                     org.lwjgl.vulkan.VkWriteDescriptorSet.calloc(1, stack);
@@ -1064,6 +1351,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
             facet$noteDescWrite(write, texture.image());
             vkUpdateDescriptorSets(this.context.device(), write, null);
             facet$jmBindTrace(texture, set, false);
+            facet$jmFillBindTrace(texture, set, fillView, false);
             this.setsByTextureView.put(key, set);
             this.descriptorSetTextureKeys.put(set, key);
             this.poolByDescriptorSet.put(set, this.lastAllocationPool);
@@ -1153,9 +1441,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
             if (set == 0L) {
                 return 0L;
             }
+            long fillView = facet$jmTileFillView(texture);
             VkDescriptorImageInfo.Buffer textureImage = VkDescriptorImageInfo.calloc(1, stack);
             textureImage.get(0).imageLayout(texture.samplingLayout())
-                    .imageView(texture.view())
+                    .imageView(fillView != 0L ? fillView : texture.view())
                     .sampler(texture.sampler());
             VkDescriptorImageInfo.Buffer lightmapImage = VkDescriptorImageInfo.calloc(1, stack);
             lightmapImage.get(0).imageLayout(lightmap.samplingLayout())
@@ -1178,6 +1467,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
             facet$noteDescWrite(writes, texture.image());
             vkUpdateDescriptorSets(this.context.device(), writes, null);
             facet$jmBindTrace(texture, set, true);
+            facet$jmFillBindTrace(texture, set, fillView, true);
             this.setsByTextureView.put(key, set);
             this.descriptorSetTextureKeys.put(set, key);
             this.poolByDescriptorSet.put(set, this.lastAllocationPool);
