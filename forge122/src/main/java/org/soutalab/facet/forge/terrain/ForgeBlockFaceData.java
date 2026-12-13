@@ -1554,10 +1554,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * the face against the same block whatever the state, except the glass family -
      * {@code Blocks.GLASS} and {@code Blocks.STAINED_GLASS} themselves, by identity -
      * which keeps the face when the state differs. A modded breakable that is not one
-     * of those two blocks follows the generic same-block rule, exactly as in vanilla
-     * (its own {@code shouldSideBeRendered} override, if any, is outside this table's
-     * decomposition, as before). Liquids are not breakables and never join a group:
-     * their thinning is the material-group rule.
+     * of those two blocks follows the generic same-block rule, exactly as in vanilla.
+     * A block of any other class is asked through {@link SameBlockSides}. Liquids never
+     * join a group: their thinning is the material-group rule.
      */
     static boolean joinsSameBlockCullGroup(Block block) {
         return block instanceof BlockBreakable
@@ -1567,9 +1566,6 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /** The {@link BlockFaceData#sameBlockCullGroup} of a block: one id per joining block. */
     private static int sameBlockGroupOf(Tables t, Block block) {
-        if (!joinsSameBlockCullGroup(block)) {
-            return 0;
-        }
         Integer group = t.sameBlockGroups.get(block);
         if (group == null) {
             group = t.nextSameBlockGroup++;
@@ -1641,7 +1637,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 ? TerrainLayer.CUTOUT.ordinal() : layerOf(state));
         t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid
                 || block instanceof net.minecraftforge.fluids.BlockFluidBase;
-        t.sameBlockGroup[id] = sameBlockGroupOf(t, block);
+        boolean joinsGroup = joinsSameBlockCullGroup(block);
+        if (!t.cullsSame[id] && !t.leaves[id] && !state.isOpaqueCube()
+                && SameBlockSides.hiddenBetweenIdentical(state)) {
+            // Leaves follow the leaf-culling option instead, and an opaque cube already hides
+            // every face that touches it.
+            t.cullsSame[id] = true;
+            joinsGroup = SameBlockSides.hiddenBetweenAll(state);
+        }
+        t.sameBlockGroup[id] = joinsGroup ? sameBlockGroupOf(t, block) : 0;
         t.liquidGroup[id] = (byte) liquidGroupOf(t, material);
         t.noGreedy[id] = material == Material.LEAVES || material == Material.PLANTS
                 || material == Material.VINE || block instanceof BlockLiquid
