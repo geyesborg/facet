@@ -87,6 +87,27 @@ class OcclusionCensusContractTest {
     }
 
     @Test
+    void boundHiZGateRidesAlongInCensusSummary() {
+        // q-facet-v040-1695: with the frontend's vanilla Hi-Z gate bound, the census
+        // line must expose its buildsAllowed/buildsSkipped/state; unbound (standalone)
+        // managers keep the historical line shape with no gate fields.
+        OcclusionCullManager unbound = new OcclusionCullManager();
+        assertFalse(unbound.censusSummary().contains("hiZGate"), unbound.censusSummary());
+
+        VanillaHiZAdaptiveGate gate = new VanillaHiZAdaptiveGate();
+        gate.shouldBuild();
+        gate.onVanillaHiZDrain(0);
+
+        OcclusionCullManager bound = new OcclusionCullManager();
+        bound.bindVanillaHiZGate(gate);
+        String summary = bound.censusSummary();
+        assertTrue(summary.contains("hiZGateState=ACTIVE"), summary);
+        assertTrue(summary.contains("hiZGateBuildsAllowed=1"), summary);
+        assertTrue(summary.contains("hiZGateBuildsSkipped=0"), summary);
+        assertTrue(summary.contains("hiZGateLowYieldStreak=1"), summary);
+    }
+
+    @Test
     void censusCadenceIsStartupPlusPeriodic() {
         assertTrue(OcclusionCullManager.censusDue(1L));
         assertFalse(OcclusionCullManager.censusDue(2L));

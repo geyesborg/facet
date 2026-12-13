@@ -771,6 +771,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     public Lane1TerrainFrontend(VulkanContext context) {
         this.context = context;
+        // q-facet-v040-1695: the occlusion census line carries the vanilla Hi-Z
+        // gate's buildsAllowed/buildsSkipped/state, so a leg can judge how much
+        // of the vanilla frame the HIZ_BUILD stage actually ran.
+        this.occlusionManager.bindVanillaHiZGate(this.vanillaHiZGate);
         boolean packActive = ShaderPackRuntime.builtInPackActive();
         this.gpuCullExplicit = System.getProperty("facet.lane1.gpuCull");
         this.hiZExplicit = System.getProperty("facet.lane1.hiZ");
