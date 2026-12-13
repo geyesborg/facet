@@ -119,6 +119,23 @@ class FrameSlowTimingsTest {
     }
 
     @Test
+    void preTickSlowFramesDoNotConsumeTheWarmLineBudget() {
+        // The 2026-12-13 tail leg (issue #1654): every printed line was a tick=0 startup frame
+        // and no warm frame ever printed, because startup alone exhausted the shared budget.
+        FrameSlowTimings.LineBudget budget = new FrameSlowTimings.LineBudget();
+        FrameSlowTimings.Frame startup = spikeFrame();
+        startup.tickIndex = 0L;
+        for (int i = 0; i < FrameSlowTimings.MAX_LINES + 8; i++) {
+            FrameSlowTimings.evaluate(startup, budget);
+        }
+        // printed() sums both budgets, and no ticked frame has been evaluated yet in this test.
+        assertEquals(FrameSlowTimings.MAX_PRE_TICK_LINES, budget.printed(),
+                "pre-tick frames print only up to their own budget");
+        assertNotNull(FrameSlowTimings.evaluate(spikeFrame(), budget),
+                "a warm slow frame must still print after a flood of slow startup frames");
+    }
+
+    @Test
     void theLineBudgetPrintsABoundedNumberAndCountsTheRest() {
         FrameSlowTimings.LineBudget budget = new FrameSlowTimings.LineBudget();
         for (int i = 0; i < FrameSlowTimings.MAX_LINES; i++) {
