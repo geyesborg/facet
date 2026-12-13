@@ -153,6 +153,51 @@ final class PanoramaStageReadbackTest {
     }
 
     @Test
+    void imageForViewResolvesBoundImageAndReturnsZeroForUnknownView() {
+        long[] views = {0x1000L, 0x2000L, 0x3000L};
+        long[] images = {0xAAAA0001L, 0xBBBB0002L, 0xCCCC0003L};
+        assertEquals(0xAAAA0001L, PanoramaStageReadback.imageForView(0x1000L, views, images));
+        assertEquals(0xCCCC0003L, PanoramaStageReadback.imageForView(0x3000L, views, images));
+        assertEquals(0L, PanoramaStageReadback.imageForView(0x9999L, views, images));
+        assertEquals(0L, PanoramaStageReadback.imageForView(0L,
+                new long[0], new long[0]));
+        assertThrows(IllegalArgumentException.class,
+                () -> PanoramaStageReadback.imageForView(0x1000L, null, images));
+        assertThrows(IllegalArgumentException.class,
+                () -> PanoramaStageReadback.imageForView(0x1000L, views, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> PanoramaStageReadback.imageForView(0x1000L,
+                        new long[2], new long[3]));
+    }
+
+    @Test
+    void descriptorMatchesUploadOnlyForTheSameNonZeroImage() {
+        assertTrue(PanoramaStageReadback.descriptorMatchesUpload(0xABCDEFL, 0xABCDEFL));
+        assertFalse(PanoramaStageReadback.descriptorMatchesUpload(0xABCDEFL, 0x123456L));
+        assertFalse(PanoramaStageReadback.descriptorMatchesUpload(0L, 0xABCDEFL));
+        assertFalse(PanoramaStageReadback.descriptorMatchesUpload(0L, 0L));
+    }
+
+    @Test
+    void descriptorLineEmitsCanonicalFacetPanoramaDescriptorFormat() {
+        PanoramaStageReadback.MeanRgba mean = new PanoramaStageReadback.MeanRgba(
+                113.71, 125.53, 179.32, 255.0, 65536);
+        assertEquals("[Facet] FACET_PANORAMA_DESCRIPTOR frame=1 gen=7 face=0"
+                + " view=0x1a2b image=0x3c4d uploadImageMatch=true pixels=65536"
+                + " meanR=113.710 meanG=125.530 meanB=179.320 meanA=255.000",
+                PanoramaStageReadback.formatDescriptorLine(
+                        1, 7L, 0, 0x1A2BL, 0x3C4DL, true, mean));
+        assertEquals("[Facet] FACET_PANORAMA_DESCRIPTOR frame=2 gen=7 face=2"
+                + " view=0x1a2b image=0x99 uploadImageMatch=false pixels=65536"
+                + " meanR=113.710 meanG=125.530 meanB=179.320 meanA=255.000",
+                PanoramaStageReadback.formatDescriptorLine(
+                        2, 7L, 2, 0x1A2BL, 0x99L, false, mean));
+        // K4 compares against the same faces K2 read back.
+        assertArrayEquals(PanoramaStageReadback.UPLOAD_READBACK_FACES,
+                PanoramaStageReadback.DESCRIPTOR_READBACK_FACES);
+    }
+
+    @Test
     void directPropertyIsRegisteredInFacetDebugFlags() {
         assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains(PanoramaStageReadback.PROPERTY),
                 PanoramaStageReadback.PROPERTY + " must be registered in FacetDebugFlags");

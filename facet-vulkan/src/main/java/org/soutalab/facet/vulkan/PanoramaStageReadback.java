@@ -48,6 +48,9 @@ public final class PanoramaStageReadback {
     /** Faces copied back by the K2 upload readback (the two faces with flat-diag legs). */
     public static final int[] UPLOAD_READBACK_FACES = {0, 2};
 
+    /** Faces copied back by the K4 descriptor readback (same faces as K2, for direct comparison). */
+    public static final int[] DESCRIPTOR_READBACK_FACES = {0, 2};
+
     /** Diag push mode (push.data.z): sampled {@code texture()} identity arm. */
     public static final int DIAG_MODE_TEXTURE = 1;
 
@@ -200,6 +203,41 @@ public final class PanoramaStageReadback {
                 "[Facet] FACET_PANORAMA_UPLOAD face=%d gen=%d pixels=%d"
                         + " meanR=%.3f meanG=%.3f meanB=%.3f meanA=%.3f",
                 face, generation, mean.pixels(),
+                mean.meanR(), mean.meanG(), mean.meanB(), mean.meanA());
+    }
+
+    /**
+     * Resolves the image a descriptor-bound view was created from, using the
+     * sink's parallel view/image handle tables (K4). Returns 0 when the view
+     * is unknown, so the caller can skip the descriptor readback instead of
+     * guessing an image.
+     */
+    public static long imageForView(long view, long[] views, long[] images) {
+        if (views == null || images == null || views.length != images.length) {
+            throw new IllegalArgumentException("view/image tables must be non-null and equal length");
+        }
+        for (int i = 0; i < views.length; i++) {
+            if (views[i] == view) {
+                return images[i];
+            }
+        }
+        return 0L;
+    }
+
+    /** True iff the descriptor-bound image is the very image the K2 upload copy read (K4 verdict input). */
+    public static boolean descriptorMatchesUpload(long boundImage, long uploadImage) {
+        return boundImage != 0L && boundImage == uploadImage;
+    }
+
+    /** Formats one {@code FACET_PANORAMA_DESCRIPTOR} log line (K4 descriptor-bound image readback mean). */
+    public static String formatDescriptorLine(int frame, long generation, int face,
+                                              long view, long image, boolean uploadImageMatch,
+                                              MeanRgba mean) {
+        return String.format(Locale.ROOT,
+                "[Facet] FACET_PANORAMA_DESCRIPTOR frame=%d gen=%d face=%d view=0x%x image=0x%x"
+                        + " uploadImageMatch=%b pixels=%d"
+                        + " meanR=%.3f meanG=%.3f meanB=%.3f meanA=%.3f",
+                frame, generation, face, view, image, uploadImageMatch, mean.pixels(),
                 mean.meanR(), mean.meanG(), mean.meanB(), mean.meanA());
     }
 

@@ -173,6 +173,15 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     private long uploadReadbackBuffer;
     private long uploadReadbackMemory;
     private boolean uploadReadbackPending;
+    private long descriptorReadbackBuffer;
+    private long descriptorReadbackMemory;
+    private boolean descriptorReadbackPending;
+    private long descriptorBoundView;
+    private long descriptorBoundImage;
+    private int descriptorFramesLogged;
+    private long[] viewHandleTable = new long[4];
+    private long[] viewImageTable = new long[4];
+    private int viewTableSize;
     private FullscreenPassPipeline facePipeline;
     private FullscreenPassPipeline blurPipeline;
     private FullscreenPassPipeline compositePipeline;
@@ -266,10 +275,15 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             // because the seven blur iterations that follow operate on a far
             // wider kernel (discrimination: the #1178 acceptance leg with
             // stage readback on, faces-stage mean vs the capture arm).
+            // K4: capture the exact view handed to the faces descriptor set
+            // this frame, so the descriptor readback below resolves and
+            // copies the image that view was created from — not an assumed
+            // field — in this same command buffer.
+            long boundView = faceArrayView;
             {
                 long set = facePipeline.descriptorSet(stack,
                         new FullscreenPassPipeline.Image[]{
-                                new FullscreenPassPipeline.Image(faceArrayView, sampler,
+                                new FullscreenPassPipeline.Image(boundView, sampler,
                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)},
                         0L, 0L, 0);
                 beginRendering(stack, workViewA, true);
@@ -291,6 +305,20 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     facePipeline.draw(cmd, stack, null, push, set);
                 } finally {
                     vkCmdEndRendering(cmd);
+                }
+            }
+            if (stageReadbackThisFrame) {
+                // K4: same-frame copy of the descriptor-bound image, recorded
+                // right after the faces draw that sampled it; the mean is
+                // emitted after the submit fence as FACET_PANORAMA_DESCRIPTOR.
+                descriptorBoundView = boundView;
+                descriptorBoundImage = PanoramaStageReadback.imageForView(
+                        boundView,
+                        java.util.Arrays.copyOf(viewHandleTable, viewTableSize),
+                        java.util.Arrays.copyOf(viewImageTable, viewTableSize));
+                if (descriptorBoundImage != 0L) {
+                    recordDescriptorCopy(stack, descriptorBoundImage);
+                    descriptorReadbackPending = true;
                 }
             }
             if (stageReadbackThisFrame) {
@@ -410,6 +438,10 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                 uploadReadbackPending = false;
                 emitUploadReadback(frameStack);
             }
+            if (descriptorReadbackPending) {
+                descriptorReadbackPending = false;
+                emitDescriptorReadback(frameStack);
+            }
             if (doReadback) {
                 emitStageReadback(frameStack);
             }
@@ -515,7 +547,20 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                 .image(image).viewType(viewType).format(FORMAT);
         info.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, layers);
         check(vkCreateImageView(device, info, null, handle), "panorama view");
-        return handle.get(0);
+        long view = handle.get(0);
+        noteViewImage(view, image);
+        return view;
+    }
+
+    /** Records which image a view was created from, for the K4 descriptor resolution. */
+    private void noteViewImage(long view, long image) {
+        if (viewTableSize == viewHandleTable.length) {
+            viewHandleTable = java.util.Arrays.copyOf(viewHandleTable, viewHandleTable.length * 2);
+            viewImageTable = java.util.Arrays.copyOf(viewImageTable, viewImageTable.length * 2);
+        }
+        viewHandleTable[viewTableSize] = view;
+        viewImageTable[viewTableSize] = image;
+        viewTableSize++;
     }
 
     private void uploadFaces(MemoryStack stack) {
@@ -723,6 +768,103 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         }
     }
 
+    /**
+     * K4: records a copy of the descriptor-bound image's K2-comparison layers
+     * into {@link #descriptorReadbackBuffer}, bracketing the copy with the
+     * transitions that return the image to SHADER_READ_ONLY so downstream
+     * consumers see the exact same layout as when readback is off.
+     */
+    private void recordDescriptorCopy(MemoryStack stack, long boundImage) {
+        if (descriptorReadbackBuffer == 0) {
+            createDescriptorReadbackBuffer(stack);
+        }
+        transition(stack, boundImage, PanoramaNativeGate.FACE_COUNT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        VkBufferImageCopy.Buffer regions = VkBufferImageCopy.calloc(
+                PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length, stack);
+        for (int slot = 0; slot < PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length; slot++) {
+            regions.get(slot).bufferOffset((long) slot * FACE_BYTES)
+                    .bufferRowLength(0).bufferImageHeight(0);
+            regions.get(slot).imageSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                    PanoramaStageReadback.DESCRIPTOR_READBACK_FACES[slot], 1);
+            regions.get(slot).imageExtent().set(SIZE, SIZE, 1);
+        }
+        vkCmdCopyImageToBuffer(cmd, boundImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                descriptorReadbackBuffer, regions);
+        transition(stack, boundImage, PanoramaNativeGate.FACE_COUNT,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+
+    private void createDescriptorReadbackBuffer(MemoryStack stack) {
+        long buffer = 0;
+        long memory = 0;
+        try {
+            LongBuffer handle = stack.mallocLong(1);
+            int total = FACE_BYTES * PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length;
+            VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack).sType$Default()
+                    .size(total).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
+            check(vkCreateBuffer(device, bufferInfo, null, handle), "panorama descriptor readback buffer");
+            buffer = handle.get(0);
+            VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
+            vkGetBufferMemoryRequirements(device, buffer, requirements);
+            VkMemoryAllocateInfo allocate = VkMemoryAllocateInfo.calloc(stack).sType$Default()
+                    .allocationSize(requirements.size())
+                    .memoryTypeIndex(context.memoryTypeIndex(requirements.memoryTypeBits(),
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            "panorama descriptor readback"));
+            check(VulkanContext.allocateMemory(device, allocate, handle, "panoramaDescriptorReadback"),
+                    "panorama descriptor readback memory");
+            memory = handle.get(0);
+            check(vkBindBufferMemory(device, buffer, memory, 0), "panorama descriptor readback bind");
+            descriptorReadbackBuffer = buffer;
+            descriptorReadbackMemory = memory;
+            buffer = 0;
+            memory = 0;
+        } finally {
+            if (buffer != 0) {
+                vkDestroyBuffer(device, buffer, null);
+            }
+            if (memory != 0) {
+                VulkanContext.freeMemory(device, memory);
+            }
+        }
+    }
+
+    /** Maps the K4 descriptor readback buffer after the submit fence; never throws into the frame path. */
+    private void emitDescriptorReadback(MemoryStack stack) {
+        int total = FACE_BYTES * PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length;
+        boolean mapped = false;
+        try {
+            org.lwjgl.PointerBuffer data = stack.mallocPointer(1);
+            check(vkMapMemory(device, descriptorReadbackMemory, 0, total, 0, data),
+                    "panorama descriptor readback map");
+            mapped = true;
+            ByteBuffer bytes = MemoryUtil.memByteBuffer(data.get(0), total);
+            int frame = ++descriptorFramesLogged;
+            boolean matchesUpload = PanoramaStageReadback.descriptorMatchesUpload(
+                    descriptorBoundImage, faceImage);
+            for (int slot = 0; slot < PanoramaStageReadback.DESCRIPTOR_READBACK_FACES.length; slot++) {
+                PanoramaStageReadback.MeanRgba mean = PanoramaStageReadback.computeMeanRgba(
+                        bytes, slot * FACE_BYTES, SIZE * SIZE);
+                System.out.println(PanoramaStageReadback.formatDescriptorLine(
+                        frame, uploadedGeneration,
+                        PanoramaStageReadback.DESCRIPTOR_READBACK_FACES[slot],
+                        descriptorBoundView, descriptorBoundImage, matchesUpload, mean));
+            }
+        } catch (Throwable failure) {
+            System.out.println("[Facet] FACET_PANORAMA_DESCRIPTOR failed: " + failure);
+        } finally {
+            if (mapped) {
+                vkUnmapMemory(device, descriptorReadbackMemory);
+            }
+        }
+    }
+
     private void createReadbackBuffer(MemoryStack stack) {
         long buffer = 0;
         long memory = 0;
@@ -814,6 +956,14 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
 
     /** Destroys device objects; call only when the device is idle. */
     public void close() {
+        if (descriptorReadbackBuffer != 0) {
+            vkDestroyBuffer(device, descriptorReadbackBuffer, null);
+            descriptorReadbackBuffer = 0;
+        }
+        if (descriptorReadbackMemory != 0) {
+            VulkanContext.freeMemory(device, descriptorReadbackMemory);
+            descriptorReadbackMemory = 0;
+        }
         if (uploadReadbackBuffer != 0) {
             vkDestroyBuffer(device, uploadReadbackBuffer, null);
             uploadReadbackBuffer = 0;
