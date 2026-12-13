@@ -3209,7 +3209,7 @@ public void setLastFrameReachedQueue(boolean reached) {
     final int[] slotAuxUsed = new int[FRAME_SLOTS];
 
     static final boolean MAIN_PASS_COALESCE_ENABLED =
-            !Boolean.getBoolean("facet.vulkan.disableMainPassCoalesce");
+            !DebugProps.bool("facet.vulkan.disableMainPassCoalesce");
     boolean mainCoalescedPassOpen;
     long mainCoalescedColorView;
     long mainCoalescedDepthView;

@@ -9,6 +9,7 @@ import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
@@ -438,7 +439,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     static final String SKIP_STAGES_PROPERTY = "facet.debug.packSkipStages";
     private long timestampPool;
     private static final boolean FULLSCREEN_CHAIN_CACHE_ENABLED =
-            !Boolean.getBoolean("facet.vulkan.disableFullscreenChainCache");
+            !DebugProps.bool("facet.vulkan.disableFullscreenChainCache");
     private static final int FS_CHAIN_MAX_VARIANTS_PER_SLOT = 8;
     private PackFrameSink activeFrameSink;
     private long[] fsCacheCommandPools;
