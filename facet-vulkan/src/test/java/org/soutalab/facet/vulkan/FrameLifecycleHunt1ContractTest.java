@@ -221,7 +221,7 @@ class FrameLifecycleHunt1ContractTest {
         return frame;
     }
 
-    /** BH1-2: a pre-submit failure hands the consumed borrow acquire wait back, on both submit paths. */
+    /** BH1-2: a pre-submit failure hands the consumed borrow acquire wait back, on all three submit paths. */
     @Test
     void aPreSubmitFailureHandsTheBorrowAcquireWaitBack() throws IOException {
         String iface = Files.readString(findRepoFile(TARGET_INTERFACE_SOURCE));
@@ -240,11 +240,11 @@ class FrameLifecycleHunt1ContractTest {
                         + "reactivates when no later submission or present consumes the wait");
 
         String coordinator = Files.readString(findRepoFile(COORDINATOR_SOURCE));
-        assertEquals(2, countOccurrences(coordinator,
+        assertEquals(3, countOccurrences(coordinator,
                         "this.funnel.frameTarget.facet$restorePresentAcquireWait();"),
-                "both submit paths (direct and frame-boundary) hand the wait back on failure");
-        assertEquals(2, countOccurrences(coordinator, "catch (RuntimeException | Error failure)"),
-                "both hand-backs sit in the catch around the pre-submit failure seats");
+                "all three submit paths (direct, frame-boundary and splice) hand the wait back on failure");
+        assertEquals(3, countOccurrences(coordinator, "catch (RuntimeException | Error failure)"),
+                "all three hand-backs sit in the catch around the pre-submit failure seats");
     }
 
     /** BH1-3: every waitForSlot failure exit closes the pack seat and unbinds the Lane 3 publication. */

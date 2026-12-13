@@ -21,7 +21,10 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 111 registered keys -> ceil(111 / 16) * 16 + 16 = 128.
+     * Current basis: 113 registered keys -> ceil(113 / 16) * 16 + 16 = 128.
+     * (112th/113th keys: {@code facet.vulkan.disableFullscreenChainCache} and
+     * {@code facet.vulkan.disableMainPassCoalesce}, PR #1657 Wave 6: opt-outs for the
+     * pre-recorded pack fullscreen chain cache and the main-pass coalescing.)
      * (111th key: {@code facet.debug.panoramaStageReadback}, #1178 / q-facet-v040-1672:
      * opt-in per-stage RGBA readback in PanoramaVulkanSink for faces/blur/composite.)
      * (The 103rd key is {@code facet.native.panorama}, #1609 step 1: the opt-out for
@@ -75,6 +78,8 @@ public final class FacetDebugFlags {
             "facet.vulkan.asyncPresent",
             "facet.vulkan.asyncPresentWaitBoundMillis",
             "facet.vulkan.bindless",
+            "facet.vulkan.disableFullscreenChainCache",
+            "facet.vulkan.disableMainPassCoalesce",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.vsync",
