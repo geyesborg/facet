@@ -136,6 +136,26 @@ import java.util.Locale;
  *     {@code prevTick.cpu} while {@code prevTick[srvCpu]} approaches {@code prevTick.wall}
  *     names the integrated server as the contender; a {@code srvCpu} near zero on the
  *     same shape leaves the deschedule to the OS or another process;</li>
+ * <li>{@code loopRestCpuMs} is the per-thread CPU split of the same outside sample, from
+ *     the all-thread CPU snapshots {@link FrameBudgetTimings} takes at the present mark
+ *     that opens the outside interval and at the boundary that closes it (the
+ *     looprest-threadcpu instrument, q-facet-v040-1727, for issue #1654's residual (i)):
+ *     {@code client} is the client thread's own CPU inside the interval, {@code server}
+ *     the integrated server thread's, {@code others} the sum over every other thread,
+ *     {@code topOther} the largest single other thread with its name in
+ *     {@code topThread} (spaces replaced by underscores), and {@code wait} the part of
+ *     the interval the client thread itself was not on CPU
+ *     ({@code outside - client}, floored at zero). The 1724 leg showed the type-A tail's
+ *     unallocated 49.9-93.6 ms is time neither the client nor the server thread burned
+ *     CPU in; this split names the rest of the cast: a {@code wait} near the whole
+ *     {@code loopRest} with {@code others} near zero is a deschedule / OS-level stall
+ *     inside the rest, a large {@code topOther} names the thread that was burning the
+ *     machine's cores while the client waited, and a {@code client} near the interval
+ *     total refutes the wait reading for that row. Threads born inside the interval
+ *     count their whole CPU time (they burned it inside the interval by construction);
+ *     threads that died inside it are lost to the diff and understate {@code others}.
+ *     All five file -1.0 when either snapshot was unmeasured (thread CPU clock
+ *     unsupported, or the instrument unarmed at the present mark);</li>
  * <li>{@code packGpuMs} is the executor's stage-timestamp harvest: GPU durations read back
  *     from the query pool when a frame slot's fence completed, so they belong to a frame
  *     some frames earlier - the same readback lag the budget's {@code terrainGpu} column
@@ -453,6 +473,136 @@ public final class FrameTailTimings {
         row.outsideRestNanos = outsideParts[4];
     }
 
+    /** One all-thread CPU snapshot: thread ids, their cumulative CPU nanos and their names. */
+    static final class ThreadCpuSnapshot {
+        final long[] ids;
+        final long[] cpuNanos;
+        final String[] names;
+
+        ThreadCpuSnapshot(long[] ids, long[] cpuNanos, String[] names) {
+            this.ids = ids;
+            this.cpuNanos = cpuNanos;
+            this.names = names;
+        }
+    }
+
+    /**
+     * {@return a snapshot of every live thread's cumulative CPU time}, or {@code null} when
+     * the thread CPU clock is unsupported. Names ride along so the diff can classify the
+     * server thread by its vanilla name without a second walk. Taken by
+     * {@link FrameBudgetTimings} at the outside interval's two ends, only while this
+     * instrument is armed - the walk is the price the type-A question pays per present,
+     * never a shipping cost.
+     */
+    static ThreadCpuSnapshot snapshotAllThreadCpu() {
+        if (!THREAD_BEAN.isThreadCpuTimeSupported()) {
+            return null;
+        }
+        long[] ids = THREAD_BEAN.getAllThreadIds();
+        long[] cpu = new long[ids.length];
+        String[] names = new String[ids.length];
+        for (int i = 0; i < ids.length; i++) {
+            cpu[i] = THREAD_BEAN.getThreadCpuTime(ids[i]);
+            java.lang.management.ThreadInfo info = THREAD_BEAN.getThreadInfo(ids[i]);
+            names[i] = info == null ? null : info.getThreadName();
+        }
+        return new ThreadCpuSnapshot(ids, cpu, names);
+    }
+
+    /**
+     * {@return the per-thread CPU split of one interval} as
+     * {@code [client, server, others, topOther, topOtherIndex]}: the client thread's CPU
+     * delta (identified by {@code clientThreadId}), the integrated server thread's (the
+     * thread the end snapshot names {@link #SERVER_THREAD_NAME}), the sum over every
+     * other thread, the largest single other thread's delta, and that thread's index in
+     * the end snapshot (for its name; -1 when no other thread burned CPU). A thread
+     * present only in the end snapshot was born inside the interval and counts its whole
+     * CPU time; a thread missing from the end snapshot died inside the interval and is
+     * lost. Negative CPU reads (a thread dying mid-walk) are skipped, never diffed. A
+     * {@code null} snapshot on either side files every value -1 - unmeasured, never zero.
+     */
+    static long[] diffThreadCpu(ThreadCpuSnapshot start, ThreadCpuSnapshot end, long clientThreadId) {
+        long[] unmeasured = {-1L, -1L, -1L, -1L, -1L};
+        if (start == null || end == null) {
+            return unmeasured;
+        }
+        java.util.Map<Long, Long> startCpu = new java.util.HashMap<>();
+        for (int i = 0; i < start.ids.length; i++) {
+            if (start.cpuNanos[i] >= 0L) {
+                startCpu.put(start.ids[i], start.cpuNanos[i]);
+            }
+        }
+        long client = -1L;
+        long server = -1L;
+        long others = 0L;
+        long topOther = -1L;
+        long topIndex = -1L;
+        boolean anyOther = false;
+        for (int i = 0; i < end.ids.length; i++) {
+            if (end.cpuNanos[i] < 0L) {
+                continue;
+            }
+            Long before = startCpu.get(end.ids[i]);
+            long delta = before == null ? end.cpuNanos[i]
+                    : Math.max(0L, end.cpuNanos[i] - before.longValue());
+            if (end.ids[i] == clientThreadId) {
+                client = delta;
+            } else if (isServerThreadName(end.names[i])) {
+                server = delta;
+            } else {
+                anyOther = true;
+                others += delta;
+                if (delta > topOther) {
+                    topOther = delta;
+                    topIndex = i;
+                }
+            }
+        }
+        return new long[] {client, server, anyOther ? others : -1L, topOther, topIndex};
+    }
+
+    /** {@return the thread name at {@code index} in a snapshot}, or {@code null} when unmeasured. */
+    static String snapshotThreadName(ThreadCpuSnapshot snapshot, long index) {
+        if (snapshot == null || index < 0L || index >= snapshot.names.length) {
+            return null;
+        }
+        return snapshot.names[(int) index];
+    }
+
+    /**
+     * {@return the part of an outside interval the client thread was not on CPU}:
+     * {@code outside - clientCpu}, floored at zero. -1 when either side is unmeasured -
+     * a missing CPU clock must fake neither an on-CPU reading nor a wait.
+     */
+    static long outsideWaitNanos(long outsideNanos, long clientCpuNanos) {
+        if (outsideNanos < 0L || clientCpuNanos < 0L) {
+            return -1L;
+        }
+        return Math.max(0L, outsideNanos - clientCpuNanos);
+    }
+
+    /**
+     * Files the outside interval's per-thread CPU split into {@code row} from
+     * {@code threadCpu}, in {@link FrameBudgetTimings#lastOutsideThreadCpu} order
+     * (client, server, others, topOther), with the top other thread's name. A short or
+     * missing array leaves every part unmeasured rather than guessing.
+     */
+    static void fillOutsideThreadCpu(Row row, long[] threadCpu, String topThreadName) {
+        if (threadCpu == null || threadCpu.length < 4) {
+            row.outsideClientCpuNanos = -1L;
+            row.outsideServerCpuNanos = -1L;
+            row.outsideOtherCpuNanos = -1L;
+            row.outsideTopOtherCpuNanos = -1L;
+            row.outsideTopThreadName = null;
+            return;
+        }
+        row.outsideClientCpuNanos = threadCpu[0];
+        row.outsideServerCpuNanos = threadCpu[1];
+        row.outsideOtherCpuNanos = threadCpu[2];
+        row.outsideTopOtherCpuNanos = threadCpu[3];
+        row.outsideTopThreadName = topThreadName;
+    }
+
     /**
      * Files the frame's named tail spans into {@code row} from its budget {@code split},
      * in {@link FrameBudgetTimings#split} order: record (1), batch (2), submit (3),
@@ -534,6 +684,8 @@ public final class FrameTailTimings {
         row.fencePrevNanos = prevFenceValid ? prevFenceNanos : -1L;
         row.outsideNanos = outsideParts[0];
         fillOutsideParts(row, outsideParts);
+        fillOutsideThreadCpu(row, FrameBudgetTimings.lastOutsideThreadCpu(),
+                FrameBudgetTimings.lastOutsideTopThreadName());
         fillTailParts(row, split);
         long serverCpuNow = serverThreadCpuNanos();
         row.serverCpuNanos = frameServerSnapshotValid
@@ -619,6 +771,13 @@ public final class FrameTailTimings {
                 + " events=" + msOrUnmeasured(r.outsideEventsNanos)
                 + " display=" + msOrUnmeasured(r.outsideDisplayNanos)
                 + " loopRest=" + msOrUnmeasured(r.outsideRestNanos) + "]"
+                + " loopRestCpuMs[client=" + msOrUnmeasured(r.outsideClientCpuNanos)
+                + " server=" + msOrUnmeasured(r.outsideServerCpuNanos)
+                + " others=" + msOrUnmeasured(r.outsideOtherCpuNanos)
+                + " topOther=" + msOrUnmeasured(r.outsideTopOtherCpuNanos)
+                + " topThread=" + (r.outsideTopThreadName == null ? "-"
+                        : r.outsideTopThreadName.replace(' ', '_'))
+                + " wait=" + msOrUnmeasured(outsideWaitNanos(r.outsideNanos, r.outsideClientCpuNanos)) + "]"
                 + " residualMs=" + msOrUnmeasured(r.residualNanos)
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
                 + " batch=" + msOrUnmeasured(r.tailBatchNanos)
@@ -736,6 +895,13 @@ public final class FrameTailTimings {
         long outsideEventsNanos = -1L;
         long outsideDisplayNanos = -1L;
         long outsideRestNanos = -1L;
+        /** The outside interval's per-thread CPU split; -1 each when unmeasured. */
+        long outsideClientCpuNanos = -1L;
+        long outsideServerCpuNanos = -1L;
+        long outsideOtherCpuNanos = -1L;
+        long outsideTopOtherCpuNanos = -1L;
+        /** The name of the thread behind {@code outsideTopOtherCpuNanos}; null when unmeasured. */
+        String outsideTopThreadName;
         /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
         long tailRecordNanos = -1L;
         long tailBatchNanos = -1L;
