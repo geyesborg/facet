@@ -2365,6 +2365,7 @@ public final class FacetGllessHint {
      * name and drawn against another). The route writes every ledger from the one seat.
      */
     public static void glBindTexture(int target, int texture) {
+        org.soutalab.facet.vulkan.CaptureUploadContext.facet$bindCensus("hint", target, texture);
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.bindTextureRoute(target, texture);
     }
 

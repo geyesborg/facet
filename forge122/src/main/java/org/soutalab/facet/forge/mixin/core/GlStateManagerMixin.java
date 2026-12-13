@@ -334,6 +334,9 @@ public abstract class GlStateManagerMixin {
 
     @Inject(method = "func_179144_i", at = @At("HEAD"), cancellable = true, require = 0)
     private static void facet$bindTexture(int glTextureId, CallbackInfo info) {
+        // Bind census seat for #1608 (q-1654): the vanilla GlStateManager route never reaches
+        // the Hint or GLSM bind seats, so without this seat the census is blind to it.
+        org.soutalab.facet.vulkan.CaptureUploadContext.facet$bindCensus("gsm-mixin", 0x0DE1, glTextureId);
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
             // The GUI texture trace's manager-route seat: at the head, before any store
             // below is written, so the line carries the state the bind arrived against.

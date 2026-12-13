@@ -376,6 +376,7 @@ public final class GLSMTextures {
      * target. Rebinding a deferred-delete name rescues it, which resets its storage and parameters.
      */
     public static void glBindTexture(int target, int texture) {
+        org.soutalab.facet.vulkan.CaptureUploadContext.facet$bindCensus("glsm", target, texture);
         if (TextureTargets.isProxyTarget(target)) return;
         final GLContextState glCtx = ctx();
         recordExitTextureBind(glCtx, target, glCtx.activeTextureUnit.getValue());
