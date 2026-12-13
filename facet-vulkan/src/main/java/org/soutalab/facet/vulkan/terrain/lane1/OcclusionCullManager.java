@@ -145,6 +145,12 @@ public final class OcclusionCullManager {
     // "Hi-Z never active" / "always guarded" apart from "active but nothing occluded".
     private long censusHiZActiveFrames;
     private long censusHiZGuardedFrames;
+    /**
+     * The vanilla Hi-Z adaptive gate whose counters ride along in the census line
+     * (q-facet-v040-1695). Bound once by the owning frontend; {@code null} in
+     * standalone use (tests), in which case the census omits the gate fragment.
+     */
+    private VanillaHiZAdaptiveGate hiZGate;
 
     public OcclusionCullManager() {
         sectionOccludedStreak.defaultReturnValue((byte) 0);
@@ -296,8 +302,17 @@ public final class OcclusionCullManager {
      * GPU-occluded counts (tested = culled + passed), and {@code boxBudgetDeferred}
      * counts the due subjects the per-frame test budget turned away untested (W-2);
      * {@code occludedBoxes} / {@code occludedSections} are the same fact as a snapshot of
-     * the subjects currently over the hysteresis threshold.
+     * the subjects currently over the hysteresis threshold. When the owning frontend
+     * has bound its vanilla Hi-Z adaptive gate ({@link #bindVanillaHiZGate}), the line
+     * ends with the gate's fragment ({@code hiZGateState} / {@code hiZGateBuildsAllowed}
+     * / {@code hiZGateBuildsSkipped} / {@code hiZGateLowYieldStreak}), which is what
+     * makes the vanilla Hi-Z build cost per run readable at all (q-facet-v040-1695).
      */
+
+    /** Binds the vanilla Hi-Z adaptive gate whose state the census line reports. */
+    public void bindVanillaHiZGate(VanillaHiZAdaptiveGate gate) {
+        this.hiZGate = gate;
+    }
     public String censusSummary() {
         int occludedBoxes = 0;
         for (int i = 0; i < boxCount; i++) {
@@ -311,7 +326,7 @@ public final class OcclusionCullManager {
                 occludedSections++;
             }
         }
-        return String.format(java.util.Locale.ROOT,
+        String summary = String.format(java.util.Locale.ROOT,
                 "frame=%d boxVerdicts=%d boxOccluded=%d boxExempt=%d"
                         + " sectionVerdicts=%d sectionOccluded=%d"
                         + " boxTests=%d boxGpuOccluded=%d boxPassed=%d"
@@ -330,6 +345,7 @@ public final class OcclusionCullManager {
                 censusHiZActiveFrames, censusHiZGuardedFrames,
                 occludedTrackedBoxes, occludedBoxes,
                 sectionOccludedStreak.size(), occludedSections);
+        return hiZGate == null ? summary : summary + " " + hiZGate.censusFragment();
     }
 
     /** Counts one streak-based box verdict and returns the visibility answer for it. */

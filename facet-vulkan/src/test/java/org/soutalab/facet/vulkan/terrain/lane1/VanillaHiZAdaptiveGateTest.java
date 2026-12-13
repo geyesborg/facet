@@ -74,6 +74,34 @@ class VanillaHiZAdaptiveGateTest {
     }
 
     @Test
+    void censusFragmentReportsStateAndCumulativeCounters() {
+        VanillaHiZAdaptiveGate gate = new VanillaHiZAdaptiveGate();
+        String fresh = gate.censusFragment();
+        assertTrue(fresh.contains("hiZGateState=ACTIVE"), fresh);
+        assertTrue(fresh.contains("hiZGateBuildsAllowed=0"), fresh);
+        assertTrue(fresh.contains("hiZGateBuildsSkipped=0"), fresh);
+
+        for (int i = 0; i < VanillaHiZAdaptiveGate.LOW_YIELD_STREAK_TO_BACKOFF; i++) {
+            assertTrue(gate.shouldBuild());
+            gate.onVanillaHiZDrain(0);
+        }
+        assertFalse(gate.shouldBuild());
+        assertFalse(gate.shouldBuild());
+
+        String backedOff = gate.censusFragment();
+        assertTrue(backedOff.contains("hiZGateState=BACKOFF"), backedOff);
+        assertTrue(backedOff.contains("hiZGateBuildsAllowed="
+                + VanillaHiZAdaptiveGate.LOW_YIELD_STREAK_TO_BACKOFF), backedOff);
+        assertTrue(backedOff.contains("hiZGateBuildsSkipped=2"), backedOff);
+
+        // reset() restarts the state machine but keeps the cumulative census totals.
+        gate.reset();
+        String afterReset = gate.censusFragment();
+        assertTrue(afterReset.contains("hiZGateState=ACTIVE"), afterReset);
+        assertTrue(afterReset.contains("hiZGateBuildsSkipped=2"), afterReset);
+    }
+
+    @Test
     void countGpuOccludedBitsMatchesBitByBit() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocate(16L);
