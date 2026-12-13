@@ -7462,6 +7462,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final int JM_TILE_SCAN_MAX_NAME = 8192;
     /** How many extent-matching textures one dump frame writes at most. */
     static final int JM_TILE_EXTENT_DUMP_MAX = 64;
+    /**
+     * The mip level the extent-mode dump also writes, beside level 0 (#1608): the parsed
+     * {@code facet.jm.tileDumpMipLevel=<n>} probe value, or 0 when unset. Every tile dump so
+     * far read level 0 only, while the tile sampler (mipmap LINEAR, reach 1) blends level 1
+     * in - so the content that could be whitening the disc was never observed. With the probe
+     * set, each dumped tile also writes {@code jm-tile-tex<name>-L<level>-frame-<id>.png} and
+     * one {@code FACET_JM_TILE_MIP} line.
+     */
+    static final int JM_TILE_DUMP_MIP_LEVEL = jmTileDumpMipLevel();
+
+    /** Reads the {@code facet.jm.tileDumpMipLevel} probe. */
+    static int jmTileDumpMipLevel() {
+        Integer value = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.tileDumpMipLevel");
+        return value != null && value.intValue() > 0 ? value.intValue() : 0;
+    }
 
     /**
      * The first frame id at which the tile dump may fire (q-facet-v040-1642, #1608):
@@ -7671,6 +7686,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (written) {
                     this.jmTileDumps++;
                     dumped++;
+                }
+                if (JM_TILE_DUMP_MIP_LEVEL > 0) {
+                    java.nio.file.Path mipPath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
+                            "jm-tile-tex" + textureName + "-L" + JM_TILE_DUMP_MIP_LEVEL
+                                    + "-frame-" + this.frame.frameId + ".png");
+                    boolean mipWritten = this.owner.facet$dumpTexturePngLevel(textureName,
+                            JM_TILE_DUMP_MIP_LEVEL, mipPath);
+                    System.out.println("[Facet] FACET_JM_TILE_MIP frame=" + this.frame.frameId
+                            + " tex=" + textureName
+                            + " level=" + JM_TILE_DUMP_MIP_LEVEL
+                            + " png=" + mipWritten + " file=" + mipPath.getFileName());
                 }
                 long[] identity = this.owner.facet$textureIdentity(textureName);
                 System.out.println("[Facet] FACET_JM_TILE frame=" + this.frame.frameId

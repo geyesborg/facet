@@ -167,6 +167,16 @@ public final class VulkanGlTexture {
     private static final boolean SAMPLER_DIAGNOSTICS =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.textureDiagnostics");
     /**
+     * Diagnostic A/B arm (#1608): when the {@code facet.vulkan.forceSamplerMaxLod0} probe is
+     * on, every mirror sampler is created with {@code maxLod 0} whatever its reach, so a run
+     * answers whether the colour a draw loses is lost in a mip level above 0 or already in the
+     * level-0 sample. The reach itself is left untouched ({@link #setSamplerReach} never
+     * lowers it, by design), so the arm lives at the one place a sampler is actually built.
+     * Off by default; production samplers are unchanged.
+     */
+    static final boolean FORCE_SAMPLER_MAX_LOD_0 =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.forceSamplerMaxLod0");
+    /**
      * Where the mirror-content dump writes, or {@code null} when it is off.
      * <p>
      * The question this answers is "what does the shader actually sample", which the source-side dump cannot: the pixels a
@@ -4011,7 +4021,7 @@ public final class VulkanGlTexture {
                     // The same number the patch census reports as the sampler's reach (SAMPLER_MAX_LOD): the clamp and
                     // the claim about which levels must not be stale move together or neither is a statement about
                     // this sampler.
-                    .maxLod((float) this.samplerMaxLod)
+                    .maxLod(FORCE_SAMPLER_MAX_LOD_0 ? 0.0f : (float) this.samplerMaxLod)
                     .borderColor(VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK)
                     .unnormalizedCoordinates(false);
             LongBuffer handle = stack.mallocLong(1);

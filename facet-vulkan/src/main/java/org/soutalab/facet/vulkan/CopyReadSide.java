@@ -770,6 +770,11 @@ final class CopyReadSide {
         return this.textureCopyService.facet$dumpTexturePng(textureName, path);
     }
 
+    /** The JM tile-texture dump's mip-level write: one level of a GL name's held mirror (#1608). */
+    boolean facet$dumpTexturePngLevel(int textureName, int mipLevel, java.nio.file.Path path) {
+        return this.textureCopyService.facet$dumpTexturePngLevel(textureName, mipLevel, path);
+    }
+
     /** The JM sampler-seat bisection's identity read: a GL name's held mirror handles (#1608). */
     long[] facet$textureIdentity(int textureName) {
         return this.textureCopyService.facet$textureIdentity(textureName);
