@@ -21,12 +21,14 @@ import org.soutalab.facet.vulkan.nativecomp.PanoramaCommandSink;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT;
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_LOAD_OP_CLEAR;
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_LOAD_OP_LOAD;
 import static org.lwjgl.vulkan.VK10.VK_ATTACHMENT_STORE_OP_STORE;
+import static org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 import static org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_R8G8B8A8_UNORM;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT;
@@ -46,6 +48,7 @@ import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 import static org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+import static org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 import static org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
 import static org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT;
 import static org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED;
@@ -60,6 +63,7 @@ import static org.lwjgl.vulkan.VK10.vkBindImageMemory;
 import static org.lwjgl.vulkan.VK13.vkCmdBeginRendering;
 import static org.lwjgl.vulkan.VK10.vkCmdCopyBufferToImage;
 import static org.lwjgl.vulkan.VK10.vkCmdCopyImage;
+import static org.lwjgl.vulkan.VK10.vkCmdCopyImageToBuffer;
 import static org.lwjgl.vulkan.VK13.vkCmdEndRendering;
 import static org.lwjgl.vulkan.VK10.vkCreateBuffer;
 import static org.lwjgl.vulkan.VK10.vkCreateImage;
@@ -140,6 +144,8 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     private long compositeImage;
     private long compositeMemory;
     private long compositeView;
+    private long readbackBuffer;
+    private long readbackMemory;
     private FullscreenPassPipeline facePipeline;
     private FullscreenPassPipeline blurPipeline;
     private FullscreenPassPipeline compositePipeline;
@@ -147,6 +153,11 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
 
     private VkCommandBuffer cmd;
     private MemoryStack frameStack;
+    private boolean stageReadbackThisFrame;
+    private boolean copiedFacesThisFrame;
+    private boolean copiedBlurThisFrame;
+    private boolean copiedCompositeThisFrame;
+    private int stageReadbackFramesLogged;
 
     public PanoramaVulkanSink(VulkanContext context, FacePixels faces) {
         this.context = context;
@@ -176,11 +187,19 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         if (cmd != null) {
             throw new IllegalStateException("panorama frame already open");
         }
+        stageReadbackThisFrame = PanoramaStageReadback.shouldCapture(
+                PanoramaStageReadback.isEnabled(),
+                stageReadbackFramesLogged,
+                PanoramaStageReadback.frameLimit());
+        copiedFacesThisFrame = false;
+        copiedBlurThisFrame = false;
+        copiedCompositeThisFrame = false;
         frameStack = MemoryStack.stackPush();
         try {
             ensureResources(frameStack);
             cmd = context.beginCommands();
         } catch (RuntimeException | Error e) {
+            stageReadbackThisFrame = false;
             frameStack.close();
             frameStack = null;
             throw e;
@@ -221,10 +240,15 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     vkCmdEndRendering(cmd);
                 }
             }
-            transition(stack, workImageA, 1,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
-                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            if (stageReadbackThisFrame) {
+                recordStageCopy(stack, workImageA, PanoramaStageReadback.STAGE_FACES);
+                copiedFacesThisFrame = true;
+            } else {
+                transition(stack, workImageA, 1,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
         }
     }
 
@@ -275,10 +299,15 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             } finally {
                 vkCmdEndRendering(cmd);
             }
-            transition(stack, workImageA, 1,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
-                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            if (stageReadbackThisFrame && iteration == NativePanoramaPlan.BLUR_ITERATIONS - 1) {
+                recordStageCopy(stack, workImageA, PanoramaStageReadback.STAGE_BLUR);
+                copiedBlurThisFrame = true;
+            } else {
+                transition(stack, workImageA, 1,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
         }
     }
 
@@ -302,10 +331,15 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             } finally {
                 vkCmdEndRendering(cmd);
             }
-            transition(stack, compositeImage, 1,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
-                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            if (stageReadbackThisFrame) {
+                recordStageCopy(stack, compositeImage, PanoramaStageReadback.STAGE_COMPOSITE);
+                copiedCompositeThisFrame = true;
+            } else {
+                transition(stack, compositeImage, 1,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            }
         }
     }
 
@@ -314,8 +348,14 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         requireCmd();
         VkCommandBuffer finished = cmd;
         cmd = null;
+        boolean doReadback = stageReadbackThisFrame && readbackMemory != 0
+                && copiedFacesThisFrame && copiedBlurThisFrame && copiedCompositeThisFrame;
+        stageReadbackThisFrame = false;
         try {
             context.endCommands(finished);
+            if (doReadback) {
+                emitStageReadback(frameStack);
+            }
         } finally {
             frameStack.close();
             frameStack = null;
@@ -358,10 +398,14 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             workMemoryB = b[1];
             workViewB = createView(workImageB, VK_IMAGE_VIEW_TYPE_2D, 1, stack);
             long[] c = createImage(1, VK_IMAGE_USAGE_SAMPLED_BIT
+                    | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
                     | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, stack);
             compositeImage = c[0];
             compositeMemory = c[1];
             compositeView = createView(compositeImage, VK_IMAGE_VIEW_TYPE_2D, 1, stack);
+        }
+        if (stageReadbackThisFrame && readbackBuffer == 0) {
+            createReadbackBuffer(stack);
         }
         if (facePipeline == null) {
             byte[] vert = SpirvShaders.loadBytes(SpirvShaders.PANORAMA_FULLSCREEN_VERTEX);
@@ -528,8 +572,105 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
         }
     }
 
+    private void createReadbackBuffer(MemoryStack stack) {
+        long buffer = 0;
+        long memory = 0;
+        try {
+            LongBuffer handle = stack.mallocLong(1);
+            int total = FACE_BYTES * PanoramaStageReadback.STAGE_COUNT;
+            VkBufferCreateInfo bufferInfo = VkBufferCreateInfo.calloc(stack).sType$Default()
+                    .size(total).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK_SHARING_MODE_EXCLUSIVE);
+            check(vkCreateBuffer(device, bufferInfo, null, handle), "panorama stage readback buffer");
+            buffer = handle.get(0);
+            VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
+            vkGetBufferMemoryRequirements(device, buffer, requirements);
+            VkMemoryAllocateInfo allocate = VkMemoryAllocateInfo.calloc(stack).sType$Default()
+                    .allocationSize(requirements.size())
+                    .memoryTypeIndex(context.memoryTypeIndex(requirements.memoryTypeBits(),
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            "panorama stage readback"));
+            check(VulkanContext.allocateMemory(device, allocate, handle, "panoramaStageReadback"),
+                    "panorama stage readback memory");
+            memory = handle.get(0);
+            check(vkBindBufferMemory(device, buffer, memory, 0), "panorama stage readback bind");
+            readbackBuffer = buffer;
+            readbackMemory = memory;
+            buffer = 0;
+            memory = 0;
+        } finally {
+            if (buffer != 0) {
+                vkDestroyBuffer(device, buffer, null);
+            }
+            if (memory != 0) {
+                VulkanContext.freeMemory(device, memory);
+            }
+        }
+    }
+
+    /**
+     * Records a layout transition to TRANSFER_SRC, a copy of the 256x256 stage image
+     * into its slot in {@link #readbackBuffer}, and the transition to SHADER_READ_ONLY
+     * so downstream consumers see the exact same image layout as when readback is off.
+     */
+    private void recordStageCopy(MemoryStack stack, long image, int stageIndex) {
+        transition(stack, image, 1,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        VkBufferImageCopy.Buffer region = VkBufferImageCopy.calloc(1, stack);
+        region.get(0).bufferOffset((long) stageIndex * FACE_BYTES)
+                .bufferRowLength(0).bufferImageHeight(0);
+        region.get(0).imageSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1);
+        region.get(0).imageExtent().set(SIZE, SIZE, 1);
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readbackBuffer, region);
+        transition(stack, image, 1,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    }
+
+    /**
+     * Maps {@link #readbackMemory} after {@link VulkanContext#endCommands(VkCommandBuffer)}
+     * has waited on the submit fence, computes mean RGBA for all three stages, and prints
+     * one {@code FACET_PANORAMA_STAGE} line per stage. Never throws into the frame path.
+     */
+    private void emitStageReadback(MemoryStack stack) {
+        int total = FACE_BYTES * PanoramaStageReadback.STAGE_COUNT;
+        int pixels = SIZE * SIZE;
+        boolean mapped = false;
+        try {
+            org.lwjgl.PointerBuffer data = stack.mallocPointer(1);
+            check(vkMapMemory(device, readbackMemory, 0, total, 0, data), "panorama stage readback map");
+            mapped = true;
+            ByteBuffer bytes = MemoryUtil.memByteBuffer(data.get(0), total);
+            int frame = ++stageReadbackFramesLogged;
+            for (int stage = 0; stage < PanoramaStageReadback.STAGE_COUNT; stage++) {
+                PanoramaStageReadback.MeanRgba mean = PanoramaStageReadback.computeMeanRgba(
+                        bytes, stage * FACE_BYTES, pixels);
+                System.out.println(PanoramaStageReadback.formatLine(
+                        frame, uploadedGeneration, PanoramaStageReadback.STAGE_NAMES[stage],
+                        SIZE, SIZE, mean));
+            }
+        } catch (Throwable failure) {
+            System.out.println("[Facet] FACET_PANORAMA_STAGE failed: " + failure);
+        } finally {
+            if (mapped) {
+                vkUnmapMemory(device, readbackMemory);
+            }
+        }
+    }
+
     /** Destroys device objects; call only when the device is idle. */
     public void close() {
+        if (readbackBuffer != 0) {
+            vkDestroyBuffer(device, readbackBuffer, null);
+            readbackBuffer = 0;
+        }
+        if (readbackMemory != 0) {
+            VulkanContext.freeMemory(device, readbackMemory);
+            readbackMemory = 0;
+        }
         if (facePipeline != null) {
             facePipeline.delete();
             blurPipeline.delete();
