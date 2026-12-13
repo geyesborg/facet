@@ -41,6 +41,8 @@ class ShadowPassMetricsContractTest {
 
     private static final String FRONTEND =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
+    private static final String DRAW_STAGE =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/TerrainDrawStage.java";
     private static final String CENSUS =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/ShadowVertexCensus.java";
     private static final String EXECUTOR =
@@ -182,5 +184,31 @@ class ShadowPassMetricsContractTest {
         ShadowVertexCensus.noteMeasuredShadowPipelineStats(-1L, 0L, -1L);
         assertEquals(0.0, ShadowVertexCensus.measuredShadowVsPerQuad(), 0.0,
                 "no primitives means no measured rate, not a divide-by-zero");
+    }
+
+    @Test
+    void cpuShadowPathWiresOpaqueShadowSampleAndEmitsUnconditionallyOnIgpu() throws IOException {
+        String stage = read(DRAW_STAGE);
+        assertEquals(1, occurrences(stage, "ShadowVertexCensus.noteCpuShadowCullSample("),
+                "TerrainDrawStage must feed CPU opaque shadow pass samples to ShadowVertexCensus");
+        assertTrue(stage.contains("if (kind.isShadow() && !translucent)"),
+                "CPU shadow pass sample must cover opaque shadow passes (SHADOW_SOLID/SHADOW_CUTOUT) only");
+
+        ShadowVertexCensus.resetForTest();
+        try {
+            // Simulate iGPU K3 retreat: gpuShadowSamples stays 0, CPU opaque shadow pass runs.
+            assertEquals(0L, ShadowVertexCensus.gpuShadowSamples());
+            ShadowVertexCensus.noteCpuShadowCullSample(1L, 422, 185L, 280L, 48_000L);
+            ShadowVertexCensus.noteCpuShadowCullSample(1L, 422, 185L, 140L, 13_852L);
+            assertTrue(ShadowVertexCensus.reportShadowPassIfDue(1L),
+                    "FACET_SHADOW_PASS must emit unconditionally on CPU shadow path when gpuShadowSamples == 0");
+            String line = ShadowVertexCensus.formatShadowPassLine(1L);
+            assertTrue(line.contains("cullPath=cpu"), line);
+            assertTrue(line.contains("shadowSections=185"), line);
+            assertTrue(line.contains("shadowQuads=61852"), line);
+            assertTrue(line.contains("shadowVertices4x=247408"), line);
+        } finally {
+            ShadowVertexCensus.resetForTest();
+        }
     }
 }

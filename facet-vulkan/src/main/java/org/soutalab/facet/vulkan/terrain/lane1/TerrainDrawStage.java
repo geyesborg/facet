@@ -1595,6 +1595,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         Lane1SinkTrace.noteCpuPass(kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(),
                 layer, count, quads);
         ShadowVertexCensus.noteStagePass(kind.isShadow(), count, quads);
+        if (kind.isShadow() && !translucent) {
+            ShadowVertexCensus.noteCpuShadowCullSample(
+                    activeFrameId, store.slotView().activeCount, cacheCount, count, quads);
+        }
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkDraw");
     }
 
