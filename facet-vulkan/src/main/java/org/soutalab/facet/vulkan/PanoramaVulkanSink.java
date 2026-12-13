@@ -14,6 +14,7 @@ import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.lwjgl.vulkan.VkRenderingAttachmentInfo;
 import org.lwjgl.vulkan.VkRenderingInfo;
 import org.lwjgl.vulkan.VkSamplerCreateInfo;
+import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.nativecomp.NativePanoramaPlan;
 import org.soutalab.facet.core.nativecomp.PanoramaNativeGate;
 import org.soutalab.facet.vulkan.nativecomp.PanoramaCommandSink;
@@ -274,11 +275,13 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     ByteBuffer push = stack.malloc(PUSH_BYTES);
                     double pitchDeg = Math.sin(panoramaTimer / 400.0) * 25.0 + 20.0;
                     double yawDeg = -panoramaTimer * 0.1;
+                    int diagFace = FacetDebugFlags.probeInt(
+                            "facet.debug.panoramaFacesDiagFace", -1);
                     push.asFloatBuffer()
                             .put(0, (float) Math.toRadians(pitchDeg))
                             .put(1, (float) Math.toRadians(yawDeg))
-                            .put(2, 0.0f)
-                            .put(3, 0.0f);
+                            .put(2, diagFace >= 0 ? 1.0f : 0.0f)
+                            .put(3, (float) Math.max(diagFace, 0));
                     facePipeline.draw(cmd, stack, null, push, set);
                 } finally {
                     vkCmdEndRendering(cmd);
@@ -456,7 +459,9 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             facePipeline = new FullscreenPassPipeline(context, vert,
                     SpirvShaders.loadBytes(SpirvShaders.PANORAMA_FACES_FRAGMENT),
                     1, PUSH_BYTES, false, false, FORMAT, org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED,
-                    FACES_BLEND, false, false, org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS,
+                    FacetDebugFlags.probeBool("facet.debug.panoramaFacesNoBlend")
+                            ? NO_BLEND : FACES_BLEND,
+                    false, false, org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS,
                     VulkanCullState.NONE);
             blurPipeline = new FullscreenPassPipeline(context, vert,
                     SpirvShaders.loadBytes(SpirvShaders.PANORAMA_BLUR_FRAGMENT),

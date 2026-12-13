@@ -7,7 +7,7 @@
 // Rx(180 deg) * Rz(90 deg) * translate(jitter) * Rx(pitch) * Ry(yaw)
 // * Rface(face), where
 // pitch = sin(timer/400)*25+20 deg, yaw = -timer*0.1 deg, and Rface rotates the
-// base quad (plane z=+1, tex u=(x+1)/2, v=(1-y)/2) by Ry(90/180/-90 deg) for
+// base quad (plane z=+1, tex u=(x+1)/2, v=(y+1)/2) by Ry(90/180/-90 deg) for
 // faces 1-3 and Rx(+90/-90 deg) for faces 4-5. The 64 passes differ only by a
 // sub-texel jitter translation and accumulate with alpha 1/(k+1), i.e. they are
 // a jittered average of one and the same projection; the seven rotate-and-blur
@@ -20,7 +20,12 @@
 // GuiMainMenu.drawPanorama: base rotations at GuiMainMenu.java:400-401,
 // face rotations :425-447, tex (0,0)/(1,0)/(1,1)/(0,1) at :452-455.)
 //
-// push.data.xy = (pitch, yaw) in radians; push.data.zw unused.
+// push.data.xy = (pitch, yaw) in radians. push.data.zw is the #1178 faces-stage
+// diagnostic knob (q-facet-v040-1686, opt-in via the facet.debug.panoramaFacesDiagFace
+// probes token): when push.data.z > 0.5 the pass ignores the projection and
+// outputs array layer int(push.data.w) with identity UVs, so the faces-stage
+// readback mean must equal that face's raw decoded mean if the
+// decode -> upload -> sampling -> readback chain is lossless.
 layout(set = 0, binding = 0) uniform sampler2DArray u_Faces;
 layout(push_constant) uniform Push { vec4 data; } push;
 layout(location = 0) in vec2 v_Uv;
@@ -47,6 +52,10 @@ vec3 faceLocal(int face, vec3 d) {
 }
 
 void main() {
+    if (push.data.z > 0.5) {
+        o_Color = vec4(texture(u_Faces, vec3(v_Uv, float(int(push.data.w + 0.5)))).rgb, 1.0);
+        return;
+    }
     // Work-image texel -> GL NDC of the vanilla 256x256 viewport (the work
     // image's row 0 is the framebuffer's top row).
     vec2 ndc = vec2(v_Uv.x * 2.0 - 1.0, 1.0 - v_Uv.y * 2.0);
@@ -65,7 +74,7 @@ void main() {
         vec3 local = faceLocal(face, dir);
         if (local.z > 0.0 && abs(local.x) <= local.z && abs(local.y) <= local.z) {
             vec2 uv = vec2(0.5 + 0.5 * local.x / local.z,
-                           0.5 - 0.5 * local.y / local.z);
+                           0.5 + 0.5 * local.y / local.z);
             color = texture(u_Faces, vec3(uv, float(face))).rgb;
             break;
         }
