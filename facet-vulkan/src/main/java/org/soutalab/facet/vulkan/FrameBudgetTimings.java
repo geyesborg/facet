@@ -568,6 +568,26 @@ public final class FrameBudgetTimings {
     /** All-thread CPU snapshot taken at the frame boundary opening the current tail interval. */
     private static FrameTailTimings.ThreadCpuSnapshot tailCpuStart;
     private static long tailCpuClientId = -1L;
+    /**
+     * The tail sample's client-CPU split by processing stage, filed beside each
+     * tail sample for {@link FrameTailTimings}' {@code loopTailStageCpuMs}
+     * (q-facet-v040-1735): the client thread's own CPU clock read at the same
+     * boundary that opens the tail, at the swap-point flush and at the
+     * frame-boundary submit's completion (the two stage marks below), and at
+     * the present that closes the tail. The 1732 leg proved the type-B
+     * {@code unnamed} remainder is client CPU outside the named spans; these
+     * checkpoints say which stage of the tail burned it.
+     */
+    private static final long[] loopTailStageRenderCpuRing = new long[CAPACITY];
+    private static final long[] loopTailStageFlushSubmitCpuRing = new long[CAPACITY];
+    private static final long[] loopTailStagePresentCpuRing = new long[CAPACITY];
+    private static final long[] loopTailStageRestCpuRing = new long[CAPACITY];
+    /** Client-thread CPU clock at the boundary opening the current tail interval; -1 when unmeasured. */
+    private static long tailStageCpuStart = -1L;
+    /** Client-thread CPU clock at the current tail's swap-point flush; -1 until {@link #tailStageSwapStarted()}. */
+    private static long tailStageSwapCpu = -1L;
+    /** Client-thread CPU clock at the current tail's boundary submit; -1 until {@link #tailStageSubmitDone()}. */
+    private static long tailStageSubmitCpu = -1L;
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -642,6 +662,52 @@ public final class FrameBudgetTimings {
                 loopTailOtherCpuRing[slot], loopTailTopCpuRing[slot]};
     }
 
+    /**
+     * {@return the most recently filed tail sample's client-CPU split by stage},
+     * in {@link FrameTailTimings#tailStageSegments} order (render, flushSubmit,
+     * present, rest) - or all -1 when no tail sample has been filed yet, or its
+     * stage checkpoints were not all taken.
+     */
+    static long[] lastTailStageCpu() {
+        if (loopTailSamples <= 0) {
+            return new long[] {-1L, -1L, -1L, -1L};
+        }
+        int slot = (loopTailSamples - 1) % CAPACITY;
+        return new long[] {loopTailStageRenderCpuRing[slot], loopTailStageFlushSubmitCpuRing[slot],
+                loopTailStagePresentCpuRing[slot], loopTailStageRestCpuRing[slot]};
+    }
+
+    /**
+     * Marks the tail stage boundary at the swap point: the frame's rendering is
+     * done and its boundary flush is about to run. Called from the coordinator's
+     * swap-point flush head, on the client thread, once per presented frame; the
+     * first mark inside an open tail interval wins, so a flush the present path
+     * re-enters cannot move the stage boundary. A no-op while no tail interval
+     * is open or the tail instrument is unarmed - the CPU clock read is the
+     * diagnostic's price, never a shipping one.
+     */
+    public static void tailStageSwapStarted() {
+        if (loopBoundaryNanos == 0L || tailStageSwapCpu >= 0L || !FrameTailTimings.armed()) {
+            return;
+        }
+        tailStageSwapCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+    }
+
+    /**
+     * Marks the tail stage boundary at the frame-boundary submit's completion:
+     * the flush stage ends and the present stage (batched-submit flush, retired
+     * cleanups, the present body) begins. Called from the swap-point flush body
+     * right after it files the submit span, on the client thread; the first
+     * mark inside an open tail interval wins. A no-op under the same conditions
+     * as {@link #tailStageSwapStarted()}.
+     */
+    public static void tailStageSubmitDone() {
+        if (loopBoundaryNanos == 0L || tailStageSubmitCpu >= 0L || !FrameTailTimings.armed()) {
+            return;
+        }
+        tailStageSubmitCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+    }
+
     /** {@return the name of the thread behind the last tail sample's topOther CPU}, or null. */
     static String lastTailTopThreadName() {
         if (loopTailSamples <= 0) {
@@ -708,6 +774,13 @@ public final class FrameBudgetTimings {
         // the outside split above). Armed-only, for the same reason.
         tailCpuStart = FrameTailTimings.armed() ? FrameTailTimings.snapshotAllThreadCpu() : null;
         tailCpuClientId = Thread.currentThread().threadId();
+        // The stage split's opening checkpoint rides the same boundary and the
+        // same arming (q-facet-v040-1735): the client thread's own CPU clock,
+        // read here, is what the swap and submit marks diff against.
+        tailStageCpuStart = FrameTailTimings.armed()
+                ? WinHeadSlowTimings.currentThreadCpuNanos() : -1L;
+        tailStageSwapCpu = -1L;
+        tailStageSubmitCpu = -1L;
         if (loopOutsideSamples > 0 && loopOutsideSamples % REPORT_EVERY_FRAMES == 0
                 && loopSpanLines < MAX_LINES) {
             loopSpanLines++;
@@ -736,6 +809,16 @@ public final class FrameBudgetTimings {
                 loopTailTopCpuRing[slot] = threadCpu[3];
                 loopTailTopNameRing[slot] = FrameTailTimings.snapshotThreadName(cpuEnd, threadCpu[4]);
                 tailCpuStart = null;
+                long[] stageCpu = FrameTailTimings.tailStageSegments(tailStageCpuStart,
+                        tailStageSwapCpu, tailStageSubmitCpu,
+                        WinHeadSlowTimings.currentThreadCpuNanos(), threadCpu[0]);
+                loopTailStageRenderCpuRing[slot] = stageCpu[0];
+                loopTailStageFlushSubmitCpuRing[slot] = stageCpu[1];
+                loopTailStagePresentCpuRing[slot] = stageCpu[2];
+                loopTailStageRestCpuRing[slot] = stageCpu[3];
+                tailStageCpuStart = -1L;
+                tailStageSwapCpu = -1L;
+                tailStageSubmitCpu = -1L;
                 loopTailSamples++;
             }
             loopBoundaryNanos = 0L;

@@ -2376,6 +2376,11 @@ public void setLastFrameReachedQueue(boolean reached) {
      * for that caller.
      */
     public void facet$flushPendingAtFrameBoundary() {
+        // The tail instrument's render/flush stage boundary (q-facet-v040-1735):
+        // the swap point is where the frame's rendering stage ends, and this
+        // flush is its first act. A no-op unless a tail interval is open and
+        // the instrument is armed.
+        FrameBudgetTimings.tailStageSwapStarted();
         // M-6 wired (FL-1 F-5): the frame-boundary drain records into the single flush census.
         // The body's drain goes through flushPendingBeforeGlDraw directly (not the stamped
         // funnel), so this entry note is the drain's only census record - no double count.
@@ -2452,6 +2457,10 @@ public void setLastFrameReachedQueue(boolean reached) {
             long finishNanos = System.nanoTime() - finishStart;
             this.boundarySubmitNanos += finishNanos;
             FrameBudgetTimings.addSubmit(finishNanos);
+            // The tail instrument's flush/present stage boundary
+            // (q-facet-v040-1735): the boundary submit just completed, so the
+            // flush stage ends here and the present stage begins.
+            FrameBudgetTimings.tailStageSubmitDone();
             this.boundaryFrames++;
             if (this.boundaryFrames % 600 == 0) {
                 System.out.println("[Facet] FACET_BOUNDARY_SPLIT frames=" + this.boundaryFrames
