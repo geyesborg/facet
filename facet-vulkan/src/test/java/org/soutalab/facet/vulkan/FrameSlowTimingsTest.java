@@ -136,6 +136,30 @@ class FrameSlowTimingsTest {
     }
 
     @Test
+    void theFiledTickIndexIsTheFrameTailInstrumentsOwnCounter() {
+        // The frameTail defect's sibling (issue #1654): the filing path in FrameBudgetTimings
+        // sourced this instrument's tick index from TickTimings.currentTickIndex(), which stays
+        // 0 while TickTimings' own switches are off - and this instrument arms on its own probe
+        // alone, so a frameSlow-only run printed tick=0 on every line and, because the line
+        // budget splits on tickIndex > 0, filed every warm frame against the small pre-tick
+        // budget. The supply is now FrameTailTimings' own counter: it advances on a world
+        // tick's head hook even on this unarmed test JVM, so frames filed with it draw on the
+        // warm budget past the pre-tick budget's size.
+        FrameTailTimings.tickStarted(true);
+        long tickIndex = FrameTailTimings.currentTickIndex();
+        assertTrue(tickIndex > 0L, "a world tick must advance the supply counter even unarmed");
+        FrameSlowTimings.LineBudget budget = new FrameSlowTimings.LineBudget();
+        FrameSlowTimings.Frame frame = spikeFrame();
+        frame.tickIndex = tickIndex;
+        for (int i = 0; i < FrameSlowTimings.MAX_PRE_TICK_LINES + 1; i++) {
+            assertNotNull(FrameSlowTimings.evaluate(frame, budget),
+                    "warm frame " + i + " must draw on the warm budget, not the pre-tick one");
+        }
+        String line = FrameSlowTimings.formatLine(frame);
+        assertTrue(line.contains("tick=" + tickIndex), line);
+    }
+
+    @Test
     void theLineBudgetPrintsABoundedNumberAndCountsTheRest() {
         FrameSlowTimings.LineBudget budget = new FrameSlowTimings.LineBudget();
         for (int i = 0; i < FrameSlowTimings.MAX_LINES; i++) {

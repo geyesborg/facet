@@ -938,7 +938,12 @@ public final class FrameBudgetTimings {
         if (FrameSlowTimings.armed()) {
             // The tail instrument files against this frame's own accumulators, so it reads them
             // here, after the rings take their copies and before the resets below clear them.
-            String tailLine = FrameSlowTimings.noteFrame(written, TickTimings.currentTickIndex(),
+            // The tick index is FrameTailTimings' own counter, never TickTimings': that counter
+            // stays 0 while TickTimings' own switches are off, and FrameSlowTimings arms on its
+            // own probe alone, so a frameSlow-only run printed tick=0 on every line and filed
+            // every warm frame against the pre-tick line budget (issue #1654, the frameTail
+            // defect's sibling).
+            String tailLine = FrameSlowTimings.noteFrame(written, FrameTailTimings.currentTickIndex(),
                     frameNanos, sample, currentWinHeadWorst, lastOutsideParts(),
                     TickTimings.lastTickTotalNanos());
             if (tailLine != null) {

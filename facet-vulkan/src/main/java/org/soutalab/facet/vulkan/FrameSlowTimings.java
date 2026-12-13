@@ -141,6 +141,14 @@ public final class FrameSlowTimings {
      * while {@link #armed()}. The CPU/GC snapshots advance on every armed frame, printed or not: the
      * deltas a slow frame reports must be that frame's own, not the sum since the last printed line.
      *
+     * @param tickIndex    the tick counter the filing path supplies: {@link FrameTailTimings}' own
+     *                     counter, which advances on every world tick whether or not any tick
+     *                     instrument is armed. It must never be sourced from
+     *                     {@link TickTimings#currentTickIndex()}: that counter stays 0 while
+     *                     {@code TickTimings}' own switches are off, and this instrument arms on
+     *                     its own probe alone, so a frameSlow-only run would print {@code tick=0}
+     *                     on every line and file every warm frame against the pre-tick line
+     *                     budget (issue #1654, the frameTail defect's sibling)
      * @param split        the frame's budget split, in {@link FrameBudgetTimings#split} order
      * @param outsideParts the loop span's outside sample this boundary filed, in
      *                     {@link FrameBudgetTimings#lastOutsideParts} order; negative entries are
