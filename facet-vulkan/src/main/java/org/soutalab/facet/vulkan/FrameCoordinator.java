@@ -666,6 +666,19 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return recording;
     }
 
+    /**
+     * Native panorama present seat (#1609 step 3): forwards the sink's
+     * completed composite to the funnel, which draws it into the frame's
+     * presented target in-frame. No-op before a coordinator exists.
+     */
+    public static void compositePanoramaNativeAny(PanoramaVulkanSink sink) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || authority.funnel == null || sink == null) {
+            return;
+        }
+        authority.funnel.compositePanoramaNative(sink);
+    }
+
     /** Whether any coordinator's main target is the borrowed present image (the far seats' read). */
     public static boolean mainTargetBorrowedAny() {
         FrameCoordinator authority = packWindowAuthority;
@@ -3275,6 +3288,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 this.reports.record("reference render: the Vulkan backend is not installed, so the frame is OpenGL");
             } else {
                 org.soutalab.facet.vulkan.FacetBackends.install(this.owner);
+                org.soutalab.facet.vulkan.PanoramaSinkRegistry.noteLiveContext(this.context);
             }
 
         }

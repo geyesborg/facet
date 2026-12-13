@@ -16,7 +16,9 @@ import java.util.List;
  *
  * <ul>
  *   <li>all six faces live in one array texture;</li>
- *   <li>the 64 jittered passes are recorded as two draws over static geometry;</li>
+ *   <li>the 64 jittered passes collapse into one analytic cube-projection
+ *       draw that samples all six faces per texel (the passes differ only by
+ *       a sub-texel jitter translation; #1178 redesign, q-facet-v040-1682);</li>
  *   <li>each blur iteration is a copy plus blur draws inside the same command
  *       buffer, separated by barriers — never a submit boundary;</li>
  *   <li>the composite quad is recorded last, at exactly the frame point capture
@@ -61,8 +63,8 @@ public final class NativePanoramaPlan {
     public static final int FACE_SIZE = 256;
     /** Jittered cube passes vanilla performs per face render. */
     public static final int JITTER_PASSES = 64;
-    /** Draws the jittered passes collapse into over static geometry. */
-    public static final int FACE_DRAWS = 2;
+    /** Draws the jittered passes collapse into (one analytic projection draw). */
+    public static final int FACE_DRAWS = 1;
     /** Rotate-and-blur iterations (the seven serialized copies of the capture path). */
     public static final int BLUR_ITERATIONS = 7;
     /** The plan's defining invariant: one queue submission per panorama frame. */

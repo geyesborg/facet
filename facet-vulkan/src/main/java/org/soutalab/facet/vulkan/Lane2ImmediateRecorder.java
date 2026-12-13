@@ -9078,6 +9078,149 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /**
+     * Native panorama present seat (#1609 step 3): draws the sink's completed
+     * composite image into this frame's presented target, in-frame, in the
+     * {@link HudCacheCompositePass} shape. The sink keeps its standalone
+     * submit (its fence wait leaves the composite in
+     * {@code SHADER_READ_ONLY_OPTIMAL}, ready to sample); every write to the
+     * presented image happens here, inside the frame's own submission, so the
+     * present borrow's acquire is waited by that submission alone.
+     * Modelled on {@code facet$compositeHudCacheFront}; when the unified
+     * frame recording is already open (the usual case at drawScreen head,
+     * after the screen bracket's opener) the draw is recorded in place and
+     * only the dynamic-state trackers are reset.
+     */
+    public void compositePanoramaNative(PanoramaVulkanSink sink) {
+        if (sink == null || sink.compositeImage() == 0L || sink.compositeView() == 0L) {
+            return;
+        }
+        if (this.frame.gpuStalled || this.immediateWindowBusy || this.frameTarget == null) {
+            return;
+        }
+        if (this.frame.commandState.inRenderPass()
+                || (this.frame.commandState.recording() && !this.frame.frameBufferOpen)) {
+            return;
+        }
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) {
+            return;
+        }
+        GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
+                ? (GllessFrameTarget) this.frameTarget : null;
+        boolean dstDisplayOrder = gllessTarget != null && gllessTarget.hasLivePresentBorrow();
+        if (gllessTarget != null) {
+            // First-touch bootstrap (q-facet-v040-1680): on a native-RENDER menu
+            // frame this seat is the frame's first attachment of its own colour
+            // image - the capture draw that used to attach it first is
+            // suppressed - and both forms below record the acquire into a frame
+            // buffer, while recordAcquireBarriers advances the tracked layout
+            // to COLOR_RENDER_LAYOUT at record time, ahead of any submission.
+            // After a borrow-only stretch (title screens under direct present,
+            // bypassed back to the owned image by a readback frame) the owned
+            // image can still be in UNDEFINED here, and the first later draw
+            // sampling the published frame name then faces a descriptor written
+            // for COLOR_ATTACHMENT_OPTIMAL against an image no submitted
+            // command buffer has ever transitioned
+            // (VUID-vkCmdDraw-None-09600, twice on the q-1677 leg, with the
+            // stage-readback instrument on and off). The publication route's
+            // bootstrap completes that first transition in its own submission
+            // before anything here records; it is a no-op in every settled
+            // state and never runs over a live borrow.
+            gllessTarget.initializeFrameImageForSampling();
+        }
+        if (this.frame.commandState.recording() && this.frame.frameBufferOpen) {
+            // In-place form. The recording being open does NOT imply the frame
+            // target's acquire barriers ran: the panorama wiring opens the
+            // recording through facet$ensureFrameRecording, which is only the
+            // beginFrame pair, so at this seat the composite can be the first
+            // attachment of the frame - with a live present borrow the
+            // destination is still in PRESENT_SRC_KHR and the composite's
+            // vkCmdBeginRendering is invalid (measured on the q-1655 leg:
+            // VUID-vkCmdBeginRendering-pRenderingInfo-09592 x20, followed by
+            // VUID-VkImageMemoryBarrier-oldLayout-01197 x20 when the frame's
+            // own acquire barrier then named PRESENT_SRC_KHR against the
+            // layout the invalid rendering had already used). Record the
+            // acquire/release pair here, exactly as the standalone form below
+            // does: in steady state both are self-transition memory barriers,
+            // so a frame whose acquire already ran is unaffected.
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                if (gllessTarget != null) {
+                    gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                }
+                if (this.hudCacheCompositePass == null) {
+                    this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
+                }
+                boolean composited = this.hudCacheCompositePass.record(
+                        this.frame.commandBuffer, stack,
+                        sink.compositeImage(), sink.compositeView(),
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
+                        this.targetWidth, this.targetHeight, dstDisplayOrder);
+                if (composited) {
+                    facet$resetDynamicStateTrackers();
+                }
+                if (gllessTarget != null) {
+                    gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordReleaseBarriers(this.frame.commandBuffer);
+                }
+            }
+            return;
+        }
+        this.immediateWindowBusy = true;
+        boolean opened = false;
+        try {
+            this.frame.frameSubmitReachedQueue = false;
+            this.frameTarget.beginFrame();
+            opened = true;
+            this.windowOpen = true;
+            this.frame.beginFrame(false);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                if (gllessTarget != null) {
+                    gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                }
+                if (this.hudCacheCompositePass == null) {
+                    this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
+                }
+                boolean composited = this.hudCacheCompositePass.record(
+                        this.frame.commandBuffer, stack,
+                        sink.compositeImage(), sink.compositeView(),
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
+                        this.targetWidth, this.targetHeight,
+                        gllessTarget != null && gllessTarget.hasLivePresentBorrow());
+                if (composited) {
+                    facet$resetDynamicStateTrackers();
+                }
+                if (gllessTarget != null) {
+                    gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordReleaseBarriers(this.frame.commandBuffer);
+                }
+            }
+            org.soutalab.facet.vulkan.FrameCoordinator.Submission submission = this.frame.submitCommands();
+            if (facet$windowPollNeeded(submission)) {
+                this.frame.facet$pollCompletedSlots();
+            }
+            this.frameTarget.endFrame();
+            opened = false;
+        } finally {
+            this.windowOpen = false;
+            if (opened) {
+                try {
+                    this.frameTarget.endFrame();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup on abort.
+                }
+            }
+            this.immediateWindowBusy = false;
+        }
+    }
+
     void facet$destroyHudCacheComposite() {
         this.hudCacheRedirectActive = false;
         this.hudCacheOverrideSuspendedOffMain = false;
