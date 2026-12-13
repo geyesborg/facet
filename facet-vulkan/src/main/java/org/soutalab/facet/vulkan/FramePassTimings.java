@@ -369,6 +369,17 @@ public final class FramePassTimings {
             // report-only, members of no split - the same rule as their parents.
             "tdsWalkFetch", "tdsWalkAxisCull",
             "tdsSinkPrep", "tdsSinkEpilogue",
+            // q-facet-v040-1701: the tdsCacheBuild bundle split at its real
+            // seams - tdsCacheVisGraph (the SectionVisibilityGraph compute),
+            // tdsCacheCandScan (candidate slot scan plus the per-section
+            // frustum walk), tdsCacheOrder (the front-to-back bucket order),
+            // tdsCacheMaskEmission (faceVisMask plus the per-layer emission
+            // lists) and tdsCachePlanBuild (buildOpaquePlanLayer, the lazy
+            // opaque plan build on a layer's first emit against a cache).
+            // All inclusive INSIDE names, report-only, members of no split -
+            // the same rule as their parents.
+            "tdsCacheVisGraph", "tdsCacheCandScan", "tdsCacheOrder",
+            "tdsCacheMaskEmission", "tdsCachePlanBuild",
             // The gbuffers stage's own seams (same decomposition): the terrain
             // record above measured ~0 while the stage itself held the pack
             // frame's largest span, so the stage's remaining blocks are priced
