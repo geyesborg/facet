@@ -220,8 +220,39 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     private final VulkanContext context;
-    private final Map<Integer, Long> shaderModules = new LinkedHashMap<>();
-    private final Map<String, Long> pipelines = new LinkedHashMap<>();
+    private final Map<Integer, Long> shaderModules = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, Long> pipelines = new java.util.concurrent.ConcurrentHashMap<>();
+    /**
+     * Per-key creation locks (q-facet-v040-1697): pipeline creation used to be
+     * render-thread-only, so the caches could stay plain maps. The prewarm pool
+     * below creates on background threads, so a creation for one cache key is
+     * serialised on the key's own lock - the synchronous path and a prewarm of
+     * the same key can never create (and leak) the same pipeline twice, while
+     * distinct keys still compile in parallel.
+     */
+    private final Map<String, Object> creationLocks = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Serialises shader-module creation, which the prewarm threads share with the frame path. */
+    private final Object shaderModuleLock = new Object();
+    /**
+     * Background pack pipeline prewarm (q-facet-v040-1697, seat: issue #1654).
+     * The G4 tail leg measured lazy {@code graphics:pack} creations spread over
+     * the whole run (69 of 173 census creations, single creation up to 148 ms,
+     * 356 ms cumulative in one run), each paid synchronously on the client
+     * thread inside the frame that first needed the pipeline. The executor now
+     * hands the factory the fullscreen passes' base requests at the head of
+     * the frame's pass loop ({@link #prewarmGraphicsPipeline}), so the driver
+     * compile overlaps the shadow/gbuffer recording that precedes those passes
+     * instead of stalling the pass itself. Creation goes through the exact
+     * same {@link #graphicsPipeline} path, so a warmed pipeline is identical
+     * to one the frame path would have built; a prewarm that loses the race or
+     * fails leaves the synchronous path untouched (it re-validates and creates
+     * on demand, surfacing the real error there).
+     */
+    private volatile java.util.concurrent.ExecutorService prewarmPool;
+    private final java.util.Set<String> prewarmInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicLong prewarmSubmitted = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong prewarmCompleted = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong prewarmFailed = new java.util.concurrent.atomic.AtomicLong();
     /** The frame the executor is recording, for the creation record's frame field. */
     private volatile long frameId = -1L;
     /** The active pack's name, for the creation record's pack field. */
@@ -460,6 +491,12 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     long shaderModule(int[] words) {
+        synchronized (shaderModuleLock) {
+            return shaderModuleLocked(words);
+        }
+    }
+
+    private long shaderModuleLocked(int[] words) {
         int key = Arrays.hashCode(words) * 31 + words.length;
         Long existing = shaderModules.get(key);
         if (existing != null) {
@@ -489,6 +526,82 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     long graphicsPipeline(GraphicsRequest request) {
+        Long existing = pipelines.get(request.cacheKey());
+        if (existing != null) {
+            return existing;
+        }
+        Object lock = creationLocks.computeIfAbsent(request.cacheKey(), k -> new Object());
+        synchronized (lock) {
+            return createGraphicsPipeline(request);
+        }
+    }
+
+    /**
+     * Asks the background pool to create the pipeline for {@code request}
+     * ahead of the frame that will bind it. {@return true when a compile was
+     * actually submitted} - false when the pipeline is already cached or a
+     * prewarm of the same key is already in flight. Never throws: a failed
+     * prewarm is counted and logged, and the frame path keeps its synchronous
+     * creation (and its error) exactly as before.
+     */
+    boolean prewarmGraphicsPipeline(GraphicsRequest request) {
+        String cacheKey = request.cacheKey();
+        if (pipelines.containsKey(cacheKey) || !prewarmInFlight.add(cacheKey)) {
+            return false;
+        }
+        try {
+            prewarmPool().execute(() -> {
+                try {
+                    graphicsPipeline(request);
+                    prewarmCompleted.incrementAndGet();
+                } catch (RuntimeException | Error failure) {
+                    prewarmFailed.incrementAndGet();
+                    System.out.println("[Facet] FACET_PACK_PREWARM_FAILED key=" + cacheKey
+                            + " cause=" + failure);
+                } finally {
+                    prewarmInFlight.remove(cacheKey);
+                }
+            });
+            prewarmSubmitted.incrementAndGet();
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException rejected) {
+            prewarmInFlight.remove(cacheKey);
+            return false;
+        }
+    }
+
+    /** {@return whether a pipeline for {@code cacheKey} is already created} */
+    boolean isGraphicsPipelineCached(String cacheKey) {
+        return pipelines.containsKey(cacheKey);
+    }
+
+    /** {@return the prewarm census, in the summary style of the other backend counters}. */
+    String prewarmSummary() {
+        return "packPrewarmSubmitted=" + prewarmSubmitted.get()
+                + " packPrewarmCompleted=" + prewarmCompleted.get()
+                + " packPrewarmFailed=" + prewarmFailed.get()
+                + " packPrewarmInFlight=" + prewarmInFlight.size();
+    }
+
+    private java.util.concurrent.ExecutorService prewarmPool() {
+        java.util.concurrent.ExecutorService pool = prewarmPool;
+        if (pool == null) {
+            synchronized (this) {
+                pool = prewarmPool;
+                if (pool == null) {
+                    pool = java.util.concurrent.Executors.newFixedThreadPool(2, runnable -> {
+                        Thread thread = new Thread(runnable, "facet-pack-pipeline-prewarm");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+                    prewarmPool = pool;
+                }
+            }
+        }
+        return pool;
+    }
+
+    private long createGraphicsPipeline(GraphicsRequest request) {
         validateGraphicsRequest(request);
         validateClipCullUsage(request,
                 context.shaderClipDistanceEnabled(), context.shaderCullDistanceEnabled(),
@@ -941,6 +1054,21 @@ final class PackPipelineFactory implements AutoCloseable {
 
     @Override
     public void close() {
+        java.util.concurrent.ExecutorService pool = prewarmPool;
+        if (pool != null) {
+            // The pool creates into the caches below; it must be fully stopped
+            // before any pipeline or module is destroyed.
+            pool.shutdown();
+            try {
+                if (!pool.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    pool.shutdownNow();
+                }
+            } catch (InterruptedException interrupted) {
+                pool.shutdownNow();
+                Thread.currentThread().interrupt();
+            }
+            prewarmPool = null;
+        }
         VkDevice device = context.device();
         for (long pipeline : pipelines.values()) {
             vkDestroyPipeline(device, pipeline, null);
