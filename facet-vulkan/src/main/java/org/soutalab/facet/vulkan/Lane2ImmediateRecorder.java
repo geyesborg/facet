@@ -7672,9 +7672,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.jmTileDumps++;
                     dumped++;
                 }
+                long[] identity = this.owner.facet$textureIdentity(textureName);
                 System.out.println("[Facet] FACET_JM_TILE frame=" + this.frame.frameId
                         + " tex=" + textureName
                         + " extent=" + extent[0] + "x" + extent[1]
+                        + " img=" + (identity == null ? "none" : "0x" + Long.toHexString(identity[0]))
+                        + " view=" + (identity == null ? "none" : "0x" + Long.toHexString(identity[1]))
+                        + " serial=" + (identity == null ? -1L : identity[3])
                         + " png=" + written + " file=" + tilePath.getFileName());
             }
             System.out.println("[Facet] FACET_JM_TILE_EXTENT frame=" + this.frame.frameId
@@ -7690,11 +7694,130 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (written) {
                 this.jmTileDumps++;
             }
+            long[] identity = extent == null ? null : this.owner.facet$textureIdentity(textureName);
             System.out.println("[Facet] FACET_JM_TILE frame=" + this.frame.frameId
                     + " tex=" + textureName
                     + " extent=" + (extent == null ? "none" : extent[0] + "x" + extent[1])
+                    + " img=" + (identity == null ? "none" : "0x" + Long.toHexString(identity[0]))
+                    + " view=" + (identity == null ? "none" : "0x" + Long.toHexString(identity[1]))
+                    + " serial=" + (identity == null ? -1L : identity[3])
                     + " png=" + written + " file=" + tilePath.getFileName());
         }
+    }
+
+    /** Whether the JM GUI readback instrument is armed ({@code -Dfacet.debug.probes=facet.jm.guiReadback}). */
+    static final boolean JM_GUI_READBACK =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.guiReadback");
+    /** How many frame-boundary GUI readbacks one run writes before only the census remains. */
+    static final int JM_GUI_RECT_LIMIT = 2;
+    /** Frame-boundary GUI readbacks written by {@link #facet$jmDumpGuiRect()}. */
+    int jmGuiRectDumps;
+
+    /**
+     * {@return disc statistics over an ARGB rectangle} as
+     * {@code {samples, meanR, meanG, meanB, nearWhiteFraction, opaqueFraction}}: the pixels
+     * inside the circle of radius {@code r} around {@code (cx, cy)} (rectangle coordinates),
+     * where near-white means every channel &gt;= 240 and opaque means alpha &gt;= 250. Pure,
+     * so the contract test judges it without a device.
+     */
+    static double[] jmDiscStats(int[] argb, int width, int height, int cx, int cy, int r) {
+        double[] out = new double[6];
+        if (argb == null || width <= 0 || height <= 0 || r <= 0) {
+            return out;
+        }
+        long n = 0L;
+        long sumR = 0L;
+        long sumG = 0L;
+        long sumB = 0L;
+        long nearWhite = 0L;
+        long opaque = 0L;
+        long r2 = (long) r * (long) r;
+        for (int y = 0; y < height; y++) {
+            long dy = (long) y - (long) cy;
+            for (int x = 0; x < width; x++) {
+                long dx = (long) x - (long) cx;
+                if (dx * dx + dy * dy > r2) {
+                    continue;
+                }
+                int index = y * width + x;
+                if (index >= argb.length) {
+                    continue;
+                }
+                int pixel = argb[index];
+                int red = (pixel >> 16) & 0xFF;
+                int green = (pixel >> 8) & 0xFF;
+                int blue = pixel & 0xFF;
+                n++;
+                sumR += red;
+                sumG += green;
+                sumB += blue;
+                if (red >= 240 && green >= 240 && blue >= 240) {
+                    nearWhite++;
+                }
+                if ((pixel >>> 24) >= 250) {
+                    opaque++;
+                }
+            }
+        }
+        if (n > 0L) {
+            out[0] = (double) n;
+            out[1] = (double) sumR / (double) n;
+            out[2] = (double) sumG / (double) n;
+            out[3] = (double) sumB / (double) n;
+            out[4] = (double) nearWhite / (double) n;
+            out[5] = (double) opaque / (double) n;
+        }
+        return out;
+    }
+
+    /**
+     * Reads the frame target's colour image back at the frame boundary and prints the JM
+     * minimap disc's statistics on a {@code FACET_JM_GUIRECT} line, with the rectangle as a
+     * PNG beside the frame dumps (#1608). The mirror dump (content normal) and the presented
+     * image (disc near-white) leave one gap: whether the disc is already white in the frame's
+     * own colour image - the image the present blits from - or only becomes white on the way
+     * to the swapchain. The disc geometry is the presented-frame geometry the bisection
+     * measured (centre (1155,128), radius 100 at 1280x720), scaled to the target extent.
+     * Called at the same boundary as the depth dump, where the frame image still rests in
+     * its render layout before the present rotates the pair.
+     */
+    void facet$jmDumpGuiRect() {
+        this.jmGuiRectDumps++;
+        int cx = (int) Math.round(this.targetWidth * (1155.0 / 1280.0));
+        int cy = (int) Math.round(this.targetHeight * (128.0 / 720.0));
+        int r = Math.max(8, (int) Math.round(this.targetWidth * (100.0 / 1280.0)));
+        int x0 = Math.max(0, cx - r);
+        int y0 = Math.max(0, cy - r);
+        int x1 = Math.min(this.targetWidth, cx + r);
+        int y1 = Math.min(this.targetHeight, cy + r);
+        int width = x1 - x0;
+        int height = y1 - y0;
+        long image = this.frameTarget.colorImage();
+        int[] pixels = this.owner.facet$readImageRectangle(image, x0, y0, width, height,
+                this.frameTarget.colorImageLayout());
+        double[] stats = jmDiscStats(pixels, width, height, cx - x0, cy - y0, r);
+        java.nio.file.Path rectPath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
+                "jm-guirect-frame-" + this.frame.frameId + ".png");
+        boolean written = false;
+        if (pixels != null && pixels.length >= width * height) {
+            java.awt.image.BufferedImage out = new java.awt.image.BufferedImage(width, height,
+                    java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            out.setRGB(0, 0, width, height, pixels, 0, width);
+            try {
+                java.nio.file.Files.createDirectories(rectPath.toAbsolutePath().getParent());
+                written = javax.imageio.ImageIO.write(out, "png", rectPath.toFile());
+            } catch (java.io.IOException | RuntimeException ignored) {
+                written = false;
+            }
+        }
+        System.out.println("[Facet] FACET_JM_GUIRECT frame=" + this.frame.frameId
+                + " img=0x" + Long.toHexString(image)
+                + " cx=" + cx + " cy=" + cy + " r=" + r
+                + " samples=" + (long) stats[0]
+                + " mean=" + String.format(java.util.Locale.ROOT, "%.1f,%.1f,%.1f", stats[1], stats[2], stats[3])
+                + " nearWhite=" + String.format(java.util.Locale.ROOT, "%.3f", stats[4])
+                + " opaque=" + String.format(java.util.Locale.ROOT, "%.3f", stats[5])
+                + " png=" + written + " file=" + rectPath.getFileName());
     }
 
     /** Notes one window beginning: its sequence, depth image and whether its depth load resets the plane. */
@@ -10652,6 +10775,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         ? this.frame.frameId > 380L
                         : this.jmBracketDrewThisFrame || facet$jmAnyTileTexturePresent())) {
             facet$jmDumpTiles();
+        }
+        // The JM GUI readback (#1608) rides the same boundary and the same delay as the
+        // tile dump, so one run holds the mirror, the frame image and the presented image
+        // of the same tick side by side.
+        if (JM_GUI_READBACK && FRAME_DUMP_DIR != null && this.jmGuiRectDumps < JM_GUI_RECT_LIMIT
+                && jmTileDumpFrameReached(this.frame.frameId, JM_TILE_DUMP_MIN_FRAME)
+                && this.owner != null && this.frameTarget != null && this.frameTarget.colorImage() != 0L
+                && this.targetWidth > 0 && this.targetHeight > 0
+                && facet$jmAnyTileTexturePresent()) {
+            facet$jmDumpGuiRect();
         }
         this.jmBracketDrewThisFrame = false;
         // The counter's one advance, owned by the coordinator: the snapshot

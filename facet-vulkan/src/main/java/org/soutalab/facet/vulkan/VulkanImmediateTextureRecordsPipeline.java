@@ -71,6 +71,62 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 + (images == null ? 0 : images.remaining()));
     }
 
+    /**
+     * The JM sampler-seat bind trace (#1608): off unless
+     * {@code -Dfacet.debug.probes=facet.jm.bindTrace}. On a descriptor-set miss (the only
+     * moment a set's image/view is written), a texture whose level-0 extent matches the
+     * {@code facet.jm.tileDumpExtent} probe value (default 512x512, the JM region-tile
+     * extent) prints one {@code FACET_JM_BIND} line naming the GL texture, the image, view
+     * and sampler the set actually binds, and the wrapper's construction serial. The tile
+     * dump's {@code FACET_JM_TILE} line prints the registry mirror's identity for the same
+     * name, so one run answers whether the draw samples the image the mirror dump reads.
+     */
+    static final boolean JM_BIND_TRACE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.bindTrace");
+    /** How many bind lines were printed, so a long run cannot flood the log. */
+    private static int jmBindTraceLines;
+
+    /** Prints one bounded bind line for a tile-extent texture whose set was just written. */
+    static void facet$jmBindTrace(VulkanGlTexture texture, long set, boolean lit) {
+        if (!JM_BIND_TRACE || texture == null || jmBindTraceLines >= 96) {
+            return;
+        }
+        int[] extent = jmBindTraceExtent();
+        if (texture.width() != extent[0] || texture.height() != extent[1]) {
+            return;
+        }
+        jmBindTraceLines++;
+        System.out.println("[Facet] FACET_JM_BIND tex=" + texture.glTextureName()
+                + " img=0x" + Long.toHexString(texture.image())
+                + " view=0x" + Long.toHexString(texture.view())
+                + " sampler=0x" + Long.toHexString(texture.sampler())
+                + " serial=" + texture.instanceSerial()
+                + " key=0x" + Long.toHexString(texture.key())
+                + " set=0x" + Long.toHexString(set)
+                + " lit=" + lit
+                + " " + texture.samplerAttribution());
+    }
+
+    /** The extent the bind trace selects: the tile-dump extent probe, or 512x512. */
+    private static int[] jmBindTraceExtent() {
+        String value = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.jm.tileDumpExtent");
+        if (value != null) {
+            int split = value.indexOf('x');
+            if (split > 0 && split < value.length() - 1) {
+                try {
+                    int width = Integer.parseInt(value.substring(0, split).trim());
+                    int height = Integer.parseInt(value.substring(split + 1).trim());
+                    if (width > 0 && height > 0) {
+                        return new int[] {width, height};
+                    }
+                } catch (NumberFormatException ignored) {
+                    // A malformed extent selects the default below.
+                }
+            }
+        }
+        return new int[] {512, 512};
+    }
+
     /** {@code POSITION_TEX_COLOR}: 3 floats position, 2 floats texture coordinates, 4 unsigned bytes colour. */
     public static final int VERTEX_BYTES = 24;
 
@@ -1007,6 +1063,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     .pImageInfo(image);
             facet$noteDescWrite(write, texture.image());
             vkUpdateDescriptorSets(this.context.device(), write, null);
+            facet$jmBindTrace(texture, set, false);
             this.setsByTextureView.put(key, set);
             this.descriptorSetTextureKeys.put(set, key);
             this.poolByDescriptorSet.put(set, this.lastAllocationPool);
@@ -1120,6 +1177,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     .pImageInfo(lightmapImage);
             facet$noteDescWrite(writes, texture.image());
             vkUpdateDescriptorSets(this.context.device(), writes, null);
+            facet$jmBindTrace(texture, set, true);
             this.setsByTextureView.put(key, set);
             this.descriptorSetTextureKeys.put(set, key);
             this.poolByDescriptorSet.put(set, this.lastAllocationPool);

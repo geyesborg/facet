@@ -2022,6 +2022,23 @@ public final class TextureCopyService {
     }
 
     /**
+     * {@return the held mirror's identity for a GL texture name} as
+     * {@code {image, view, sampler, instanceSerial, width, height}}, or {@code null} when no
+     * mirror exists. Never creates a mirror. The JM sampler-seat bisection (#1608) compares
+     * this against the image/view a descriptor write actually bound for the same name: the
+     * mirror dump reads {@code image} here, so a draw sampling a different image or view is
+     * the one combination the dump alone cannot see.
+     */
+    public long[] facet$textureIdentity(int textureName) {
+        VulkanGlTexture texture = this.host.registry().existing(textureName);
+        if (texture == null || texture.image() == 0L) {
+            return null;
+        }
+        return new long[] {texture.image(), texture.view(), texture.sampler(),
+                texture.instanceSerial(), texture.width(), texture.height()};
+    }
+
+    /**
      * Writes the mirror already held for a GL texture name to a PNG, for the JM tile-texture
      * dump (q-facet-v040-0858): the colour defect lives in what the tile textures actually
      * hold, which no frame-side readback can show. Diagnostic only, behind the caller's
