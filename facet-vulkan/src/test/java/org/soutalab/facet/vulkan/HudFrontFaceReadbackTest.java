@@ -133,6 +133,20 @@ final class HudFrontFaceReadbackTest {
     }
 
     @Test
+    void preStageNamesTheDestinationReadBeforeTheCompositeRecord() {
+        // stage=pre (q-facet-v040-1779) is a distinct stage from front/back/post, and the
+        // formatter carries it verbatim so a leg log can pair pre and post lines per frame.
+        assertEquals("pre", HudFrontFaceReadback.STAGE_PRE);
+        assertFalse(HudFrontFaceReadback.STAGE_PRE.equals(HudFrontFaceReadback.STAGE_FRONT));
+        assertFalse(HudFrontFaceReadback.STAGE_PRE.equals(HudFrontFaceReadback.STAGE_POST));
+        int[] pixels = {0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFF000000};
+        String pre = HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_PRE, 9L, 0, 2, 2,
+                pixels, new int[] {0, 0, 1, 1});
+        assertTrue(pre.contains("stage=pre frame=9"), pre);
+        assertTrue(pre.contains("rectMean=0,0,0,255"), pre);
+    }
+
+    @Test
     void alphaCoverageSplitsTheCompositeEffectiveSet() {
         // The premultiplied-over destination term is dst * (1 - srcA): srcA = 0 is the identity,
         // 0 < srcA < 255 scales the destination, srcA = 255 replaces it.
