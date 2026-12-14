@@ -387,9 +387,9 @@ public final class Lane1Shaders {
                 // boundaries mirror SOLID's (32 / 64 blocks axis, 48 blocks
                 // general) but are separate constants so CUTOUT tunes
                 // independently of SOLID.
-                const float CUTOUT_RING_AXIS_MID_DIST2 = 1024.0;
-                const float CUTOUT_RING_AXIS_FAR_DIST2 = 4096.0;
-                const float CUTOUT_RING_GENERAL_FAR_DIST2 = 2304.0;
+                const float CUTOUT_RING_AXIS_MID_DIST2 = 256.0;
+                const float CUTOUT_RING_AXIS_FAR_DIST2 = 1024.0;
+                const float CUTOUT_RING_GENERAL_FAR_DIST2 = 576.0;
                 // Cutout always keeps alpha-test discard at every distance (C4 opaque
                 // routing caused black alpha=0 cutout artifacts and mismatched stream sets).
                 uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u

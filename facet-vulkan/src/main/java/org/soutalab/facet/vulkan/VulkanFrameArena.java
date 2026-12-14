@@ -110,6 +110,19 @@ public final class VulkanFrameArena {
         if (this.activeSlot != null && (!this.activeSlot.inUse || this.activeSlot.frameId != frameId)) {
             this.activeSlot = null;
         }
+        reclaim(completedEpoch);
+    }
+
+    /**
+     * Reclaims every slot whose submission has completed and whose groups are all released.
+     * Callable both at {@link #beginFrame} and immediately after {@code releaseRetiredImmediateGroups()}
+     * so pre-terrain draws on the next frame find an already-freed slot instead of blocking.
+     */
+    public void reclaim(long completedEpoch) {
+        if (completedEpoch > this.completedEpoch) {
+            this.completedEpoch = completedEpoch;
+        }
+        long epoch = this.completedEpoch;
         for (Slot slot : this.slots) {
             if (!slot.inUse || slot.pendingGroups > 0) {
                 continue;
@@ -117,7 +130,7 @@ public final class VulkanFrameArena {
             // Completion is what makes the reset legal. A slot whose frame never reached the queue has no work to
             // wait for (awaitingCompletion is false), so it is free as soon as its groups are: that is the abandoned
             // and the never-submitted frame, without needing a second entry point for them.
-            if (!slot.awaitingCompletion && (slot.epoch < 0L || slot.epoch <= completedEpoch)) {
+            if (!slot.awaitingCompletion && (slot.epoch < 0L || slot.epoch <= epoch)) {
                 this.peakVertexBytes = Math.max(this.peakVertexBytes, slot.vertexCursor);
                 this.peakIndexBytes = Math.max(this.peakIndexBytes, slot.indexCursor);
                 if (this.activeSlot == slot) {
@@ -230,6 +243,17 @@ public final class VulkanFrameArena {
                 return slot;
             }
         }
+        for (Slot slot : this.slots) {
+            if (!slot.inUse) {
+                slot.inUse = true;
+                slot.frameId = this.frameId;
+                slot.epoch = -1L;
+                this.activeSlot = slot;
+                return slot;
+            }
+        }
+        // Lazy reclaim: a slot whose groups were released since beginFrame() can be reused immediately.
+        reclaim(VulkanContext.completedEpoch());
         for (Slot slot : this.slots) {
             if (!slot.inUse) {
                 slot.inUse = true;

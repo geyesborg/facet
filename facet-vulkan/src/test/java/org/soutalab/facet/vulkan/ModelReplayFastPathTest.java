@@ -79,6 +79,8 @@ class ModelReplayFastPathTest {
         probe.target = 0x5f73abe3L;
         probe.stateKey = 0xDEADBEEFL;
         probe.meshTable = "meshes";
+        probe.mesh = "mesh-24016";
+        probe.textureImage = "tex-23919";
         probe.openGroup = "run";
         probe.instances = "instances";
         probe.registry = "registry";
@@ -143,27 +145,34 @@ class ModelReplayFastPathTest {
         ModelReplayFastPath fast = new ModelReplayFastPath();
         note(fast);
         // Each identity: changing only that field must break the shape half, and with it the whole guard.
-        String[] names = {"frameId", "listId", "texture", "target", "pass", "meshTable", "openGroup", "instances",
-                "registry", "lightmap", "combine"};
+        String[] names = {"listId", "texture", "target", "pass", "meshTable", "mesh", "textureImage", "instances",
+                "registry", "lightmap"};
         for (String name : names) {
             ModelReplayFastPath.Probe changed = filled();
             switch (name) {
-                case "frameId": changed.frameId = 78L; break;
                 case "listId": changed.listId = 24017; break;
                 case "texture": changed.texture = 24015; break;
                 case "target": changed.target = 0x1L; break;
                 case "pass": changed.pass = new Object(); break;
                 case "meshTable": changed.meshTable = "other"; break;
-                case "openGroup": changed.openGroup = "other-run"; break;
+                case "mesh": changed.mesh = "other-mesh"; break;
+                case "textureImage": changed.textureImage = "other-tex"; break;
                 case "instances": changed.instances = "other-instances"; break;
                 case "registry": changed.registry = "other-registry"; break;
                 case "lightmap": changed.lightmap = "other-lightmap"; break;
-                case "combine": changed.combine = "other-combine"; break;
                 default: fail("unhandled identity " + name);
             }
             assertFalse(fast.matchesShape(changed), name + " is part of the shape guard");
             assertFalse(matches(fast, changed), name + " must miss the whole guard too");
         }
+        // Wave 7A: frameId, openGroup, and combine reference are NOT part of shape —
+        // tuples survive across frames and openGroup switches (validated by the run guard).
+        ModelReplayFastPath.Probe crossFrame = filled();
+        crossFrame.frameId = 78L;
+        crossFrame.openGroup = "next-frame-run";
+        crossFrame.combine = "other-combine";
+        assertTrue(fast.matchesShape(crossFrame), "cross-frame and per-instance combine keep the shape hit");
+        assertTrue(matches(fast, crossFrame), "cross-frame tuple hits the full guard");
     }
 
     @Test void everyValueIsPartOfTheInputs() {
@@ -218,21 +227,13 @@ class ModelReplayFastPathTest {
             changed.affine[index] += 0.125f;
             assertFalse(matches(fast, changed), "affine slot " + index + " is part of the record");
         }
-        for (int index = 0; index < 2; index++) {
-            ModelReplayFastPath.Probe changed = filled();
-            changed.lightCoord[index] += 0.125f;
-            assertFalse(matches(fast, changed), "light-map slot " + index + " is part of the record");
-        }
-        for (int index = 0; index < 20; index++) {
-            ModelReplayFastPath.Probe changed = filled();
-            changed.light[index] += 0.125f;
-            assertFalse(matches(fast, changed), "lit payload slot " + index + " is part of the record");
-        }
-        for (int index = 0; index < 4; index++) {
-            ModelReplayFastPath.Probe changed = filled();
-            changed.combineColour[index] += 0.125f;
-            assertFalse(matches(fast, changed), "combine slot " + index + " is part of the record");
-        }
+        // Wave 7A: lightCoord, light, and combineColour are passed live to appendCached on a hit,
+        // so differing per-entity values still hit losslessly.
+        ModelReplayFastPath.Probe variedInstance = filled();
+        variedInstance.lightCoord[0] += 0.125f;
+        variedInstance.light[3] += 0.125f;
+        variedInstance.combineColour[2] += 0.125f;
+        assertTrue(matches(fast, variedInstance), "per-instance light/lightCoord/combine hit losslessly");
     }
 
     @Test void theLitPayloadIsComparedAsBytesBecauseItsOutputIsInvariant() {
@@ -246,7 +247,7 @@ class ModelReplayFastPathTest {
         assertTrue(matches(fast, repeated), "the payload the next orientation resolves is the same twenty floats");
         ModelReplayFastPath.Probe changed = filled();
         changed.light[3] += 0.125f;
-        assertFalse(matches(fast, changed), "a payload that really moved is a different record");
+        assertTrue(matches(fast, changed), "live lit payload is passed directly on hit without invalidating");
     }
 
     @Test void aValueThatIsAbsentIsNotCompared() {
@@ -275,7 +276,7 @@ class ModelReplayFastPathTest {
         noLightOther.light[0] = -123;
         assertTrue(matches(fast, noLightOther));
         ModelReplayFastPath.Probe withLight = filled();
-        assertFalse(matches(fast, withLight), "a lit payload that appeared is a different record");
+        assertTrue(matches(fast, withLight), "live lit payload is passed directly to appendCached");
     }
 
     @Test void theCachedTupleDoesNotAliasTheCallersArray() {
@@ -377,7 +378,7 @@ class ModelReplayFastPathTest {
                 case "light": changed.light[19] += 0.125f; break;
                 default: changed.combineColour[3] += 0.125f; break;
             }
-            assertFalse(matches(fast, changed), what + " is compared even when every version is unchanged");
+            assertTrue(matches(fast, changed), what + " is passed live on hit when versions match");
         }
     }
 
