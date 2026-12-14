@@ -289,6 +289,42 @@ class FrameTailTimingsTest {
     }
 
     @Test
+    void theGlueSegmentsSplitTheGlueAtTheFrameEndToastAndHudTailBrackets() {
+        // Glue 226.1 (the 1764 leg's strongest frame) with the frame-end
+        // bracket at 200.0 and neither other bracket run: frameEnd files the
+        // bracket and rest keeps only what no bracket covers.
+        long[] split = FrameTailTimings.glueSegments(226_100_000L, 200_000_000L, 0L, 0L);
+        assertEquals(200_000_000L, split[0]);
+        assertEquals(0L, split[1]);
+        assertEquals(0L, split[2]);
+        assertEquals(26_100_000L, split[3]);
+        // An unmeasured parent glue files every part unmeasured.
+        long[] missing = FrameTailTimings.glueSegments(-1L, 0L, 0L, 0L);
+        assertEquals(-1L, missing[0]);
+        assertEquals(-1L, missing[1]);
+        assertEquals(-1L, missing[2]);
+        assertEquals(-1L, missing[3]);
+        // Brackets wider than the glue floor rest at zero.
+        long[] floored = FrameTailTimings.glueSegments(10_000_000L, 8_000_000L, 5_000_000L, 1_000_000L);
+        assertEquals(0L, floored[3]);
+    }
+
+    @Test
+    void fillGlueCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillGlueCpu(row, new long[] {200_000_000L, 0L, 0L, 26_100_000L});
+        assertEquals(200_000_000L, row.glueFrameEndCpuNanos);
+        assertEquals(0L, row.glueToastCpuNanos);
+        assertEquals(0L, row.glueHudTailCpuNanos);
+        assertEquals(26_100_000L, row.glueRestCpuNanos);
+        FrameTailTimings.fillGlueCpu(row, null);
+        assertEquals(-1L, row.glueFrameEndCpuNanos);
+        assertEquals(-1L, row.glueToastCpuNanos);
+        assertEquals(-1L, row.glueHudTailCpuNanos);
+        assertEquals(-1L, row.glueRestCpuNanos);
+    }
+
+    @Test
     void borrowNamesCoverTheBlitOutcomes() {
         assertEquals("live", FrameTailTimings.borrowName(FrameBudgetTimings.BORROW_LIVE));
         assertEquals("miss", FrameTailTimings.borrowName(FrameBudgetTimings.BORROW_MISS));

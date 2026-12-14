@@ -205,9 +205,17 @@ public class MinecraftMixin {
     private void facet$timedToastDraw(net.minecraft.client.gui.toasts.GuiToast toastGui,
             net.minecraft.client.gui.ScaledResolution resolution) {
         long started = GameLoopTiming.renderPieceStarted();
+        // The post-world rest glue's toast bracket (q-facet-v040-1770, issue
+        // #1654): the render-piece timing above is the loop span's, which the
+        // tail instrument's render-stage split never subtracts, so the toast
+        // draw's CPU filed as unnamed glue inside the post-world span.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_TOAST);
         try {
             toastGui.drawToast(resolution);
         } finally {
+            org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                    org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_TOAST);
             GameLoopTiming.renderPieceEnded(1, started);
         }
     }

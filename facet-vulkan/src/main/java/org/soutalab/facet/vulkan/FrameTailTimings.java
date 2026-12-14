@@ -905,6 +905,58 @@ public final class FrameTailTimings {
         row.restGlueCpuNanos = restCpu[2];
     }
 
+    /**
+     * {@return the rest glue's own client CPU split}, as
+     * {@code [frameEnd, toast, hudTail, rest]} (q-facet-v040-1770, issue #1654): the
+     * 1764 leg's verdict left the glue at over 99% of the post-world rest, and the
+     * static census of the span between {@code renderWorld}'s return and the swap
+     * point names exactly three unbracketed Facet seats inside it. {@code frameEnd}
+     * is the accumulated CPU of the frame-end bracket
+     * ({@code EntityRendererMixin.facet$frameEnd}'s {@code FramePassTimings.endFrame}
+     * plus {@code ShaderManager.endFrame} calls, which run at
+     * {@code updateCameraAndRender}'s return with no bracket of their own),
+     * {@code toast} is the accumulated CPU of the toast draw bracket
+     * ({@code MinecraftMixin.facet$timedToastDraw}, timed until now only by the
+     * loop span's render pieces, which the render-stage split never subtracts), and
+     * {@code hudTail} is the accumulated CPU of the HUD tail bracket (the part of
+     * {@code GuiIngameMixin.facet$guiTimedEnd} that runs after the GUI bracket
+     * closes: the pass-timing close, {@code HudCacheController.frameEnd} and the
+     * GUI texture trace's window close). {@code rest} is what the glue leaves after
+     * all three, floored at zero - the run loop's own glue, the profiler's section
+     * churn and the swap point's prologue. A negative glue (the parent rest split
+     * unmeasured) files all parts -1; a bracket that never ran files a real zero.
+     */
+    static long[] glueSegments(long glueCpuNanos, long frameEndCpuNanos, long toastCpuNanos,
+            long hudTailCpuNanos) {
+        if (glueCpuNanos < 0L) {
+            return new long[] {-1L, -1L, -1L, -1L};
+        }
+        long frameEnd = Math.max(0L, frameEndCpuNanos);
+        long toast = Math.max(0L, toastCpuNanos);
+        long hudTail = Math.max(0L, hudTailCpuNanos);
+        long rest = Math.max(0L, glueCpuNanos - frameEnd - toast - hudTail);
+        return new long[] {frameEnd, toast, hudTail, rest};
+    }
+
+    /**
+     * Files the glue split into {@code row} from {@code glueCpu}, in
+     * {@link #glueSegments} order (frameEnd, toast, hudTail, rest). A short or
+     * missing array leaves every part unmeasured rather than guessing.
+     */
+    static void fillGlueCpu(Row row, long[] glueCpu) {
+        if (glueCpu == null || glueCpu.length < 4) {
+            row.glueFrameEndCpuNanos = -1L;
+            row.glueToastCpuNanos = -1L;
+            row.glueHudTailCpuNanos = -1L;
+            row.glueRestCpuNanos = -1L;
+            return;
+        }
+        row.glueFrameEndCpuNanos = glueCpu[0];
+        row.glueToastCpuNanos = glueCpu[1];
+        row.glueHudTailCpuNanos = glueCpu[2];
+        row.glueRestCpuNanos = glueCpu[3];
+    }
+
     /** {@return the present-borrow state name a correlation row prints for {@code state}}. */
     static String borrowName(int state) {
         return switch (state) {
@@ -1014,6 +1066,7 @@ public final class FrameTailTimings {
         fillRenderStageCpu(row, FrameBudgetTimings.lastRenderStageCpu());
         fillPostWorldCpu(row, FrameBudgetTimings.lastPostWorldCpu());
         fillRestCpu(row, FrameBudgetTimings.lastRestCpu());
+        fillGlueCpu(row, FrameBudgetTimings.lastGlueCpu());
         row.restBorrowState = FrameBudgetTimings.lastRestBorrow();
         row.tailUnnamedNanos = tailUnnamedNanos(row.tailNanos, row.fenceNanos, split,
                 FramePassTimings.lastFrameBracketNanos("packExec"));
@@ -1128,6 +1181,10 @@ public final class FrameTailTimings {
                 + " loopTailRestCpuMs[blit=" + msOrUnmeasured(r.restBlitCpuNanos)
                 + " fmlEnd=" + msOrUnmeasured(r.restFmlEndCpuNanos)
                 + " glue=" + msOrUnmeasured(r.restGlueCpuNanos) + "]"
+                + " loopTailGlueCpuMs[frameEnd=" + msOrUnmeasured(r.glueFrameEndCpuNanos)
+                + " toast=" + msOrUnmeasured(r.glueToastCpuNanos)
+                + " hudTail=" + msOrUnmeasured(r.glueHudTailCpuNanos)
+                + " rest=" + msOrUnmeasured(r.glueRestCpuNanos) + "]"
                 + " borrow=" + borrowName(r.restBorrowState)
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
                 + " batch=" + msOrUnmeasured(r.tailBatchNanos)
@@ -1280,6 +1337,10 @@ public final class FrameTailTimings {
         long restBlitCpuNanos = -1L;
         long restFmlEndCpuNanos = -1L;
         long restGlueCpuNanos = -1L;
+        long glueFrameEndCpuNanos = -1L;
+        long glueToastCpuNanos = -1L;
+        long glueHudTailCpuNanos = -1L;
+        long glueRestCpuNanos = -1L;
         /** Present-borrow state of the frame's closing blit; see {@link FrameBudgetTimings}' BORROW_*. */
         int restBorrowState = -1;
         /** The frame's named tail spans (budget split indices 1, 2, 3, 5, 6, 7). */
