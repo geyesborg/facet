@@ -25,7 +25,8 @@ public final class PipelineOverlapTimings {
 
     public static final boolean ENABLED =
             FacetDebugFlags.probeBool("facet.vulkan.pipelineOverlapTimings")
-                    || FacetDebugFlags.probeBool("facet.vulkan.terrainWorkerProto");
+                    || FacetDebugFlags.probeBool("facet.vulkan.terrainWorkerProto")
+                    || FacetDebugFlags.probeBool("facet.vulkan.packWorkerStage1");
 
     private static final int WINDOW_FRAMES = 60;
     private static final int RING_CAPACITY = 512;

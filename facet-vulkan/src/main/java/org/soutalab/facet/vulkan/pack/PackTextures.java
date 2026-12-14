@@ -102,9 +102,81 @@ final class PackTextures implements AutoCloseable {
      * resolution stamp taken before the mutation can never match after it.
      */
     private long textureVersion;
+    private volatile boolean sealedForRecording;
+
+    /**
+     * All nine canonical placeholder shapes reachable from {@link #placeholderShape(String)}
+     * (3 dimensionalities x 3 component classes). Prewarming every member at activation time
+     * eliminates synchronous {@code submitAndWait} uploads during frame recording (P-5).
+     */
+    static final PlaceholderShape[] ALL_PLACEHOLDER_SHAPES = {
+            new PlaceholderShape(TextureType.TEXTURE_1D, VK_FORMAT_R8G8B8A8_UNORM),
+            new PlaceholderShape(TextureType.TEXTURE_1D, VK_FORMAT_R8G8B8A8_UINT),
+            new PlaceholderShape(TextureType.TEXTURE_1D, VK_FORMAT_R8G8B8A8_SINT),
+            new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_UNORM),
+            new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_UINT),
+            new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_SINT),
+            new PlaceholderShape(TextureType.TEXTURE_3D, VK_FORMAT_R8G8B8A8_UNORM),
+            new PlaceholderShape(TextureType.TEXTURE_3D, VK_FORMAT_R8G8B8A8_UINT),
+            new PlaceholderShape(TextureType.TEXTURE_3D, VK_FORMAT_R8G8B8A8_SINT),
+    };
 
     long textureVersion() {
         return textureVersion;
+    }
+
+    /**
+     * Seals this texture manager against synchronous {@code submitAndWait} fallback or
+     * placeholder creation during worker frame recording (P-5). Once sealed, any miss that
+     * would invoke {@link PackSubmitter#submitAndWait} throws {@link IllegalStateException}
+     * immediately instead of stalling the render worker thread.
+     */
+    void sealForRecording() {
+        this.sealedForRecording = true;
+    }
+
+    boolean isSealedForRecording() {
+        return sealedForRecording;
+    }
+
+    /**
+     * Eagerly creates every 1x1 fallback, PBR companion default, typed fallback, storage
+     * placeholder, and sampler combination at activation time so frame recording never
+     * triggers a synchronous {@code submitAndWait} upload (P-5).
+     */
+    void prewarmAllPlaceholders() {
+        fallback();
+        flatNormals();
+        zeroSpecular();
+        for (PlaceholderShape shape : ALL_PLACEHOLDER_SHAPES) {
+            if (!(shape.type() == TextureType.TEXTURE_2D
+                    && shape.vkFormat() == VK_FORMAT_R8G8B8A8_UNORM)) {
+                if (!typedFallbacks.containsKey(shape)) {
+                    TextureImage created = uploadRgba(shape.type(), 1, 1, 1,
+                            new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
+                            shape.vkFormat(), new TextureFilteringData(false, true), null);
+                    typedFallbacks.put(shape, created);
+                    noteTextureMutation();
+                }
+            }
+            if (!storagePlaceholders.containsKey(shape)) {
+                TextureImage created = createStoragePlaceholder(shape);
+                storagePlaceholders.put(shape, created);
+                noteTextureMutation();
+            }
+        }
+        // Prewarm all 16 sampler combinations (host-only vkCreateSampler).
+        for (int mask = 0; mask < 16; mask++) {
+            sampler((mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0, (mask & 8) != 0);
+        }
+    }
+
+    private void assertNotSealedForRecording(String operation) {
+        if (sealedForRecording) {
+            throw new IllegalStateException(
+                    "PackTextures: synchronous submitAndWait (" + operation
+                            + ") attempted while sealed for worker recording (P-5)");
+        }
     }
 
     private void noteTextureMutation() {
@@ -625,6 +697,7 @@ final class PackTextures implements AutoCloseable {
     }
 
     private TextureImage createStoragePlaceholder(PlaceholderShape shape) {
+        assertNotSealedForRecording("createStoragePlaceholder:" + shape);
         VkDevice device = context.device();
         OwnedImage owned = new OwnedImage();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -999,6 +1072,7 @@ final class PackTextures implements AutoCloseable {
     TextureImage uploadRgba(TextureType type, int width, int height, int depth, byte[] rgba,
                             int vkFormat, TextureFilteringData filtering,
                             CustomMipmapGenerator mipmapGenerator) {
+        assertNotSealedForRecording("uploadRgba:" + type + ":" + vkFormat);
         VkDevice device = context.device();
         int imageType = switch (type) {
             case TEXTURE_1D -> VK_IMAGE_TYPE_1D;

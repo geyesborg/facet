@@ -57,6 +57,21 @@ public final class ShaderPackRuntime {
     /** Frames in flight the executor rings its per-frame state over. */
     public static final int FRAMES_IN_FLIGHT = org.soutalab.facet.vulkan.FrameSubmissionScheduler.FRAME_SLOTS;
 
+    /**
+     * Stage 1 pipelined pack recording probe
+     * ({@code -Dfacet.debug.probes=facet.vulkan.packWorkerStage1}, default OFF).
+     * When OFF, zero worker threads are spawned and the existing synchronous pack recording path
+     * is completely untouched.
+     */
+    private static final boolean PACK_WORKER_STAGE1 =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.packWorkerStage1");
+
+    public static boolean packWorkerStage1Enabled() {
+        return PACK_WORKER_STAGE1;
+    }
+
+    private PackRenderWorker packWorker;
+
     private final Path shaderpacksRoot;
     private final FacetPackCompiler compiler = new FacetPackCompiler();
     private final Map<String, String> pendingOptionValues = new LinkedHashMap<>();
@@ -416,9 +431,15 @@ public final class ShaderPackRuntime {
      * 2). The queue drains only after a wait that actually succeeded.
      */
     private void retireExecutor() {
+        if (packWorker != null) {
+            PackRenderWorker doomedWorker = packWorker;
+            packWorker = null;
+            doomedWorker.close();
+        }
         if (executor != null) {
             PackFrameExecutor doomed = executor;
             executor = null;
+            doomed.setWorkerOwnerThread(null);
             org.soutalab.facet.vulkan.VulkanRetireQueue.retire(executorDevice, doomed::close);
         }
     }

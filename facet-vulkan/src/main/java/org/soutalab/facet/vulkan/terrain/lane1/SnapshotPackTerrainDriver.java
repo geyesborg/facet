@@ -1,0 +1,286 @@
+/*
+ * Built-in shader pack engine for Facet (LGPL-3.0).
+ */
+package org.soutalab.facet.vulkan.terrain.lane1;
+
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.core.frame.BlockEntitySink;
+import org.soutalab.facet.core.frame.CameraPose;
+import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.core.frame.VulkanCommandStream;
+import org.soutalab.facet.core.geometry.SectionDesc;
+import org.soutalab.facet.core.shader.PackTerrainDriver;
+import org.soutalab.facet.core.shader.ShadowCulling;
+import org.soutalab.facet.core.shader.TerrainFetchBuffers;
+import org.soutalab.facet.core.shader.TerrainPassKind;
+import org.soutalab.facet.core.shader.TerrainStageProgram;
+
+import java.util.Arrays;
+import java.util.Objects;
+
+/**
+ * Worker-safe {@link PackTerrainDriver} backed exclusively by an immutable
+ * {@link PackTerrainSnapshot} (P-3).
+ *
+ * <p>Holds zero references to live {@link TerrainWorld}, {@link TerrainSectionStore}, or
+ * {@link TerrainSectionStore.SlotView} instances. All view parameters, section descriptors,
+ * layer ranges, fetch buffer handles, and shadow block entities are read strictly from the
+ * frozen snapshot captured on the main thread, so Frame N+1 chunk uploads, removals, or camera
+ * updates on the main thread can never mutate or race with Frame N pack recording.
+ */
+public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
+
+    private static final int PACKED_STRIDE = 4; // [indexCount, firstQuad, sectionSlot, streamKind]
+
+    private final PackTerrainSnapshot snapshot;
+    private final TerrainDrawStage.DrawSink drawSink;
+    private final double[] shadowPlaneSweepScratch = new double[24];
+    private int[] packedScratch = new int[256];
+    private int lastEmittedDrawCount;
+
+    public SnapshotPackTerrainDriver(PackTerrainSnapshot snapshot, TerrainDrawStage.DrawSink drawSink) {
+        this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
+        this.drawSink = drawSink;
+    }
+
+    public PackTerrainSnapshot snapshot() {
+        return snapshot;
+    }
+
+    public int lastEmittedDrawCount() {
+        return lastEmittedDrawCount;
+    }
+
+    @Override
+    public void prepareMainView(CameraPose cam, FrustumPlanes frustum, long frameId) {
+        // Frozen in PackTerrainSnapshot on the main thread; never mutates live TerrainWorld.
+    }
+
+    @Override
+    public void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum,
+                                  float shadowDistance, long frameId) {
+        // Frozen in PackTerrainSnapshot on the main thread; never mutates live TerrainWorld.
+    }
+
+    @Override
+    public void prepareShadowDistanceGate(float maxDistance) {
+        // Frozen in PackTerrainSnapshot.
+    }
+
+    @Override
+    public void prepareShadowCulling(ShadowCulling culling) {
+        // Frozen in PackTerrainSnapshot.
+    }
+
+    @Override
+    public void supplyFrameDescriptors(int frameSlot) {
+        // Already supplied on the main thread prior to snapshot capture.
+    }
+
+    @Override
+    public long terrainResidencyGeneration() {
+        return snapshot.residencyGeneration();
+    }
+
+    @Override
+    public TerrainFetchBuffers terrainFetchBuffers(int frameSlot) {
+        return snapshot.fetchBuffers();
+    }
+
+    @Override
+    public boolean hasShadowTranslucentSections() {
+        TerrainSectionStore.SlotTableSnapshot table = snapshot.slotTable();
+        if (table.translucentCount() == 0) {
+            return false;
+        }
+        PackTerrainSnapshot.ViewSnapshot shadow = snapshot.shadowView();
+        if (shadow == null) {
+            return true;
+        }
+        PackTerrainSnapshot.ViewSnapshot main = snapshot.mainView();
+        double[] mainPlaneSweep = computeShadowPlaneSweep(shadow, main);
+        float gate = snapshot.shadowGateDistance();
+        ShadowCulling culling = snapshot.shadowCulling();
+        int[] tSlots = table.translucentSlots();
+        int tCount = table.translucentCount();
+        SectionDesc[] descs = table.descs();
+        TerrainSectionStore.LayerRange[][] layers = table.layers();
+        for (int i = 0; i < tCount; i++) {
+            int slot = tSlots[i];
+            if (slot < 0 || slot >= descs.length) {
+                continue;
+            }
+            SectionDesc desc = descs[slot];
+            TerrainSectionStore.LayerRange[] slotLayers = layers[slot];
+            if (desc == null || slotLayers == null) {
+                continue;
+            }
+            TerrainSectionStore.LayerRange range = slotLayers[TerrainSectionStore.LAYER_TRANSLUCENT];
+            if (range == null || range.axisQuadCount() + range.generalQuadCount() <= 0) {
+                continue;
+            }
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(shadow.pose(), desc, gate)) {
+                continue;
+            }
+            if (TerrainCullStage.shadowSectionVisible(
+                    culling, shadow.frustum(), shadow.pose(),
+                    mainPlaneSweep, main != null ? main.pose() : null, desc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public void recordTerrainPass(VulkanCommandStream cmd, TerrainPassKind kind,
+                                  TerrainStageProgram program, ActiveRenderTargets targets) {
+        cmd.beginRendering(targets);
+        try {
+            recordTerrainDrawsInScope(cmd, kind, program);
+        } finally {
+            cmd.endRendering();
+        }
+    }
+
+    @Override
+    public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
+                                          TerrainStageProgram program) {
+        boolean shadowPass = kind.isShadow();
+        PackTerrainSnapshot.ViewSnapshot view = shadowPass ? snapshot.shadowView() : snapshot.mainView();
+        if (view == null || view.frustum() == null || view.pose() == null) {
+            throw new IllegalStateException(
+                    "SnapshotPackTerrainDriver: terrain pass " + kind + " missing frozen view");
+        }
+        int layer = layerOf(kind);
+        TerrainSectionStore.SlotTableSnapshot table = snapshot.slotTable();
+        boolean translucent = (layer == TerrainSectionStore.LAYER_TRANSLUCENT);
+        int[] candidates = translucent ? table.translucentSlots() : table.activeSlots();
+        int candidateCount = translucent ? table.translucentCount() : table.activeCount();
+        SectionDesc[] descs = table.descs();
+        TerrainSectionStore.LayerRange[][] layers = table.layers();
+        PackTerrainSnapshot.ViewSnapshot main = snapshot.mainView();
+        double[] mainPlaneSweep = shadowPass ? computeShadowPlaneSweep(view, main) : null;
+        float gate = shadowPass ? snapshot.shadowGateDistance() : -1.0f;
+        ShadowCulling culling = shadowPass ? snapshot.shadowCulling() : null;
+
+        int drawCount = 0;
+        for (int i = 0; i < candidateCount; i++) {
+            int slot = candidates[i];
+            if (slot < 0 || slot >= descs.length) {
+                continue;
+            }
+            SectionDesc desc = descs[slot];
+            TerrainSectionStore.LayerRange[] slotLayers = layers[slot];
+            if (desc == null || slotLayers == null) {
+                continue;
+            }
+            TerrainSectionStore.LayerRange range = slotLayers[layer];
+            if (range == null) {
+                continue;
+            }
+            int axisQuads = range.axisQuadCount();
+            int generalQuads = range.generalQuadCount();
+            if (axisQuads <= 0 && generalQuads <= 0) {
+                continue;
+            }
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(view.pose(), desc, gate)) {
+                continue;
+            }
+            boolean visible = shadowPass
+                    ? TerrainCullStage.shadowSectionVisible(
+                            culling, view.frustum(), view.pose(),
+                            mainPlaneSweep, main != null ? main.pose() : null, desc)
+                    : TerrainCullStage.sectionVisible(view.frustum(), view.pose(), desc);
+            if (!visible) {
+                continue;
+            }
+            if (axisQuads > 0) {
+                drawCount = appendPacked(drawCount, axisQuads * 6, range.axisQuadOffset(), slot, 0);
+            }
+            if (generalQuads > 0) {
+                drawCount = appendPacked(drawCount, generalQuads * 6, range.generalQuadOffset(), slot, 1);
+            }
+        }
+        this.lastEmittedDrawCount = drawCount;
+        if (drawCount == 0 || drawSink == null) {
+            return;
+        }
+        TerrainStageProgram generalVariant = program != null ? program.generalStreamVariant() : null;
+        if (generalVariant == null) {
+            if (cmd != null && program != null) {
+                cmd.bindTerrainProgram(program);
+            }
+            drawSink.draw(cmd, kind, packedScratch, 0, drawCount);
+            return;
+        }
+        int runStart = 0;
+        int currentStream = packedScratch[3];
+        for (int idx = 1; idx <= drawCount; idx++) {
+            int nextStream = idx < drawCount ? packedScratch[idx * PACKED_STRIDE + 3] : -1;
+            if (nextStream != currentStream) {
+                if (cmd != null) {
+                    cmd.bindTerrainProgram(currentStream == 1 ? generalVariant : program);
+                }
+                drawSink.draw(cmd, kind, packedScratch, runStart, idx - runStart);
+                runStart = idx;
+                currentStream = nextStream;
+            }
+        }
+    }
+
+    @Override
+    public void gatherShadowBlockEntities(FrustumPlanes shadowFrustum, BlockEntitySink sink) {
+        if (sink == null) {
+            return;
+        }
+        for (PackTerrainSnapshot.ShadowBlockEntitySnapshot e : snapshot.shadowBlockEntities()) {
+            sink.accept(e.blockX(), e.blockY(), e.blockZ(), e.typeId());
+        }
+    }
+
+    @Override
+    public String diagnosticsSummary() {
+        TerrainSectionStore.SlotTableSnapshot t = snapshot.slotTable();
+        return "snapshot-terrain[frame=" + snapshot.frameId()
+                + ",gen=" + t.generation()
+                + ",active=" + t.activeCount()
+                + ",translucent=" + t.translucentCount()
+                + ",lastDraws=" + lastEmittedDrawCount + "]";
+    }
+
+    private int appendPacked(int drawCount, int indexCount, int firstQuad, int slot, int stream) {
+        int base = drawCount * PACKED_STRIDE;
+        if (base + PACKED_STRIDE > packedScratch.length) {
+            packedScratch = Arrays.copyOf(packedScratch, Math.max(base + PACKED_STRIDE, packedScratch.length * 2));
+        }
+        packedScratch[base] = indexCount;
+        packedScratch[base + 1] = firstQuad;
+        packedScratch[base + 2] = slot;
+        packedScratch[base + 3] = stream;
+        return drawCount + 1;
+    }
+
+    private double[] computeShadowPlaneSweep(PackTerrainSnapshot.ViewSnapshot shadow,
+                                             PackTerrainSnapshot.ViewSnapshot main) {
+        if (main == null || main.frustum() == null) {
+            return null;
+        }
+        CameraPose pose = shadow.pose();
+        double yaw = Math.toRadians(pose.yawDegrees());
+        double pitch = Math.toRadians(pose.pitchDegrees());
+        double cosPitch = Math.cos(pitch);
+        double dirX = -Math.sin(yaw) * cosPitch;
+        double dirY = -Math.sin(pitch);
+        double dirZ = Math.cos(yaw) * cosPitch;
+        return TerrainCullStage.shadowPlaneSweep(
+                main.frustum(), dirX, dirY, dirZ, shadow.shadowDistance(), shadowPlaneSweepScratch);
+    }
+
+    private static int layerOf(TerrainPassKind kind) {
+        return switch (kind) {
+            case MAIN_SOLID, SHADOW_SOLID -> TerrainSectionStore.LAYER_SOLID;
+            case MAIN_CUTOUT, SHADOW_CUTOUT -> TerrainSectionStore.LAYER_CUTOUT;
+            case MAIN_TRANSLUCENT, SHADOW_TRANSLUCENT -> TerrainSectionStore.LAYER_TRANSLUCENT;
+        };
+    }
+}

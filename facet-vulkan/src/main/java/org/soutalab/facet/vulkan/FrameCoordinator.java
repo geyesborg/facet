@@ -398,6 +398,60 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return next;
     }
 
+    @Override
+    public boolean submitExternalBatch(java.util.List<VkCommandBuffer> primaryBuffers) {
+        if (primaryBuffers == null || primaryBuffers.isEmpty()
+                || !this.frameBufferOpen || this.gpuStalled
+                || this.commandBuffer == null || this.commandState == null
+                || !this.commandState.recording()) {
+            return false;
+        }
+        int slot = this.frameSlot;
+        int used = this.slotAuxUsed[slot];
+        VkCommandBuffer[] auxRow = this.slotAuxCommandBuffers[slot];
+        if (used >= auxRow.length || auxRow[used] == null) {
+            return false;
+        }
+        closeMainCoalescedPassIfOpen();
+        VkCommandBuffer current = this.commandBuffer;
+        VkCommandBuffer next = auxRow[used];
+        DirectGlFrameBridge.closeConverterRendering(current);
+        long[] waitArray = facet$presentAcquireWait();
+        int[] stageArray = waitArray != null ? new int[] {
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+        } : null;
+        try {
+            check(vkEndCommandBuffer(current), "vkEndCommandBuffer(batchSplice)");
+            VulkanGlTexture.commitLayoutRecording(current);
+            this.funnel.targetRegistry.commitNamedTargetLayoutRecording(current.address());
+            this.context.facet$submitDeferredExternal(current, waitArray, stageArray, null);
+            for (VkCommandBuffer external : primaryBuffers) {
+                if (external != null) {
+                    this.context.facet$submitDeferredExternal(external, (long[]) null, null, null);
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            if (waitArray != null) {
+                this.funnel.frameTarget.facet$restorePresentAcquireWait();
+            }
+            throw failure;
+        }
+        this.slotAuxUsed[slot] = used + 1;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            check(vkResetCommandBuffer(next, 0), "vkResetCommandBuffer(batchAux)");
+            VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo.calloc(stack).sType$Default()
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+            check(vkBeginCommandBuffer(next, begin), "vkBeginCommandBuffer(batchAux)");
+        }
+        VulkanPushCache.SHARED.invalidate();
+        DirectGlFrameBridge.rebindCommandBuffer(next);
+        DirectGlFrameBridge.invalidateConverterDynamicState();
+        this.commandBuffer = next;
+        VulkanGlTexture.beginLayoutRecording(next);
+        this.funnel.targetRegistry.beginNamedTargetLayoutRecording(next.address());
+        return true;
+    }
+
     /** Whether the pack window is open on this frame. */
     public boolean packWindowOpen() {
         return this.packWindowOpen;

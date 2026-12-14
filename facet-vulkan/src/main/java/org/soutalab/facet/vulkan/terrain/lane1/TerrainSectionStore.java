@@ -1487,6 +1487,70 @@ public final class TerrainSectionStore {
         return v;
     }
 
+    /**
+     * Immutable slot-indexed snapshot of the live section store for worker-thread terrain
+     * culling and draw emission (P-3). All top-level slot arrays are defensively copied under
+     * this store's monitor so subsequent Frame N+1 uploads, removals, or capacity growth cannot
+     * race with Frame N recording on the pack worker thread.
+     */
+    public record SlotTableSnapshot(
+            long generation,
+            long translucentGeneration,
+            long slotMutationSeq,
+            SectionDesc[] descs,
+            LayerRange[][] layers,
+            int[][] axisFaceCounts,
+            float[][] translucentCentroids,
+            boolean[] translucentCoplanar,
+            int[] sectionCoords,
+            int[] activeSlots,
+            int activeCount,
+            int[] translucentSlots,
+            int translucentCount,
+            int slotHighWater) {
+
+        /** Empty snapshot with zero active sections. */
+        public static final SlotTableSnapshot EMPTY = new SlotTableSnapshot(
+                0L, 0L, 0L,
+                new SectionDesc[0], new LayerRange[0][], new int[0][],
+                new float[0][], new boolean[0], new int[0],
+                new int[0], 0, new int[0], 0, 0);
+    }
+
+    /**
+     * Captures a consistent, defensively cloned {@link SlotTableSnapshot} under this store's
+     * monitor (P-3). Unlike {@link #slotView()}, the returned snapshot never aliases live arrays
+     * and is safe to hand across threads to a render worker.
+     */
+    public synchronized SlotTableSnapshot captureSlotTableSnapshot() {
+        int hw = slotHighWater;
+        int ac = activeCount;
+        int tc = translucentCount;
+        SectionDesc[] descsCopy = Arrays.copyOf(slotDescs, hw);
+        LayerRange[][] layersCopy = Arrays.copyOf(slotLayers, hw);
+        int[][] faceCountsCopy = Arrays.copyOf(slotFaceCounts, hw);
+        float[][] centroidsCopy = Arrays.copyOf(slotCentroids, hw);
+        boolean[] coplanarCopy = Arrays.copyOf(slotCoplanar, hw);
+        int[] coordsCopy = Arrays.copyOf(slotCoords, hw * 3);
+        int[] activeCopy = Arrays.copyOf(activeSlots, ac);
+        int[] translucentCopy = Arrays.copyOf(translucentSlots, tc);
+        return new SlotTableSnapshot(
+                generation,
+                translucentGeneration,
+                slotMutationSeq,
+                descsCopy,
+                layersCopy,
+                faceCountsCopy,
+                centroidsCopy,
+                coplanarCopy,
+                coordsCopy,
+                activeCopy,
+                ac,
+                translucentCopy,
+                tc,
+                hw);
+    }
+
     public synchronized long slotMutationSeq() {
         return slotMutationSeq;
     }
