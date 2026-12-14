@@ -17,8 +17,8 @@ import java.util.List;
  * <ul>
  *   <li>all six faces live in one array texture;</li>
  *   <li>the 64 jittered passes collapse into one analytic cube-projection
- *       draw that samples all six faces per texel (the passes differ only by
- *       a sub-texel jitter translation; #1178 redesign, q-facet-v040-1682);</li>
+ *       draw that averages four camera offsets per texel in place of
+ *       vanilla's 64 (#1178 redesign, q-facet-v040-1682);</li>
  *   <li>each blur iteration is a copy plus blur draws inside the same command
  *       buffer, separated by barriers — never a submit boundary;</li>
  *   <li>the composite quad is recorded last, at exactly the frame point capture
@@ -65,8 +65,14 @@ public final class NativePanoramaPlan {
     public static final int JITTER_PASSES = 64;
     /** Draws the jittered passes collapse into (one analytic projection draw). */
     public static final int FACE_DRAWS = 1;
-    /** Rotate-and-blur iterations (the seven serialized copies of the capture path). */
-    public static final int BLUR_ITERATIONS = 7;
+    /**
+     * Blur iterations that reach the screen. Vanilla calls {@code rotateAndBlurSkybox}
+     * seven times, but each call copies the picture first and draws the blur after, and
+     * the final quad samples that copy: the seventh call's own blur is never seen.
+     */
+    public static final int BLUR_ITERATIONS = 6;
+    /** Width of the part of the blurred image shown along the screen's longer side, in texels. */
+    private static final float SHOWN_TEXELS = 240.0f;
     /** The plan's defining invariant: one queue submission per panorama frame. */
     public static final int SUBMITS_PER_FRAME = 1;
 
@@ -76,7 +82,7 @@ public final class NativePanoramaPlan {
         this.steps = Collections.unmodifiableList(steps);
     }
 
-    /** Builds the canonical plan: faces, then 7x (copy, blur), then composite. */
+    /** Builds the canonical plan: faces, then 6x (copy, blur), then composite. */
     public static NativePanoramaPlan canonical() {
         List<Step> steps = new ArrayList<>();
         steps.add(new Step(StepKind.RENDER_FACES, -1));
@@ -86,6 +92,16 @@ public final class NativePanoramaPlan {
         }
         steps.add(new Step(StepKind.COMPOSITE, -1));
         return new NativePanoramaPlan(steps);
+    }
+
+    /**
+     * Half extents of the part of the blurred image the final quad shows, as vanilla's
+     * {@code renderSkybox} computes them: {@code [0]} (its {@code f1}) runs up the screen,
+     * {@code [1]} (its {@code f2}) across it.
+     */
+    public static float[] screenCrop(int width, int height) {
+        float scale = SHOWN_TEXELS / 2.0f / Math.max(1, Math.max(width, height)) / FACE_SIZE;
+        return new float[]{height * scale, width * scale};
     }
 
     public List<Step> steps() {

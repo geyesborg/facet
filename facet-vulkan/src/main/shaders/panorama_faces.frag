@@ -8,14 +8,13 @@
 // * Rface(face), where
 // pitch = sin(timer/400)*25+20 deg, yaw = -timer*0.1 deg, and Rface rotates the
 // base quad (plane z=+1, tex u=(x+1)/2, v=(y+1)/2) by Ry(90/180/-90 deg) for
-// faces 1-3 and Rx(+90/-90 deg) for faces 4-5. The 64 passes differ only by a
-// sub-texel jitter translation and accumulate with alpha 1/(k+1), i.e. they are
-// a jittered average of one and the same projection; the seven rotate-and-blur
-// iterations that follow operate on a kernel far wider than that jitter, so
-// this pass evaluates the projection once, jitter-free, per output texel:
+// faces 1-3 and Rx(+90/-90 deg) for faces 4-5. The 64 passes differ only by the
+// jitter translation and accumulate with alpha 1/(k+1), i.e. they are an even
+// average over an 8x8 grid of camera offsets. Averaging a 2x2 grid over the same
+// area, with linear filtering, matches that closely enough after the blur:
 //
-//   eye ray through the pixel -> undo the rotation chain above ->
-//   per face, undo Rface and perspective-divide onto the z=+1 quad.
+//   eye ray through the pixel -> undo the rotation chain above, for the ray and
+//   for the offset camera -> per face, undo Rface and meet the z=+1 quad.
 // (Chain and the quad's tex assignment verified against the decompiled
 // GuiMainMenu.drawPanorama: base rotations at GuiMainMenu.java:400-401,
 // face rotations :425-447, tex (0,0)/(1,0)/(1,1)/(0,1) at :452-455.)
@@ -51,6 +50,20 @@ vec3 faceLocal(int face, vec3 d) {
     return d;
 }
 
+// Colour where the ray from camera position `eye` along `dir` meets the cube.
+vec3 cubeColor(vec3 eye, vec3 dir) {
+    for (int face = 0; face < 6; face++) {
+        vec3 ray = faceLocal(face, dir);
+        if (ray.z <= 0.0) continue;
+        vec3 origin = faceLocal(face, eye);
+        vec2 hit = origin.xy + ray.xy * ((1.0 - origin.z) / ray.z);
+        if (abs(hit.x) <= 1.0 && abs(hit.y) <= 1.0) {
+            return textureLod(u_Faces, vec3(0.5 + 0.5 * hit, float(face)), 0.0).rgb;
+        }
+    }
+    return vec3(0.0);
+}
+
 void main() {
     if (push.data.z > 1.5) {
         // K3 texelFetch arm: identity texel coordinates, no sampler/filter.
@@ -75,15 +88,14 @@ void main() {
     dir = rotX(dir, -push.data.x);
     dir = rotY(dir, -push.data.y);
 
+    // Vanilla's offsets are (n/8 - 0.5) / 64 for n = 0..7, so their centre is
+    // -1/16 of a step-range away from zero. Moving the cube by the offset is
+    // moving the camera by its negative.
     vec3 color = vec3(0.0);
-    for (int face = 0; face < 6; face++) {
-        vec3 local = faceLocal(face, dir);
-        if (local.z > 0.0 && abs(local.x) <= local.z && abs(local.y) <= local.z) {
-            vec2 uv = vec2(0.5 + 0.5 * local.x / local.z,
-                           0.5 + 0.5 * local.y / local.z);
-            color = texture(u_Faces, vec3(uv, float(face))).rgb;
-            break;
-        }
+    for (int i = 0; i < 4; i++) {
+        vec2 jitter = (vec2(i & 1, i >> 1) * 0.5 - 0.25 - 0.0625) / 64.0;
+        vec3 eye = rotY(rotX(vec3(-jitter, 0.0), -push.data.x), -push.data.y);
+        color += cubeColor(eye, dir);
     }
-    o_Color = vec4(color, 1.0);
+    o_Color = vec4(color * 0.25, 1.0);
 }

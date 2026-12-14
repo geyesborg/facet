@@ -22,6 +22,7 @@ import org.soutalab.facet.vulkan.nativecomp.PanoramaCommandSink;
 import java.nio.ByteBuffer;
 import java.nio.LongBuffer;
 
+import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_READ_BIT;
@@ -95,7 +96,7 @@ import static org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2;
  *       faces, uploaded from decoded face pixels through a staging buffer
  *       inside the frame's single command buffer;</li>
  *   <li>two single-layer working images ping-ponged by the blur iterations
- *       (copy in {@code BLUR_COPY}, tent-filter draw in {@code BLUR_DRAW});</li>
+ *       (copy in {@code BLUR_COPY}, three-texel average in {@code BLUR_DRAW});</li>
  *   <li>three {@link FullscreenPassPipeline}s built from the panorama shaders
  *       (faces / blur / composite), all recorded into the one command buffer
  *       opened by {@link #beginFrame()} and submitted exactly once by
@@ -190,6 +191,8 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     private VkCommandBuffer cmd;
     private MemoryStack frameStack;
     private float panoramaTimer;
+    private int screenWidth = 1;
+    private int screenHeight = 1;
     private boolean stageReadbackThisFrame;
     private boolean copiedFacesThisFrame;
     private boolean copiedBlurThisFrame;
@@ -249,32 +252,31 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
     }
 
     @Override
+    public void screenSize(int width, int height) {
+        this.screenWidth = width;
+        this.screenHeight = height;
+    }
+
+    @Override
     public void renderFaces() {
         requireCmd();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             if (uploadedGeneration != faces.generation()) {
                 uploadFaces(stack);
             }
-            transition(stack, faceImage, PanoramaNativeGate.FACE_COUNT,
-                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             transition(stack, workImageA, 1,
                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
-                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
             // The plan's single faces draw (#1178 redesign, q-facet-v040-1682):
             // one analytic cube projection that samples whichever of the six
             // array layers the per-texel ray lands on, under vanilla's
             // timer-driven rotation (pitch = sin(timer/400)*25+20 deg,
             // yaw = -timer*0.1 deg, GuiMainMenu.drawPanorama). The fragment
             // shader emits alpha 1.0, so under FACES_BLEND the draw lands as
-            // a plain write over the clear, exactly as vanilla's first
-            // jitter pass (weight 1/(0+1)) does; the remaining 63 passes are
-            // a sub-texel jitter average of this same projection, dropped
-            // because the seven blur iterations that follow operate on a far
-            // wider kernel (discrimination: the #1178 acceptance leg with
-            // stage readback on, faces-stage mean vs the capture arm).
+            // a plain write over the clear. The shader averages vanilla's 64
+            // jitter passes itself, from four samples.
             // K4: capture the exact view handed to the faces descriptor set
             // this frame, so the descriptor readback below resolves and
             // copies the image that view was created from — not an assumed
@@ -327,7 +329,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             } else {
                 transition(stack, workImageA, 1,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             }
         }
@@ -358,7 +360,8 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             transition(stack, workImageA, 1,
                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         }
     }
 
@@ -386,7 +389,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             } else {
                 transition(stack, workImageA, 1,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             }
         }
@@ -399,7 +402,8 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             transition(stack, compositeImage, 1,
                     VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
-                    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0);
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
             long set = compositePipeline.descriptorSet(stack,
                     new FullscreenPassPipeline.Image[]{
                             new FullscreenPassPipeline.Image(workViewA, sampler,
@@ -408,7 +412,10 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             beginRendering(stack, compositeView, true);
             try {
                 FullscreenPassPipeline.viewport(cmd, stack, SIZE, SIZE);
-                compositePipeline.draw(cmd, stack, null, null, set);
+                float[] crop = NativePanoramaPlan.screenCrop(screenWidth, screenHeight);
+                ByteBuffer push = stack.malloc(PUSH_BYTES);
+                push.asFloatBuffer().put(0, crop[0]).put(1, crop[1]).put(2, 0).put(3, 0);
+                compositePipeline.draw(cmd, stack, null, push, set);
             } finally {
                 vkCmdEndRendering(cmd);
             }
@@ -418,7 +425,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             } else {
                 transition(stack, compositeImage, 1,
                         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0,
+                        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             }
         }
@@ -513,7 +520,7 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                     VulkanCullState.NONE);
             compositePipeline = new FullscreenPassPipeline(context, vert,
                     SpirvShaders.loadBytes(SpirvShaders.PANORAMA_COMPOSITE_FRAGMENT),
-                    1, 0, false, false, FORMAT, org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED,
+                    1, PUSH_BYTES, false, false, FORMAT, org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED,
                     NO_BLEND, false, false, org.lwjgl.vulkan.VK10.VK_COMPARE_OP_ALWAYS,
                     VulkanCullState.NONE);
         }
@@ -622,7 +629,8 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
             }
             vkCmdCopyBufferToImage(cmd, staging, faceImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
             uploadedGeneration = faces.generation();
-            if (PanoramaStageReadback.isEnabled()) {
+            boolean copiedBack = PanoramaStageReadback.isEnabled();
+            if (copiedBack) {
                 // K2: copy faces 0/2 back from the device image in the same
                 // command buffer; the mean is emitted after the submit fence.
                 if (uploadReadbackBuffer == 0) {
@@ -645,6 +653,15 @@ public final class PanoramaVulkanSink implements PanoramaCommandSink {
                         uploadReadbackBuffer, uploadRegions);
                 uploadReadbackPending = true;
             }
+            // The faces stay readable from here until the next upload. Their old
+            // layout must be named: from UNDEFINED the driver may drop what was
+            // just copied, and later frames draw from this same copy.
+            transition(stack, faceImage, PanoramaNativeGate.FACE_COUNT,
+                    copiedBack ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                    copiedBack ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             // Staging is freed by the retire queue after the submit completes:
             // endCommands waits on its fence, so by the next beginFrame this is idle.
             long s = staging;

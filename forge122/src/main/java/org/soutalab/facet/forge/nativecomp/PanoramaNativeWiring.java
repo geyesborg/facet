@@ -39,8 +39,9 @@ import java.util.function.IntSupplier;
  *   <li>foreign-patch — conservative: a known custom-menu class loaded, or the
  *       vanilla panorama entry method not resolvable on the vanilla class,
  *       counts as foreign;</li>
- *   <li>resources — the six faces are probed through the normal resource
- *       manager, so resource packs keep working; a resource reload bumps the
+ *   <li>resources — the six faces are the ones {@code GuiMainMenu} itself names
+ *       (mods such as Biomes O' Plenty put their own there), probed through the
+ *       normal resource manager, so resource packs keep working; a resource reload bumps the
  *       generation (registered as a reload listener), which invalidates the
  *       gate exactly as it invalidates texture mirrors. The probe result is
  *       cached per generation: opening all six face streams on every menu
@@ -75,7 +76,9 @@ public final class PanoramaNativeWiring {
     private static volatile Boolean foreignMenuLoadedCache;
     private static volatile Boolean panoramaEntryResolvedCache;
     private static volatile Field panoramaTimerField;
+    private static volatile Field panoramaPathsField;
     private static final FacesCache FACES_CACHE = new FacesCache();
+    private static final FacePaths FACE_PATHS = new FacePaths();
 
     private PanoramaNativeWiring() {
     }
@@ -129,28 +132,20 @@ public final class PanoramaNativeWiring {
         }
         try {
             Minecraft mc = Minecraft.getMinecraft();
-            if (mc == null) {
+            ResourceLocation[] paths = FACE_PATHS.get();
+            if (mc == null || paths == null) {
                 return null;
             }
             int[][] decoded = new int[PanoramaNativeGate.FACE_COUNT][];
             for (int face = 0; face < PanoramaNativeGate.FACE_COUNT; face++) {
                 try (InputStream in = mc.getResourceManager()
-                        .getResource(new ResourceLocation(PanoramaNativeGate.FACE_RESOURCES[face]))
+                        .getResource(paths[face])
                         .getInputStream()) {
                     java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(in);
                     if (image == null) {
                         return null;
                     }
-                    int size = NativePanoramaPlan.FACE_SIZE;
-                    int[] pixels = new int[size * size];
-                    for (int y = 0; y < size; y++) {
-                        for (int x = 0; x < size; x++) {
-                            int sx = Math.min(x * image.getWidth() / size, image.getWidth() - 1);
-                            int sy = Math.min(y * image.getHeight() / size, image.getHeight() - 1);
-                            pixels[y * size + x] = image.getRGB(sx, sy);
-                        }
-                    }
-                    decoded[face] = pixels;
+                    decoded[face] = resample(image, NativePanoramaPlan.FACE_SIZE);
                 }
             }
             decodedFaces = decoded;
@@ -159,6 +154,44 @@ public final class PanoramaNativeWiring {
         } catch (Throwable t) {
             return null;
         }
+    }
+
+    /**
+     * Scales a face to {@code size} x {@code size}, averaging the pixels of a larger one:
+     * vanilla's 64 jittered passes spread over about two texels of a 256-pixel face, so a
+     * larger face never shows its single pixels there either.
+     */
+    static int[] resample(java.awt.image.BufferedImage image, int size) {
+        int width = image.getWidth();
+        int height = image.getHeight();
+        int[] source = image.getRGB(0, 0, width, height, null, 0, width);
+        int[] pixels = new int[size * size];
+        for (int y = 0; y < size; y++) {
+            int top = (int) ((long) y * height / size);
+            int bottom = Math.max(top + 1, (int) ((long) (y + 1) * height / size));
+            for (int x = 0; x < size; x++) {
+                int left = (int) ((long) x * width / size);
+                int right = Math.max(left + 1, (int) ((long) (x + 1) * width / size));
+                long a = 0;
+                long r = 0;
+                long g = 0;
+                long b = 0;
+                for (int sy = top; sy < bottom; sy++) {
+                    for (int sx = left; sx < right; sx++) {
+                        int argb = source[sy * width + sx];
+                        a += argb >>> 24;
+                        r += argb >> 16 & 0xFF;
+                        g += argb >> 8 & 0xFF;
+                        b += argb & 0xFF;
+                    }
+                }
+                long count = (long) (bottom - top) * (right - left);
+                long half = count / 2;
+                pixels[y * size + x] = (int) ((a + half) / count << 24 | (r + half) / count << 16
+                        | (g + half) / count << 8 | (b + half) / count);
+            }
+        }
+        return pixels;
     }
 
     /** Evaluates one main-menu frame; executes the plan only on RENDER with a sink bound. */
@@ -173,6 +206,9 @@ public final class PanoramaNativeWiring {
                 bindProductionSink(PanoramaSinkRegistry.liveContext());
             }
             PanoramaCommandSink sink = boundSink;
+            if (FACE_PATHS.update(panoramaPaths())) {
+                RESOURCE_GENERATION.incrementAndGet();
+            }
             long generation = RESOURCE_GENERATION.get();
             FrameFacts facts = PanoramaCallSite.facts(
                     screen,
@@ -194,6 +230,7 @@ public final class PanoramaNativeWiring {
             }
             if (result.decision() == PanoramaNativeGate.Decision.RENDER && sink != null) {
                 sink.panoramaTimer(Float.intBitsToFloat(facts.panoramaTimer()));
+                sink.screenSize(screen.width, screen.height);
                 new NativePanoramaRecorder().execute(NativePanoramaPlan.canonical(), sink);
                 // Step 3 presentation wiring: the sink's composite strands in
                 // its own image unless it is drawn into the frame's presented
@@ -238,7 +275,7 @@ public final class PanoramaNativeWiring {
     }
 
     /**
-     * Counts the six vanilla faces visible through the normal resource system,
+     * Counts the menu's six faces visible through the normal resource system,
      * cached per resource generation (see the class doc). The generation is
      * re-read after probing: if a reload landed mid-probe the result is not
      * cached under the stale generation.
@@ -246,9 +283,13 @@ public final class PanoramaNativeWiring {
     private static int facesLoaded(Minecraft mc, long generation) {
         return FACES_CACHE.get(generation, () -> {
             int loaded = 0;
-            for (String path : PanoramaNativeGate.FACE_RESOURCES) {
+            ResourceLocation[] paths = FACE_PATHS.get();
+            if (paths == null) {
+                return 0;
+            }
+            for (ResourceLocation path : paths) {
                 try (InputStream in = mc.getResourceManager()
-                        .getResource(new ResourceLocation(path)).getInputStream()) {
+                        .getResource(path).getInputStream()) {
                     if (in != null) {
                         loaded++;
                     }
@@ -258,6 +299,56 @@ public final class PanoramaNativeWiring {
             }
             return RESOURCE_GENERATION.get() == generation ? loaded : -1;
         });
+    }
+
+    /**
+     * The six pictures the main menu draws right now ({@code TITLE_PANORAMA_PATHS}). A mod
+     * may replace the array or its entries, so it is read live. Null when it cannot be read
+     * or does not name six pictures: the frame then stays on capture.
+     */
+    private static ResourceLocation[] panoramaPaths() {
+        try {
+            Field field = panoramaPathsField;
+            if (field == null) {
+                for (String name : new String[]{"TITLE_PANORAMA_PATHS", "field_73978_o"}) {
+                    try {
+                        field = GuiMainMenu.class.getDeclaredField(name);
+                        field.setAccessible(true);
+                        break;
+                    } catch (Throwable ignored) {
+                        // Try the next name spelling.
+                    }
+                }
+                if (field == null) {
+                    return null;
+                }
+                panoramaPathsField = field;
+            }
+            return (ResourceLocation[]) field.get(null);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** The menu's current face pictures, and whether they changed. Package-private for its test. */
+    static final class FacePaths {
+        private ResourceLocation[] paths;
+
+        /** Takes the menu's current array; returns whether it names other pictures than before. */
+        synchronized boolean update(ResourceLocation[] current) {
+            boolean usable = current != null && current.length == PanoramaNativeGate.FACE_COUNT
+                    && !java.util.Arrays.asList(current).contains(null);
+            if (java.util.Arrays.equals(usable ? current : null, this.paths)) {
+                return false;
+            }
+            this.paths = usable ? current.clone() : null;
+            return true;
+        }
+
+        /** Six picture locations, or null when the menu names none this path can draw. */
+        synchronized ResourceLocation[] get() {
+            return this.paths;
+        }
     }
 
     /**
@@ -344,7 +435,7 @@ public final class PanoramaNativeWiring {
         try {
             Field field = panoramaTimerField;
             if (field == null) {
-                for (String name : new String[]{"panoramaTimer", "field_73976_d"}) {
+                for (String name : new String[]{"panoramaTimer", "field_73979_m"}) {
                     try {
                         field = GuiMainMenu.class.getDeclaredField(name);
                         field.setAccessible(true);
@@ -354,14 +445,19 @@ public final class PanoramaNativeWiring {
                     }
                 }
                 if (field == null) {
-                    return FALLBACK_TIMER.incrementAndGet();
+                    return fallbackTimer();
                 }
                 panoramaTimerField = field;
             }
             return Float.floatToRawIntBits(field.getFloat(screen));
         } catch (Throwable t) {
-            return FALLBACK_TIMER.incrementAndGet();
+            return fallbackTimer();
         }
+    }
+
+    /** The counter as float bits, which is what the caller turns back into a rotation. */
+    private static int fallbackTimer() {
+        return Float.floatToRawIntBits(FALLBACK_TIMER.incrementAndGet());
     }
 
     private static final java.util.concurrent.atomic.AtomicInteger FALLBACK_TIMER =

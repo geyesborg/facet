@@ -30,6 +30,14 @@ public interface PanoramaCommandSink {
     default void panoramaTimer(float timer) {
     }
 
+    /**
+     * The menu's size, handed over before the plan executes: the composite shows
+     * a part of the blurred image that depends on the screen's shape. Default
+     * no-op, as for {@link #panoramaTimer}.
+     */
+    default void screenSize(int width, int height) {
+    }
+
     /** Copies the working image for blur iteration {@code iteration} (barrier-separated, same buffer). */
     void copyBlurInput(int iteration);
 
