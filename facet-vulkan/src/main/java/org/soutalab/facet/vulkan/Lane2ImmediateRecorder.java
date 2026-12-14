@@ -9286,7 +9286,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * main-render writes land after this line and are separated by the {@code post} stage.
      */
     private void facet$hudFrontFaceReadbackPre() {
-        if (this.hudFrontFaceReadbackPostFrame != this.frame.frame.frameId || this.frameTarget == null
+        if (this.hudFrontFaceReadbackPostFrame != this.frame.frameId || this.frameTarget == null
                 || this.owner == null || this.targetWidth <= 0 || this.targetHeight <= 0) {
             return;
         }
