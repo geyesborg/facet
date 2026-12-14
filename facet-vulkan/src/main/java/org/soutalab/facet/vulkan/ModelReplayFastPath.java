@@ -169,6 +169,8 @@ final class ModelReplayFastPath {
         /** The draw pass object the state belongs to; the run's pass is derived from it. */
         Object pass;
         Object meshTable;
+        Object mesh;
+        Object textureImage;
         Object openGroup;
         Object instances;
         Object registry;
@@ -289,17 +291,16 @@ final class ModelReplayFastPath {
         // Named one at a time: a scene that repeats nothing reports which identity moved, so a guard that is too
         // strict costs a field name and not a round of guessing.
         if (now.listId != last.listId) return shapeMiss("list");
-        if (now.frameId != last.frameId) return shapeMiss("frame");
         if (now.texture != last.texture) return shapeMiss("texture");
         if (now.target != last.target) return shapeMiss("target");
         if (now.pass != last.pass) return shapeMiss("pass");
         if (now.meshTable != last.meshTable) return shapeMiss("meshTable");
-        if (now.openGroup != last.openGroup) return shapeMiss("openGroup");
+        if (now.mesh != last.mesh) return shapeMiss("mesh");
+        if (now.textureImage != last.textureImage) return shapeMiss("textureImage");
         if (now.instances != last.instances) return shapeMiss("instances");
         if (now.registry != last.registry) return shapeMiss("registry");
         if (now.bindlessBinding != last.bindlessBinding) return shapeMiss("bindlessBinding");
         if (now.lightmap != last.lightmap) return shapeMiss("lightmap");
-        if (now.combine != last.combine) return shapeMiss("combine");
         // Only a success names the tuple: a refused shape must not leave the previous list's tuple looking matched.
         this.matched = last;
         return true;
@@ -366,13 +367,11 @@ final class ModelReplayFastPath {
         if (last == null || last.listId != now.listId) {
             return false;
         }
+        // Wave 7A: lightCoord, combineColour, and the lit payload are per-instance fields written
+        // directly from the live arrays on a hit (they never alter pipeline, stateKey, or bindless
+        // indices), so differing entity lightmap coordinates or orientations still hit losslessly.
         if (versionsProven) {
-            return now.lightCoordValid == last.lightCoordValid
-                    && (!now.lightCoordValid || java.util.Arrays.equals(lightCoord, last.lightCoord))
-                    && now.lightValid == last.lightValid
-                    && (!now.lightValid || java.util.Arrays.equals(light, last.light))
-                    && now.combineValid == last.combineValid
-                    && (!now.combineValid || java.util.Arrays.equals(combineColour, last.combineColour));
+            return true;
         }
         // Arrays whose "no value" answer is a stale buffer are compared only when both sides carry one: the record
         // ignores them when the flag is clear, so comparing the stale contents could only invent a miss. The state
@@ -384,13 +383,7 @@ final class ModelReplayFastPath {
                 && now.colourValid == last.colourValid
                 && (!now.colourValid || java.util.Arrays.equals(now.colour, last.colour))
                 && now.affineValid == last.affineValid
-                && (!now.affineValid || java.util.Arrays.equals(now.affine, last.affine))
-                && now.lightCoordValid == last.lightCoordValid
-                && (!now.lightCoordValid || java.util.Arrays.equals(lightCoord, last.lightCoord))
-                && now.lightValid == last.lightValid
-                && (!now.lightValid || java.util.Arrays.equals(light, last.light))
-                && now.combineValid == last.combineValid
-                && (!now.combineValid || java.util.Arrays.equals(combineColour, last.combineColour));
+                && (!now.affineValid || java.util.Arrays.equals(now.affine, last.affine));
     }
 
     /** Counts one replay served by the unchanged path, classifying what failed the guard. */
@@ -470,6 +463,8 @@ final class ModelReplayFastPath {
         last.combineValid = now.combineValid;
         last.pass = now.pass;
         last.meshTable = now.meshTable;
+        last.mesh = now.mesh;
+        last.textureImage = now.textureImage;
         last.openGroup = now.openGroup;
         last.instances = now.instances;
         last.registry = now.registry;

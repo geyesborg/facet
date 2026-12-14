@@ -449,6 +449,33 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long fsChainMisses;
     private boolean recordingFsChain;
     private boolean fsChainUsedMutableSet;
+    // Static-scene Pack Hi-Z reuse: when camera, projection, terrain residency, shadow casters,
+    // and depth target identity are unchanged, the shared Hi-Z pyramid built on the previous
+    // frame is already exact.
+    private boolean lastPackHiZValid;
+    private String lastPackHiZTarget;
+    private long lastPackHiZImage;
+    private int lastPackHiZWidth;
+    private int lastPackHiZHeight;
+    private int lastPackHiZFormat;
+    private long lastPackHiZResizeGen = -1L;
+    private long lastPackHiZTerrainGen = -1L;
+    private long lastPackHiZGraphEpoch = -1L;
+    private long lastPackHiZShadowFingerprint;
+    private String lastPackHiZDimension;
+    private double lastPackHiZCamX = Double.NaN;
+    private double lastPackHiZCamY = Double.NaN;
+    private double lastPackHiZCamZ = Double.NaN;
+    private final float[] lastPackHiZViewProj = new float[16];
+    private long packHiZSkippedFrames;
+    private boolean currentFrameHiZStaticEligible;
+    private long currentFrameHiZTerrainGen;
+    private long currentFrameHiZShadowFingerprint;
+    private long currentFrameHiZResizeGen;
+    private String currentFrameHiZDimension;
+    private double currentFrameHiZCamX;
+    private double currentFrameHiZCamY;
+    private double currentFrameHiZCamZ;
 
     private static final class CachedFullscreenChain {
         final VkCommandBuffer cmd;
@@ -2081,6 +2108,15 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (usesCenterDepthSmooth) {
                 centerDepthSampler.recordSample(cmd, attachments, slot);
             }
+            var hiZCam = pack.frameState().cameraPosition;
+            currentFrameHiZStaticEligible = reuseShadowThisFrame;
+            currentFrameHiZTerrainGen = terrainDriver.terrainResidencyGeneration();
+            currentFrameHiZShadowFingerprint = shadowCasterFingerprint;
+            currentFrameHiZResizeGen = currentResizeGen;
+            currentFrameHiZDimension = pack.dimensionName();
+            currentFrameHiZCamX = hiZCam.x;
+            currentFrameHiZCamY = hiZCam.y;
+            currentFrameHiZCamZ = hiZCam.z;
             recordPackHiZFromDepth(cmd, slot);
             attachments.flushBarriers(cmd);
             int hizEndQuery = writeTimestamp(cmd, slot);
@@ -4960,11 +4996,20 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void recordPackHiZFromDepth(VkCommandBuffer cmd, int slot) {
+        boolean staticSceneEligible = currentFrameHiZStaticEligible;
+        long terrainGen = currentFrameHiZTerrainGen;
+        long shadowCasterFingerprint = currentFrameHiZShadowFingerprint;
+        long resizeGen = currentFrameHiZResizeGen;
+        String dimensionName = currentFrameHiZDimension;
+        double camX = currentFrameHiZCamX;
+        double camY = currentFrameHiZCamY;
+        double camZ = currentFrameHiZCamZ;
         // #1542: Prefer hand-free opaque world depth (depthtex2, or depthtex1 when
         // HandPass does not echo into it) over depthtex0 so close-up first-person hand
         // depth never pollutes the Hi-Z pyramid and culls world entities/terrain.
         String depthTarget = selectPackWorldDepthTarget();
         if (depthTarget == null) {
+            lastPackHiZValid = false;
             return;
         }
         long depthImg = attachments.readImage(depthTarget);
@@ -4973,15 +5018,55 @@ public final class PackFrameExecutor implements AutoCloseable {
             int h = attachments.heightOf(depthTarget);
             int fmt = attachments.formatOf(depthTarget);
             int layout = attachments.readLayout(depthTarget);
-            if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED
-                    && terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot)) {
-                // C-2a: the Hi-Z build leaves the depth target in SHADER_READ_ONLY_OPTIMAL
-                // (it only samples it), never in GENERAL - the round trip to a
-                // storage layout is what forced Gen9.5 to decompress and resync
-                // the Hi-Z/CCS state every frame. Publishing the layout here keeps
-                // the tracker's next boundary a no-op.
-                attachments.noteReadLayout(depthTarget, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED) {
+                if (staticSceneEligible && lastPackHiZValid
+                        && depthTarget.equals(lastPackHiZTarget)
+                        && depthImg == lastPackHiZImage
+                        && w == lastPackHiZWidth
+                        && h == lastPackHiZHeight
+                        && fmt == lastPackHiZFormat
+                        && resizeGen == lastPackHiZResizeGen
+                        && terrainGen == lastPackHiZTerrainGen
+                        && graphPoolRetires == lastPackHiZGraphEpoch
+                        && shadowCasterFingerprint == lastPackHiZShadowFingerprint
+                        && java.util.Objects.equals(dimensionName, lastPackHiZDimension)
+                        && Double.doubleToRawLongBits(camX) == Double.doubleToRawLongBits(lastPackHiZCamX)
+                        && Double.doubleToRawLongBits(camY) == Double.doubleToRawLongBits(lastPackHiZCamY)
+                        && Double.doubleToRawLongBits(camZ) == Double.doubleToRawLongBits(lastPackHiZCamZ)
+                        && java.util.Arrays.equals(packViewProjArr, lastPackHiZViewProj)) {
+                    packHiZSkippedFrames++;
+                    return;
+                }
+                if (terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot)) {
+                    // C-2a: the Hi-Z build leaves the depth target in SHADER_READ_ONLY_OPTIMAL
+                    // (it only samples it), never in GENERAL - the round trip to a
+                    // storage layout is what forced Gen9.5 to decompress and resync
+                    // the Hi-Z/CCS state every frame. Publishing the layout here keeps
+                    // the tracker's next boundary a no-op.
+                    attachments.noteReadLayout(depthTarget, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    lastPackHiZValid = true;
+                    lastPackHiZTarget = depthTarget;
+                    lastPackHiZImage = depthImg;
+                    lastPackHiZWidth = w;
+                    lastPackHiZHeight = h;
+                    lastPackHiZFormat = fmt;
+                    lastPackHiZResizeGen = resizeGen;
+                    lastPackHiZTerrainGen = terrainGen;
+                    lastPackHiZGraphEpoch = graphPoolRetires;
+                    lastPackHiZShadowFingerprint = shadowCasterFingerprint;
+                    lastPackHiZDimension = dimensionName;
+                    lastPackHiZCamX = camX;
+                    lastPackHiZCamY = camY;
+                    lastPackHiZCamZ = camZ;
+                    System.arraycopy(packViewProjArr, 0, lastPackHiZViewProj, 0, 16);
+                } else {
+                    lastPackHiZValid = false;
+                }
+            } else {
+                lastPackHiZValid = false;
             }
+        } else {
+            lastPackHiZValid = false;
         }
     }
 
@@ -6970,7 +7055,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         return "pack executor: programs=" + programs.size()
                 + " skippedCompute=" + skippedComputePasses
                 + " skippedFinal=" + skippedFinalPasses
-                + " fsChainHits=" + fsChainHits
+                + " fsChainHits=" + fsChainHits + " packHiZSkips=" + packHiZSkippedFrames
                 + " fsChainMisses=" + fsChainMisses
                 + " openRenderingDepth=" + renderingDepth
                 + " stageTimings=" + stageTimingsNanos.keySet()
@@ -7343,6 +7428,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             fsChainCache.clear();
+            lastPackHiZValid = false;
         }
         if (timestampPool != 0L) {
             vkDestroyQueryPool(context.device(), timestampPool, null);

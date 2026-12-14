@@ -1779,7 +1779,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         if (this.frameArena != null) {
             // The sequence increments a few lines below, where the slot's own record is armed; the value this
             // submission will take is the current one plus one.
-            this.frameArena.submitted(this.frameId, this.scheduler.submitSequence() + 1);
+            this.frameArena.submitted(this.arenaFrameId, this.scheduler.submitSequence() + 1);
         }
         // The queue accepted this submission, so the layouts the recording declared into it are now the truth
         // every wrapper of those images shares. A refused submit throws before this line, leaving the recording
@@ -3083,7 +3083,14 @@ public void setLastFrameReachedQueue(boolean reached) {
      * clears depth or HUD/GuiIngameMenu draw ortho quads (z=0.50) into the frame target.
      */
     void facet$recordWorldPassHiZBuild() {
-        if (this.vanillaHiZBuiltThisFrame || this.frameTemplate == FrameTemplate.PACK_EXECUTOR) {
+        // Pack frames build the shared Hi-Z pyramid from the pack's own world depth target in
+        // PackFrameExecutor.recordPackHiZFromDepth(). Skip the vanilla world-end Hi-Z build
+        // whenever the pack window or exclusive capture is active (before promoteToPackTemplate()
+        // flips frameTemplate to PACK_EXECUTOR), eliminating redundant async-compute submits on
+        // the empty main target.
+        if (this.vanillaHiZBuiltThisFrame || this.frameTemplate == FrameTemplate.PACK_EXECUTOR
+                || this.packWindowOpen
+                || (this.captureSession != null && this.captureSession.exclusiveCapture())) {
             return;
         }
         // #1121 R1: every guard skip is counted with its reason. A silent skip used
@@ -4175,6 +4182,9 @@ public void setLastFrameReachedQueue(boolean reached) {
             this.frameArena.completed(VulkanContext.completedEpoch(), this.scheduler.completedSubmitSequence());
         }
         this.funnel.releaseRetiredImmediateGroups();
+        if (this.frameArena != null) {
+            this.frameArena.reclaim(VulkanContext.completedEpoch());
+        }
         if (!this.funnel.facet$recordingOpen()
                 && this.scheduler.completedSubmitSequence() >= this.scheduler.submitSequence()
                 && this.funnel.immediateGroups.isEmpty() && this.funnel.currentImmediateMesh == null) {

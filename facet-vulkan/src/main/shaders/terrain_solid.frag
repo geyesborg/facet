@@ -175,10 +175,16 @@ layout(constant_id = 0) const bool FACET_FRAGMENT_DISCARD = true;
 
 void main() {
     // Shadow-space coordinate and its screen derivatives, before any return or discard (derivatives need the whole
-    // quad). The shadow projection is orthographic, so w is 1 and the divide is exact either way.
-    vec3 shadowNdc = v_ShadowPos.xyz / max(v_ShadowPos.w, 1e-6);
-    vec3 shadowNdcDx = dFdx(shadowNdc);
-    vec3 shadowNdcDy = dFdy(shadowNdc);
+    // quad). Guarded by dynamically uniform u_ShadowEnabled so vanilla frames (u_ShadowEnabled == 0) skip the
+    // perspective divide and quad derivative math on every terrain fragment.
+    vec3 shadowNdc = vec3(0.0);
+    vec3 shadowNdcDx = vec3(0.0);
+    vec3 shadowNdcDy = vec3(0.0);
+    if (facet.u_ShadowEnabled != 0) {
+        shadowNdc = v_ShadowPos.xyz / max(v_ShadowPos.w, 1e-6);
+        shadowNdcDx = dFdx(shadowNdc);
+        shadowNdcDy = dFdy(shadowNdc);
+    }
     // Isolation switch for one A/B. A constant colour that reaches the frame image says the geometry is
     // rasterised and the loss is in the fragment maths (the texture, the vertex colour, the light map); a frame
     // that stays black says nothing is being rasterised at all. Every other candidate had been excluded by

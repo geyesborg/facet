@@ -909,6 +909,8 @@ final class ModelReplay {
         probe.target = target;
         probe.pass = b;
         probe.meshTable = b.owner.modelGeometry.modelMeshes();
+        probe.mesh = mesh;
+        probe.textureImage = b.textureRegistry != null ? b.textureRegistry.get(texture) : null;
         probe.openGroup = b.openModelRunGroup;
         probe.instances = b.modelInstances;
         probe.registry = b.textureRegistry;
@@ -957,8 +959,8 @@ final class ModelReplay {
             return false;
         }
         ModelReplayFastPath.Probe cached = fast.cached();
-        ImmediateGroup open = (ImmediateGroup) cached.openGroup;
-        if (open == null || open != b.openModelRunGroup || b.immediateGroups.isEmpty()
+        ImmediateGroup open = b.openModelRunGroup;
+        if (open == null || b.immediateGroups.isEmpty()
                 || b.immediateGroups.get(b.immediateGroups.size() - 1) != open
                 || b.currentImmediateMesh != null
                 || open.stateKey != cached.stateKey
@@ -980,9 +982,9 @@ final class ModelReplay {
                 PipelineStateKey.fromValue(cached.pipelineKey).colorMask());
         b.modelInstances.appendCached(open.modelRun, cached.firstIndex, cached.vertexOffset, cached.indexCount,
                 modelView, cached.colourValid ? cached.colour : null,
-                cached.combineValid ? cached.combineColour : null,
+                combineColor,
                 cached.affineValid ? cached.affine : null, Float.intBitsToFloat(cached.state[6]), cached.state[14],
-                cached.lightValid ? cached.light : null, cached.lightCoordValid ? cached.lightCoord : null,
+                light, lightCoord,
                 cached.textureIndex, cached.lightmapIndex, cached.texture);
         open.batches += cached.quads;
         facet$noteModelReplayServed(texture, cached.stateKey, projection, modelView);
@@ -1051,6 +1053,8 @@ final class ModelReplay {
         probe.lightValid = light != null;
         probe.lightCoordValid = lightCoord != null;
         probe.meshTable = b.owner.modelGeometry.modelMeshes();
+        probe.mesh = mesh;
+        probe.textureImage = b.textureRegistry != null ? b.textureRegistry.get(texture) : null;
         probe.openGroup = open;
         probe.instances = b.modelInstances;
         probe.registry = b.textureRegistry;
