@@ -818,15 +818,25 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             // The old gate never re-published a live external name, so the bloom composite
             // sampled the black owned image and overwrote the whole 3D world with it. The
             // publication is re-run when the wrapper's image is not the image the open main
-            // rendering is drawing into and does not name the draw target itself: the publish
-            // resolves the name against the live frame image (and, over a live borrow, refuses
-            // while noting the sampling demand that bypasses the borrow from the next frame),
-            // so a refusal here refuses this draw instead of compositing black over the world.
+            // rendering is drawing into: the publish resolves the name against the live frame
+            // image (and, over a live borrow, refuses while noting the sampling demand that
+            // bypasses the borrow from the next frame), so a refusal here refuses this draw
+            // instead of compositing black over the world.
+            //
+            // The draw-target exemption the first form of this gate carried (skip the
+            // re-publish when the wrapper's image names the draw target) is removed: an
+            // FboRec realized from the same stale publication names the stale image as its
+            // own attachment, so the exemption masked exactly the main-name case it was
+            // meant to leave alone - on the 3b49d5f36 confirmation leg the gate fired on
+            // the first bloom frame (two borrow-live publish refusals) and then never
+            // again while the presented world stayed black. The genuine feedback case
+            // needs no exemption here: the FEEDBACK refusal below runs on the resolved
+            // image after this branch, so a name the re-publish resolves onto the draw
+            // target's own current attachment is still refused there.
             boolean stalePublication = id != 0
                     && VulkanDescriptorWrites.facet$isLive(texture) && texture.isExternal()
                     && !texture.isDepthExternal() && main != null
-                    && facet$staleFramebufferPublication(texture.image(), main.colorImage(),
-                            fbo != null && fbo.namesImage(texture.image()));
+                    && facet$staleFramebufferPublication(texture.image(), main.colorImage());
             if (id != 0 && ((!VulkanDescriptorWrites.facet$isLive(texture) || !texture.isExternal())
                     || stalePublication)
                     && FramebufferAttachmentTable.current().framebufferOfTexture((int) id) != 0
@@ -880,14 +890,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /**
      * {@return whether a live external wrapper's image is stale as a framebuffer colour
      * publication}: the open main rendering is drawing into a different colour image than
-     * the one the wrapper names, and the wrapper's image is not the draw target's own
-     * attachment (that case is the feedback refusal's, not a publication's). Static and
-     * pure so the rule is pinned without a device.
+     * the one the wrapper names. The draw target's own attachment is not exempted here:
+     * an FboRec realized from the stale publication names the stale image itself, which
+     * masked the main-name case on the 3b49d5f36 leg, and the feedback case is refused
+     * by the dedicated FEEDBACK check on the resolved image in
+     * {@link #resolveSamplers}. Static and pure so the rule is pinned without a device.
      */
-    static boolean facet$staleFramebufferPublication(long publishedImage, long mainColorImage,
-            boolean namesDrawTargetImage) {
-        return publishedImage != 0L && mainColorImage != 0L && publishedImage != mainColorImage
-                && !namesDrawTargetImage;
+    static boolean facet$staleFramebufferPublication(long publishedImage, long mainColorImage) {
+        return publishedImage != 0L && mainColorImage != 0L && publishedImage != mainColorImage;
     }
 
     /** The cache key of one sampled image's VkSampler: its guest parameters, its LOD cap, and the device fact. */

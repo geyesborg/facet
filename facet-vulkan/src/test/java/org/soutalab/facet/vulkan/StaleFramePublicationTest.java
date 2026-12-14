@@ -111,6 +111,43 @@ class StaleFramePublicationTest {
                 Long.MIN_VALUE, 0L));
     }
 
+    // --- the recorded-owner drop (the 56602df28 confirmation leg's seat) ---
+
+    @Test
+    void pairOwnerStandsWhileTheNameStillAnswersToThatPair() {
+        assertEquals(PAIR_OWNER, Lane2ImmediateRecorder.facet$effectivePublishedIdentity(
+                PAIR_OWNER, PAIR_OWNER));
+    }
+
+    @Test
+    void pairOwnerStandsWhenNoIdentityAnswersForTheName() {
+        assertEquals(PAIR_OWNER, Lane2ImmediateRecorder.facet$effectivePublishedIdentity(
+                PAIR_OWNER, Long.MIN_VALUE),
+                "with no current identity record, the recorded owner is the publication's"
+                        + " only liveness source and keeps its exemption");
+    }
+
+    @Test
+    void pairOwnerIsDroppedOnceTheNameAnswersToAnotherFramebuffer() {
+        long effective = Lane2ImmediateRecorder.facet$effectivePublishedIdentity(
+                PAIR_OWNER, 0x6000L);
+        assertEquals(Long.MIN_VALUE, effective,
+                "the main colour name is published as a chain pair at startup and adopted"
+                        + " as main afterwards; the stale pair owner must not exempt it then");
+        assertTrue(Lane2ImmediateRecorder.facet$staleFramePublication(OLD_BORROW, FRAME,
+                OFF_TARGET, effective, 0L),
+                "with the stale owner dropped, the startup pair image the name still stands"
+                        + " for is stale against the live frame image and re-publishes");
+    }
+
+    @Test
+    void noRecordedOwnerStaysAbsent() {
+        assertEquals(Long.MIN_VALUE, Lane2ImmediateRecorder.facet$effectivePublishedIdentity(
+                Long.MIN_VALUE, 0x6000L));
+        assertEquals(Long.MIN_VALUE, Lane2ImmediateRecorder.facet$effectivePublishedIdentity(
+                Long.MIN_VALUE, Long.MIN_VALUE));
+    }
+
     // --- the wiring contracts (structural shape contract: device-bound acting sites) ---
 
     private static final String BACKEND =
