@@ -18892,6 +18892,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && publishedImage != frameColorImage && publishedImage != offTargetColorImage;
     }
 
+    /**
+     * {@return the pair owner the stale rule may exempt on}: the owner recorded for a published
+     * name at publication time, dropped when the name's current identity record answers for a
+     * different framebuffer. The recorded owner is rewritten only by a later publication, so
+     * without this drop a name whose identity moved (the main colour name is first published as
+     * a chain pair at startup and adopted as main afterwards) keeps the pair exemption forever
+     * and the stale rule never re-opens its publication. An absent current identity
+     * ({@link Long#MIN_VALUE}) keeps the recorded owner: with no identity answering for the
+     * name, the record is the only liveness source the publication has. Static and pure so the
+     * rule is pinned without a device.
+     */
+    static long facet$effectivePublishedIdentity(long publishedIdentity, long currentIdentity) {
+        return publishedIdentity != Long.MIN_VALUE && currentIdentity != Long.MIN_VALUE
+                && currentIdentity != publishedIdentity ? Long.MIN_VALUE : publishedIdentity;
+    }
+
 
     /**
      * Whether a sampled name stands for a framebuffer's image while nothing can publish that
@@ -19159,10 +19175,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         boolean staleFramePublication = false;
         if (textureId != 0 && texture != null && publishedImage != 0L) {
             GllessFrameTarget liveTarget = offTargetTarget();
+            // The pair-owner record the stale rule exempts on is written at publication time and
+            // is only rewritten by a later publication - so a name first published as a chain
+            // pair (the startup splash publishes the main colour name that way, before the first
+            // frame entry adopts it as main) keeps its pair owner after the name's own identity
+            // has become a different framebuffer, and the exemption then closes this gate
+            // permanently: no re-publication is ever attempted on this path, the borrow-live
+            // refusals on the sink path are the only ones, and the name keeps standing for the
+            // startup pair image nothing draws into (the 56602df28 confirmation leg's black
+            // world). The exemption is the pair's only while the name still answers to that
+            // pair: when the name's current identity record names a different framebuffer, the
+            // recorded owner no longer describes this publication and the stale rule is asked
+            // without it.
+            long publishedIdentity = facet$effectivePublishedIdentity(
+                    this.presentSwapchain.publishedFrameImageIdentities.get(textureId),
+                    facet$framebufferIdentityForColorTexture(textureId));
             staleFramePublication = facet$staleFramePublication(publishedImage,
                     this.frameTarget == null ? 0L : this.frameTarget.colorImage(),
                     liveTarget == null ? 0L : liveTarget.offTargetColorImage(),
-                    this.presentSwapchain.publishedFrameImageIdentities.get(textureId),
+                    publishedIdentity,
                     this.presentSwapchain.publishedFrameDepthKeys.get(textureId));
         }
         if (textureId != 0 && (texture == null || !texture.hasFullContent() || unpublishedAttachment
