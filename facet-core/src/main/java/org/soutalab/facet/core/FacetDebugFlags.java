@@ -22,6 +22,11 @@ public final class FacetDebugFlags {
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
      * Current basis: 117 registered keys -> ceil(117 / 16) * 16 + 16 = 144.
+     * (118th/119th keys: {@code facet.vulkan.disablePipelinedRender} and
+     * {@code facet.vulkan.pipelinedMinEntries}, PR #1740 Wave 10: opt-out and
+     * minimum-entry threshold for the PipelinedRenderThread, read directly in
+     * PipelinedRenderThread. Taking the count 117 -> 119 still gives
+     * ceil(119 / 16) * 16 + 16 = 144, so the ceiling does not move.)
      * (116th/117th keys: {@code facet.vulkan.disableAsyncLane2} and
      * {@code facet.vulkan.disableBatchMdi}, PR #1727 Wave 8: opt-outs for the
      * Lane 2 async command-stream worker and batch MDI draw coalescing.)
@@ -90,6 +95,8 @@ public final class FacetDebugFlags {
             "facet.vulkan.disableBatchMdi",
             "facet.vulkan.disableFullscreenChainCache",
             "facet.vulkan.disableMainPassCoalesce",
+            "facet.vulkan.disablePipelinedRender",
+            "facet.vulkan.pipelinedMinEntries",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.vsync",
