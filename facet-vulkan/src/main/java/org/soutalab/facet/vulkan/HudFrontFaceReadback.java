@@ -70,6 +70,16 @@ public final class HudFrontFaceReadback {
     public static final String STAGE_POST = "post";
 
     /**
+     * Stage name for the frame target read at the {@code GuiIngame} head seat
+     * (q-facet-v040-1788): after the frame's world/main render has been recorded and
+     * flushed, before any HUD element of this frame draws into the frame target.
+     * Comparing this line with the same frame's {@code pre}/{@code post} lines separates
+     * the main render's own writes into the owned destination from the non-cached HUD
+     * direct draws that follow it inside the same submission window.
+     */
+    public static final String STAGE_WORLD = "world";
+
+    /**
      * Stage name for the composite destination read at the composite seat, immediately
      * before {@code HudCacheCompositePass.record} runs, pinned to the destination identity
      * in effect at that instant (q-facet-v040-1779). The {@code post} stage proved the

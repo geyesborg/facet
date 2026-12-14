@@ -52,6 +52,14 @@ public final class HudCacheRuntime {
          * ({@code ONE, ONE_MINUS_SRC_ALPHA}, depth off).
          */
         void compositeHudCacheFront(HudCacheTarget target, int frontFace);
+
+        /**
+         * #1608 world-stage readback seat (q-facet-v040-1788): fired at the frame head,
+         * after the world/main render and before the first HUD element draws. Default
+         * no-op so seats without the instrument pay nothing.
+         */
+        default void worldStageReadback() {
+        }
     }
 
     /** Why the cache was invalidated, counted for the instrument line. */
@@ -272,6 +280,11 @@ public final class HudCacheRuntime {
         }
         framesHeaded++;
         ensureTarget(width, height);
+        if (compositeSeat != null) {
+            // #1608 world-stage readback (q-facet-v040-1788): this head seat is the
+            // boundary between the frame's main render and its HUD draws.
+            compositeSeat.worldStageReadback();
+        }
         HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null);
         passInFlight = range != null;
         currentRange = range;

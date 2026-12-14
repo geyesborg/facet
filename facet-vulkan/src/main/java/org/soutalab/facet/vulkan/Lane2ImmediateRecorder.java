@@ -9361,6 +9361,63 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /**
+     * #1608 world-stage readback (q-facet-v040-1788): at the {@code GuiIngame} head seat,
+     * driven through {@link HudCacheRuntime.CompositeSeat#worldStageReadback()}, the
+     * frame's main render has been recorded but no HUD element of this frame has drawn
+     * into the frame target yet. Flush the pending recorded work (the ordering flush
+     * submits and waits) and read the destination back, pinned to its identity, so the
+     * line names the main render's own result. Only owned destinations are read: a live
+     * present borrow names the previous frame's presentation surface, not this frame's
+     * main render target. Comparing this line with the same frame's {@code pre} and
+     * {@code post} lines separates the main render from the non-cached HUD direct draws
+     * that follow inside the same submission window. Off unless
+     * {@code facet.debug.hudFrontFaceReadback} is armed.
+     */
+    @Override
+    public void worldStageReadback() {
+        if (this.owner == null || this.immediateWindowBusy || this.frameTarget == null
+                || this.targetWidth <= 0 || this.targetHeight <= 0
+                || !HudFrontFaceReadback.shouldCapture(HudFrontFaceReadback.isEnabled(),
+                        this.frame.frameId, HudFrontFaceReadback.targetFrame(),
+                        this.hudFrontFaceReadbackLines, HudFrontFaceReadback.frameLimit())) {
+            return;
+        }
+        long dstImage = this.frameTarget.colorImage();
+        int layout = this.frameTarget.colorImageLayout();
+        if (dstImage == 0L || layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return;
+        }
+        int index = -1;
+        if (this.frameTarget instanceof GllessFrameTarget) {
+            GllessFrameTarget gllessTarget = (GllessFrameTarget) this.frameTarget;
+            if (gllessTarget.hasLivePresentBorrow()) {
+                return;
+            }
+            org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrow =
+                    gllessTarget.borrowedPresentImage();
+            if (borrow != null) {
+                index = borrow.index();
+            }
+        }
+        if (this.fontBatch != null && this.fontBatch.facet$hasPendingWork()) {
+            this.fontBatch.facet$flushPendingFontBatch("hud-world-stage");
+        }
+        flushPendingBeforeGlDraw();
+        int[] pixels = this.owner.facet$readImageRectangle(dstImage, 0, 0,
+                this.targetWidth, this.targetHeight, layout);
+        if (pixels != null) {
+            this.hudFrontFaceReadbackLines++;
+            System.out.println(HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_WORLD,
+                    this.frame.frameId, -1, this.targetWidth, this.targetHeight, pixels,
+                    HudFrontFaceReadback.readbackRect())
+                    + " imgId dst=0x" + Long.toHexString(dstImage)
+                    + " dstBorrow=0"
+                    + " dstIndex=" + index
+                    + " layout=" + layout);
+        }
+    }
+
     // Consume only after submission and before direct present returns the borrowed image.
     void facet$hudFrontFaceReadbackPostIfPending() {
         if (this.hudFrontFaceReadbackPostFrame < 0L || this.frame.frameBufferOpen) {
