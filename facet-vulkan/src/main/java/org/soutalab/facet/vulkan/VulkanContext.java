@@ -531,6 +531,10 @@ public final class VulkanContext {
         private int frameEntries;
         private int deferredEntries;
         private int semaphoreEntries;
+        /** The compute-timeline wait this batch's first submission carries; a null handle when it has none. */
+        private long waitTimelineSemaphore;
+        private long waitTimelineValue;
+        private int waitTimelineStageMask;
     }
 
     /**
@@ -2921,6 +2925,7 @@ public final class VulkanContext {
         this.flushBatchedSubmitCallers[this.flushSubmitCaller.get().ordinal()]++;
         SharedBatch batch = this.pendingBatch;
         this.pendingBatch = null;
+        takeGraphicsTimelineWait(batch);
         java.util.ArrayList<DeferredSubmit> entries = this.flushBatchScratch;
         entries.clear();
         entries.addAll(this.pendingBatchedSubmits);
@@ -3048,6 +3053,9 @@ public final class VulkanContext {
 
                         @Override
                         public int present(long swapchainHandle, int imageIndex, long renderFinishedSemaphore) {
+                            org.soutalab.facet.vulkan.hal.SwapchainAccess access =
+                                    VulkanContext.this.presentEngine.swapchainAccess();
+                            access.lock();
                             try (MemoryStack stack = MemoryStack.stackPush()) {
                                 org.lwjgl.vulkan.VkPresentInfoKHR present =
                                         org.lwjgl.vulkan.VkPresentInfoKHR.calloc(stack).sType$Default()
@@ -3057,11 +3065,27 @@ public final class VulkanContext {
                                                 .pImageIndices(stack.ints(imageIndex));
                                 return org.lwjgl.vulkan.KHRSwapchain.vkQueuePresentKHR(
                                         VulkanContext.this.queue, present);
+                            } finally {
+                                access.unlock();
                             }
                         }
                     });
         }
         return this.asyncPresentSubmitter;
+    }
+
+    /**
+     * Moves the registered compute-timeline wait onto the batch it was registered for. Runs on the render thread,
+     * where the batch is detached: the present worker submits the batch later, and by then the render thread may
+     * have registered the next frame's wait.
+     */
+    private void takeGraphicsTimelineWait(SharedBatch batch) {
+        batch.waitTimelineSemaphore = this.pendingGraphicsWaitTimelineSemaphore;
+        batch.waitTimelineValue = this.pendingGraphicsWaitTimelineValue;
+        batch.waitTimelineStageMask = this.pendingGraphicsWaitTimelineStageMask;
+        this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
+        this.pendingGraphicsWaitTimelineValue = 0L;
+        this.pendingGraphicsWaitTimelineStageMask = 0;
     }
 
     /** {@return whether this context can offload the current pending batch + direct present to the async worker}. */
@@ -3076,14 +3100,14 @@ public final class VulkanContext {
 
     /**
      * Detaches the pending batch on the render thread (pre-allocating its timeline value in strict
-     * submission order and committing GL layout recordings) and hands {@code vkQueueSubmit},
-     * any deferred Hi-Z async-compute reduction, and {@code vkQueuePresentKHR} to the dedicated
-     * FIFO worker thread.
+     * submission order and committing GL layout recordings) and hands {@code vkQueueSubmit} and
+     * {@code vkQueuePresentKHR} to the dedicated FIFO worker thread.
      */
     public void facet$enqueueAsyncBatchAndPresent(long swapchainHandle,
             org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrowed, long renderFinished) {
         SharedBatch batch = this.pendingBatch;
         this.pendingBatch = null;
+        takeGraphicsTimelineWait(batch);
         final java.util.function.LongConsumer reduction = this.pendingHiZReduction;
         this.pendingHiZReduction = null;
         AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = ensureAsyncPresentSubmitter();
@@ -3106,8 +3130,8 @@ public final class VulkanContext {
             flushHook.run();
         }
         final long batchTimelineValue = batch.timelineValue;
-        Runnable postSubmitHook = reduction == null ? null : () -> reduction.accept(batchTimelineValue);
-        submitter.enqueue(batch, entries, swapchainHandle, borrowed, renderFinished, postSubmitHook);
+        submitter.enqueue(batch, entries, swapchainHandle, borrowed, renderFinished);
+        submitHiZReduction(reduction, batchTimelineValue);
     }
 
     /** {@return whether this context can offload a composed (pre-recorded blit) present to the async worker}. */
@@ -3129,11 +3153,13 @@ public final class VulkanContext {
         AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = ensureAsyncPresentSubmitter();
         SharedBatch batch = null;
         java.util.ArrayList<DeferredSubmit> entries = null;
-        Runnable postSubmitHook = null;
+        java.util.function.LongConsumer reduction = null;
+        long batchTimelineValue = 0L;
         if (this.pendingBatch != null && !this.pendingBatchedSubmits.isEmpty()) {
             batch = this.pendingBatch;
             this.pendingBatch = null;
-            final java.util.function.LongConsumer reduction = this.pendingHiZReduction;
+            takeGraphicsTimelineWait(batch);
+            reduction = this.pendingHiZReduction;
             this.pendingHiZReduction = null;
             entries = submitter.borrowEntriesList();
             entries.clear();
@@ -3153,11 +3179,22 @@ public final class VulkanContext {
             if (flushHook != null && !facet$recordingOpen() && !facet$hasPendingBatchedSubmits()) {
                 flushHook.run();
             }
-            final long batchTimelineValue = batch.timelineValue;
-            postSubmitHook = reduction == null ? null : () -> reduction.accept(batchTimelineValue);
+            batchTimelineValue = batch.timelineValue;
         }
         submitter.enqueueComposed(batch, entries, swapchainHandle, recordedCommandBuffer, imageIndex,
-                acquireSemaphore, renderFinished, acquireWaitFence, postSubmitHook);
+                acquireSemaphore, renderFinished, acquireWaitFence, null);
+        submitHiZReduction(reduction, batchTimelineValue);
+    }
+
+    /**
+     * Submits a detached batch's Hi-Z reduction from the render thread, which owns the pyramid state and the compute
+     * queue. The batch itself may still be waiting on the present worker: a timeline wait may be submitted before
+     * the submission that signals it.
+     */
+    private static void submitHiZReduction(java.util.function.LongConsumer reduction, long batchTimelineValue) {
+        if (reduction != null) {
+            reduction.accept(batchTimelineValue);
+        }
     }
 
     /** Waits until all offloaded async submit/present jobs have finished on the worker thread. */
@@ -3506,12 +3543,9 @@ public final class VulkanContext {
                 batch.timelineValue = this.frameTimeline.nextValue();
             }
         }
-        long waitTimelineSemaphore = this.pendingGraphicsWaitTimelineSemaphore;
-        long waitTimelineValue = this.pendingGraphicsWaitTimelineValue;
-        int waitTimelineStageMask = this.pendingGraphicsWaitTimelineStageMask;
-        this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
-        this.pendingGraphicsWaitTimelineValue = 0L;
-        this.pendingGraphicsWaitTimelineStageMask = 0;
+        long waitTimelineSemaphore = batch.waitTimelineSemaphore;
+        long waitTimelineValue = batch.waitTimelineValue;
+        int waitTimelineStageMask = batch.waitTimelineStageMask;
         // In chunks: a loading screen can queue hundreds of uploads in one batch (measured on Enigmatica 2 Expert's
         // texture stitch: "OutOfMemoryError: Out of stack space" building one VkSubmitInfo array for all of them on the
         // 64 KiB MemoryStack). Chunks go to the queue in order and only the last arms the shared fence, which the

@@ -1926,8 +1926,7 @@ public final class VulkanSwapchain {
                 // VUID-vkAcquireNextImageKHR-semaphore-01286, so printing the one this call hands over is the only way to
                 // know which semaphore it objected to.
                 System.out.println("facet acquire: probe uses semaphore=0x" + Long.toHexString(acquire));
-                int result = vkAcquireNextImageKHR(this.context.device(), this.swapchain, Long.MAX_VALUE, acquire,
-                        VK_NULL_HANDLE, index);
+                int result = acquireNextImage(acquire, index);
                 // Fires whatever the acquire returned. Gating it on VK_SUCCESS made the injection depend on what a
                 // headless swapchain happened to answer: it fired in one run and not in the next, and a run where it did
                 // not fire looked like an acceptance of a path nothing had exercised. An injection meant to test the
@@ -2321,8 +2320,7 @@ public final class VulkanSwapchain {
                 }
             }
             long acquireStartedNanos = System.nanoTime();
-            int result = vkAcquireNextImageKHR(this.context.device(), this.swapchain, Long.MAX_VALUE, acquire,
-                    VK_NULL_HANDLE, index);
+            int result = acquireNextImage(acquire, index);
             presentAcquireNanos += System.nanoTime() - acquireStartedNanos;
             if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR) {
                 if (result == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -3970,6 +3968,12 @@ public final class VulkanSwapchain {
                 }
             }
         }
+    }
+
+    /** Waits for the next image without keeping the present worker out of the swapchain while it waits. */
+    private int acquireNextImage(long semaphore, IntBuffer index) {
+        return this.context.presentEngine().swapchainAccess().acquire(timeout -> vkAcquireNextImageKHR(
+                this.context.device(), this.swapchain, timeout, semaphore, VK_NULL_HANDLE, index));
     }
 
     /** Drains the queue before cleanup; a drain that is not confirmed idle is reported and the caller keeps its handles. */
