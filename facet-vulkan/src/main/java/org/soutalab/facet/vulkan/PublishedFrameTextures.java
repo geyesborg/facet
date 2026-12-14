@@ -57,6 +57,10 @@ final class PublishedFrameTextures {
         if (glTextureName <= 0) {
             return;
         }
+        // Same clearing guard as the identity tables (issue #1730): never grow a table to record an absence.
+        if (identity == Long.MIN_VALUE && glTextureName >= this.slotIdentityByTexId.length) {
+            return;
+        }
         long[] identities = this.slotIdentityByTexId;
         int[] slots = this.slotIndexByTexId;
         if (glTextureName >= identities.length) {
@@ -263,6 +267,11 @@ final class PublishedFrameTextures {
         if (glTextureName <= 0) {
             return;
         }
+        // Clearing a name that was never registered must not grow the table: a foreign
+        // high-numbered name (issue #1730) would otherwise allocate gigabytes to record an absence.
+        if (identity == Long.MIN_VALUE && glTextureName >= this.identityByTexId.length) {
+            return;
+        }
         long[] table = this.identityByTexId;
         if (glTextureName >= table.length) {
             int nextLen = Math.max(table.length * 2, glTextureName + 1);
@@ -465,6 +474,11 @@ final class PublishedFrameTextures {
 
     private void setIdentityForDepthTexture(int glTextureName, long identity) {
         if (glTextureName <= 0) {
+            return;
+        }
+        // Clearing a name that was never registered must not grow the table: a foreign
+        // high-numbered name (issue #1730) would otherwise allocate gigabytes to record an absence.
+        if (identity == Long.MIN_VALUE && glTextureName >= this.identityByDepthTexId.length) {
             return;
         }
         long[] table = this.identityByDepthTexId;
