@@ -2,6 +2,8 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -15,35 +17,58 @@ class SamplerReachMinFilterContractTest {
 
     @Test
     void aNonMipmapMinFilterForcesBaseLevelOnly() {
-        assertEquals(0, VulkanGlTexture.desiredSamplerReach(1, true, false, -1, 9, false),
+        assertEquals(0, VulkanGlTexture.desiredSamplerReach(1, true, false, -1, 9, -1),
                 "GL_NEAREST/GL_LINEAR minification reads level 0 only, whatever chain the mirror generated");
-        assertEquals(0, VulkanGlTexture.desiredSamplerReach(4, true, true, 4, 11, false),
+        assertEquals(0, VulkanGlTexture.desiredSamplerReach(4, true, true, 4, 11, -1),
                 "the non-mipmap filter wins over a recorded GL_TEXTURE_MAX_LEVEL");
     }
 
     @Test
     void aRecordedMaxLevelCapsTheReachAtTheGamesChain() {
-        assertEquals(4, VulkanGlTexture.desiredSamplerReach(1, false, true, 4, 11, false),
+        assertEquals(4, VulkanGlTexture.desiredSamplerReach(1, false, true, 4, 11, -1),
                 "the block atlas records MAX_LEVEL 4 and keeps exactly that reach");
-        assertEquals(0, VulkanGlTexture.desiredSamplerReach(1, false, true, 0, 9, false),
+        assertEquals(0, VulkanGlTexture.desiredSamplerReach(1, false, true, 0, 9, -1),
                 "a level-0-only allocation records MAX_LEVEL 0");
-        assertEquals(2, VulkanGlTexture.desiredSamplerReach(1, false, true, 4, 3, false),
+        assertEquals(2, VulkanGlTexture.desiredSamplerReach(1, false, true, 4, 3, -1),
                 "the reach never exceeds the levels the mirror image actually has");
     }
 
     @Test
-    void aLaterMipmapFilterRestoresTheDefaultReach() {
-        assertEquals(1, VulkanGlTexture.desiredSamplerReach(0, false, false, -1, 9, true),
-                "when the filter that forced 0 becomes a mipmap filter, the default reach returns");
-        assertEquals(4, VulkanGlTexture.desiredSamplerReach(0, false, true, 4, 11, true),
+    void aLaterMipmapFilterRestoresTheHeldReach() {
+        assertEquals(1, VulkanGlTexture.desiredSamplerReach(0, false, false, -1, 9, 1),
+                "when the filter that forced 0 becomes a mipmap filter, the reach it held returns");
+        assertEquals(4, VulkanGlTexture.desiredSamplerReach(0, false, true, 4, 11, 1),
                 "a recorded MAX_LEVEL is the restored reach when the game stated one");
+        assertEquals(4, VulkanGlTexture.desiredSamplerReach(0, false, false, -1, 13, 4),
+                "the block atlas, whose MAX_LEVEL is not recorded, gets its own four levels back and not the default");
+    }
+
+    @Test
+    void contentThatArrivesWhileTheFilterHoldsTheReachCountsLater() throws Exception {
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        set(texture, "mipLevels", 13);
+        set(texture, "samplerMaxLod", 0);
+        set(texture, "reachHeldByMinFilter", 1);
+        // With no device a rebuild would throw: an animation upload must not raise the live sampler here.
+        texture.forceSamplerReach(4);
+        assertEquals(0, texture.samplerMaxLod(), "the game still asks for the base level only");
+        texture.forceSamplerReach(2);
+        Field held = VulkanGlTexture.class.getDeclaredField("reachHeldByMinFilter");
+        held.setAccessible(true);
+        assertEquals(4, held.getInt(texture), "the deepest content is what the next mipmap filter restores");
+    }
+
+    private static void set(VulkanGlTexture texture, String name, int value) throws Exception {
+        Field field = VulkanGlTexture.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.setInt(texture, value);
     }
 
     @Test
     void nothingRecordedKeepsTheCurrentReach() {
-        assertEquals(1, VulkanGlTexture.desiredSamplerReach(1, false, false, -1, 9, false),
+        assertEquals(1, VulkanGlTexture.desiredSamplerReach(1, false, false, -1, 9, -1),
                 "a texture whose parameters were never recorded keeps its historical sampler");
-        assertEquals(3, VulkanGlTexture.desiredSamplerReach(3, false, false, -1, 9, false),
+        assertEquals(3, VulkanGlTexture.desiredSamplerReach(3, false, false, -1, 9, -1),
                 "a reach raised by game-written content is not lowered by silence");
     }
 }
