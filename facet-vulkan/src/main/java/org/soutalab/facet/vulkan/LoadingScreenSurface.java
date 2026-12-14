@@ -23,6 +23,21 @@ public final class LoadingScreenSurface {
     private static final boolean DUMP_LOADING_PROGRESS =
             HarnessConfig.bool("dumpLoadingProgress", false);
 
+    private static volatile boolean loaded;
+
+    /** Forge finished loading, so the window belongs to the game's own frames from here on. */
+    public static void noteLoaded() {
+        loaded = true;
+    }
+
+    /**
+     * {@return whether the game is still loading}. It counts from the start of the process and not from the first
+     * loading frame, because the game builds its frame target before that one.
+     */
+    static boolean loading() {
+        return !loaded;
+    }
+
     private NativeLoadingScreen screen;
     private boolean dumped;
 

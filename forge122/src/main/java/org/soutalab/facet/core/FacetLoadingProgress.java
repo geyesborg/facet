@@ -17,6 +17,7 @@ import net.minecraft.util.ResourceLocation;
 import net.minecraftforge.fml.common.ProgressManager;
 import org.soutalab.facet.forge.splash.cls.ClsSplash;
 import org.soutalab.facet.vulkan.FacetBackends;
+import org.soutalab.facet.vulkan.LoadingScreenSurface;
 import org.soutalab.facet.vulkan.VulkanBackendAdapter;
 
 /**
@@ -56,6 +57,7 @@ public final class FacetLoadingProgress {
     }
 
     public static void finish() {
+        LoadingScreenSurface.noteLoaded();
         active = false;
         cls = null;
         logo = null;
