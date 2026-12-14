@@ -430,6 +430,18 @@ public final class VulkanTextureRegistry {
      * a plain eviction did while keeping the pixels where the draw path resolves them.
      */
     static final long MAX_ANNOUNCED_IMAGE_BYTES = 64L * 1024L * 1024L;
+    /**
+     * Largest announced image the byte-cap eviction may materialize synchronously on the
+     * announcing thread. Above this size the eviction retains the announcement instead
+     * (the byte cap becomes a soft bound for that entry) and the conversion happens on
+     * the ordinary first-draw path, exactly as it would had the cap never been reached.
+     * Issue #1626: announcing a new font atlas (about 60 MB as RGBA) evicted the previous
+     * atlas and materialized it inside the Apply frame - a conversion whose native RGBA
+     * allocation is the allocation family that faulted in jemalloc in that crash. Small
+     * announcements keep the consume-at-eviction behaviour the 14-kei fix established;
+     * retaining (never dropping) keeps the sole-copy guarantee for large ones.
+     */
+    static final long MAX_EVICT_MATERIALIZE_BYTES = 16L * 1024L * 1024L;
     private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.awt.image.BufferedImage> announcedImages =
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.awt.image.BufferedImage>();
     private final it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet announcedImageOrder =
@@ -449,6 +461,8 @@ public final class VulkanTextureRegistry {
     private long announcedImageBytes;
     private long evictedAnnouncedImages;
     private long evictedAnnouncedMaterialized;
+    /** Eviction passes that retained an oversized announcement instead of materializing it. */
+    private long evictedAnnouncedRetainedLarge;
 
     private static long approxImageBytes(java.awt.image.BufferedImage image) {
         return image == null ? 0L : Math.max(4L, (long) image.getWidth() * (long) image.getHeight() * 4L);
@@ -465,6 +479,16 @@ public final class VulkanTextureRegistry {
         while (this.announcedImageBytes > MAX_ANNOUNCED_IMAGE_BYTES && this.announcedImageOrder.size() > 1) {
             int oldestId = this.announcedImageOrder.firstInt();
             if (oldestId == glTextureId) {
+                break;
+            }
+            java.awt.image.BufferedImage oldestImage = this.announcedImages.get(oldestId);
+            if (oldestImage != null && approxImageBytes(oldestImage) > MAX_EVICT_MATERIALIZE_BYTES) {
+                // Too large to convert synchronously on this thread (see the constant):
+                // keep the announcement pending - its first draw materializes it through
+                // the ordinary path - rather than dropping the sole copy or converting
+                // it here. The byte cap stays exceeded until that draw or a later,
+                // smaller eviction pass; the retention is counted for diagnostics.
+                this.evictedAnnouncedRetainedLarge++;
                 break;
             }
             this.announcedImageOrder.removeFirstInt();
@@ -647,6 +671,11 @@ public final class VulkanTextureRegistry {
     /** {@return evicted announcements consumed into their mirror instead of being dropped}. */
     public long evictedAnnouncedMaterialized() {
         return this.evictedAnnouncedMaterialized;
+    }
+
+    /** {@return eviction passes that retained an oversized announcement (issue #1626)}. */
+    public long evictedAnnouncedRetainedLarge() {
+        return this.evictedAnnouncedRetainedLarge;
     }
     private final it.unimi.dsi.fastutil.ints.IntOpenHashSet staleIds =
             new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
