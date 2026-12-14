@@ -27,6 +27,13 @@ public final class PackWorkerPacket {
     public final PackTerrainSnapshot terrainSnapshot;
     public final PackDepthSeedSnapshot depthSeedSnapshot;
     public final boolean requiresSynchronousDrain;
+    /**
+     * Frame-boundary frozen deep copy of the pack's {@code ShaderFrameState}
+     * ({@link org.soutalab.facet.shader.uniforms.ShaderFrameState#deepCopy()}), or null when
+     * the producer had no compiled pack state to freeze. The worker-side executor reads only
+     * this copy, never the live single mutable instance the next frame's feeder refills.
+     */
+    public final org.soutalab.facet.shader.uniforms.ShaderFrameState frameState;
 
     public PackWorkerPacket(
             long frameId,
@@ -35,6 +42,18 @@ public final class PackWorkerPacket {
             PackFrameEnvironmentSnapshot environment,
             PackTerrainSnapshot terrainSnapshot,
             PackDepthSeedSnapshot depthSeedSnapshot) {
+        this(frameId, frameSlot, frameContext, environment, terrainSnapshot,
+                depthSeedSnapshot, null);
+    }
+
+    public PackWorkerPacket(
+            long frameId,
+            int frameSlot,
+            FrameContext frameContext,
+            PackFrameEnvironmentSnapshot environment,
+            PackTerrainSnapshot terrainSnapshot,
+            PackDepthSeedSnapshot depthSeedSnapshot,
+            org.soutalab.facet.shader.uniforms.ShaderFrameState frameState) {
         this.frameId = frameId;
         this.frameSlot = frameSlot;
         this.frameContext = Objects.requireNonNull(frameContext, "frameContext");
@@ -43,5 +62,6 @@ public final class PackWorkerPacket {
         this.depthSeedSnapshot = depthSeedSnapshot != null
                 ? depthSeedSnapshot : PackDepthSeedSnapshot.NONE;
         this.requiresSynchronousDrain = this.depthSeedSnapshot.requiresSynchronousDrain();
+        this.frameState = frameState;
     }
 }

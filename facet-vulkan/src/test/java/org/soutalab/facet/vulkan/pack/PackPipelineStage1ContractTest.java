@@ -468,6 +468,63 @@ class PackPipelineStage1ContractTest {
         assertTrue(lane3.requiresSynchronousDrain);
     }
 
+    @Test
+    void shaderFrameStateDeepCopyIsFrozenAgainstLiveMutation() {
+        org.soutalab.facet.shader.uniforms.ShaderFrameState live =
+                new org.soutalab.facet.shader.uniforms.ShaderFrameState();
+        live.centerDepthSmooth = 0.25f;
+        live.frameCounter = 7;
+        live.cameraPosition.set(1.0, 64.0, 2.0);
+        live.gbufferProjection.set(2.0f, 0f, 0f, 0f, 0f, 2.0f, 0f, 0f, 0f, 0f, 2.0f, 0f, 0f, 0f, 0f, 1.0f);
+        live.biomeIdsByDefine.put("BIOME_PLAINS", 1);
+        org.soutalab.facet.shader.uniforms.ShaderFrameState frozen = live.deepCopy();
+        // Next frame's feeder refill and the executor's own writes hit the live instance only.
+        live.centerDepthSmooth = 0.9f;
+        live.frameCounter = 8;
+        live.cameraPosition.set(99.0, 64.0, 99.0);
+        live.gbufferProjection.zero();
+        live.shadowModelView.zero();
+        live.biomeIdsByDefine.put("BIOME_DESERT", 2);
+        assertEquals(0.25f, frozen.centerDepthSmooth);
+        assertEquals(7, frozen.frameCounter);
+        assertEquals(1.0, frozen.cameraPosition.x);
+        assertEquals(2.0f, frozen.gbufferProjection.m00());
+        assertEquals(1, frozen.biomeIdsByDefine.size());
+        assertNotSame(live.cameraPosition, frozen.cameraPosition);
+        assertNotSame(live.gbufferProjection, frozen.gbufferProjection);
+    }
+
+    @Test
+    void workerReadsOnlyThePacketFrameStateCopy() throws Exception {
+        org.soutalab.facet.shader.uniforms.ShaderFrameState live =
+                new org.soutalab.facet.shader.uniforms.ShaderFrameState();
+        live.centerDepthSmooth = 0.3f;
+        PackFrameEnvironmentSnapshot env = new PackFrameEnvironmentSnapshot(
+                new CameraPose(0, 64, 0, 0, 0), null,
+                null, null, 128.0f, null, null,
+                PackFrameEnvironment.Lane2Windows.NONE, null, null, null, null);
+        PackWorkerPacket packet = new PackWorkerPacket(9L, 0, new FrameContext(9L, 0, 0.0f),
+                env, null, PackDepthSeedSnapshot.NONE, live.deepCopy());
+        live.centerDepthSmooth = 0.95f;
+        AtomicReference<Float> seenByWorker = new AtomicReference<>();
+        PackRenderWorker.RecorderBackend backend = (pkt, workerThread) -> {
+            seenByWorker.set(pkt.frameState.centerDepthSmooth);
+            // The worker-side write (centre-depth smoothing) lands on the packet copy only.
+            pkt.frameState.centerDepthSmooth = 0.5f;
+            return new PackFrameBracket.RecordingOutcome(pkt.frameId, pkt.frameSlot, true, true,
+                    PackCommandBatch.empty(pkt.frameId, pkt.frameSlot),
+                    null, System.nanoTime(), System.nanoTime());
+        };
+        try (PackRenderWorker worker = new PackRenderWorker(backend)) {
+            PackFrameBracket.RecordingOutcome out = worker.submit(packet).await();
+            assertTrue(out.succeeded());
+        }
+        assertEquals(0.3f, seenByWorker.get());
+        assertEquals(0.5f, packet.frameState.centerDepthSmooth);
+        assertEquals(0.95f, live.centerDepthSmooth,
+                "worker writes must never leak into the live frame state");
+    }
+
     private static PackWorkerPacket dummyPacket(long frameId, int slot, PackDepthSeedSnapshot depthSeed) {
         PackFrameEnvironmentSnapshot env = new PackFrameEnvironmentSnapshot(
                 new CameraPose(0, 64, 0, 0, 0), null,

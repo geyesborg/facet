@@ -353,6 +353,7 @@ public final class PackRenderWorker implements AutoCloseable {
             executor.setActiveFrameSink(null);
             executor.setActiveSpliceTarget(workerSpliceTarget);
             executor.setActiveDepthSeedSnapshot(packet.depthSeedSnapshot);
+            executor.setActiveFrameState(packet.frameState);
             executor.setActiveTerrainDriverOverride(snapshotDriver);
             try {
                 recorded = executor.executeFrame(
@@ -362,6 +363,7 @@ public final class PackRenderWorker implements AutoCloseable {
             } finally {
                 executor.setActiveSpliceTarget(null);
                 executor.setActiveDepthSeedSnapshot(null);
+                executor.setActiveFrameState(null);
                 executor.setActiveTerrainDriverOverride(null);
             }
             endPrimary(activeCmd[0]);

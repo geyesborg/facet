@@ -445,6 +445,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private PackCommandBatch.SpliceTarget activeSpliceTarget;
     private PackDepthSeedSnapshot activeDepthSeedSnapshot;
     private PackTerrainDriver activeTerrainDriverOverride;
+    private org.soutalab.facet.shader.uniforms.ShaderFrameState activeFrameState;
     private volatile Thread workerOwnerThread;
     private long[] fsCacheCommandPools;
     private final java.util.Map<Integer, CachedFullscreenChainSlot[]> fsChainCache =
@@ -1495,7 +1496,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      *
      * <p>Invariant: invoked during {@code RenderGlobal.renderEntities}, strictly after
      * {@code setupCameraTransform}, {@code setupTerrain}, and {@code updateChunks} have
-     * completed for this frame, so {@code pack.frameState()} (all non-fog fields) and
+     * completed for this frame, so {@code frameState()} (all non-fog fields) and
      * {@code terrainDriver.terrainResidencyGeneration()} match what {@link #executeFrame} will
      * observe at world-pass end. When the swapchain extent differs from the last sized extent
      * (meaning {@code attachments.resize} will advance {@code resizeGeneration}) or the
@@ -1511,7 +1512,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             return false;
         }
         return shadowReuse.peekWouldReuse(
-                pack.frameState(), packIdentity, pack.dimensionName(),
+                frameState(), packIdentity, pack.dimensionName(),
                 attachments.resizeGeneration(), terrainDriver);
     }
 
@@ -1558,6 +1559,48 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Installs the frame-boundary frozen {@code ShaderFrameState} copy carried by a
+     * {@link PackWorkerPacket}. While non-null, every frame-state read and write in this
+     * executor (uniform packing, centre-depth smoothing, the shadow rebase swap) goes to the
+     * packet copy only, so the main thread may already refill the live
+     * {@code frameState()} for the next frame. Null (default) keeps the legacy live read.
+     */
+    public void setActiveFrameState(
+            org.soutalab.facet.shader.uniforms.ShaderFrameState frameState) {
+        this.activeFrameState = frameState;
+    }
+
+    /**
+     * Captures the P-3 terrain snapshot for a worker packet from this executor's live terrain
+     * driver, on the main thread. Returns null when the driver is not snapshot-capable
+     * (the caller then falls back to the synchronous path rather than letting the worker
+     * read live terrain state).
+     */
+    public org.soutalab.facet.vulkan.terrain.lane1.PackTerrainSnapshot captureTerrainSnapshot(
+            long frameId, int frameSlot, boolean gatherShadowBlockEntities) {
+        PackTerrainDriver driver = activeTerrainDriver();
+        if (driver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage stage) {
+            return stage.capturePackSnapshot(frameId, frameSlot, gatherShadowBlockEntities);
+        }
+        return null;
+    }
+
+    /** The live driver's draw sink for the worker backend, or null when not a draw stage. */
+    public org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage.DrawSink terrainDrawSinkForWorker() {
+        PackTerrainDriver driver = activeTerrainDriver();
+        if (driver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage stage) {
+            return stage.drawSink();
+        }
+        return null;
+    }
+
+    /** The frame state this executor must read: the packet copy when installed, else live. */
+    org.soutalab.facet.shader.uniforms.ShaderFrameState frameState() {
+        org.soutalab.facet.shader.uniforms.ShaderFrameState active = this.activeFrameState;
+        return active != null ? active : pack.frameState();
+    }
+
+    /**
      * Binds exclusive recording ownership of this executor to {@code ownerThread} (Stage 1
      * worker ownership guard). Passing {@code null} releases the thread affinity check.
      */
@@ -1601,7 +1644,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // pipeline this frame selects is the variant for this bucket, and a
         // bucket transition mid-frame never splits a frame across variants.
         currentFrameBucket = stateSpecEnabled
-                ? org.soutalab.facet.shader.uniforms.PackStateBucket.of(pack.frameState())
+                ? org.soutalab.facet.shader.uniforms.PackStateBucket.of(frameState())
                 : org.soutalab.facet.shader.uniforms.PackStateBucket.CLEAR;
         ActiveRenderTargets swapchain = env.swapchainTargets();
         if (swapchain != null) {
@@ -1641,14 +1684,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         int activeShadowCasters = 0;
         if (hasShadow) {
             if (env.lane2() instanceof PackLane2Windows windows) {
-                var fs = pack.frameState();
+                var fs = frameState();
                 shadowCasterFingerprint = windows.computeShadowCasterFingerprint(
                         fs.gbufferModelViewInverse,
                         fs.cameraPosition.x, fs.cameraPosition.y, fs.cameraPosition.z);
                 activeShadowCasters = windows.activeShadowCasterCount();
             }
             ShadowMapReuseController.Decision shadowDecision = shadowReuse.evaluate(
-                    pack.frameState(), activePackIdentity, pack.dimensionName(),
+                    frameState(), activePackIdentity, pack.dimensionName(),
                     currentResizeGen, terrainDriver,
                     shadowCasterFingerprint, attachments.hasTerrainShadowSnapshot());
             shadowAction = shadowDecision.action();
@@ -1697,7 +1740,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // below reads the state, so the freshest smoothed value reaches both
         // supply paths in this same frame.
         if (usesCenterDepthSmooth) {
-            centerDepthSampler.pollSample(slot, pack.frameState());
+            centerDepthSampler.pollSample(slot, frameState());
         }
         if (attachmentReadback != null) {
             // The readback probe's poll (debug instrument): prints the
@@ -1707,7 +1750,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         // P1-3: centerDepthSmooth is supplied directly in the frame std140 UBO;
         // mirror the value for verify telemetry without any 1x1 texture transfer.
-        textures.setCenterDepthSmooth(pack.frameState().centerDepthSmooth);
+        textures.setCenterDepthSmooth(frameState().centerDepthSmooth);
         if (env.lane2() instanceof PackLane2Windows windows) {
             // The Lane 2 windows draw through this executor for this frame: the
             // per-slot window rings reset here, under the frames-in-flight discipline.
@@ -1762,7 +1805,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.vulkan.FramePassTimings.end("packExecHead");
         org.soutalab.facet.vulkan.FramePassTimings.begin("packUniforms");
         if (rebaseShadowMatricesThisFrame) {
-            var frameState = pack.frameState();
+            var frameState = frameState();
             savedShadowModelView.set(frameState.shadowModelView);
             savedShadowModelViewInverse.set(frameState.shadowModelViewInverse);
             savedShadowProjection.set(frameState.shadowProjection);
@@ -1795,7 +1838,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         } finally {
             if (rebaseShadowMatricesThisFrame) {
-                var frameState = pack.frameState();
+                var frameState = frameState();
                 frameState.shadowModelView.set(savedShadowModelView);
                 frameState.shadowModelViewInverse.set(savedShadowModelViewInverse);
                 frameState.shadowProjection.set(savedShadowProjection);
@@ -1806,14 +1849,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.vulkan.FramePassTimings.end("packUniforms");
         org.soutalab.facet.vulkan.FramePassTimings.begin("packPrepView");
         activeTerrain.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
-        VK_Z_REMAP.mul(pack.frameState().gbufferProjection, packViewProjScratch)
-                .mul(pack.frameState().gbufferModelView)
+        VK_Z_REMAP.mul(frameState().gbufferProjection, packViewProjScratch)
+                .mul(frameState().gbufferModelView)
                 .get(packViewProjArr);
         activeTerrain.prepareMainViewProj(packViewProjArr);
         org.soutalab.facet.core.lod.PackLodDriver activeLod = this.lodDriver;
         if (activeLod != null && activeLod.isLodActive()) {
             activeLod.prepareMainView(env.mainCamera(), env.mainFrustum(),
-                    Math.max(2, Math.round(pack.frameState().farPlane / 16.0f)), ctx.frameId());
+                    Math.max(2, Math.round(frameState().farPlane / 16.0f)), ctx.frameId());
         }
         // The descriptor snapshot supply (Wave 4 seat A): the pack path never reaches
         // the normal path's prepareFrame/recordPass supply seats, so the snapshot the
@@ -2028,7 +2071,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     if (shadowStageStarted != 0L) {
                         shadowReuse.noteShadowStageCpuNanos(System.nanoTime() - shadowStageStarted);
                     }
-                    shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
+                    shadowReuse.recordShadowRendered(frameState(), activePackIdentity,
                             pack.dimensionName(), currentResizeGen, terrainGenAtShadowDecision,
                             shadowCasterFingerprint);
                 }
@@ -2172,7 +2215,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (usesCenterDepthSmooth) {
                 centerDepthSampler.recordSample(cmd, attachments, slot);
             }
-            var hiZCam = pack.frameState().cameraPosition;
+            var hiZCam = frameState().cameraPosition;
             currentFrameHiZStaticEligible = reuseShadowThisFrame;
             currentFrameHiZTerrainGen = activeTerrainDriver().terrainResidencyGeneration();
             currentFrameHiZShadowFingerprint = shadowCasterFingerprint;
@@ -3314,7 +3357,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private void resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec, float[] out) {
         if (spec.clearColorFromFog()) {
-            var fog = pack.frameState().fogColor();
+            var fog = frameState().fogColor();
             out[0] = fog.x();
             out[1] = fog.y();
             out[2] = fog.z();
@@ -4597,7 +4640,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 ? attachments.readView("depthtex0") : VK_NULL_HANDLE;
         long fullColor0GuideView = (needsColor0Guide && attachments.has("colortex0"))
                 ? attachments.readView("colortex0") : VK_NULL_HANDLE;
-        var fs = pack.frameState();
+        var fs = frameState();
         float nearPlane = fs.nearPlane;
         float farPlane = fs.farPlane;
 
@@ -4819,7 +4862,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             return;
         }
 
-        var fs = pack.frameState();
+        var fs = frameState();
         float[] mv = lodComposeMvScratch;
         float[] proj = lodComposeProjScratch;
         org.joml.Matrix4fc gmv = fs.gbufferModelView();
@@ -7267,7 +7310,7 @@ public final class PackFrameExecutor implements AutoCloseable {
 
         long structureHash = computeChainStructureStamp(passes, startIdx, endIdx, slot, env);
         int bucketOrd = stateSpecEnabled ? currentFrameBucket : 0;
-        var chainFs = pack.frameState();
+        var chainFs = frameState();
         int nearBits = Float.floatToRawIntBits(chainFs.nearPlane);
         int farBits = Float.floatToRawIntBits(chainFs.farPlane);
         int fogRBits = Float.floatToRawIntBits(chainFs.fogColor.x);
