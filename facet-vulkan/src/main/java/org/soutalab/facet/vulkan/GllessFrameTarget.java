@@ -1969,12 +1969,26 @@ public final class GllessFrameTarget implements FrameImageTarget {
             | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
             | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 
+    /**
+     * {@return the source stages of {@link #recordLayoutBarriers}}.
+     * <p>
+     * The first acquire names the stages the frame's submission waits for the present engine in: a borrowed
+     * swapchain image may still be in its hands, and a transition from {@code TOP_OF_PIPE} does not wait for that.
+     */
+    static int layoutBarrierSourceStages(boolean release, boolean firstAcquire) {
+        if (firstAcquire) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK_PIPELINE_STAGE_TRANSFER_BIT;
+        }
+        return release ? RENDER_STAGES : CONSUMER_STAGES;
+    }
+
     private void recordLayoutBarriers(VkCommandBuffer command, boolean release) {
         boolean first = this.firstAcquire && !release;
         int colorOldLayout = release ? COLOR_RENDER_LAYOUT : this.colorImageLayout;
         int colorNewLayout = COLOR_RENDER_LAYOUT;
         int depthOldLayout = release ? DEPTH_RENDER_LAYOUT : this.depthImageLayout;
-        int srcStage = first ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : (release ? RENDER_STAGES : CONSUMER_STAGES);
+        int srcStage = layoutBarrierSourceStages(release, first);
         int dstStage = release ? CONSUMER_STAGES : RENDER_STAGES;
         if (layoutsAreSelfTransitions(colorOldLayout, colorNewLayout, depthOldLayout, DEPTH_RENDER_LAYOUT)) {
             // Steady state (every terrain pass after the first, and every release): both images already sit
