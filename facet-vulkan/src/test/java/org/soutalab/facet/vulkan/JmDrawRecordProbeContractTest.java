@@ -193,6 +193,14 @@ class JmDrawRecordProbeContractTest {
     }
 
     @Test
+    void readbackGateBlocksBorrowedSeatsOnlyWhenOwnedOnlyIsArmed() {
+        assertTrue(JmDrawRecordProbe.facet$readbackGate(false, true));
+        assertFalse(JmDrawRecordProbe.facet$readbackGate(true, true));
+        assertTrue(JmDrawRecordProbe.facet$readbackGate(true, false));
+        assertTrue(JmDrawRecordProbe.facet$readbackGate(false, false));
+    }
+
+    @Test
     void readbackLineCarriesTheSeatAndMeans() {
         String line = JmDrawRecordProbe.facet$jmReadbackLine("window", 300L, 7,
                 new int[] {0xFF000000, 0xFFFFFFFF}, 2, 1);
