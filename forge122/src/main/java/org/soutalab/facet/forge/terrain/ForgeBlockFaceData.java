@@ -3204,6 +3204,19 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      */
     public void captureDynamicCell(WorldSectionSnapshot snapshot, int cellIndex, int stateId,
                                    IBlockState state, IBlockAccess world, BlockPos pos) {
+        // The model resolves from the STORED state, never the extended one -
+        // the vanilla contract in BlockRendererDispatcher.renderBlock: the
+        // model comes from getModelForState(actualState), whose baked-model
+        // store is keyed by registry state instances, and the extended state
+        // is passed only as the getQuads argument. Resolving from the extended
+        // state misses that store and lands on the missing model (measured on
+        // the R-143 acceptance leg: every capture returned the missing model's
+        // 6 quads).
+        captureDynamicCell(snapshot, cellIndex, stateId, state, modelFor(state), world, pos);
+    }
+
+    void captureDynamicCell(WorldSectionSnapshot snapshot, int cellIndex, int stateId, IBlockState state,
+                            IBakedModel model, IBlockAccess world, BlockPos pos) {
         long started = System.nanoTime();
         if (cclHandles(state.getRenderType())) {
             int written = captureCclCell(snapshot, cellIndex, state, world, pos);
@@ -3221,15 +3234,6 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         } catch (Throwable ignored) {
             // The stored state stands (see the javadoc).
         }
-        // The model resolves from the STORED state, never the extended one -
-        // the vanilla contract in BlockRendererDispatcher.renderBlock: the
-        // model comes from getModelForState(actualState), whose baked-model
-        // store is keyed by registry state instances, and the extended state
-        // is passed only as the getQuads argument. Resolving from the extended
-        // state misses that store and lands on the missing model (measured on
-        // the R-143 acceptance leg: every capture returned the missing model's
-        // 6 quads).
-        IBakedModel model = modelFor(state);
         int written = 0;
         if (model != null) {
             dynPositions.clear();
@@ -3239,8 +3243,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             dynNeedsCorrection.clear();
             dynCullFaces.clear();
             dynLayerFaces.clear();
-            // Match BlockModelRenderer's variant selection for the same cell on every face.
-            long seed = model instanceof WeightedBakedModel ? MathHelper.getPositionRandom(pos) : 0L;
+            // BlockModelRenderer passes every model the cell's position seed, not only weighted
+            // ones: a custom model may shape itself by it (Thaumcraft's crystals do).
+            long seed = MathHelper.getPositionRandom(pos);
             written = appendModelQuads(model, extended, seed, sprites, dynPositions, dynMeta,
                     dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces, dynLayerFaces);
             if (written > 0) {

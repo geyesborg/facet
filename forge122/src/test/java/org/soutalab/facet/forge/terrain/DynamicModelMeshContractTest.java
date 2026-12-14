@@ -330,6 +330,24 @@ class DynamicModelMeshContractTest {
     }
 
     /** A model with one unculled quad and one UP quad; every other facing is empty. */
+    /** Vanilla passes the cell's position seed to every model, weighted or not. */
+    @Test
+    void captureAsksAModelWithTheSeedOfItsPosition() throws Exception {
+        IBlockState state = extendedBlock(UNLISTED).getDefaultState();
+        java.util.Set<Long> seeds = new java.util.HashSet<>();
+        IBakedModel model = (IBakedModel) java.lang.reflect.Proxy.newProxyInstance(
+                IBakedModel.class.getClassLoader(), new Class<?>[] {IBakedModel.class},
+                (proxy, method, args) -> {
+                    if (args != null && args.length == 3) {
+                        seeds.add((Long) args[2]);
+                    }
+                    return method.getReturnType() == List.class ? List.of() : null;
+                });
+        net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(12, 70, -5);
+        table(state).captureDynamicCell(new WorldSectionSnapshot(), 0, 0, state, model, null, pos);
+        assertEquals(java.util.Set.of(net.minecraft.util.math.MathHelper.getPositionRandom(pos)), seeds);
+    }
+
     private static IBakedModel model(BakedQuad unculled, BakedQuad up) {
         return new IBakedModel() {
             @Override
