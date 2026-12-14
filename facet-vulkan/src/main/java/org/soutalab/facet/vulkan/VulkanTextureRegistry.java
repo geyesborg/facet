@@ -95,6 +95,18 @@ public final class VulkanTextureRegistry {
             this.contentVersion = contentVersion;
             this.leaseGeneration = leaseGeneration;
         }
+
+        /**
+         * The pre-lease construction form, kept as a door: an entry built without an
+         * explicit stamp is filed under the name's current lease, so the non-creating
+         * lookup keeps answering the mirror it holds (#1646 guard scope: the lease
+         * refusal applies to entries stamped under a previous lease, not to entries
+         * that carry the current one by construction).
+         */
+        Entry(int glId, int width, int height, VulkanGlTexture texture, int contentVersion) {
+            this(glId, width, height, texture, contentVersion,
+                    GlsmNameLedger.current().leaseGeneration(glId));
+        }
     }
 
     /** Monotonic per-registry counter stamped into {@link Entry#contentVersion} on creation and every pixel write. */
