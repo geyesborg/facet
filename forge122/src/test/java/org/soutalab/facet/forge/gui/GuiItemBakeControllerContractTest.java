@@ -7,9 +7,11 @@ import net.minecraft.client.renderer.block.model.ItemCameraTransforms;
 import net.minecraft.client.renderer.block.model.ItemOverrideList;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
+import net.minecraft.init.Bootstrap;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.EnumFacing;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.impl.extensions.SpriteExtension;
 import org.soutalab.facet.vulkan.gui.GuiItemBakeCache;
@@ -28,6 +30,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * recording fake {@link GuiItemBakeRuntime.BakeSeat} (issue #429, Polydium Candidate 1).
  */
 class GuiItemBakeControllerContractTest {
+
+    @BeforeAll
+    static void bootstrap() {
+        Bootstrap.register();
+    }
 
     private static final class RecordingSeat implements GuiItemBakeRuntime.BakeSeat {
         boolean ready = true;
