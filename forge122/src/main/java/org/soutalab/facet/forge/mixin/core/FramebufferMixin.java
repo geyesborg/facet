@@ -256,20 +256,33 @@ public abstract class FramebufferMixin {
 
     @Inject(method = "func_147609_e", at = @At("HEAD"), require = 0)
     private void facet$beforeUnbind(CallbackInfo info) {
-        // Probe A2: the other end of the same method, so "during the bind" and "before it" are told apart.
+        // The post-world glue's unbind-hint bracket (q-facet-v040-1774, issue
+        // #1654): this hook runs inside the tail instrument's post-world span
+        // with no bracket of its own, and the bind hint below is not free -
+        // on a target change the funnel flushes the old target's pending
+        // immediate work, which is real recording CPU the second glue census
+        // named as a rest seat.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_UNBIND_HINT);
         try {
-            org.soutalab.facet.vulkan.FacetBackend probeBackend =
-                    org.soutalab.facet.vulkan.FacetBackends.current();
-            if (probeBackend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter) {
-                ((org.soutalab.facet.vulkan.VulkanBackendAdapter) probeBackend)
-                        .facet$noteGlErrorAt("before unbindFramebuffer", org.lwjgl.opengl.GL11.glGetError());
+            // Probe A2: the other end of the same method, so "during the bind" and "before it" are told apart.
+            try {
+                org.soutalab.facet.vulkan.FacetBackend probeBackend =
+                        org.soutalab.facet.vulkan.FacetBackends.current();
+                if (probeBackend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter) {
+                    ((org.soutalab.facet.vulkan.VulkanBackendAdapter) probeBackend)
+                            .facet$noteGlErrorAt("before unbindFramebuffer", org.lwjgl.opengl.GL11.glGetError());
+                }
+            } catch (RuntimeException | LinkageError error) {
+                // A probe must never break the frame; the failure is counted instead (DP-34).
+                facet$noteHintFailure("gl error probe before unbind", error);
             }
-        } catch (RuntimeException | LinkageError error) {
-            // A probe must never break the frame; the failure is counted instead (DP-34).
-            facet$noteHintFailure("gl error probe before unbind", error);
+            FacetBackend backend = FacetBackends.current();
+            if (backend != null) backend.bindFramebuffer(0L, false);
+        } finally {
+            org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                    org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_UNBIND_HINT);
         }
-        FacetBackend backend = FacetBackends.current();
-        if (backend != null) backend.bindFramebuffer(0L, false);
     }
 
 }

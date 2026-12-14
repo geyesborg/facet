@@ -103,6 +103,16 @@ public class MinecraftMixin {
                     target = "Lnet/minecraft/client/shader/Framebuffer;func_147615_c(II)V"), require = 0)
     private void facet$timedFramebufferRender(net.minecraft.client.shader.Framebuffer fb,
             int width, int height) {
+        // The post-world glue's blit-head bracket (q-facet-v040-1774, issue
+        // #1654): the screenshot drain and the borrow check below run before
+        // the blit bracket opens - and on the borrow-live path instead of it -
+        // so their CPU filed as unnamed glue rest. The bracket closes where
+        // the blit bracket opens (fall-through path) or at the early return
+        // (borrow-live path); the finally covers a drain failure.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
+        boolean facet$blitHeadOpen = true;
+        try {
         while (facet$pendingScreenshots > 0) {
             facet$pendingScreenshots--;
             Minecraft mc = (Minecraft) (Object) this;
@@ -126,9 +136,15 @@ public class MinecraftMixin {
                     System.out.println("[Facet] FACET_SELF_COMPOSITE_SKIPPED borrow=live skips="
                             + facet$selfCompositeSkips);
                 }
+                org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                        org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
+                facet$blitHeadOpen = false;
                 return;
             }
             org.soutalab.facet.vulkan.FrameBudgetTimings.restBorrowObserved(false);
+            org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                    org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
+            facet$blitHeadOpen = false;
             org.soutalab.facet.vulkan.FrameBudgetTimings.restBracketBegin(
                     org.soutalab.facet.vulkan.FrameBudgetTimings.REST_BRACKET_BLIT);
             try {
@@ -139,6 +155,12 @@ public class MinecraftMixin {
             }
         } finally {
             GameLoopTiming.blitEnded();
+        }
+        } finally {
+            if (facet$blitHeadOpen) {
+                org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                        org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
+            }
         }
     }
 
@@ -692,6 +714,17 @@ public class MinecraftMixin {
 
     @Inject(method = "func_175601_h", at = @At("HEAD"), require = 0)
     private void facet$presentAtSwapPoint(CallbackInfo ci) {
+        // The post-world glue's swap-prologue bracket (q-facet-v040-1774,
+        // issue #1654): the tail instrument's swap stamp fires inside the
+        // flush below, so everything this hook runs before that call - the
+        // window-renderer check, the swapchain-failure poll and the bounded
+        // swap-point print - filed as unnamed glue rest. The bracket closes
+        // immediately before the flush call; the finally covers the crash
+        // paths above it and a frame with no Vulkan backend installed.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_SWAP_PROLOGUE);
+        boolean facet$prologueOpen = true;
+        try {
         // The bounded retry-then-crash also runs here, outside the try below (which would swallow its throw): modal
         // loops draw frames without running runTick. Measured (r86-norenderer: a renderer that cannot be created, on a
         // save that stops at Forge's missing-registry prompt): two attempts, then the prompt's loop kept drawing
@@ -730,6 +763,9 @@ public class MinecraftMixin {
                 // of them - measured on legs gv-cohort-fix154/155, where submitCommands was never entered and every
                 // present skipped with "no completed frame waiting". This is the boundary both paths do reach, so the
                 // flush happens here, before the present that needs its result.
+                org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                        org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_SWAP_PROLOGUE);
+                facet$prologueOpen = false;
                 vulkan.facet$flushPendingAtFrameBoundary();
                 vulkan.facet$presentFrame();
             }
@@ -739,6 +775,12 @@ public class MinecraftMixin {
             // catch used to discard it without a trace, so a present that threw every frame - in
             // GL-less, where the swap below is a no-op - silently deleted the frame's presentation.
             org.soutalab.facet.vulkan.VulkanBackendAdapter.facet$noteSwapPointException("present", error);
+        }
+        } finally {
+            if (facet$prologueOpen) {
+                org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                        org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_SWAP_PROLOGUE);
+            }
         }
     }
 

@@ -907,7 +907,8 @@ public final class FrameTailTimings {
 
     /**
      * {@return the rest glue's own client CPU split}, as
-     * {@code [frameEnd, toast, hudTail, rest]} (q-facet-v040-1770, issue #1654): the
+     * {@code [frameEnd, toast, hudTail, unbindHint, blitHead, swapPrologue, rest]}
+     * (q-facet-v040-1770 and q-facet-v040-1774, issue #1654): the
      * 1764 leg's verdict left the glue at over 99% of the post-world rest, and the
      * static census of the span between {@code renderWorld}'s return and the swap
      * point names exactly three unbracketed Facet seats inside it. {@code frameEnd}
@@ -921,40 +922,70 @@ public final class FrameTailTimings {
      * {@code hudTail} is the accumulated CPU of the HUD tail bracket (the part of
      * {@code GuiIngameMixin.facet$guiTimedEnd} that runs after the GUI bracket
      * closes: the pass-timing close, {@code HudCacheController.frameEnd} and the
-     * GUI texture trace's window close). {@code rest} is what the glue leaves after
-     * all three, floored at zero - the run loop's own glue, the profiler's section
-     * churn and the swap point's prologue. A negative glue (the parent rest split
+     * GUI texture trace's window close). The 1772 leg then measured the glue's
+     * remainder {@code rest} at 99.8% of a 193.6 ms glue spike with all three
+     * brackets at ~0, and the second census named three more Facet seats inside
+     * that rest: {@code unbindHint} is the framebuffer-unbind HEAD hook
+     * ({@code FramebufferMixin.facet$beforeUnbind}: a glGetError probe plus the
+     * {@code bindFramebuffer(0, false)} hint, which on a target change flushes
+     * the old target's pending immediate work in the funnel - real recording
+     * CPU, charged here rather than to the HUD that queued it), {@code blitHead}
+     * is the closing blit redirect's head
+     * ({@code MinecraftMixin.facet$timedFramebufferRender} before the blit
+     * bracket opens: the pending-screenshot drain and the present-borrow check;
+     * on the borrow-live path the bracket never opens, so the whole redirect
+     * head filed as rest), and {@code swapPrologue} is the swap point's own
+     * prologue ({@code MinecraftMixin.facet$presentAtSwapPoint} from the
+     * {@code updateDisplay} head to the flush call that stamps the swap: the
+     * latched window-renderer check, the swapchain-failure poll and the
+     * bounded swap-point print). {@code rest} is what the glue leaves after
+     * all six, floored at zero - the vanilla run loop's own glue (profiler
+     * section churn, matrix stack calls, the stream indicator's overlay
+     * setup) and the conditional vanilla seats the census names (the world
+     * icon capture, the debug profiler chart). A negative glue (the parent rest split
      * unmeasured) files all parts -1; a bracket that never ran files a real zero.
      */
     static long[] glueSegments(long glueCpuNanos, long frameEndCpuNanos, long toastCpuNanos,
-            long hudTailCpuNanos) {
+            long hudTailCpuNanos, long unbindHintCpuNanos, long blitHeadCpuNanos,
+            long swapPrologueCpuNanos) {
         if (glueCpuNanos < 0L) {
-            return new long[] {-1L, -1L, -1L, -1L};
+            return new long[] {-1L, -1L, -1L, -1L, -1L, -1L, -1L};
         }
         long frameEnd = Math.max(0L, frameEndCpuNanos);
         long toast = Math.max(0L, toastCpuNanos);
         long hudTail = Math.max(0L, hudTailCpuNanos);
-        long rest = Math.max(0L, glueCpuNanos - frameEnd - toast - hudTail);
-        return new long[] {frameEnd, toast, hudTail, rest};
+        long unbindHint = Math.max(0L, unbindHintCpuNanos);
+        long blitHead = Math.max(0L, blitHeadCpuNanos);
+        long swapPrologue = Math.max(0L, swapPrologueCpuNanos);
+        long rest = Math.max(0L, glueCpuNanos - frameEnd - toast - hudTail
+                - unbindHint - blitHead - swapPrologue);
+        return new long[] {frameEnd, toast, hudTail, unbindHint, blitHead, swapPrologue, rest};
     }
 
     /**
      * Files the glue split into {@code row} from {@code glueCpu}, in
-     * {@link #glueSegments} order (frameEnd, toast, hudTail, rest). A short or
-     * missing array leaves every part unmeasured rather than guessing.
+     * {@link #glueSegments} order (frameEnd, toast, hudTail, unbindHint,
+     * blitHead, swapPrologue, rest). A short or missing array leaves every
+     * part unmeasured rather than guessing.
      */
     static void fillGlueCpu(Row row, long[] glueCpu) {
-        if (glueCpu == null || glueCpu.length < 4) {
+        if (glueCpu == null || glueCpu.length < 7) {
             row.glueFrameEndCpuNanos = -1L;
             row.glueToastCpuNanos = -1L;
             row.glueHudTailCpuNanos = -1L;
+            row.glueUnbindHintCpuNanos = -1L;
+            row.glueBlitHeadCpuNanos = -1L;
+            row.glueSwapPrologueCpuNanos = -1L;
             row.glueRestCpuNanos = -1L;
             return;
         }
         row.glueFrameEndCpuNanos = glueCpu[0];
         row.glueToastCpuNanos = glueCpu[1];
         row.glueHudTailCpuNanos = glueCpu[2];
-        row.glueRestCpuNanos = glueCpu[3];
+        row.glueUnbindHintCpuNanos = glueCpu[3];
+        row.glueBlitHeadCpuNanos = glueCpu[4];
+        row.glueSwapPrologueCpuNanos = glueCpu[5];
+        row.glueRestCpuNanos = glueCpu[6];
     }
 
     /** {@return the present-borrow state name a correlation row prints for {@code state}}. */
@@ -1184,6 +1215,9 @@ public final class FrameTailTimings {
                 + " loopTailGlueCpuMs[frameEnd=" + msOrUnmeasured(r.glueFrameEndCpuNanos)
                 + " toast=" + msOrUnmeasured(r.glueToastCpuNanos)
                 + " hudTail=" + msOrUnmeasured(r.glueHudTailCpuNanos)
+                + " unbindHint=" + msOrUnmeasured(r.glueUnbindHintCpuNanos)
+                + " blitHead=" + msOrUnmeasured(r.glueBlitHeadCpuNanos)
+                + " swapPrologue=" + msOrUnmeasured(r.glueSwapPrologueCpuNanos)
                 + " rest=" + msOrUnmeasured(r.glueRestCpuNanos) + "]"
                 + " borrow=" + borrowName(r.restBorrowState)
                 + " tailPartsMs[record=" + msOrUnmeasured(r.tailRecordNanos)
@@ -1340,6 +1374,9 @@ public final class FrameTailTimings {
         long glueFrameEndCpuNanos = -1L;
         long glueToastCpuNanos = -1L;
         long glueHudTailCpuNanos = -1L;
+        long glueUnbindHintCpuNanos = -1L;
+        long glueBlitHeadCpuNanos = -1L;
+        long glueSwapPrologueCpuNanos = -1L;
         long glueRestCpuNanos = -1L;
         /** Present-borrow state of the frame's closing blit; see {@link FrameBudgetTimings}' BORROW_*. */
         int restBorrowState = -1;
