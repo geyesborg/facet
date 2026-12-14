@@ -83,6 +83,14 @@ final class DepthBarrierAspectMaskContractTest {
                 "a clear of neither buffer records no aspect");
     }
 
+    /** A pass that loads a shared colour image reads it, so the barrier in front has to allow the read. */
+    @Test
+    void sharedColourImagesCanBeLoadedAfterTheirTransition() {
+        int attachment = org.lwjgl.vulkan.VK10.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                | org.lwjgl.vulkan.VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        assertEquals(attachment, VulkanGlTexture.WORKING_ACCESS & attachment);
+    }
+
     // ---- Documented structural exception ---------------
 
     /**
