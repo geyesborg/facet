@@ -170,6 +170,28 @@ public abstract class RenderItemMixin {
     private void facet$clearItemMeshCachesOnReload(net.minecraft.client.resources.IResourceManager manager,
                                                      CallbackInfo info) {
         facet$clearItemMeshCaches();
+        org.soutalab.facet.forge.gui.GuiItemBakeController.INSTANCE.onResourceReload();
+    }
+
+    /**
+     * Issue #429 (Polydium Candidate 1): per-item GUI bake cache entry at
+     * {@code RenderItem.renderItemModelIntoGUI} ({@code func_191962_a}). Default OFF; when OFF
+     * or when no GPU {@code BakeSeat} is wired, returns immediately on the first branch with zero
+     * overhead. On HIT, blits the baked 2D atlas cell, marks animated sprites active, and cancels
+     * the vanilla GUI draw.
+     */
+    @Inject(method = { "func_191962_a", "renderItemModelIntoGUI" }, at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$guiItemBakeHead(ItemStack stack, int x, int y, IBakedModel bakedmodel, CallbackInfo info) {
+        if (org.soutalab.facet.forge.gui.GuiItemBakeController.INSTANCE
+                .onRenderItemModelIntoGuiHead(stack, x, y, bakedmodel)) {
+            info.cancel();
+        }
+    }
+
+    @Inject(method = { "func_191962_a", "renderItemModelIntoGUI" }, at = @At("RETURN"), require = 0)
+    private void facet$guiItemBakeReturn(ItemStack stack, int x, int y, IBakedModel bakedmodel, CallbackInfo info) {
+        org.soutalab.facet.forge.gui.GuiItemBakeController.INSTANCE
+                .onRenderItemModelIntoGuiReturn(x, y);
     }
 
     @Shadow
