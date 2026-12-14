@@ -98,20 +98,34 @@ public class MinecraftMixin {
      * on leg perf-attrib1-amd), and the fps-limit Display.sync is where a capped loop spends its tail. Both run only
      * inside runGameLoop, so the loop-open gate inside GameLoopTiming is belt-and-braces.
      */
+    /**
+     * The post-world glue's blit-head bracket (q-facet-v040-1774, issue #1654):
+     * the screenshot drain and the borrow check in the redirect below run
+     * before the blit bracket opens - and on the borrow-live path instead of
+     * it - so their CPU filed as unnamed glue rest. The bracket closes where
+     * the blit bracket opens (fall-through path) or at the early return
+     * (borrow-live path); the redirect's finally re-closes it after a drain
+     * failure (the close is a no-op once the depth is back to zero). Kept as
+     * one-line seats so the redirect's pinned body shape stays compact.
+     */
+    @Unique
+    private static void facet$glueBlitHeadBegin() {
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
+    }
+
+    @Unique
+    private static void facet$glueBlitHeadEnd() {
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
+    }
+
     @org.spongepowered.asm.mixin.injection.Redirect(method = {"runGameLoop", "func_71411_J"},
             at = @At(value = "INVOKE",
                     target = "Lnet/minecraft/client/shader/Framebuffer;func_147615_c(II)V"), require = 0)
     private void facet$timedFramebufferRender(net.minecraft.client.shader.Framebuffer fb,
             int width, int height) {
-        // The post-world glue's blit-head bracket (q-facet-v040-1774, issue
-        // #1654): the screenshot drain and the borrow check below run before
-        // the blit bracket opens - and on the borrow-live path instead of it -
-        // so their CPU filed as unnamed glue rest. The bracket closes where
-        // the blit bracket opens (fall-through path) or at the early return
-        // (borrow-live path); the finally covers a drain failure.
-        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
-                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
-        boolean facet$blitHeadOpen = true;
+        facet$glueBlitHeadBegin();
         try {
         while (facet$pendingScreenshots > 0) {
             facet$pendingScreenshots--;
@@ -136,15 +150,11 @@ public class MinecraftMixin {
                     System.out.println("[Facet] FACET_SELF_COMPOSITE_SKIPPED borrow=live skips="
                             + facet$selfCompositeSkips);
                 }
-                org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
-                        org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
-                facet$blitHeadOpen = false;
+                facet$glueBlitHeadEnd();
                 return;
             }
             org.soutalab.facet.vulkan.FrameBudgetTimings.restBorrowObserved(false);
-            org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
-                    org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
-            facet$blitHeadOpen = false;
+            facet$glueBlitHeadEnd();
             org.soutalab.facet.vulkan.FrameBudgetTimings.restBracketBegin(
                     org.soutalab.facet.vulkan.FrameBudgetTimings.REST_BRACKET_BLIT);
             try {
@@ -157,10 +167,7 @@ public class MinecraftMixin {
             GameLoopTiming.blitEnded();
         }
         } finally {
-            if (facet$blitHeadOpen) {
-                org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
-                        org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_BLIT_HEAD);
-            }
+            facet$glueBlitHeadEnd();
         }
     }
 
