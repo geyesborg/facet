@@ -113,16 +113,6 @@ class PanoramaNativeGateContractTest {
     }
 
     @Test
-    void faceResourcesAreTheSixVanillaFaces() {
-        assertEquals(6, PanoramaNativeGate.FACE_COUNT);
-        assertEquals(6, PanoramaNativeGate.FACE_RESOURCES.length);
-        for (int i = 0; i < 6; i++) {
-            assertEquals("textures/gui/title/background/panorama_" + i + ".png",
-                    PanoramaNativeGate.FACE_RESOURCES[i]);
-        }
-    }
-
-    @Test
     void planIsSingleSubmitWithOrderedSteps() {
         NativePanoramaPlan plan = NativePanoramaPlan.canonical();
         assertEquals(1, plan.submitsPerFrame());
@@ -139,8 +129,19 @@ class PanoramaNativeGateContractTest {
             assertEquals(StepKind.BLUR_DRAW, blur.kind());
             assertEquals(i, blur.iteration());
         }
-        assertEquals(7, NativePanoramaPlan.BLUR_ITERATIONS);
+        assertEquals(6, NativePanoramaPlan.BLUR_ITERATIONS);
         assertEquals(64, NativePanoramaPlan.JITTER_PASSES);
         assertEquals(256, NativePanoramaPlan.FACE_SIZE);
+    }
+
+    @Test
+    void compositeShowsTheMiddleOfTheBlurredImage() {
+        // renderSkybox: 120 / longer side, times the other extent, over 256 texels.
+        float[] wide = NativePanoramaPlan.screenCrop(854, 480);
+        assertEquals(480 * (120f / 854) / 256, wide[0], 1e-6f);
+        assertEquals(120f / 256, wide[1], 1e-6f);
+        float[] tall = NativePanoramaPlan.screenCrop(300, 600);
+        assertEquals(120f / 256, tall[0], 1e-6f);
+        assertEquals(60f / 256, tall[1], 1e-6f);
     }
 }

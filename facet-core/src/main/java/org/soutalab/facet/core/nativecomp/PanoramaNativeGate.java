@@ -131,16 +131,6 @@ public final class PanoramaNativeGate {
         public int panoramaTimer() { return panoramaTimer; }
     }
 
-    /** Resource locations of the six vanilla panorama faces, in vanilla order. */
-    public static final String[] FACE_RESOURCES = {
-            "textures/gui/title/background/panorama_0.png",
-            "textures/gui/title/background/panorama_1.png",
-            "textures/gui/title/background/panorama_2.png",
-            "textures/gui/title/background/panorama_3.png",
-            "textures/gui/title/background/panorama_4.png",
-            "textures/gui/title/background/panorama_5.png",
-    };
-
     public static final int FACE_COUNT = 6;
 
     private long armedGeneration = Long.MIN_VALUE;
