@@ -367,6 +367,16 @@ public final class FacetTerrainDriver {
     /** #429 section 2 per-pass static block-entity route census. */
     private final org.soutalab.facet.core.frame.StaticBlockEntityBake.Census staticBeBakeCensus =
             new org.soutalab.facet.core.frame.StaticBlockEntityBake.Census();
+    /**
+     * #1735 per-class block-entity render census: TE class name -> {count, totalNanos, maxNanos}
+     * over {@code TileEntityRendererDispatcher.render} calls, accumulated only while the pass
+     * split timings are on (the leg harness switch), so a normal frame pays one boolean check.
+     * Cumulative for the life of the driver; printed as FACET_BE_CENSUS lines.
+     */
+    private final java.util.HashMap<String, long[]> beCensus = new java.util.HashMap<>();
+    private long beCensusFrames;
+    private long beCensusDrivenTotal;
+    private int beCensusSincePrint;
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
@@ -3548,6 +3558,56 @@ public final class FacetTerrainDriver {
      * over a snapshot, like the index path, because the walk calls arbitrary mod
      * renderers (see {@link #walkLoadedTileEntities}).
      */
+
+    /** Times one dispatcher render into the #1735 census (no-op unless the census is on). */
+    private void renderBlockEntityTimed(TileEntity te, float partialTicks, boolean census) {
+        if (!census) {
+            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+            return;
+        }
+        long start = System.nanoTime();
+        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+        long elapsed = System.nanoTime() - start;
+        String key = te.getClass().getName();
+        long[] slot = beCensus.get(key);
+        if (slot == null) {
+            slot = new long[3];
+            beCensus.put(key, slot);
+        }
+        slot[0]++;
+        slot[1] += elapsed;
+        if (elapsed > slot[2]) {
+            slot[2] = elapsed;
+        }
+    }
+
+    /** Emits the cumulative #1735 census line: driven TE total plus the top classes by total time. */
+    private void printBeCensus(int pass) {
+        java.util.ArrayList<java.util.Map.Entry<String, long[]>> entries =
+                new java.util.ArrayList<>(beCensus.entrySet());
+        entries.sort((a, b) -> Long.compare(b.getValue()[1], a.getValue()[1]));
+        long totalNanos = 0L;
+        for (java.util.Map.Entry<String, long[]> e : entries) {
+            totalNanos += e.getValue()[1];
+        }
+        StringBuilder line = new StringBuilder("[Facet] FACET_BE_CENSUS pass=").append(pass)
+                .append(" frames=").append(beCensusFrames)
+                .append(" drivenTotal=").append(beCensusDrivenTotal)
+                .append(" renderTotalMs=").append(totalNanos / 1_000_000L);
+        int shown = 0;
+        for (java.util.Map.Entry<String, long[]> e : entries) {
+            if (shown++ >= 12) {
+                break;
+            }
+            long[] v = e.getValue();
+            line.append(' ').append(e.getKey())
+                    .append(":n=").append(v[0])
+                    .append(",ms=").append(v[1] / 1_000_000L)
+                    .append(",maxMs=").append(v[2] / 1_000_000L);
+        }
+        System.out.println(line.toString());
+    }
+
     public void renderBlockEntities(ICamera camera, float partialTicks) {
         if (world == null) {
             return;
@@ -3562,7 +3622,15 @@ public final class FacetTerrainDriver {
         if (pass == 0) {
             staticBeBakeCensus.reset();
         }
+        boolean beCensusOn = org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled();
+        if (beCensusOn) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("bePreDraw");
+        }
         TileEntityRendererDispatcher.instance.preDrawBatch();
+        if (beCensusOn) {
+            org.soutalab.facet.vulkan.FramePassTimings.end("bePreDraw");
+            org.soutalab.facet.vulkan.FramePassTimings.begin("beWalk");
+        }
         if (!tileEntityIndexCurrent()) {
             walkLoadedTileEntities(world.loadedTileEntityList, te -> {
                 if (te.shouldRenderInPass(pass)
@@ -3570,7 +3638,7 @@ public final class FacetTerrainDriver {
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
-                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                        renderBlockEntityTimed(te, partialTicks, beCensusOn);
                     }
                 }
             });
@@ -3616,7 +3684,7 @@ public final class FacetTerrainDriver {
                     }
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
-                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                        renderBlockEntityTimed(te, partialTicks, beCensusOn);
                     }
                 }
             }
@@ -3625,12 +3693,25 @@ public final class FacetTerrainDriver {
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
-                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                        renderBlockEntityTimed(te, partialTicks, beCensusOn);
                     }
                 }
             }
         }
+        if (beCensusOn) {
+            org.soutalab.facet.vulkan.FramePassTimings.end("beWalk");
+            org.soutalab.facet.vulkan.FramePassTimings.begin("beDrawBatch");
+        }
         TileEntityRendererDispatcher.instance.drawBatch(pass);
+        if (beCensusOn) {
+            org.soutalab.facet.vulkan.FramePassTimings.end("beDrawBatch");
+            beCensusFrames++;
+            beCensusDrivenTotal += mainDrivenBlockEntities.size();
+            if (++beCensusSincePrint >= 60) {
+                beCensusSincePrint = 0;
+                printBeCensus(pass);
+            }
+        }
     }
 
     /** Attaches or clears the #429 section 2 baked-geometry producer for static block entities. */
