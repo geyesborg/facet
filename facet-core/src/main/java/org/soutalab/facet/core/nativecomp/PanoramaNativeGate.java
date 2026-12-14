@@ -25,10 +25,10 @@ import org.soutalab.facet.core.DebugProps;
  *       Detection must be conservative: when in doubt, the caller reports patched.</li>
  *   <li><b>Resource</b> — all six panorama faces must be loaded through the normal
  *       resource system (so resource packs swapping faces keep working). A resource
- *       reload (generation change) invalidates native state exactly as it invalidates
- *       mirrors: the frame on which the generation moves declines, and the gate
- *       re-arms only once the caller confirms the faces are loaded at the new
- *       generation.</li>
+ *       reload (generation change) forgets the last render, so the frame is drawn anew
+ *       from the new faces, which the sink uploads again when the generation moves. That
+ *       frame does not decline: capture draws the panorama differently, and the first
+ *       menu frame stays up for half a second or more.</li>
  *   <li><b>Frame-reader honesty</b> — if a consumer needs to read back the panorama
  *       texture/FBO and the hybrid render-into-same-target guarantee is not in place
  *       for this frame, decline. Native output must land in the same target capture
@@ -67,7 +67,6 @@ public final class PanoramaNativeGate {
         NOT_EXACT_VANILLA_SCREEN,
         FOREIGN_PATCH,
         FACES_NOT_LOADED,
-        RESOURCE_RELOAD_INVALIDATED,
         FRAME_READER_UNGUARANTEED
     }
 
@@ -149,9 +148,7 @@ public final class PanoramaNativeGate {
 
     /**
      * Evaluates the guards for one frame. Reload handling: the first frame seen at a
-     * new resource generation declines with {@link DeclineReason#RESOURCE_RELOAD_INVALIDATED}
-     * and arms the gate at that generation, so a subsequent frame with all faces loaded
-     * may engage — mirroring how a reload invalidates texture mirrors before reuse.
+     * new resource generation never counts as unchanged, so it renders from the new faces.
      */
     public Result evaluate(FrameFacts facts) {
         Objects.requireNonNull(facts, "facts");
@@ -167,7 +164,6 @@ public final class PanoramaNativeGate {
         if (facts.resourceGeneration() != armedGeneration) {
             armedGeneration = facts.resourceGeneration();
             hasRendered = false;
-            return decline(DeclineReason.RESOURCE_RELOAD_INVALIDATED);
         }
         if (facts.facesLoaded() < FACE_COUNT) {
             return decline(DeclineReason.FACES_NOT_LOADED);

@@ -47,14 +47,6 @@ class PanoramaCallSiteContractTest {
                 true, PanoramaNativeGate.FACE_COUNT, 7L, true, 42);
     }
 
-    /** A gate armed at generation 7 (its first frame at a generation declines). */
-    private static PanoramaNativeGate armedGate() {
-        PanoramaNativeGate gate = new PanoramaNativeGate();
-        Result first = gate.evaluate(facts(new VanillaMenu(), VanillaMenu.class, true, false));
-        assertEquals(DeclineReason.RESOURCE_RELOAD_INVALIDATED, first.reason());
-        return gate;
-    }
-
     @Test
     void exactVanillaScreenByIdentity() {
         assertTrue(PanoramaCallSite.isExactScreen(new VanillaMenu(), VanillaMenu.class));
@@ -77,14 +69,14 @@ class PanoramaCallSiteContractTest {
 
     @Test
     void customMenuReplacementStaysOnCaptureThroughGate() {
-        Result r = armedGate().evaluate(facts(new ReplacementMenu(), VanillaMenu.class, true, false));
+        Result r = new PanoramaNativeGate().evaluate(facts(new ReplacementMenu(), VanillaMenu.class, true, false));
         assertEquals(Decision.DECLINE_CAPTURE, r.decision());
         assertEquals(DeclineReason.NOT_EXACT_VANILLA_SCREEN, r.reason());
     }
 
     @Test
     void subclassStaysOnCaptureThroughGate() {
-        Result r = armedGate().evaluate(facts(new SubMenu(), VanillaMenu.class, true, false));
+        Result r = new PanoramaNativeGate().evaluate(facts(new SubMenu(), VanillaMenu.class, true, false));
         assertEquals(Decision.DECLINE_CAPTURE, r.decision());
     }
 
@@ -92,7 +84,7 @@ class PanoramaCallSiteContractTest {
     void loadedCustomMenuClassIsForeignEvenOnVanillaScreen() {
         assertTrue(PanoramaCallSite.foreignPatchDetected(
                 VanillaMenu.class, VanillaMenu.class, true, true));
-        Result r = armedGate().evaluate(facts(new VanillaMenu(), VanillaMenu.class, true, true));
+        Result r = new PanoramaNativeGate().evaluate(facts(new VanillaMenu(), VanillaMenu.class, true, true));
         assertEquals(DeclineReason.FOREIGN_PATCH, r.reason());
     }
 
@@ -100,7 +92,7 @@ class PanoramaCallSiteContractTest {
     void unresolvedPanoramaEntryIsForeignConservatively() {
         assertTrue(PanoramaCallSite.foreignPatchDetected(
                 VanillaMenu.class, VanillaMenu.class, false, false));
-        Result r = armedGate().evaluate(facts(new VanillaMenu(), VanillaMenu.class, false, false));
+        Result r = new PanoramaNativeGate().evaluate(facts(new VanillaMenu(), VanillaMenu.class, false, false));
         assertEquals(DeclineReason.FOREIGN_PATCH, r.reason());
     }
 
@@ -117,7 +109,7 @@ class PanoramaCallSiteContractTest {
 
     @Test
     void cleanVanillaFrameStillRendersThroughCallSiteFacts() {
-        Result r = armedGate().evaluate(facts(new VanillaMenu(), VanillaMenu.class, true, false));
+        Result r = new PanoramaNativeGate().evaluate(facts(new VanillaMenu(), VanillaMenu.class, true, false));
         assertEquals(Decision.RENDER, r.decision());
         assertEquals(DeclineReason.NONE, r.reason());
     }
