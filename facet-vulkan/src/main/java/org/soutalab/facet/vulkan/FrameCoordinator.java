@@ -1424,6 +1424,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.funnel.passScX = this.funnel.passScY = this.funnel.passScW = this.funnel.passScH = -1;
         this.funnel.passBiasC = this.funnel.passBiasS = Float.NaN;
         this.funnel.passFrontFace = -1;
+        this.funnel.passCullMode = -1;
+        this.funnel.passDepthTest = -1;
+        this.funnel.passDepthWrite = -1;
+        this.funnel.passDepthCompareOp = -1;
         // The pass area is the window's until a pass says otherwise; see the field's own note.
         this.funnel.passAreaWidth = this.funnel.targetWidth;
         this.funnel.passAreaHeight = this.funnel.targetHeight;

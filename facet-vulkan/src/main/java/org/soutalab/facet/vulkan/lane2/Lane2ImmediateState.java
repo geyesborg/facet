@@ -732,6 +732,21 @@ public final class Lane2ImmediateState {
         return this.stateVersion + this.raster.version() + this.coverageVersion;
     }
 
+    /**
+     * {@return a collision-free 64-bit bitmask of all key-relevant GLSM raster/blend/depth/alpha/lighting
+     * state, or {@code -1L} when an uncommon enum or legacy fallback is active}.
+     */
+    public long packedKeyState() {
+        if (this.table == null) {
+            return -1L;
+        }
+        long bits = this.table.packedKeyState();
+        if (bits < 0L) {
+            return -1L;
+        }
+        return this.accumulateCoverage ? (bits | (1L << 45)) : bits;
+    }
+
     /** Versions of the two replay-visible values the state key does not carry; see {@link #keyStateVersion()}. */
     private long colorVersion;
     private long lightMaskVersion;

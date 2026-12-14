@@ -3184,6 +3184,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     int batchSegmentOrderedKind;
 
+    /** Wave 8B: coalesce consecutive zero-push bindless/SSBO draws into vkCmdDrawIndexedIndirect. */
+    static final boolean BATCH_MDI_ENABLED = !Boolean.getBoolean("facet.vulkan.disableBatchMdi");
+    static final int BATCH_MDI_CMD_BYTES = 20;
+    static final int BATCH_MDI_INITIAL_CAPACITY = 4096;
+    private VulkanHostBuffer[] batchIndirectBuffers;
+    private int[] batchIndirectCursors;
+    private long[] batchIndirectFrameIds;
+    long batchMdiCalls;
+    long batchMdiDraws;
+    long batchSingleDraws;
+    /** Wave 8C: lock-free SPSC async command-stream worker for Lane 2 distance & bindless prewarm. */
+    private Lane2AsyncStream asyncStream;
+
     /** Pipeline keys for the batcher, interned per record-reading twin object. */
     final java.util.IdentityHashMap<Object, Integer> batchPipelineKeys = new java.util.IdentityHashMap<>();
 
@@ -15551,6 +15564,41 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.facet$offerStateFresh = false;
             return this.facet$keyCacheKeys[slot];
         }
+        // Wave 8A: 64-bit packed GLSM state value cache. Monotonic keyVersion bumps on enable/disable
+        // toggles (e.g. blend or lighting toggled around items/HUD) miss the version slot even when the
+        // actual state tuple was already seen. Indexing a 64-entry open-addressed table by the exact
+        // packed 64-bit state mask + alphaRef + texture env + windowTarget + formatId resolves toggle
+        // hits in O(1) without capturing the 21-int signature or rematerializing stateScratch.
+        long packedMask = !MENU_GUI_PROBE ? this.immediateState.packedKeyState() : -1L;
+        long packedMeta = 0L;
+        long packedEnv = 0L;
+        int packedSlot = -1;
+        if (packedMask >= 0L) {
+            int alphaRefBits = Float.floatToIntBits(this.immediateState.alphaFuncReference());
+            packedMeta = (((long) alphaRefBits) << 32)
+                    | ((((long) windowTarget) & 0xFFFFL) << 16)
+                    | (formatId & 0xFFFFL);
+            int envMode = currentEnvironment.unitParameter(0, NativeTextureEnvironment.MODE);
+            int envRgb = currentEnvironment.unitParameter(0, NativeTextureEnvironment.RGB);
+            packedEnv = (((long) envMode) << 32) | (envRgb & 0xFFFFFFFFL);
+            packedSlot = facet$packedKeyCacheSlot(packedMask, packedMeta, packedEnv);
+            if (this.facet$packedKeyValids[packedSlot]
+                    && this.facet$packedKeyMasks[packedSlot] == packedMask
+                    && this.facet$packedKeyMetas[packedSlot] == packedMeta
+                    && this.facet$packedKeyEnvs[packedSlot] == packedEnv) {
+                long hitKey = this.facet$packedKeyKeys[packedSlot];
+                this.facet$keyCacheKeys[slot] = hitKey;
+                this.facet$keyCacheStates[slot] = stateVersion;
+                this.facet$keyCacheEnvironments[slot] = environmentVersion;
+                this.facet$keyCacheWindowTargets[slot] = windowTarget;
+                this.facet$keyCacheFormats[slot] = formatId;
+                this.facet$keyCacheValids[slot] = true;
+                this.facet$keyCacheHits++;
+                this.facet$keyPackedHits++;
+                this.facet$offerStateFresh = false;
+                return hitKey;
+            }
+        }
         // A version that moved can still describe the same values: the GUI turns lighting or blend on around an item
         // and back (l21miss-amd: half the remaining misses recomputed an identical key). The key is a pure function of
         // the layout id and the state signature (facet$stateFromSignature and facet$stateKey read nothing else), so
@@ -15585,6 +15633,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$materializeSignature(signature, captureStarted);
         long key = facet$stateKey(formatId, this.facet$stateScratch);
         if (this.facet$keyCacheValids[slot] && key == this.facet$keyCacheKeys[slot]) this.facet$keyMissSameKey++;
+        if (packedSlot >= 0) {
+            this.facet$packedKeyMasks[packedSlot] = packedMask;
+            this.facet$packedKeyMetas[packedSlot] = packedMeta;
+            this.facet$packedKeyEnvs[packedSlot] = packedEnv;
+            this.facet$packedKeyKeys[packedSlot] = key;
+            this.facet$packedKeyValids[packedSlot] = true;
+        }
         this.facet$keyCacheKeys[slot] = key;
         int[] previousSlotSignature = this.facet$keyCacheSignatures[slot];
         this.facet$keyCacheSignatures[slot] = signature;
@@ -15699,6 +15754,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Hits answered by an equal signature after the version moved, and the per-slot signatures they compare. */
     long facet$keyValueHits;
 
+    /** Hits answered by the 64-bit packed GLSM state value cache without capturing the 21-int signature. */
+    long facet$keyPackedHits;
+
+    static final int PACKED_KEY_CACHE_SLOTS = 64;
+    static final int PACKED_KEY_CACHE_MASK = PACKED_KEY_CACHE_SLOTS - 1;
+    final long[] facet$packedKeyMasks = new long[PACKED_KEY_CACHE_SLOTS];
+    final long[] facet$packedKeyMetas = new long[PACKED_KEY_CACHE_SLOTS];
+    final long[] facet$packedKeyEnvs = new long[PACKED_KEY_CACHE_SLOTS];
+    final long[] facet$packedKeyKeys = new long[PACKED_KEY_CACHE_SLOTS];
+    final boolean[] facet$packedKeyValids = new boolean[PACKED_KEY_CACHE_SLOTS];
+
+    static int facet$packedKeyCacheSlot(long mask, long meta, long env) {
+        long mix = Long.rotateLeft(mask * 0x9E3779B97F4A7C15L, 17)
+                ^ (meta * 0xBF58476D1CE4E5B9L)
+                ^ (env * 0x94D049BB133111EBL);
+        mix ^= mix >>> 30;
+        return (int) mix & PACKED_KEY_CACHE_MASK;
+    }
+
     final int[][] facet$keyCacheSignatures = new int[OFFER_KEY_CACHE_SLOTS][ModelReplayFastPath.SIGNATURE];
 
     /** Whether {@link #facet$stateScratch} holds the state the current offer key was taken under. */
@@ -15706,11 +15780,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /** {@return the offer state-key cache's hits and misses, for the verification summary}. */
+    String facet$batchMdiSummary() {
+        return "[calls=" + this.batchMdiCalls + " draws=" + this.batchMdiDraws + " single=" + this.batchSingleDraws + "]";
+    }
+
+    String facet$asyncLane2Summary() {
+        return this.asyncStream == null ? "off" : this.asyncStream.summary();
+    }
+
     String facet$stateKeyCacheSummary() {
         return this.facet$keyCacheHits + "/" + this.facet$keyCacheMisses
                 + "[invalid=" + this.facet$keyMissInvalid + " state=" + this.facet$keyMissState
                 + " env=" + this.facet$keyMissEnvironment + " window=" + this.facet$keyMissWindow
-                + " sameKey=" + this.facet$keyMissSameKey + " valueHits=" + this.facet$keyValueHits + "]";
+                + " sameKey=" + this.facet$keyMissSameKey + " valueHits=" + this.facet$keyValueHits
+                + " packedHits=" + this.facet$keyPackedHits + "]";
     }
 
 
@@ -16681,7 +16764,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * {@return the branch's pipeline for this state, building and caching it on a miss} - the
      * synchronous form of the resolution, and the body of every prewarm creation action.
      */
+    /**
+     * Canonicalizes {@code state} for pipeline lookup by zeroing the four Vulkan 1.3 core dynamic
+     * state slots ({@code depthTest}, {@code depthWrite}, {@code cull/frontFace}, {@code depthCompareOp}),
+     * while preserving {@link #KEY_FLAG_BITS}. Groups differing only in those dynamic states share a
+     * single {@code VkPipeline} handle and switch via deduplicated {@code vkCmdSet*} calls.
+     */
+    static long facet$pipelineStateKey(int format, long key, int[] state) {
+        if (state == null || state.length <= 7) {
+            return key;
+        }
+        long k = format;
+        for (int i = 0; i < state.length; i++) {
+            int v = (i == 3 || i == 4 || i == 5 || i == 7) ? 0 : state[i];
+            k = (k * 31) + v;
+        }
+        return (k & ~KEY_FLAG_BITS) | (key & KEY_FLAG_BITS);
+    }
+
     Object facet$getOrCreateImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        key = facet$pipelineStateKey(format, key, state);
         long branchKey = facet$immediateBranchKey(format, key, targetKey);
         Object pipeline = facet$cachedImmediatePipeline(format, branchKey);
         if (pipeline == null) {
@@ -16708,6 +16810,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * {@link #facet$standardLooksRight}: a frame that waits once is better than one that shows the wrong thing.
      */
     Object facet$resolveImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        key = facet$pipelineStateKey(format, key, state);
         long branchKey = facet$immediateBranchKey(format, key, targetKey);
         Object pipeline = facet$cachedImmediatePipeline(format, branchKey);
         if (pipeline != null) {
@@ -16908,6 +17011,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // pool cannot be destroyed while a set allocated from it is alive, so a cache dropped
         // without the walk would leak the whole family. The host empties its caches as it goes,
         // so the second teardown path finds nothing and releases nothing again.
+        if (this.asyncStream != null) {
+            this.asyncStream.close();
+            this.asyncStream = null;
+        }
+        if (this.batchIndirectBuffers != null) {
+            for (int i = 0; i < this.batchIndirectBuffers.length; i++) {
+                VulkanHostBuffer buf = this.batchIndirectBuffers[i];
+                if (buf != null) {
+                    released += releaseDirect(buf::delete);
+                    this.batchIndirectBuffers[i] = null;
+                }
+            }
+        }
         released += this.recordsPipelines.facet$releaseAll();
         released += releaseDirect(this.immediatePipeline == null ? null : () -> this.immediatePipeline.delete());
         this.immediatePipeline = null;
@@ -19535,6 +19651,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$attachDeferredMainPreClear(group);
         this.immediateGroups.add(group);
         this.groupQueueMutation++;
+        if (Lane2AsyncStream.ENABLED) {
+            Lane2AsyncStream stream = this.asyncStream;
+            if (stream == null && this.recordsPipelines != null) {
+                stream = new Lane2AsyncStream(this.recordsPipelines);
+                this.asyncStream = stream;
+            }
+            if (stream != null) {
+                stream.offer(group, this.context);
+            }
+        }
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
             // Every group the window will draw passes this one queueing point, model groups included: the format,
             // the pipeline it was prepared with, and the target it is stamped for are what item 414's window
@@ -22464,6 +22590,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // the two remaining trackers go to their sentinels so the next group
                     // re-issues both instead of deduping against a stale record.
                     this.passFrontFace = -1;
+                    this.passCullMode = -1;
+                    this.passDepthTest = -1;
+                    this.passDepthWrite = -1;
+                    this.passDepthCompareOp = -1;
                     this.passBiasC = this.passBiasS = Float.NaN;
                     if (depthBit || stencilBit) {
                         facet$recordNativeQueuedClear(stack, clear, false, depthBit, stencilBit, w, h);
@@ -24576,6 +24706,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 vkCmdBindIndexBuffer(this.frame.commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT32);
                 long droppedBefore = this.batchDroppedDraws;
                 int acceptedDraws = this.batchExecutor.execute(plan, this.batchDrawSink.reset(stack));
+                this.batchDrawSink.finish();
                 this.batchDrawSink.clearStack();
                 // The segment is accounted by the executor's verdict, not by submission
                 // (G2-24): each entry the sink refused was counted at the seat as it
@@ -25078,12 +25209,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // switch, while the record above is per-window and stays valid - the mid-flush
         // retry's own arrangement, followed again below.
         boolean needsDistance = ordered && !group.closedInUiBracket && !group.fromFontRun;
-        java.nio.ByteBuffer vertices = needsDistance || residentOffset < 0L || residentOffset % stride != 0L
+        int asyncDist = needsDistance ? group.asyncDistanceKey : Lane2AsyncStream.UNCOMPUTED_DISTANCE;
+        boolean computeDistanceSync = needsDistance && asyncDist == Lane2AsyncStream.UNCOMPUTED_DISTANCE;
+        java.nio.ByteBuffer vertices = computeDistanceSync || residentOffset < 0L || residentOffset % stride != 0L
                 ? org.lwjgl.system.MemoryUtil.memByteBuffer(mesh.vertexAddress(), mesh.vertexCount() * stride)
                 : null;
         int distanceKey = org.soutalab.facet.vulkan.batch.DrawSortKey.NO_DISTANCE;
         if (needsDistance) {
-            distanceKey = facet$batchDistanceKey(group, mesh, vertices);
+            if (!computeDistanceSync) {
+                distanceKey = asyncDist;
+                if (this.asyncStream != null) {
+                    this.asyncStream.distanceHits++;
+                }
+            } else {
+                distanceKey = facet$batchDistanceKey(group, mesh, vertices);
+                if (this.asyncStream != null) {
+                    this.asyncStream.distanceFallbacks++;
+                }
+            }
         }
         int orderedKind = !ordered ? BATCH_ORDERED_NONE
                 : distanceKey >= 0 ? BATCH_ORDERED_WORLD : BATCH_ORDERED_PLAIN;
@@ -25165,6 +25308,34 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /** {@return whether two groups carry the same command-state tuple a batch state key names}. */
+    static boolean facet$sameDynamicRasterState(ImmediateGroup a, ImmediateGroup b) {
+        // Wave 8A: Vulkan 1.3 dynamic cull/depth states ride the batch state key instead of splitting VkPipeline.
+        boolean aPart = a.formatId == VulkanImmediateFormats.PARTICLE;
+        boolean bPart = b.formatId == VulkanImmediateFormats.PARTICLE;
+        if (aPart != bPart) {
+            return false;
+        }
+        int[] sa = a.state;
+        int[] sb = b.state;
+        int cmpA = (sa != null && sa.length > 7) ? sa[7] : 0;
+        int cmpB = (sb != null && sb.length > 7) ? sb[7] : 0;
+        if (cmpA != cmpB) {
+            return false;
+        }
+        if (aPart) {
+            return true;
+        }
+        boolean dtA = sa != null && sa.length > 3 && sa[3] != 0
+                && (a.formatId != VulkanImmediateFormats.POSITION_NORMAL || POSITION_NORMAL_DEPTH_TEST);
+        boolean dtB = sb != null && sb.length > 3 && sb[3] != 0
+                && (b.formatId != VulkanImmediateFormats.POSITION_NORMAL || POSITION_NORMAL_DEPTH_TEST);
+        boolean dwA = sa != null && sa.length > 4 && sa[4] != 0;
+        boolean dwB = sb != null && sb.length > 4 && sb[4] != 0;
+        int cullA = (sa != null && sa.length > 5) ? sa[5] : VulkanCullState.NONE;
+        int cullB = (sb != null && sb.length > 5) ? sb[5] : VulkanCullState.NONE;
+        return dtA == dtB && dwA == dwB && cullA == cullB;
+    }
+
     static boolean facet$sameBatchState(ImmediateGroup a, ImmediateGroup b) {
         return a.scissorEnabled == b.scissorEnabled
                 && (a.scissorBox == b.scissorBox || java.util.Arrays.equals(a.scissorBox, b.scissorBox))
@@ -25172,6 +25343,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && a.polygonOffsetEnabled == b.polygonOffsetEnabled
                 && a.polygonOffsetFactor == b.polygonOffsetFactor
                 && a.polygonOffsetUnits == b.polygonOffsetUnits
+                && facet$sameDynamicRasterState(a, b)
                 // R-155: the line width is command state the key names (bindState issues it), so two
                 // groups the executor would draw at different widths must not share a state key - a
                 // shared key is only re-issued at its change points, and the second group's width
@@ -25236,7 +25408,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long variantStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindPipeline(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, twin.facet$handle());
-            facet$issueFrontFace(twin.facet$frontFace());
+            facet$issueGroupDynamicState(group, true);
             vkCmdBindDescriptorSets(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                     twin.facet$pipelineLayout(), 0, stack.longs(prepared.descriptor), null);
             vkCmdBindDescriptorSets(this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -25452,6 +25624,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long variantStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             facet$bindTwinDraw(twin, prepared, push, stack);
+            facet$issueGroupDynamicState(group, false);
             mesh.bindAndDrawInstanced(this.frame.commandBuffer, recordIndex);
         }
         // The binds above bypass the flush's bind cache: whatever it believes is bound no longer is.
@@ -25551,6 +25724,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long variantStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             facet$bindTwinDraw(twin, prepared, push, stack);
+            facet$issueGroupDynamicState(group, false);
             vkCmdBindVertexBuffers(this.frame.commandBuffer, 0, stack.longs(ringBuffer),
                     stack.longs(emission.vertexOffset));
             if (emission.indexed()) {
@@ -25630,8 +25804,59 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * frame buffer calls this before the recorder's own draws resume: the next bind seat
      * then re-issues every dynamic state its draw reads.
      */
+    /**
+     * Issues the five Vulkan 1.3 core dynamic raster/depth states declared by all immediate records
+     * pipelines, deduplicating against the pass trackers.
+     */
+    void facet$issueDynamicRasterState(int cullMode, int baseFrontFace,
+            boolean depthTest, boolean depthWrite, int depthCompareOp) {
+        org.lwjgl.vulkan.VkCommandBuffer cmd = this.frame.commandBuffer;
+        if (cullMode != this.passCullMode) {
+            org.lwjgl.vulkan.VK13.vkCmdSetCullMode(cmd, cullMode);
+            this.passCullMode = cullMode;
+        }
+        facet$issueFrontFace(baseFrontFace);
+        int dt = depthTest ? 1 : 0;
+        if (dt != this.passDepthTest) {
+            org.lwjgl.vulkan.VK13.vkCmdSetDepthTestEnable(cmd, depthTest);
+            this.passDepthTest = dt;
+        }
+        int dw = depthWrite ? 1 : 0;
+        if (dw != this.passDepthWrite) {
+            org.lwjgl.vulkan.VK13.vkCmdSetDepthWriteEnable(cmd, depthWrite);
+            this.passDepthWrite = dw;
+        }
+        if (depthCompareOp != this.passDepthCompareOp) {
+            org.lwjgl.vulkan.VK13.vkCmdSetDepthCompareOp(cmd, depthCompareOp);
+            this.passDepthCompareOp = depthCompareOp;
+        }
+    }
+
+    /** Resolves and issues the effective dynamic raster/depth state for one immediate group. */
+    void facet$issueGroupDynamicState(ImmediateGroup group, boolean particle) {
+        int[] st = group.state;
+        int compareOp = (st != null && st.length > 7) ? facet$vkCompareOp(st[7]) : VK_COMPARE_OP_LESS_OR_EQUAL;
+        if (particle) {
+            // Particle family asserts depthTest=true, depthWrite=false, cull=NONE (BH-07).
+            facet$issueDynamicRasterState(VK_CULL_MODE_NONE, VK_FRONT_FACE_CLOCKWISE, true, false, compareOp);
+            return;
+        }
+        int cullEncoded = (st != null && st.length > 5) ? st[5] : VulkanCullState.NONE;
+        boolean depthTest = st != null && st.length > 3 && st[3] != 0
+                && (group.formatId != VulkanImmediateFormats.POSITION_NORMAL || POSITION_NORMAL_DEPTH_TEST);
+        boolean depthWrite = st != null && st.length > 4 && st[4] != 0;
+        facet$issueDynamicRasterState(
+                VulkanCullState.vkCullMode(cullEncoded),
+                VulkanCullState.vkFrontFace(cullEncoded),
+                depthTest, depthWrite, compareOp);
+    }
+
     void facet$resetDynamicStateTrackers() {
         this.passFrontFace = -1;
+        this.passCullMode = -1;
+        this.passDepthTest = -1;
+        this.passDepthWrite = -1;
+        this.passDepthCompareOp = -1;
         this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
         this.passScX = this.passScY = this.passScW = this.passScH = -1;
         this.passBiasC = this.passBiasS = Float.NaN;
@@ -25705,6 +25930,47 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * state through the production issuers, so the pass viewport, scissor and bias trackers stay truthful
      * for the groups that follow the segment.
      */
+    /** Ensures and returns the current frame slot's indirect command buffer for Wave 8B MDI batching. */
+    private VulkanHostBuffer facet$ensureBatchIndirectBuffer(int slot) {
+        if (!BATCH_MDI_ENABLED || this.context == null
+                || !this.context.multiDrawIndirectEnabled()
+                || !this.context.drawIndirectFirstInstanceEnabled()) {
+            return null;
+        }
+        int slots = Math.max(slot + 1, 3);
+        if (this.batchIndirectBuffers == null || this.batchIndirectBuffers.length < slots) {
+            VulkanHostBuffer[] nextBufs = new VulkanHostBuffer[slots];
+            int[] nextCursors = new int[slots];
+            long[] nextFrames = new long[slots];
+            java.util.Arrays.fill(nextFrames, -1L);
+            if (this.batchIndirectBuffers != null) {
+                System.arraycopy(this.batchIndirectBuffers, 0, nextBufs, 0, this.batchIndirectBuffers.length);
+                System.arraycopy(this.batchIndirectCursors, 0, nextCursors, 0, this.batchIndirectCursors.length);
+                System.arraycopy(this.batchIndirectFrameIds, 0, nextFrames, 0, this.batchIndirectFrameIds.length);
+            }
+            this.batchIndirectBuffers = nextBufs;
+            this.batchIndirectCursors = nextCursors;
+            this.batchIndirectFrameIds = nextFrames;
+        }
+        VulkanHostBuffer buf = this.batchIndirectBuffers[slot];
+        if (buf == null) {
+            try {
+                buf = new VulkanHostBuffer(this.context,
+                        (long) BATCH_MDI_INITIAL_CAPACITY * BATCH_MDI_CMD_BYTES,
+                        org.lwjgl.vulkan.VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+                this.batchIndirectBuffers[slot] = buf;
+            } catch (RuntimeException ignored) {
+                return null;
+            }
+        }
+        long fid = this.frame.frameId;
+        if (this.batchIndirectFrameIds[slot] != fid) {
+            this.batchIndirectFrameIds[slot] = fid;
+            this.batchIndirectCursors[slot] = 0;
+        }
+        return buf;
+    }
+
     private final BatchDrawSink batchDrawSink = new BatchDrawSink();
 
     private final class BatchDrawSink implements org.soutalab.facet.vulkan.batch.BatchPlanExecutor.DrawSink {
@@ -25730,6 +25996,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         private long boundArrayLayout;
         private long boundArraySet;
         private long boundTexLayout;
+        private int indirectSlot;
+        private long indirectBufHandle;
+        private long indirectBaseAddr;
+        private int indirectCap;
+        private int indirectCursor;
+        private int runStartSlot;
+        private int runCount;
+        private int singleIndexCount;
+        private int singleInstanceCount;
+        private int singleFirstIndex;
+        private int singleVertexOffset;
+        private int singleFirstInstance;
 
         BatchDrawSink reset(MemoryStack stack) {
             this.stack = stack;
@@ -25750,7 +26028,49 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.boundArrayLayout = 0L;
             this.boundArraySet = 0L;
             this.boundTexLayout = 0L;
+            this.runCount = 0;
+            this.runStartSlot = 0;
+            this.indirectSlot = Lane2ImmediateRecorder.this.frame.frameSlot;
+            VulkanHostBuffer indirectBuf = facet$ensureBatchIndirectBuffer(this.indirectSlot);
+            if (indirectBuf != null) {
+                this.indirectBufHandle = indirectBuf.buffer();
+                this.indirectBaseAddr = indirectBuf.mappedAddress();
+                this.indirectCap = (int) (indirectBuf.size() / BATCH_MDI_CMD_BYTES);
+                this.indirectCursor = batchIndirectCursors[this.indirectSlot];
+            } else {
+                this.indirectBufHandle = 0L;
+                this.indirectBaseAddr = 0L;
+                this.indirectCap = 0;
+                this.indirectCursor = 0;
+            }
             return this;
+        }
+
+        void finish() {
+            flushIndirectRun();
+            if (this.indirectBufHandle != 0L && batchIndirectCursors != null
+                    && this.indirectSlot >= 0 && this.indirectSlot < batchIndirectCursors.length) {
+                batchIndirectCursors[this.indirectSlot] = this.indirectCursor;
+            }
+        }
+
+        private void flushIndirectRun() {
+            int count = this.runCount;
+            if (count == 0) {
+                return;
+            }
+            this.runCount = 0;
+            org.lwjgl.vulkan.VkCommandBuffer cmd = Lane2ImmediateRecorder.this.frame.commandBuffer;
+            if (count == 1) {
+                vkCmdDrawIndexed(cmd, this.singleIndexCount, this.singleInstanceCount,
+                        this.singleFirstIndex, this.singleVertexOffset, this.singleFirstInstance);
+                batchSingleDraws++;
+            } else {
+                org.lwjgl.vulkan.VK10.vkCmdDrawIndexedIndirect(cmd, this.indirectBufHandle,
+                        (long) this.runStartSlot * BATCH_MDI_CMD_BYTES, count, BATCH_MDI_CMD_BYTES);
+                batchMdiCalls++;
+                batchMdiDraws += count;
+            }
         }
 
         void clearStack() {
@@ -25762,9 +26082,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
         @Override
         public void bindPipeline(int pipelineKey) {
+            flushIndirectRun();
             this.twin = batchTwinBindings.get(pipelineKey);
             vkCmdBindPipeline(Lane2ImmediateRecorder.this.frame.commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, this.twin.pipeline);
-            facet$issueFrontFace(this.twin.frontFace);
             // The records set is bound with the pipeline, at the family's own index: set 1 for the
             // texture, item, block and particle families (set 0 is the per-texture pair), set 0 for
             // the colour family, whose layout declares the records set alone. The dynamic offset is
@@ -25834,6 +26154,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
         @Override
         public void bindTexture(int textureSlot) {
+            flushIndirectRun();
             if (this.twin.array) {
                 // The executor's contract never asks for a texture while an array twin is bound
                 // (the entries' flag suppresses the ask); defensively, the only set this twin
@@ -25891,9 +26212,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
         @Override
         public void bindState(int stateKey) {
+            flushIndirectRun();
             this.boundStateKey = stateKey;
             ImmediateGroup donor = batchStateDonors.get(stateKey);
             facet$setGroupViewport(this.stack, donor, passAreaWidth, passAreaHeight);
+            facet$issueGroupDynamicState(donor, donor.formatId == VulkanImmediateFormats.PARTICLE);
             boolean offsetEnabled = donor.polygonOffsetEnabled;
             float constantFactor = offsetEnabled ? donor.polygonOffsetUnits : 0.0F;
             float slopeFactor = offsetEnabled ? donor.polygonOffsetFactor : 0.0F;
@@ -25926,6 +26249,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 batchDroppedDraws++;
                 return false;
             }
+            if (this.twin.pushBytes == 0 && this.indirectBufHandle != 0L) {
+                if (this.indirectCursor < this.indirectCap) {
+                    long dst = this.indirectBaseAddr + (long) this.indirectCursor * BATCH_MDI_CMD_BYTES;
+                    org.lwjgl.system.MemoryUtil.memPutInt(dst, indexCount);
+                    org.lwjgl.system.MemoryUtil.memPutInt(dst + 4L, instanceCount);
+                    org.lwjgl.system.MemoryUtil.memPutInt(dst + 8L, firstIndex);
+                    org.lwjgl.system.MemoryUtil.memPutInt(dst + 12L, vertexOffset);
+                    org.lwjgl.system.MemoryUtil.memPutInt(dst + 16L, firstInstance);
+                    if (this.runCount == 0) {
+                        this.runStartSlot = this.indirectCursor;
+                        this.singleIndexCount = indexCount;
+                        this.singleInstanceCount = instanceCount;
+                        this.singleFirstIndex = firstIndex;
+                        this.singleVertexOffset = vertexOffset;
+                        this.singleFirstInstance = firstInstance;
+                    }
+                    this.indirectCursor++;
+                    this.runCount++;
+                    return true;
+                }
+                flushIndirectRun();
+            } else if (this.runCount > 0) {
+                flushIndirectRun();
+            }
             if (this.twin.pushBytes > 0
                     && (firstInstance != this.lastPushedInstance || this.twin.layout != this.lastPushedLayout)) {
                 long address = drawRecords.recordAddress(firstInstance);
@@ -25935,6 +26282,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.lastPushedLayout = this.twin.layout;
             }
             vkCmdDrawIndexed(Lane2ImmediateRecorder.this.frame.commandBuffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+            batchSingleDraws++;
             return true;
         }
     }
@@ -25944,6 +26292,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     void drawPendingImmediateForTarget(long target) {
+        if (this.asyncStream != null) {
+            // Wave 8C: ensure all async distance-key reads on queued meshes finish before any group
+            // drains or retires.
+            this.asyncStream.drain();
+        }
         this.modelBindValid = false;
         // The window diagnostics live in their own method: with them inline this method was 8282 bytes of bytecode,
         // over HotSpot's 8000-byte HugeMethodLimit, so it was never JIT-compiled and ran interpreted - 29.9% of the
@@ -25971,6 +26324,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // with biased immediate groups). Forcing NaN here makes this segment's first group re-emit; the immediate
         // pipelines all declare the state, so nothing inside the loop below can invalidate it again.
         this.passBiasC = this.passBiasS = Float.NaN;
+        // Wave 8A: same foreign-pipeline invalidation as DEPTH_BIAS above - non-immediate pipelines
+        // (terrain, model instances, pack passes) do not declare CULL_MODE / DEPTH_* dynamic, so any
+        // bind between drawPendingImmediateForTarget segments invalidates them (VUID-07840/07845).
+        this.passCullMode = -1;
+        this.passDepthTest = -1;
+        this.passDepthWrite = -1;
+        this.passDepthCompareOp = -1;
         // OPT-12: the pipeline/descriptor/vertex/index binds the flush dedups below track the same command state -
         // whatever ran between this window and the last (terrain, the previous pass, a blit) bound other values, so
         // the cache is only valid inside one drawPendingImmediate segment.
@@ -27000,7 +27360,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         + " fallback=" + this.batchFallbackGroups
                         + " droppedDraws=" + this.batchDroppedDraws
                         + " discardedSegments=" + this.batchDiscardedSegments
-                        + " batcherDropped=" + (this.batchBatcher == null ? -1 : this.batchBatcher.droppedCaptures()));
+                        + " batcherDropped=" + (this.batchBatcher == null ? -1 : this.batchBatcher.droppedCaptures())
+                        + " mdi[calls=" + this.batchMdiCalls + " draws=" + this.batchMdiDraws + " single=" + this.batchSingleDraws + "]"
+                        + " asyncLane2=" + (this.asyncStream == null ? "off" : this.asyncStream.summary()));
             }
             if (MERGE_CENSUS) {
                 int largest = 0;
@@ -27075,6 +27437,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * with the other pass trackers, where the buffer's dynamic state is genuinely undefined.
      */
     int passFrontFace = -1;
+    int passCullMode = -1;
+    int passDepthTest = -1;
+    int passDepthWrite = -1;
+    int passDepthCompareOp = -1;
 
     /**
      * OPT-12: {vertexBuffer, indexBuffer, vertexBindOffset, indexBindOffset, pipeline, descriptorSet} - what the

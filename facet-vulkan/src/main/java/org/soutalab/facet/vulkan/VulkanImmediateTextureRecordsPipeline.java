@@ -794,11 +794,19 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * fragment stage reads those inputs through varyings and declares no push block, so
      * it pushes nothing.
      */
+    private boolean facet$usesZeroPushArrayShader() {
+        return this.context.facet$pushConstantFallback()
+                || (Lane2ImmediateRecorder.BATCH_MDI_ENABLED
+                        && this.context.multiDrawIndirectEnabled()
+                        && this.context.drawIndirectFirstInstanceEnabled());
+    }
+
     public int facet$pushConstantBytes() {
-        if (this.context.facet$pushConstantFallback()
+        if (facet$usesZeroPushArrayShader()
                 || this.lit || this.texGen || this.combine4 || this.positionOnly || this.positionNoTexture) {
-            // The narrow form and every Slice-2 array variant declare no push block (their inputs arrive
-            // as flat varyings off the record), so an entry captured against them pushes nothing.
+            // The narrow form, MDI-coalesced bindless array form, and every Slice-2 array variant
+            // declare no push block (their inputs arrive as flat varyings off the record), so an
+            // entry captured against them pushes nothing and can coalesce into vkCmdDrawIndexedIndirect.
             return 0;
         }
         return this.arrayRecords ? PUSH_CONSTANT_BYTES : 0;
@@ -1917,7 +1925,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
             // The narrow form swaps only the bindless array pair: it is the one records pair whose fragment
             // stage still reads the push range, so it gets the varying-fed twin; every other pair already
             // declares no push block and is shared between the forms.
-            boolean arrayFallback = this.arrayRecords && this.context.facet$pushConstantFallback();
+            boolean arrayFallback = this.arrayRecords && facet$usesZeroPushArrayShader();
             String vertexName;
             String fragmentName;
             String posFrag = this.noDiscard
@@ -2108,7 +2116,11 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                         .sType$Default()
                         .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
-                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE));
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_CULL_MODE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_COMPARE_OP));
 
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default()

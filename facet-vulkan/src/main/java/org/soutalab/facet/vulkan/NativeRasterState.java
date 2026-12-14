@@ -244,6 +244,30 @@ public final class NativeRasterState {
         this.frontFace = face;
         this.version++;
     }
+
+    /**
+     * Packs {@code cullEnabled}, {@code cullFace} and {@code frontFace} into a compact 4-bit mask
+     * for {@link org.soutalab.facet.vulkan.lane2.RenderStateTable#packedKeyState()}, or {@code -1}
+     * if an uncommon enum value requires the full signature path.
+     */
+    public int packedCullBits() {
+        int faceCode;
+        switch (this.cullFace) {
+            case 0x0404: faceCode = 1; break; // GL_FRONT
+            case 0x0405: faceCode = 2; break; // GL_BACK
+            case 0x0408: faceCode = 3; break; // GL_FRONT_AND_BACK
+            default: return -1;
+        }
+        int frontBit;
+        if (this.frontFace == 0x0901) { // GL_CCW
+            frontBit = 0;
+        } else if (this.frontFace == 0x0900) { // GL_CW
+            frontBit = 1;
+        } else {
+            return -1;
+        }
+        return (this.cullEnabled ? 1 : 0) | (faceCode << 1) | (frontBit << 3);
+    }
     public boolean scissorTest() { return this.scissorEnabled; }
     public void scissorTest(boolean enabled) {
         if (this.scissorEnabled == enabled) return;

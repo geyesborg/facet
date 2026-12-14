@@ -92,6 +92,36 @@ final class ImmediateRecordsPipelines {
         this.b = backend;
     }
 
+    /** Wave 8C: fast O(1) check whether a bindless array twin is already cached for {@code pipe}. */
+    boolean facet$hasArrayTwinCached(Object pipe) {
+        if (pipe instanceof VulkanImmediateTextureRecordsPipeline p) {
+            return this.textureArrayPipelines.containsKey(p);
+        }
+        if (pipe instanceof VulkanImmediateItemRecordsPipeline p) {
+            return this.itemArrayPipelines.containsKey(p);
+        }
+        if (pipe instanceof VulkanImmediateBlockRecordsPipeline p) {
+            return this.blockArrayPipelines.containsKey(p);
+        }
+        if (pipe instanceof VulkanImmediateParticleRecordsPipeline p) {
+            return this.particleArrayPipelines.containsKey(p);
+        }
+        return true;
+    }
+
+    /** Wave 8C: builds and caches the bindless array twin on the async worker thread. */
+    void facet$prewarmArrayTwin(Object pipe, long arraySetLayout) {
+        if (pipe instanceof VulkanImmediateTextureRecordsPipeline p) {
+            facet$arrayPipelineForBatch(p, arraySetLayout);
+        } else if (pipe instanceof VulkanImmediateItemRecordsPipeline p) {
+            facet$arrayItemPipelineForBatch(p, arraySetLayout);
+        } else if (pipe instanceof VulkanImmediateBlockRecordsPipeline p) {
+            facet$arrayBlockPipelineForBatch(p, arraySetLayout);
+        } else if (pipe instanceof VulkanImmediateParticleRecordsPipeline p) {
+            facet$arrayParticlePipelineForBatch(p, arraySetLayout);
+        }
+    }
+
     /** {@return the textured variant's cache for a format} - see the field note on why they are separate. */
     private ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> textureCache(int format) {
         switch (format) {

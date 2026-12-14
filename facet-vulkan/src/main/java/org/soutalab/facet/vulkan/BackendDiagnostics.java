@@ -325,6 +325,8 @@ final class BackendDiagnostics {
                 // the layout id, which is exactly the shape that misses on a format alternation. Printed here so the
                 // next leg answers it with a number instead of a reading of the code.
                 + " stateKeyCache=hit" + funnel.facet$stateKeyCacheSummary()
+                + " batchMdi=" + funnel.facet$batchMdiSummary()
+                + " asyncLane2=" + funnel.facet$asyncLane2Summary()
                 + " orderPreservingFlushes=" + funnel.immediateStatistics.orderPreservingFlushes()
                 + " actualFlushes=" + funnel.immediateStatistics.actualFlushes()
                 + " actualFlushMillis=" + (funnel.immediateStatistics.actualFlushNanos() / 1000000L)

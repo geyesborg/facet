@@ -747,7 +747,11 @@ public final class VulkanImmediateParticleRecordsPipeline {
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                         .sType$Default()
                         .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
-                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE));
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_CULL_MODE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_COMPARE_OP));
 
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default()
