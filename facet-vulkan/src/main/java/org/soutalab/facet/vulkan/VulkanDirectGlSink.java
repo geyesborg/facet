@@ -811,7 +811,24 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             if (texture == null && id != 0) {
                 texture = this.textures.existing((int) id);
             }
-            if (id != 0 && (!VulkanDescriptorWrites.facet$isLive(texture) || !texture.isExternal())
+            // A live external wrapper can still be stale (#1560, GTCEu Unreal Bloom recurrence):
+            // the main framebuffer's colour name was published once at startup over the frame
+            // target's owned image, and while later frames draw the world into a borrowed
+            // direct-present image the wrapper kept naming the owned image nothing draws into.
+            // The old gate never re-published a live external name, so the bloom composite
+            // sampled the black owned image and overwrote the whole 3D world with it. The
+            // publication is re-run when the wrapper's image is not the image the open main
+            // rendering is drawing into and does not name the draw target itself: the publish
+            // resolves the name against the live frame image (and, over a live borrow, refuses
+            // while noting the sampling demand that bypasses the borrow from the next frame),
+            // so a refusal here refuses this draw instead of compositing black over the world.
+            boolean stalePublication = id != 0
+                    && VulkanDescriptorWrites.facet$isLive(texture) && texture.isExternal()
+                    && !texture.isDepthExternal() && main != null
+                    && facet$staleFramebufferPublication(texture.image(), main.colorImage(),
+                            fbo != null && fbo.namesImage(texture.image()));
+            if (id != 0 && ((!VulkanDescriptorWrites.facet$isLive(texture) || !texture.isExternal())
+                    || stalePublication)
                     && FramebufferAttachmentTable.current().framebufferOfTexture((int) id) != 0
                     && DirectGlFrameBridge.hasFramebufferColorTexturePublisher()) {
                 closeOpenMainRendering(cmd);
@@ -858,6 +875,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
         }
         return resolved;
+    }
+
+    /**
+     * {@return whether a live external wrapper's image is stale as a framebuffer colour
+     * publication}: the open main rendering is drawing into a different colour image than
+     * the one the wrapper names, and the wrapper's image is not the draw target's own
+     * attachment (that case is the feedback refusal's, not a publication's). Static and
+     * pure so the rule is pinned without a device.
+     */
+    static boolean facet$staleFramebufferPublication(long publishedImage, long mainColorImage,
+            boolean namesDrawTargetImage) {
+        return publishedImage != 0L && mainColorImage != 0L && publishedImage != mainColorImage
+                && !namesDrawTargetImage;
     }
 
     /** The cache key of one sampled image's VkSampler: its guest parameters, its LOD cap, and the device fact. */
