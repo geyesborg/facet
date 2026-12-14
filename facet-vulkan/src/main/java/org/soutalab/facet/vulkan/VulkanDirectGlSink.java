@@ -1244,6 +1244,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (main == null) {
             return;
         }
+        FrameCoordinator.applyWaitingMainClearAny(cmd);
         if (this.openMainCmd == cmd && this.openMainTarget == main) {
             applyDeferredMainDepthClearIfAny(cmd, stack, main);
             return;

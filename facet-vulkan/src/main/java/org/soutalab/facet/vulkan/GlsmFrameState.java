@@ -237,7 +237,7 @@ public final class GlsmFrameState {
 
         /** {@return whether a clear is latched for the identity}. */
         public boolean hasPending(long identity) {
-            return this.pending.containsKey(identity);
+            return !this.pending.isEmpty() && this.pending.containsKey(identity);
         }
 
         /**

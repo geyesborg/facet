@@ -432,6 +432,26 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
     }
 
+    /**
+     * Records the main framebuffer's waiting {@code glClear} into {@code buffer}, as the acquire ahead of a Lane 2
+     * window or a terrain layer does. The converter sink calls this before its own main-target work: a direct-GL
+     * draw can be the first of the frame (Advanced Rocketry's sky), and then no acquire has run yet.
+     */
+    static void applyWaitingMainClearAny(VkCommandBuffer buffer) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || buffer == null || authority.commandBuffer != buffer || authority.funnel == null
+                || !(authority.funnel.frameTarget instanceof GllessFrameTarget target)) {
+            return;
+        }
+        // The latched clear and the live one are separate records, and an acquire applies one of them.
+        while (target.mainClearWaiting()) {
+            authority.closeMainCoalescedPassIfOpen();
+            long maskedBefore = target.facet$maskedClearDraw().maskedDraws();
+            target.recordAcquireBarriers(buffer);
+            authority.funnel.facet$resetTrackersIfMaskedClearRecorded(target, maskedBefore);
+        }
+    }
+
     /** What a frame-target clear seat must do with a clear it is about to record. */
     enum PackClearGate {
         /** Record the clear: no pack frame is involved. */

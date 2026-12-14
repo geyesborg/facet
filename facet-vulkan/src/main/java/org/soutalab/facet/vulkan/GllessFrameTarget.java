@@ -1102,6 +1102,13 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return this.neverCleared || FramebufferClearState.current().hasPending();
     }
 
+    /** {@return whether a {@code glClear} of this image was issued, or latched, and not recorded yet}. */
+    boolean mainClearWaiting() {
+        return this.neverCleared || FramebufferClearState.current().pendingBelongsToMain()
+                || this.glsmFrameState != null
+                        && this.glsmFrameState.clearState().hasPending(this.glsmFrameIdentity.getAsLong());
+    }
+
     /**
      * The owner state a recording mutates, so a recording that is thrown away can put it back (BH-26).
      * <p>

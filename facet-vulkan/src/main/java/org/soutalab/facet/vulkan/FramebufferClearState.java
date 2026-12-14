@@ -142,6 +142,14 @@ public final class FramebufferClearState {
         return mask;
     }
 
+    /** Takes only the buffers {@code mask} names: an earlier clear of another buffer is still owed. */
+    public void consumePending(int mask) {
+        if ((this.pendingMask & mask) != 0) {
+            this.pendingMask &= ~mask;
+            this.version++;
+        }
+    }
+
     public int mainClears() { return this.mainClears; }
     public int foreignClears() { return this.foreignClears; }
     public boolean mainValuesKnown() { return this.mainValuesKnown; }

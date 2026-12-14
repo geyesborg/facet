@@ -8177,9 +8177,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Consumes the stub's pending clear mask when the queue carried this clear, so the latch and the window acquire do
      * not apply it a second time.
      * <p>
-     * Called by the entrance's clear recording after it has OR'd the clear into the pending mask. An exact match is
-     * required: a mask that also carries a clear this method did not carry is left pending, and the frame machinery
-     * applies it at the next pass begin - which is the order GL gives it anyway, because that clear came later.
+     * Called by the entrance's clear recording after it has OR'd the clear into the pending mask. Only this clear's
+     * own buffers are taken: the pending mask can also hold an earlier clear nobody has recorded yet (the frame's
+     * colour clear, when a depth-only clear follows it), and the frame machinery still owes that one.
      *
      * @return whether the mask was consumed
      */
@@ -8189,7 +8189,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         facet$dropCarriedReservation();
-        FramebufferClearState.current().consumePending();
+        FramebufferClearState.current().consumePending(mask);
         return true;
     }
 
