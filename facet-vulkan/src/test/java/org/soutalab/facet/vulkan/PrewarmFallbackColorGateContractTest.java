@@ -105,6 +105,30 @@ class PrewarmFallbackColorGateContractTest {
     }
 
     @Test
+    @DisplayName("executed gate: the standard only stands for states it draws the same picture for")
+    void standardOnlyStandsForStatesItDrawsAlike() {
+        int[] standard = Lane2ImmediateRecorder.facet$immediateStandardState(1, true, false, false, false);
+        assertTrue(Lane2ImmediateRecorder.facet$standardLooksRight(standard), "the standard itself");
+        int[] culled = Lane2ImmediateRecorder.facet$immediateStandardState(1, true, false, true, false);
+        assertTrue(Lane2ImmediateRecorder.facet$standardLooksRight(culled), "culling may wait a frame");
+
+        int[] vignette = standard.clone();
+        vignette[1] = org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ZERO;
+        vignette[2] = org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+        assertFalse(Lane2ImmediateRecorder.facet$standardLooksRight(vignette),
+                "a multiplied vignette would show as a black disc");
+        int[] hudLayer = standard.clone();
+        hudLayer[11] = VulkanColorBlendState.allChannels();
+        assertFalse(Lane2ImmediateRecorder.facet$standardLooksRight(hudLayer), "a layer needs its alpha");
+        assertFalse(Lane2ImmediateRecorder.facet$standardLooksRight(
+                Lane2ImmediateRecorder.facet$immediateStandardState(0, true, true, false, false)), "opaque");
+        assertFalse(Lane2ImmediateRecorder.facet$standardLooksRight(
+                Lane2ImmediateRecorder.facet$immediateStandardState(2, true, false, false, false)), "additive");
+        assertFalse(Lane2ImmediateRecorder.facet$standardLooksRight(
+                Lane2ImmediateRecorder.facet$immediateStandardState(1, false, false, false, false)), "no depth test");
+    }
+
+    @Test
     @DisplayName("executed instrument: fallback draws are counted, needsFallback stays pure")
     void fallbackDrawCounterExecutes() {
         PipelinePrewarm prewarm = new PipelinePrewarm(key -> true);

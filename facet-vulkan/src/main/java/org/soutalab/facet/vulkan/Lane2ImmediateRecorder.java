@@ -16704,6 +16704,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * has failed for the key, the miss resolves synchronously exactly as it always did. The
      * fallback serves single-colour targets only. The standard is looked up under the
      * same attachment signature as the exact pipeline, so other signatures resolve synchronously.
+     * It also serves only states the standard draws the same picture for, see
+     * {@link #facet$standardLooksRight}: a frame that waits once is better than one that shows the wrong thing.
      */
     Object facet$resolveImmediatePipeline(int format, long key, int[] state, long targetKey) {
         long branchKey = facet$immediateBranchKey(format, key, targetKey);
@@ -16713,7 +16715,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         PipelinePrewarm prewarm = this.pipelinePrewarm;
         if (prewarm != null && this.pipelinePrewarmWarmed && !prewarm.isFailed(branchKey)
-                && prewarm.needsFallback(branchKey) && facet$targetColorCount(targetKey) == 1) {
+                && prewarm.needsFallback(branchKey) && facet$targetColorCount(targetKey) == 1
+                && facet$standardLooksRight(state)) {
             facet$requestImmediatePipelinePrewarm(format, key, state, targetKey);
             Object standard = facet$cachedImmediatePipeline(format, facet$immediateBranchKey(format,
                     facet$immediateStandardKey(format, key, state), targetKey));
@@ -16724,6 +16727,28 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         }
         return facet$getOrCreateImmediatePipeline(format, key, state, targetKey);
+    }
+
+
+    /**
+     * {@return whether the family's standard pipeline puts the same colours on screen as {@code state} would}.
+     * <p>
+     * The standard is alpha blended and depth tested, with every colour written and no depth. Any other blend shows
+     * the raw texture instead of its effect - the vignette multiplies the frame, and under the standard it is a black
+     * disc with white corners over the first frames of a world - and a draw that ignores depth can vanish behind it.
+     * The standard also writes no alpha, which the window
+     * never shows but an off-screen layer is laid over the world by. What may differ is what the eye does not see in
+     * one frame: culling and the alpha test.
+     */
+    static boolean facet$standardLooksRight(int[] state) {
+        return state[0] != 0
+                && state[1] == org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA
+                && state[2] == org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+                && state[12] == org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD
+                && state[3] != 0 && state[7] == 515 // GL_LEQUAL
+                && state[4] == 0
+                && state[11] == (VulkanColorBlendState.allChannels() & ~0x8)
+                && state[15] == 0;
     }
 
 
