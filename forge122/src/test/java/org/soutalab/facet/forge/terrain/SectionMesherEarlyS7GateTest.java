@@ -93,7 +93,7 @@ class SectionMesherEarlyS7GateTest {
     @Test
     void fluidsGateStillEmitsLoggedFluidFaces() {
         WorldSectionSnapshot snap = snapshot();
-        set(snap, 8, 8, 8, STONE);
+        set(snap, 8, 8, 8, MODEL);
         snap.setFluid(WorldSectionSnapshot.index(9, 9, 9), FLUID, WorldSectionSnapshot.NO_TINT);
         MeshBuffers out = mesh(snap, new SectionMesherTest.Stub());
         assertEquals(6, out.generalCount(TerrainLayer.TRANSLUCENT.ordinal()),

@@ -483,4 +483,60 @@ class SectionMesherLiquidHeightContractTest {
         assertFalse(lowerCellHasUp,
                 "same-material liquid in 3x3 around opaque ceiling does not trigger underside");
     }
+
+    // ---- Fluids logged inside blocks (Fluidlogged API) ----
+
+    /** A host that covers none of its sides, like a fence. */
+    private static final int FENCE = 3;
+
+    private static void logWater(WorldSectionSnapshot snap, int x, int y, int z, int host) {
+        int index = WorldSectionSnapshot.index(x + 1, y + 1, z + 1);
+        snap.states()[index] = host;
+        snap.setFluid(index, WATER_0, WorldSectionSnapshot.NO_TINT);
+    }
+
+    private static float highest(MeshBuffers out) {
+        float top = 0.0f;
+        for (int i = 0; i < out.generalCount(TRANSLUCENT); i++) {
+            for (int c = 0; c < 4; c++) {
+                top = Math.max(top, out.generalQuad(TRANSLUCENT, i).cornerY(c));
+            }
+        }
+        return top;
+    }
+
+    @Test
+    void loggedFluidDrawsTheShapeOfTheLiquidBlock() {
+        WorldSectionSnapshot block = snapshot();
+        block.states()[WorldSectionSnapshot.index(9, 9, 9)] = WATER_0;
+        WorldSectionSnapshot logged = snapshot();
+        logWater(logged, 8, 8, 8, FENCE);
+        assertEquals(6, mesh(logged, new FluidStub()).generalCount(TRANSLUCENT));
+        assertEquals(highest(mesh(block, new FluidStub())), highest(mesh(logged, new FluidStub())));
+    }
+
+    @Test
+    void loggedFluidJoinsTheWaterAroundIt() {
+        WorldSectionSnapshot snap = snapshot();
+        logWater(snap, 7, 8, 8, FENCE);
+        logWater(snap, 8, 8, 8, FENCE);
+        snap.states()[WorldSectionSnapshot.index(10, 9, 9)] = WATER_1;
+        assertEquals(14, mesh(snap, new FluidStub()).generalCount(TRANSLUCENT),
+                "three cells in a row share two borders, which draw no face from either side");
+    }
+
+    @Test
+    void waterJoinsAFluidLoggedAcrossTheSectionBorder() {
+        WorldSectionSnapshot snap = snapshot();
+        snap.states()[WorldSectionSnapshot.index(16, 9, 9)] = WATER_0;
+        logWater(snap, 16, 8, 8, FENCE);
+        assertEquals(5, mesh(snap, new FluidStub()).generalCount(TRANSLUCENT));
+    }
+
+    @Test
+    void loggedFluidDrawsNoFaceItsHostCovers() {
+        WorldSectionSnapshot snap = snapshot();
+        logWater(snap, 8, 8, 8, STONE);
+        assertEquals(0, mesh(snap, new FluidStub()).generalCount(TRANSLUCENT));
+    }
 }

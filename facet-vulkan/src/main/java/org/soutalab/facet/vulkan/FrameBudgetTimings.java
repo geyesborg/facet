@@ -631,6 +631,32 @@ public final class FrameBudgetTimings {
     private static int postWorldBracketDepth;
     /** Accumulated pack pass-end bracket CPU inside the current tail interval; 0 when it never ran. */
     private static long postWorldBracketCpu;
+    /**
+     * The post-world rest's own split (q-facet-v040-1764, issue #1654): the accumulated
+     * client CPU of the closing-blit and FML render-tick-end brackets inside the current
+     * tail interval, filed beside the post-world split for {@link FrameTailTimings}'
+     * {@code loopTailRestCpuMs}, plus the present-borrow state the closing blit observed
+     * for the frame ({@link #BORROW_LIVE} when the self-composite was skipped over a live
+     * borrow, {@link #BORROW_MISS} when the fall-through blit actually ran).
+     */
+    private static final long[] loopRestBlitCpuRing = new long[CAPACITY];
+    private static final long[] loopRestFmlEndCpuRing = new long[CAPACITY];
+    private static final long[] loopRestGlueCpuRing = new long[CAPACITY];
+    private static final int[] loopRestBorrowRing = new int[CAPACITY];
+    /** Bracket kinds for {@link #restBracketBegin(int)}: closing blit, FML render-tick end. */
+    public static final int REST_BRACKET_BLIT = 0;
+    public static final int REST_BRACKET_FML_END = 1;
+    /** Present-borrow states for {@link #restBorrowObserved(boolean)}. */
+    public static final int BORROW_NONE = 0;
+    public static final int BORROW_LIVE = 1;
+    public static final int BORROW_MISS = 2;
+    /** Open-bracket CPU stamps and depths, per rest bracket kind; only the outermost pair measures. */
+    private static final long[] restBracketStartCpu = {-1L, -1L};
+    private static final int[] restBracketDepth = new int[2];
+    /** Accumulated bracket CPU inside the current tail interval, per rest kind; 0 when it never ran. */
+    private static final long[] restBracketCpu = new long[2];
+    /** Present-borrow state observed by the current tail interval's closing blit. */
+    private static int restBorrowState = BORROW_NONE;
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -732,6 +758,73 @@ public final class FrameBudgetTimings {
         }
         int slot = (loopTailSamples - 1) % CAPACITY;
         return new long[] {loopPostWorldPackEndCpuRing[slot], loopPostWorldRestCpuRing[slot]};
+    }
+
+    /**
+     * {@return the most recently filed tail sample's post-world rest split}, in
+     * {@link FrameTailTimings#restSegments} order (blit, fmlEnd, glue) - or all -1
+     * when no tail sample has been filed yet, or its rest was unmeasured.
+     */
+    static long[] lastRestCpu() {
+        if (loopTailSamples <= 0) {
+            return new long[] {-1L, -1L, -1L};
+        }
+        int slot = (loopTailSamples - 1) % CAPACITY;
+        return new long[] {loopRestBlitCpuRing[slot], loopRestFmlEndCpuRing[slot],
+                loopRestGlueCpuRing[slot]};
+    }
+
+    /** {@return the most recently filed tail sample's present-borrow state}, or -1 when none. */
+    static int lastRestBorrow() {
+        if (loopTailSamples <= 0) {
+            return -1;
+        }
+        return loopRestBorrowRing[(loopTailSamples - 1) % CAPACITY];
+    }
+
+    /**
+     * Opens one of the post-world rest's named brackets (closing blit, FML
+     * render-tick end) for CPU accumulation inside the current tail interval.
+     * Called from the mixin seats that already time those calls, on the client
+     * thread. Nested pairs of one kind measure only at the outermost pair. A
+     * no-op while no tail interval is open or the tail instrument is unarmed.
+     */
+    public static void restBracketBegin(int kind) {
+        if (loopBoundaryNanos == 0L || !FrameTailTimings.armed()
+                || kind < 0 || kind >= restBracketDepth.length) {
+            return;
+        }
+        if (restBracketDepth[kind]++ == 0) {
+            restBracketStartCpu[kind] = WinHeadSlowTimings.currentThreadCpuNanos();
+        }
+    }
+
+    /** Closes a bracket opened by {@link #restBracketBegin(int)}; see it for the nesting rule. */
+    public static void restBracketEnd(int kind) {
+        if (kind < 0 || kind >= restBracketDepth.length || restBracketDepth[kind] <= 0) {
+            return;
+        }
+        if (--restBracketDepth[kind] == 0 && restBracketStartCpu[kind] >= 0L) {
+            long endCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+            if (endCpu >= restBracketStartCpu[kind]) {
+                restBracketCpu[kind] += endCpu - restBracketStartCpu[kind];
+            }
+            restBracketStartCpu[kind] = -1L;
+        }
+    }
+
+    /**
+     * Records the present-borrow state the closing blit observed for the frame
+     * being built: {@code live} when the main target's present borrow was live
+     * (the self-composite blit is skipped), {@code miss} when it was not (the
+     * fall-through blit runs). A no-op while no tail interval is open or the
+     * tail instrument is unarmed.
+     */
+    public static void restBorrowObserved(boolean live) {
+        if (loopBoundaryNanos == 0L || !FrameTailTimings.armed()) {
+            return;
+        }
+        restBorrowState = live ? BORROW_LIVE : BORROW_MISS;
     }
 
     /**
@@ -941,6 +1034,10 @@ public final class FrameBudgetTimings {
         postWorldBracketStartCpu = -1L;
         postWorldBracketDepth = 0;
         postWorldBracketCpu = 0L;
+        java.util.Arrays.fill(restBracketStartCpu, -1L);
+        java.util.Arrays.fill(restBracketDepth, 0);
+        java.util.Arrays.fill(restBracketCpu, 0L);
+        restBorrowState = BORROW_NONE;
         if (loopOutsideSamples > 0 && loopOutsideSamples % REPORT_EVERY_FRAMES == 0
                 && loopSpanLines < MAX_LINES) {
             loopSpanLines++;
@@ -991,6 +1088,12 @@ public final class FrameBudgetTimings {
                         postWorldBracketCpu);
                 loopPostWorldPackEndCpuRing[slot] = postWorldCpu[0];
                 loopPostWorldRestCpuRing[slot] = postWorldCpu[1];
+                long[] restCpu = FrameTailTimings.restSegments(postWorldCpu[1],
+                        restBracketCpu[REST_BRACKET_BLIT], restBracketCpu[REST_BRACKET_FML_END]);
+                loopRestBlitCpuRing[slot] = restCpu[0];
+                loopRestFmlEndCpuRing[slot] = restCpu[1];
+                loopRestGlueCpuRing[slot] = restCpu[2];
+                loopRestBorrowRing[slot] = restBorrowState;
                 renderStageWorldEndCpu = -1L;
                 tailStageCpuStart = -1L;
                 tailStageSwapCpu = -1L;

@@ -330,6 +330,24 @@ class DynamicModelMeshContractTest {
     }
 
     /** A model with one unculled quad and one UP quad; every other facing is empty. */
+    /** Vanilla passes the cell's position seed to every model, weighted or not. */
+    @Test
+    void captureAsksAModelWithTheSeedOfItsPosition() throws Exception {
+        IBlockState state = extendedBlock(UNLISTED).getDefaultState();
+        java.util.Set<Long> seeds = new java.util.HashSet<>();
+        IBakedModel model = (IBakedModel) java.lang.reflect.Proxy.newProxyInstance(
+                IBakedModel.class.getClassLoader(), new Class<?>[] {IBakedModel.class},
+                (proxy, method, args) -> {
+                    if (args != null && args.length == 3) {
+                        seeds.add((Long) args[2]);
+                    }
+                    return method.getReturnType() == List.class ? List.of() : null;
+                });
+        net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(12, 70, -5);
+        table(state).captureDynamicCell(new WorldSectionSnapshot(), 0, 0, state, model, null, pos);
+        assertEquals(java.util.Set.of(net.minecraft.util.math.MathHelper.getPositionRandom(pos)), seeds);
+    }
+
     private static IBakedModel model(BakedQuad unculled, BakedQuad up) {
         return new IBakedModel() {
             @Override
@@ -805,8 +823,124 @@ class DynamicModelMeshContractTest {
         return tables;
     }
 
+    // ---------------------------------------------------------------------------------------------
+    // The fast route: live cells read on the render thread, every other cell on a worker
+    // ---------------------------------------------------------------------------------------------
+
+    private static RawSectionNeighborhood capture(ForgeBlockFaceData data, int cx, IBlockState state,
+                                                  int... cells) {
+        net.minecraft.world.chunk.storage.ExtendedBlockStorage storage =
+                new net.minecraft.world.chunk.storage.ExtendedBlockStorage(0, true);
+        for (int cell : cells) {
+            storage.set(cell & 15, cell >> 8, (cell >> 4) & 15, state);
+        }
+        ClonedSectionSlice slice = new ClonedSectionSlice();
+        assertTrue(ForgeSectionScanner.captureSectionInto(slice, storage, data),
+                "the section stays on the fast route");
+        RawSectionNeighborhood raw = new RawSectionNeighborhood();
+        raw.sectionX = 2;
+        raw.sectionY = 3;
+        raw.sectionZ = -1;
+        ForgeSectionScanner.viewSlice(raw, slice, cx, 1, 1);
+        return raw;
+    }
+
+    /** A dynamic model's cells are read at their own position, and only in the built section. */
+    @Test
+    void liveCellsReadADynamicModelAtEachOfItsCells() throws Exception {
+        List<net.minecraft.util.math.BlockPos> asked = new java.util.ArrayList<>();
+        Block block = new Block(Material.ROCK) {
+            @Override
+            protected BlockStateContainer createBlockState() {
+                return new ExtendedBlockState(this, new IProperty[0], new IUnlistedProperty<?>[] {UNLISTED});
+            }
+
+            @Override
+            public IBlockState getExtendedState(IBlockState state, net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                asked.add(pos.toImmutable());
+                return state;
+            }
+        };
+        IBlockState state = block.getDefaultState();
+        ForgeBlockFaceData data = table(net.minecraft.init.Blocks.AIR.getDefaultState(), state);
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        snapshot.fill(2, 3, -1);
+
+        ForgeSectionScanner.captureLiveCells(capture(data, 0, state, 0), snapshot, data, null);
+        assertTrue(asked.isEmpty(), "a neighbour's live cells are not read");
+
+        ForgeSectionScanner.captureLiveCells(
+                capture(data, 1, state, 0, 5 << 8 | 7 << 4 | 9), snapshot, data, null);
+        assertEquals(List.of(new net.minecraft.util.math.BlockPos(32, 48, -16),
+                new net.minecraft.util.math.BlockPos(41, 53, -9)), asked);
+    }
+
+    /** Logged fluids land in the section and in its apron, and cells further out are left alone. */
+    @Test
+    void captureFluidsFillsTheSectionAndItsApron() throws Exception {
+        IBlockState water = new Block(Material.ROCK) { }.getDefaultState();
+        ForgeBlockFaceData data = table(net.minecraft.init.Blocks.AIR.getDefaultState(), water);
+        int id = data.idOfState(water);
+        FluidloggedProbeTest.Capability.current = new FluidloggedProbeTest.Capability();
+        FluidloggedProbeTest.State fluid = new FluidloggedProbeTest.State(water);
+        for (char position : new char[] {
+                FluidloggedProbeTest.position(0, 48, 2), FluidloggedProbeTest.position(0, 47, 2),
+                FluidloggedProbeTest.position(0, 46, 2), FluidloggedProbeTest.position(15, 50, 2)}) {
+            FluidloggedProbeTest.Capability.current.container.fluids.put(position, fluid);
+        }
+        net.minecraft.world.chunk.Chunk[][] chunks = new net.minecraft.world.chunk.Chunk[3][3];
+        chunks[0][1] = chunks[1][1] = FluidloggedProbeTest.chunk();
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        snapshot.fill(2, 3, -1);
+
+        ForgeSectionScanner.captureFluids(snapshot, data, new FluidloggedProbe(
+                FluidloggedProbeTest.Capability.class, FluidloggedProbeTest.State.class),
+                null, chunks, 2, 3, -1);
+
+        java.util.Set<Integer> written = new java.util.TreeSet<>();
+        for (int i = 0; i < WorldSectionSnapshot.VOLUME; i++) {
+            if (snapshot.fluidAt(i) != 0) {
+                assertEquals(id, snapshot.fluidAt(i));
+                written.add(i);
+            }
+        }
+        assertEquals(new java.util.TreeSet<>(List.of(
+                WorldSectionSnapshot.index(1, 1, 3), WorldSectionSnapshot.index(1, 0, 3),
+                WorldSectionSnapshot.index(16, 3, 3), WorldSectionSnapshot.index(0, 3, 3))), written);
+    }
+
+    /** A custom colour resolved on the render thread is the one the worker writes into the cell. */
+    @Test
+    void workerTakesACustomTintFromTheLiveCells() throws Exception {
+        IBlockState state = new Block(Material.ROCK) { }.getDefaultState();
+        Object tables = tables(net.minecraft.init.Blocks.AIR.getDefaultState(), state);
+        ForgeBlockFaceData data = data(tables);
+        assertEquals(1, data.idOfState(state), "the row is filled before its tints are set");
+        ((int[][]) field(tables, "tintIndices"))[1] = new int[] {0, 2};
+        RawSectionNeighborhood raw = capture(data, 1, state, 0, 1);
+        assertTrue(raw.hasLive);
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        snapshot.fill(2, 3, -1);
+        int first = WorldSectionSnapshot.index(1, 1, 1);
+        int second = WorldSectionSnapshot.index(2, 1, 1);
+        snapshot.setExtraTint(first, 0, 0x112233);
+        snapshot.setExtraTint(first, 2, 0x445566);
+        snapshot.setExtraTint(second, 0, 0x778899);
+
+        ForgeSectionScanner.unpackRaw(raw, snapshot, data);
+
+        assertEquals(1, snapshot.stateAt(first));
+        assertEquals(0x112233, snapshot.tintAt(first, 0));
+        assertEquals(0x445566, snapshot.tintAt(first, 2));
+        assertEquals(0x778899, snapshot.tintAt(second, 0), "cells of one column keep their own colour");
+    }
+
     static ForgeBlockFaceData table(IBlockState... states) throws Exception {
-        Object tables = tables(states);
+        return data(tables(states));
+    }
+
+    private static ForgeBlockFaceData data(Object tables) throws Exception {
         Constructor<ForgeBlockFaceData> ctor = ForgeBlockFaceData.class.getDeclaredConstructor(
                 AtlasSpriteIndex.class, tables.getClass(),
                 Class.forName("org.soutalab.facet.shader.block_rendering.BlockRenderingSettings"));

@@ -1,12 +1,13 @@
 package org.soutalab.facet.forge.terrain;
 
-import net.minecraft.block.Block;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraftforge.fml.common.Loader;
 
 import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 
 /**
@@ -15,69 +16,82 @@ import java.lang.reflect.Proxy;
  * inside their (non-fluid) host blocks. The probe is reflective end to end - the API is an
  * optional mod, and the terrain lane must build and run identically when it is absent.
  * <p>
- * The API surface mirrored here is the one the mod publishes and facet's existing
- * compatibility code already exercises: the chunk capability
- * ({@code IFluidStateCapability.get(provider)} &rarr; {@code getContainer(sectionY)}), the
- * container's {@code forEach} over (packed position, {@code FluidState}) with its
- * {@code deserializeX/Y/Z} decoders, and {@code FluidState.getState()}. Any failure - mod
- * absent, API moved, capability missing - degrades to "no fluids", never to an exception in a
- * build: the probe resolves once, caches the outcome, and answers empty.
- * <p>
- * Only the section's own 16&sup3; cells are read; fluids logged in the apron (neighbour
- * sections) are not captured, so a fluid face on a section border culls against blocks only.
+ * The API surface mirrored here is the one the mod publishes: the chunk capability
+ * ({@code IFluidStateCapability.get(provider)} &rarr; {@code getContainer(y)}), the container's
+ * {@code forEach} over (packed position, {@code FluidState}) with its
+ * {@code deserializeX/Y/Z} decoders, and {@code FluidState.getState()}. Methods are found by
+ * name because the packed position's type is not stable: version 3 made it a {@code char}. Any
+ * failure - API moved, capability missing - turns the probe off with one log line, never an
+ * exception in a build.
  */
 public final class FluidloggedProbe {
     public static final String MODID = "fluidlogged_api";
 
-    private static final int[] EMPTY = new int[0];
+    /** Receives one logged fluid: chunk-local {@code x} and {@code z}, block-space {@code y}. */
+    interface Sink {
+        void accept(int x, int y, int z, IBlockState fluid);
+    }
 
     private final boolean present;
     private final Method capabilityGet;
     private final Method getContainer;
     private final Method fluidStateGetState;
+    private final Method forEach;
+    private final Method deserializeX;
+    private final Method deserializeY;
+    private final Method deserializeZ;
     private volatile boolean broken;
 
-    private FluidloggedProbe(boolean present, Method capabilityGet, Method getContainer,
-                             Method fluidStateGetState) {
-        this.present = present;
-        this.capabilityGet = capabilityGet;
-        this.getContainer = getContainer;
-        this.fluidStateGetState = fluidStateGetState;
+    private FluidloggedProbe() {
+        present = false;
+        capabilityGet = getContainer = fluidStateGetState = forEach = null;
+        deserializeX = deserializeY = deserializeZ = null;
+    }
+
+    /** Binds the probe to the API's {@code IFluidStateCapability} and {@code FluidState}. */
+    FluidloggedProbe(Class<?> capability, Class<?> fluidState) throws NoSuchMethodException {
+        present = true;
+        capabilityGet = method(capability, "get", 1);
+        if (!Modifier.isStatic(capabilityGet.getModifiers())) {
+            throw new NoSuchMethodException(capability.getName() + ".get is not static");
+        }
+        getContainer = method(capability, "getContainer", 1);
+        fluidStateGetState = method(fluidState, "getState", 0);
+        Class<?> container = getContainer.getReturnType();
+        forEach = method(container, "forEach", 1);
+        deserializeX = method(container, "deserializeX", 1);
+        deserializeY = method(container, "deserializeY", 1);
+        deserializeZ = method(container, "deserializeZ", 1);
+    }
+
+    private static Method method(Class<?> owner, String name, int parameters) throws NoSuchMethodException {
+        for (Method method : owner.getMethods()) {
+            if (method.getName().equals(name) && method.getParameterCount() == parameters) {
+                return method;
+            }
+        }
+        throw new NoSuchMethodException(owner.getName() + "." + name);
     }
 
     /** Resolves the API once. Never throws. */
     public static FluidloggedProbe resolve() {
         try {
             if (!Loader.isModLoaded(MODID)) {
-                return absent();
+                return new FluidloggedProbe();
             }
-            Class<?> capability = Class.forName(
-                    "git.jbredwards.fluidlogged_api.api.capability.IFluidStateCapability");
-            Class<?> fluidState = Class.forName(
-                    "git.jbredwards.fluidlogged_api.api.util.FluidState");
-            Method get = null;
-            for (Method method : capability.getMethods()) {
-                if (method.getName().equals("get") && method.getParameterCount() == 1
-                        && java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
-                    get = method;
-                    break;
-                }
-            }
-            if (get == null) {
-                return absent();
-            }
-            // getContainer is declared on the capability interface itself (the shape the
-            // mod's own examples use), so it resolves without an instance.
-            Method container = capability.getMethod("getContainer", int.class);
-            Method getState = fluidState.getMethod("getState");
-            return new FluidloggedProbe(true, get, container, getState);
-        } catch (Throwable ignored) {
-            return absent();
+            return new FluidloggedProbe(
+                    Class.forName("git.jbredwards.fluidlogged_api.api.capability.IFluidStateCapability"),
+                    Class.forName("git.jbredwards.fluidlogged_api.api.util.FluidState"));
+        } catch (Throwable failure) {
+            reportOff(failure);
+            return new FluidloggedProbe();
         }
     }
 
-    private static FluidloggedProbe absent() {
-        return new FluidloggedProbe(false, null, null, null);
+    private static void reportOff(Throwable failure) {
+        Throwable cause = failure instanceof InvocationTargetException && failure.getCause() != null
+                ? failure.getCause() : failure;
+        System.out.println("[Facet] FACET_FLUIDLOGGED_OFF fluids inside blocks are not drawn: " + cause);
     }
 
     public boolean present() {
@@ -85,72 +99,46 @@ public final class FluidloggedProbe {
     }
 
     /**
-     * The logged fluids of one chunk section as state-table ids over the section's own
-     * 16&sup3; cells (index {@code x + 16 * (z + 16 * y)}, section-local; {@code sectionIndex}
-     * is the section's Y index, 0..15), or an empty array when the API is absent, the section
-     * holds no fluids, or the read failed.
+     * Hands {@code sink} every fluid logged in the chunk's sections {@code firstSection} to
+     * {@code lastSection} (section Y indices, 0..15). Nothing when the API is absent.
      */
-    public int[] sectionFluids(Chunk chunk, int sectionIndex) {
+    void forEachFluid(Chunk chunk, int firstSection, int lastSection, Sink sink) {
         if (!present() || chunk == null) {
-            return EMPTY;
+            return;
         }
         try {
             Object capability = capabilityGet.invoke(null, chunk);
-            if (capability == null) {
-                return EMPTY;
-            }
-            // The API's container lookup takes a block-space Y of the section (its own
-            // storage code compares deserializeY >> 4 against the argument's >> 4).
-            Object container = getContainer.invoke(capability, sectionIndex << 4);
-            if (container == null) {
-                return EMPTY;
-            }
-            Method forEach = findForEach(container.getClass());
-            if (forEach == null) {
-                return EMPTY;
-            }
-            Method deserializeX = container.getClass().getMethod("deserializeX", int.class);
-            Method deserializeY = container.getClass().getMethod("deserializeY", int.class);
-            Method deserializeZ = container.getClass().getMethod("deserializeZ", int.class);
-            int[] fluids = new int[4096];
-            boolean[] any = {false};
-            Class<?> consumerType = forEach.getParameterTypes()[0];
-            InvocationHandler handler = (proxy, method, args) -> {
-                if (args != null && args.length == 2 && args[0] instanceof Number packed
-                        && args[1] != null) {
-                    int p = packed.intValue();
-                    int x = (int) deserializeX.invoke(container, p);
-                    int y = (int) deserializeY.invoke(container, p);
-                    int z = (int) deserializeZ.invoke(container, p);
-                    // deserializeY answers in block space (the container's own example code
-                    // compares y >> 4 against the section index); x/z are chunk-local.
-                    if ((y >> 4) == sectionIndex && x >= 0 && x < 16 && z >= 0 && z < 16) {
-                        Object state = fluidStateGetState.invoke(args[1]);
-                        if (state instanceof IBlockState blockState) {
-                            fluids[x + 16 * (z + 16 * (y & 15))] =
-                                    Block.BLOCK_STATE_IDS.get(blockState);
-                            any[0] = true;
-                        }
-                    }
+            Object previous = null;
+            for (int section = firstSection; capability != null && section <= lastSection; section++) {
+                // The lookup takes a block-space Y. A vanilla chunk answers one container for all
+                // of its sections, which is walked once and checked against the whole range.
+                Object container = getContainer.invoke(capability, section << 4);
+                if (container != null && container != previous) {
+                    walk(container, firstSection, lastSection, sink);
                 }
-                return null;
-            };
-            Object consumer = Proxy.newProxyInstance(
-                    FluidloggedProbe.class.getClassLoader(), new Class<?>[]{consumerType}, handler);
-            forEach.invoke(container, consumer);
-            return any[0] ? fluids : EMPTY;
+                previous = container;
+            }
         } catch (Throwable failure) {
             broken = true;
-            return EMPTY;
+            reportOff(failure);
         }
     }
 
-    private static Method findForEach(Class<?> type) {
-        for (Method method : type.getMethods()) {
-            if (method.getName().equals("forEach") && method.getParameterCount() == 1) {
-                return method;
+    private void walk(Object container, int firstSection, int lastSection, Sink sink)
+            throws ReflectiveOperationException {
+        InvocationHandler handler = (proxy, method, args) -> {
+            if (args != null && args.length == 2 && args[1] != null) {
+                int y = (int) deserializeY.invoke(container, args[0]);
+                if ((y >> 4) >= firstSection && (y >> 4) <= lastSection
+                        && fluidStateGetState.invoke(args[1]) instanceof IBlockState fluid) {
+                    sink.accept((int) deserializeX.invoke(container, args[0]) & 15, y,
+                            (int) deserializeZ.invoke(container, args[0]) & 15, fluid);
+                }
             }
-        }
-        return null;
+            return null;
+        };
+        Class<?> consumerType = forEach.getParameterTypes()[0];
+        forEach.invoke(container, Proxy.newProxyInstance(
+                consumerType.getClassLoader(), new Class<?>[]{consumerType}, handler));
     }
 }
