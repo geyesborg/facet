@@ -256,6 +256,34 @@ class StateSignatureVersionContractTest {
     }
 
     /**
+     * The HUD cache's faces are composited premultiplied-over, so their alpha has to be coverage. A minimap that
+     * blends with alpha {@code ONE, ZERO} and then draws something faint on top would otherwise leave its colour with
+     * almost no alpha, and the composite adds it to the sky instead of covering it (#1608).
+     */
+    @Test
+    void theHudLayerAccumulatesCoverageWhateverAlphaFactorsTheGameAsksFor() {
+        Lane2ImmediateState state = new Lane2ImmediateState();
+        state.blendEnabled(true);
+        state.blendFunc(770, 771, 1, 0);
+        long before = state.keyStateVersion();
+
+        state.accumulateCoverage(true);
+        assertNotEquals(before, state.keyStateVersion(), "a cached key would keep the game's alpha factors");
+        state.blendFunc(770, 0, 770, 0);
+        state.blendFunc(770, 771, 1, 0);
+        assertEquals(770, state.blendSrcRgb());
+        assertEquals(771, state.blendDstRgb());
+        assertEquals(Lane2ImmediateState.BLEND_ONE, state.blendSrcAlpha());
+        assertEquals(Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA, state.blendDstAlpha());
+
+        long during = state.keyStateVersion();
+        state.accumulateCoverage(false);
+        assertNotEquals(during, state.keyStateVersion());
+        assertEquals(1, state.blendSrcAlpha(), "the game's own factors apply again");
+        assertEquals(0, state.blendDstAlpha());
+    }
+
+    /**
      * Value-keyed cache hits and real cache misses reuse the captured signature buffer without aliasing or losing
      * materialized state updates.
      */

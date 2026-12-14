@@ -710,12 +710,13 @@ public final class Lane2ImmediateState {
      */
     public long stateVersion() {
         if (this.table != null) {
-            return this.table.stateVersion();
+            return this.table.stateVersion() + this.coverageVersion;
         }
         // The raster mirror owns its own version because the raw-GL adapter writes it without going through this class.
         // Both counters only increase, so their sum changes whenever either does: a false equality cannot come from one
         // moving and the other moving back.
-        return this.stateVersion + this.raster.version() + this.colorVersion + this.lightMaskVersion;
+        return this.stateVersion + this.raster.version() + this.colorVersion + this.lightMaskVersion
+                + this.coverageVersion;
     }
 
     /**
@@ -726,9 +727,9 @@ public final class Lane2ImmediateState {
      */
     public long keyStateVersion() {
         if (this.table != null) {
-            return this.table.keyStateVersion();
+            return this.table.keyStateVersion() + this.coverageVersion;
         }
-        return this.stateVersion + this.raster.version();
+        return this.stateVersion + this.raster.version() + this.coverageVersion;
     }
 
     /** Versions of the two replay-visible values the state key does not carry; see {@link #keyStateVersion()}. */
@@ -819,11 +820,33 @@ public final class Lane2ImmediateState {
         return this.table != null ? this.table.blendDstRgb() : this.raster.blendDstRgb();
     }
 
+    /**
+     * Makes draws accumulate alpha as coverage instead of using the game's alpha factors, for a target that is
+     * laid over the frame afterwards (the HUD cache's faces). The screen's own alpha is never looked at, so the
+     * game is free to overwrite it; the layer's alpha decides how much of the world shows through it. The game's
+     * factors stay stored and readable, and apply again once this is off.
+     */
+    public void accumulateCoverage(boolean accumulate) {
+        if (this.accumulateCoverage != accumulate) {
+            this.accumulateCoverage = accumulate;
+            this.coverageVersion++;
+        }
+    }
+
+    private boolean accumulateCoverage;
+    private long coverageVersion;
+
     public int blendSrcAlpha() {
+        if (this.accumulateCoverage) {
+            return BLEND_ONE;
+        }
         return this.table != null ? this.table.blendSrcAlpha() : this.raster.blendSrcAlpha();
     }
 
     public int blendDstAlpha() {
+        if (this.accumulateCoverage) {
+            return BLEND_ONE_MINUS_SRC_ALPHA;
+        }
         return this.table != null ? this.table.blendDstAlpha() : this.raster.blendDstAlpha();
     }
 

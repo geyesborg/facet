@@ -9211,7 +9211,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.frame.closeMainCoalescedPassIfOpen();
         this.hudCacheRedirectActive = active;
         this.hudCacheOverrideSuspendedOffMain = false;
-        org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(active);
+        facet$setHudCacheOverride(active);
     }
 
     /**
@@ -9228,10 +9228,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         boolean effective = org.soutalab.facet.glcompat.GLSMBlend.hudCacheOverrideEffective(true, isMain);
         if (effective && this.hudCacheOverrideSuspendedOffMain) {
             this.hudCacheOverrideSuspendedOffMain = false;
-            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(true);
+            facet$setHudCacheOverride(true);
         } else if (!effective && !this.hudCacheOverrideSuspendedOffMain) {
             this.hudCacheOverrideSuspendedOffMain = true;
-            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
+            facet$setHudCacheOverride(false);
         }
     }
 
@@ -9748,10 +9748,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /** Applies the HUD-cache alpha override to both draw routes: GLSM's tracker and the immediate state. */
+    private void facet$setHudCacheOverride(boolean enabled) {
+        org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(enabled);
+        this.immediateState.accumulateCoverage(enabled);
+    }
+
     void facet$destroyHudCacheComposite() {
         this.hudCacheRedirectActive = false;
         this.hudCacheOverrideSuspendedOffMain = false;
-        org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
+        facet$setHudCacheOverride(false);
         if (this.hudCacheCompositePass != null) {
             this.hudCacheCompositePass.destroyIdle();
             this.hudCacheCompositePass = null;
