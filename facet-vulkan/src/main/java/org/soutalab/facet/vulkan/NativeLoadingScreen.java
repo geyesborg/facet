@@ -19,7 +19,8 @@ import org.lwjgl.system.MemoryUtil;
  * animated Forge logo in the bottom-right corner ({@code fml:textures/gui/forge.png}, one frame per five steps) and
  * the colours, logo offset, rotation and memory switch of {@code config/splash.properties}.
  * <p>
- * Startup UI owned by Vulkan; no game framebuffer, GL name, GL state or shared context. Render thread only.
+ * Startup UI owned by Vulkan; no game framebuffer, GL name, GL state or shared context. One thread per instance;
+ * {@link #upload} is the render thread's.
  */
 final class NativeLoadingScreen {
     /** The colours and switches {@code splash.properties} sets, with Forge's defaults. */
@@ -72,6 +73,12 @@ final class NativeLoadingScreen {
 
     VulkanGlTexture update(int width, int height, Style style, BufferedImage logo, BufferedImage forge,
             BufferedImage fontImage, Bar[] bars, int angle) {
+        return upload(paint(width, height, style, logo, forge, fontImage, bars, angle));
+    }
+
+    /** Draws the frame on the CPU alone, so the present worker can call it on its own instance. */
+    BufferedImage paint(int width, int height, Style style, BufferedImage logo, BufferedImage forge,
+            BufferedImage fontImage, Bar[] bars, int angle) {
         if (this.canvas == null || this.canvas.getWidth() != width || this.canvas.getHeight() != height) {
             this.canvas = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
         }
@@ -111,7 +118,7 @@ final class NativeLoadingScreen {
         } finally {
             g.dispose();
         }
-        return upload(this.canvas);
+        return this.canvas;
     }
 
     /** Upload a TYPE_INT_ARGB frame owned by the splash renderer. */

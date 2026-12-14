@@ -27,6 +27,10 @@ import org.soutalab.facet.vulkan.VulkanBackendAdapter;
  * {@code processWindowMessages}, with a CPU budget throttle.
  */
 public final class FacetLoadingProgress {
+    private static final long BACKGROUND_INTERVAL_NANOS = 33_000_000L;
+    /** Between two looks at the window's messages while the worker draws: a click is noticed this soon. */
+    private static final long BACKGROUND_TICK_NANOS = 33_000_000L;
+    private static final long DRAG_TICK_NANOS = 8_000_000L;
     private static boolean active;
     private static boolean refreshing;
     private static long nextRefresh;
@@ -53,6 +57,7 @@ public final class FacetLoadingProgress {
         failures = 0;
         presented = 0;
         nextRefresh = 0;
+        bars = new Bars(List.of());
         startedNanos = System.nanoTime();
     }
 
@@ -73,21 +78,89 @@ public final class FacetLoadingProgress {
         }
     }
 
+    /** The newest bars and when they were reported; the present worker reads it, so it is replaced, never changed. */
+    private record Bars(List<Bar> all) { }
+
+    private record Bar(String title, String message, int step, int steps) { }
+
+    private static volatile Bars bars = new Bars(List.of());
+
+    private static void publishBars() {
+        List<Bar> all = new ArrayList<>(4);
+        Iterator<ProgressManager.ProgressBar> iterator = ProgressManager.barIterator();
+        while (iterator.hasNext()) {
+            ProgressManager.ProgressBar bar = iterator.next();
+            all.add(new Bar(bar.getTitle(), bar.getMessage(), bar.getStep(), bar.getSteps()));
+        }
+        bars = new Bars(all);
+    }
+
+    /** Forge's choice of bars: the first, and the last two of the rest. */
+    private static LoadingScreenSurface.Progress forgeProgress() {
+        List<Bar> all = bars.all();
+        List<Bar> shown = all.size() <= 3 ? all
+                : List.of(all.get(0), all.get(all.size() - 2), all.get(all.size() - 1));
+        int count = shown.size();
+        String[] titles = new String[count];
+        String[] messages = new String[count];
+        int[] steps = new int[count];
+        int[] totals = new int[count];
+        for (int i = 0; i < count; i++) {
+            Bar bar = shown.get(i);
+            titles[i] = bar.title();
+            messages[i] = bar.message();
+            steps[i] = bar.step();
+            totals[i] = bar.steps();
+        }
+        return new LoadingScreenSurface.Progress(titles, messages, steps, totals,
+                (int) ((System.nanoTime() - startedNanos) / 10_000_000L));
+    }
+
+    private static boolean showInBackground(Minecraft mc, VulkanBackendAdapter backend) {
+        if (cls == null) {
+            if (!assetsRead) {
+                assetsRead = true;
+                readAssets(mc);
+            }
+            return backend.showLoadingInBackground(colors, showMemory, rotate, logoOffset, logo, forge, font,
+                    FacetLoadingProgress::forgeProgress, BACKGROUND_INTERVAL_NANOS);
+        }
+        ClsSplash splash = cls;
+        if (!splash.enabled()) return false;
+        int scale = mc.gameSettings.guiScale;
+        boolean unicode = mc.gameSettings.forceUnicodeFont;
+        return backend.showLoadingInBackground((width, height) -> {
+            ClsSplash.ProgressBars clsBars = new ClsSplash.ProgressBars();
+            for (Bar bar : bars.all()) clsBars.add(bar.title(), bar.message(), bar.step(), bar.steps());
+            return splash.render(width, height, scale, unicode,
+                    clsBars.snapshot((System.nanoTime() - startedNanos) / 1_000_000_000.0));
+        }, Math.max(BACKGROUND_INTERVAL_NANOS, splash.intervalNanos()));
+    }
+
     public static void refresh() {
-        if (!active || refreshing || failures >= 3 || System.nanoTime() < nextRefresh) return;
+        if (!active || refreshing) return;
         Minecraft mc = Minecraft.getMinecraft();
         if (mc == null || !mc.isCallingFromMinecraftThread() || mc.world != null) return;
+        // Before the throttle: the last report before a long step is the one the worker keeps on the screen.
+        publishBars();
+        if (failures >= 3 || System.nanoTime() < nextRefresh) return;
         Object current = FacetBackends.current();
         if (!(current instanceof VulkanBackendAdapter)) return;
         VulkanBackendAdapter backend = (VulkanBackendAdapter) current;
         if (!backend.facet$isWindowBackend() || mc.displayWidth <= 0 || mc.displayHeight <= 0) return;
         refreshing = true;
+        boolean background = false;
         long frameStart = System.nanoTime();
         try {
             if (!clsRead) {
                 clsRead = true;
                 cls = ClsSplash.load(mc.gameDir.toPath(), mc.gameSettings.language, (namespace, path) ->
                         openResource(mc, new ResourceLocation(namespace, path)));
+            }
+            if (showInBackground(mc, backend)) {
+                background = true;
+                presented++;
+                return;
             }
             ClsSplash.ProgressBars clsBars = cls == null ? null : new ClsSplash.ProgressBars();
             // Forge's choice of bars: the first, and the last two of the rest.
@@ -173,8 +246,12 @@ public final class FacetLoadingProgress {
             // than ~6% of the thread (16x took), down from 30 FPS / 20% which consumed up to ~120s of a 250-mod
             // startup wall clock on rendering and hashing splash frames.
             long took = System.nanoTime() - frameStart;
-            long interval = cls == null ? 100_000_000L : Math.max(100_000_000L, cls.intervalNanos());
-            nextRefresh = System.nanoTime() + Math.max(interval, 16L * took);
+            // A frame the present worker draws costs this thread only the tick.
+            long interval = background
+                    ? (backend.loadingWindowDragged() ? DRAG_TICK_NANOS : BACKGROUND_TICK_NANOS)
+                    : cls == null ? 100_000_000L : Math.max(100_000_000L, cls.intervalNanos());
+            // A drag step that rebuilds the swapchain leaves at least as long for loading.
+            nextRefresh = System.nanoTime() + Math.max(interval, background ? took : 16L * took);
         }
     }
 

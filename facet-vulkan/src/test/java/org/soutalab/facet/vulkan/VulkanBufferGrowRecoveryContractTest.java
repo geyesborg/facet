@@ -39,7 +39,7 @@ class VulkanBufferGrowRecoveryContractTest {
         String recovery = recoveryRegion();
         int guard = recovery.indexOf("try {");
         int drain = recovery.indexOf(
-                "check(vkQueueWaitIdle(this.context.queue()), \"vkQueueWaitIdle(buffer growth)\");");
+                "check(this.context.queueAccess().waitIdle(this.context.queue()), \"vkQueueWaitIdle(buffer growth)\");");
         assertTrue(drain >= 0, "the recovery still drains the queue before destroying");
         assertTrue(guard >= 0 && guard < drain,
                 "the drain sits inside a guard: its failure cannot escape the catch");

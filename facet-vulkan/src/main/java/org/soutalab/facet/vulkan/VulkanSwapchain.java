@@ -1068,6 +1068,9 @@ public final class VulkanSwapchain {
      * rather than as a sentence the caller would have to re-read.
      */
     public static final class CreationOutcome {
+        /** In: the swapchain being replaced on a reused surface. The creation owns it from here, whatever the outcome. */
+        long previousSwapchain;
+
         /** Set when the attempt stopped because the surface pins a 0x0 extent (a minimised window). */
         public boolean awaitingSurfaceSize;
         /** Set when the attempt stopped because the window is still in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR). */
@@ -1788,6 +1791,9 @@ public final class VulkanSwapchain {
                 // for a caller that has nothing to delete it with, on exactly the configuration the audit names
                 // (present unsupported on the chosen queue family), which is also the path BH-19 will make reachable
                 // when another candidate is considered. Released here so the next candidate starts clean.
+                if (outcome.previousSwapchain != VK_NULL_HANDLE) {
+                    vkDestroySwapchainKHR(context.device(), outcome.previousSwapchain, null);
+                }
                 vkDestroySurfaceKHR(context.instance(), surface, null);
                 if (!forcedUnsupported) {
                     outcome.presentUnsupported = true;
@@ -1797,6 +1803,7 @@ public final class VulkanSwapchain {
         }
 
         VulkanSwapchain swapchain = new VulkanSwapchain(context, surface, platform, window);
+        swapchain.previous = outcome.previousSwapchain;
         try {
             if (!swapchain.createSwapchain(width, height, reasons)) {
                 if (swapchain.creationAwaitingSurfaceSize) {
@@ -1979,7 +1986,7 @@ public final class VulkanSwapchain {
                         .swapchainCount(1)
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
-                int presented = vkQueuePresentKHR(this.context.queue(), present);
+                int presented = this.context.queueAccess().present(this.context.queue(), present);
                 if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR) {
                     // Classified as in the frame paths (BH16-2): the probe used to name only the
                     // two losses, so an out-of-date verdict left no rebuild request behind and
@@ -2102,6 +2109,21 @@ public final class VulkanSwapchain {
      * would build. A failed query or an unusable answer records nothing: the throttled in-present check
      * and the caller's ensure remain the fallback, exactly as when this entry did not exist.
      */
+    boolean loadingExtentDrifted() {
+        releasePreviousWhenReplaced();
+        facet$noteLoadingExtentDrift();
+        return this.rebuildNeeded || this.surfaceLost;
+    }
+
+    void noteLoadingRebuildNeeded() {
+        this.outOfDate = true;
+        facet$noteRebuildNeeded("the loading screen's present reported the swapchain out of date");
+    }
+
+    long[] loadingImages() {
+        return this.images.clone();
+    }
+
     private void facet$noteLoadingExtentDrift() {
         if (this.swapchain == VK_NULL_HANDLE) {
             return;
@@ -2411,7 +2433,7 @@ public final class VulkanSwapchain {
                         .swapchainCount(1)
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
-                int bareResult = vkQueuePresentKHR(this.context.queue(), bare);
+                int bareResult = this.context.queueAccess().present(this.context.queue(), bare);
                 this.lastPresentedImageIndex = index.get(0);
                 return "present image (no record): presented image " + index.get(0) + " (" + bareResult + ")";
             }
@@ -2493,7 +2515,7 @@ public final class VulkanSwapchain {
                     .pImageIndices(index);
             facet$presentDiagnostics(image, index.get(0), acquire, renderFinished);
             long queueStartedNanos = System.nanoTime();
-            int presented = vkQueuePresentKHR(this.context.queue(), present);
+            int presented = this.context.queueAccess().present(this.context.queue(), present);
             this.lastPresentedImageIndex = index.get(0);
             presentQueueNanos += System.nanoTime() - queueStartedNanos;
             presentStageCalls++;
@@ -3803,7 +3825,7 @@ public final class VulkanSwapchain {
             }
         }
         VulkanContext.rawPresentSubmits++;
-        int result = vkQueueSubmit(this.context.queue(), submit, fence);
+        int result = this.context.queueAccess().submit(this.context.queue(), submit, fence);
         return result == VK_SUCCESS ? null : "present image: vkQueueSubmit failed with " + result;
     }
 
@@ -3979,7 +4001,7 @@ public final class VulkanSwapchain {
     /** Drains the queue before cleanup; a drain that is not confirmed idle is reported and the caller keeps its handles. */
     private boolean drainForCleanup(String what) {
         this.context.facet$awaitAsyncPresentIdle();
-        int result = vkQueueWaitIdle(this.context.queue());
+        int result = this.context.queueAccess().waitIdle(this.context.queue());
         String decision = cleanupDecision(result);
         if ("preserve".equals(decision)) {
             this.unconfirmedDrains++;
@@ -4043,6 +4065,35 @@ public final class VulkanSwapchain {
         long detached = this.surface;
         this.surface = VK_NULL_HANDLE;
         return detached;
+    }
+
+    /**
+     * Hands the swapchain itself to the next one, which names it as its {@code oldSwapchain} and keeps it until its own
+     * first frames are out. Destroying it first leaves the window with nothing to show, which is a black flash.
+     */
+    long detachSwapchain() {
+        long detached = this.swapchain;
+        this.swapchain = VK_NULL_HANDLE;
+        return detached;
+    }
+
+    /** The swapchain this one replaced, still holding the picture on the window; see {@link #detachSwapchain}. */
+    private long previous;
+    private int previousKeptFor;
+    private static final int PREVIOUS_KEPT_FOR = 3;
+
+    /** Once per presented frame or loading tick, on the client thread. */
+    private void releasePreviousWhenReplaced() {
+        if (this.previous != VK_NULL_HANDLE && ++this.previousKeptFor > PREVIOUS_KEPT_FOR) {
+            releasePrevious();
+        }
+    }
+
+    private void releasePrevious() {
+        if (this.previous != VK_NULL_HANDLE) {
+            vkDestroySwapchainKHR(this.context.device(), this.previous, null);
+            this.previous = VK_NULL_HANDLE;
+        }
     }
 
     public void delete() {
@@ -4129,6 +4180,7 @@ public final class VulkanSwapchain {
             this.imageInitialized = null;
             this.imageInitializationFailed = null;
         }
+        releasePrevious();
         if (this.swapchain != VK_NULL_HANDLE) {
             vkDestroySwapchainKHR(this.context.device(), this.swapchain, null);
             this.swapchain = VK_NULL_HANDLE;
@@ -4195,6 +4247,7 @@ public final class VulkanSwapchain {
      * fallback for a surface that pins no extent; a pinned one answers for itself.
      */
     public boolean matchesSurfaceExtent(int framebufferWidth, int framebufferHeight) {
+        releasePreviousWhenReplaced();
         long now = System.nanoTime();
         if (framebufferWidth == this.extentCacheFramebufferWidth
                 && framebufferHeight == this.extentCacheFramebufferHeight
@@ -4491,7 +4544,7 @@ public final class VulkanSwapchain {
                     .compositeAlpha(compositeAlpha)
                     .presentMode(this.presentMode)
                     .clipped(true)
-                    .oldSwapchain(VK_NULL_HANDLE);
+                    .oldSwapchain(this.previous);
             LongBuffer handle = stack.mallocLong(1);
             // The argument values are recorded next to the call: LWJGL's generated checks throw a
             // NullPointerException when a buffer it considers required is null, and a bare frame list does not say

@@ -61,6 +61,8 @@ final class PresentSwapchain {
     /** A surface kept across a rebuild: it belongs to the window, and recreating it breaks Wayland's explicit sync. */
     private long reusableSurface;
     private long reusableSurfaceWindow;
+    /** The swapchain last shown on {@link #reusableSurface}; it keeps its picture up until the next one presents. */
+    private long replacedSwapchain;
 
     /**
      * A surface-lost drop is waiting for its recreation: set by the drop, cleared by the creation
@@ -92,6 +94,7 @@ final class PresentSwapchain {
             // and sway closes the connection on it.
             this.reusableSurface = funnel.swapchain.detachSurface();
             this.reusableSurfaceWindow = window;
+            this.replacedSwapchain = funnel.swapchain.detachSwapchain();
         }
         funnel.swapchain.delete();
         funnel.swapchain = null;
@@ -172,6 +175,7 @@ final class PresentSwapchain {
      * consumption that follows one in the same frame is a no-op.
      */
     private void consumeSwapchainRebuildVerdicts() {
+        stopLoadingBackground();
         // The VSync option changed since this swapchain was built (task-56): the present mode is a creation parameter,
         // so the only way to honour it is a new swapchain. Dropping it here routes the rebuild through exactly the
         // path an out-of-date surface takes - the acquire semaphores, the per-image render-finished semaphores and the
@@ -249,6 +253,12 @@ final class PresentSwapchain {
         }
     }
 
+    private void stopLoadingBackground() {
+        if (this.seatOwner != null) {
+            this.seatOwner.loadingSurface.stopBackground();
+        }
+    }
+
     private static volatile boolean displayGetWindowResolved;
     private static volatile java.lang.reflect.Method displayGetWindowMethod;
 
@@ -293,6 +303,8 @@ final class PresentSwapchain {
     }
 
     private boolean ensureSwapchainExists(boolean consumeExtentMismatch) {
+        // Every client-thread present starts here, and the loading screen's worker may hold the window.
+        stopLoadingBackground();
         // Steady-state fast path: when a live swapchain already exists, skip the per-frame window-handle
         // lookup (and its reflective Display.getWindow() fallback under GL-less mode) unless an extent
         // mismatch actually drops the swapchain and forces recreation below.
@@ -336,6 +348,10 @@ final class PresentSwapchain {
         this.reusableSurface = 0L;
         this.reusableSurfaceWindow = 0L;
         VulkanSwapchain.CreationOutcome creationOutcome = new VulkanSwapchain.CreationOutcome();
+        if (adopt != 0L) {
+            creationOutcome.previousSwapchain = this.replacedSwapchain;
+            this.replacedSwapchain = 0L;
+        }
         funnel.swapchain = VulkanSwapchain.create(frame.context, window, framebufferWidth, framebufferHeight, reasons, adopt,
                 creationOutcome);
         if (funnel.swapchain != null) {
