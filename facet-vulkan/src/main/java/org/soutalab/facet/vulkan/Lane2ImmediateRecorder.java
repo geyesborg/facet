@@ -9198,6 +9198,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean hudFrontFaceReadbackDstBorrowed;
     /** The swapchain image index at the composite record seat, or -1 when not borrowed. */
     int hudFrontFaceReadbackDstIndex = -1;
+    /** #1608 in-CB HEAD snapshot (q-facet-v040-1794): staging for the recorded rect copy. */
+    private VulkanHostBuffer hudSnapBuffer;
+    /** The frame whose HEAD snapshot awaits its post-submit read, or -1 when none does. */
+    private long hudSnapFrame = -1L;
+    private long hudSnapDstImage;
+    private int hudSnapLayout;
+    /** The clamped snapshot rectangle in presented coordinates {x, y, w, h}. */
+    private int[] hudSnapRect;
+    private boolean hudSnapSwapRedBlue;
 
     @Override
     public void setHudCacheRedirect(boolean active) {
@@ -9415,11 +9424,141 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     + " dstBorrow=0"
                     + " dstIndex=" + index
                     + " layout=" + layout);
+            facet$hudSnapRecord(dstImage, layout);
         }
+    }
+
+    /**
+     * #1608 in-CB HEAD snapshot record (q-facet-v040-1794): records a
+     * {@code vkCmdCopyImageToBuffer} of the configured readback rectangle into the
+     * frame's still-open command buffer, at the exact command-stream point the
+     * {@code world} stage occupies - after {@code flushPendingBeforeGlDraw()} has
+     * recorded every pre-HEAD group and before any post-HEAD HUD draw is recorded.
+     * The staging buffer is read in {@link #facet$hudSnapConsumeIfPending()} once the
+     * frame submission has completed, and printed as a {@code stage=snap} line whose
+     * rectangle fields compare directly against the same frame's {@code post} line:
+     * snap == post(N-1) isolates the post-HEAD HUD direct draws, snap already carrying
+     * the frame's increment isolates the deferred main render recorded pre-HEAD.
+     * Instrument only; records nothing when no rectangle is configured, no frame
+     * command buffer is open, or a previous snapshot is still unread.
+     */
+    private void facet$hudSnapRecord(long dstImage, int layout) {
+        int[] clamped = HudFrontFaceReadback.clampRect(HudFrontFaceReadback.readbackRect(),
+                this.targetWidth, this.targetHeight);
+        org.lwjgl.vulkan.VkCommandBuffer cmd = this.frame.commandBuffer;
+        if (clamped == null || cmd == null || this.hudSnapFrame >= 0L) {
+            return;
+        }
+        int w = clamped[2];
+        int h = clamped[3];
+        long bytes = (long) w * (long) h * 4L;
+        try {
+            if (this.hudSnapBuffer == null || this.hudSnapBuffer.size() < bytes) {
+                if (this.hudSnapBuffer != null) {
+                    this.hudSnapBuffer.delete();
+                }
+                this.hudSnapBuffer = new VulkanHostBuffer(this.context, bytes,
+                        VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            return;
+        }
+        boolean swap = true;
+        if (this.frameTarget instanceof GllessFrameTarget gllessTarget) {
+            swap = gllessTarget.facet$imageFormatClass(dstImage)
+                    != RenderTargetRegistry.TargetFormatClass.BGRA8_UNORM;
+        }
+        // Presented row y is image row (height - 1 - y): the rectangle's top presented
+        // row is the image row just above its bottom row in Vulkan coordinates.
+        int imageY = this.targetHeight - clamped[1] - h;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier =
+                    org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
+            barrier.get(0).sType$Default()
+                    .srcAccessMask(VK_ACCESS_MEMORY_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT)
+                    .oldLayout(layout)
+                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(dstImage);
+            barrier.get(0).subresourceRange()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+            org.lwjgl.vulkan.VkBufferImageCopy.Buffer region =
+                    org.lwjgl.vulkan.VkBufferImageCopy.calloc(1, stack);
+            region.get(0).bufferOffset(0L).bufferRowLength(w).bufferImageHeight(h);
+            region.get(0).imageSubresource()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
+            region.get(0).imageOffset().x(clamped[0]).y(imageY).z(0);
+            region.get(0).imageExtent().width(w).height(h).depth(1);
+            vkCmdCopyImageToBuffer(cmd, dstImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    this.hudSnapBuffer.buffer(), region);
+            barrier.get(0).srcAccessMask(VK_ACCESS_TRANSFER_READ_BIT)
+                    .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                    .newLayout(layout);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier);
+        } catch (RuntimeException | LinkageError failure) {
+            return;
+        }
+        this.hudSnapFrame = this.frame.frameId;
+        this.hudSnapDstImage = dstImage;
+        this.hudSnapLayout = layout;
+        this.hudSnapRect = clamped;
+        this.hudSnapSwapRedBlue = swap;
+    }
+
+    /**
+     * Reads the pending HEAD snapshot once the frame command buffer has closed (the
+     * submission that carried the copy has been issued and the post seat's own
+     * readback discipline applies), and prints the {@code stage=snap} line.
+     */
+    private void facet$hudSnapConsumeIfPending() {
+        if (this.hudSnapFrame < 0L || this.frame.frameBufferOpen || this.hudSnapBuffer == null) {
+            return;
+        }
+        long frameId = this.hudSnapFrame;
+        int[] rect = this.hudSnapRect;
+        this.hudSnapFrame = -1L;
+        this.hudSnapRect = null;
+        int count = rect[2] * rect[3];
+        int[] pixels = new int[count];
+        java.nio.ByteBuffer mapped = MemoryUtil.memByteBuffer(this.hudSnapBuffer.mappedAddress(),
+                count * 4);
+        for (int i = 0; i < count; i++) {
+            int b0 = mapped.get(i * 4) & 0xFF;
+            int b1 = mapped.get(i * 4 + 1) & 0xFF;
+            int b2 = mapped.get(i * 4 + 2) & 0xFF;
+            int b3 = mapped.get(i * 4 + 3) & 0xFF;
+            int red = this.hudSnapSwapRedBlue ? b0 : b2;
+            int blue = this.hudSnapSwapRedBlue ? b2 : b0;
+            pixels[i] = (b3 << 24) | (red << 16) | (b1 << 8) | blue;
+        }
+        long[] sums = HudFrontFaceReadback.channelSums(pixels);
+        long[] coverage = HudFrontFaceReadback.alphaCoverage(pixels);
+        System.out.println("[Facet] FACET_HUD_FRONT_FACE_READBACK stage="
+                + HudFrontFaceReadback.STAGE_SNAP + " frame=" + frameId
+                + " face=-1 " + this.targetWidth + "x" + this.targetHeight
+                + " rect=" + rect[0] + "," + rect[1] + "," + rect[2] + "," + rect[3]
+                + " rectMean=" + (sums[0] / count) + "," + (sums[1] / count)
+                + "," + (sums[2] / count) + "," + (sums[3] / count)
+                + " rectNonWhite=" + sums[4] + "/" + count
+                + " rectSrcA=" + coverage[0] + "/" + count
+                + " rectSrcAPartial=" + coverage[1] + " rectSrcAFull=" + coverage[2]
+                + " imgId dst=0x" + Long.toHexString(this.hudSnapDstImage)
+                + " dstBorrow=0 dstIndex=-1 layout=" + this.hudSnapLayout);
     }
 
     // Consume only after submission and before direct present returns the borrowed image.
     void facet$hudFrontFaceReadbackPostIfPending() {
+        facet$hudSnapConsumeIfPending();
         if (this.hudFrontFaceReadbackPostFrame < 0L || this.frame.frameBufferOpen) {
             return;
         }

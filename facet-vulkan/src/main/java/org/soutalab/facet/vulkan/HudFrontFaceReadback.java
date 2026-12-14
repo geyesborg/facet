@@ -70,6 +70,20 @@ public final class HudFrontFaceReadback {
     public static final String STAGE_POST = "post";
 
     /**
+     * Stage name for the in-command-buffer HEAD snapshot (q-facet-v040-1794): a
+     * {@code vkCmdCopyImageToBuffer} of the readback rectangle recorded into the open
+     * frame command buffer at the {@code GuiIngame} head seat, immediately after
+     * {@code flushPendingBeforeGlDraw()} has recorded all pre-HEAD work and before any
+     * post-HEAD HUD draw is recorded, read back after the frame submission completes.
+     * Unlike the synchronous {@code world} readback - which can only observe work already
+     * submitted, and so reads {@code post(N-1)} regardless of what the open command
+     * buffer already holds - this snapshot samples the destination in command-stream
+     * order, separating deferred main-render recording (already in the buffer at HEAD)
+     * from post-HEAD HUD direct draws (recorded after the copy).
+     */
+    public static final String STAGE_SNAP = "snap";
+
+    /**
      * Stage name for the frame target read at the {@code GuiIngame} head seat
      * (q-facet-v040-1788): after the frame's world/main render has been recorded and
      * flushed, before any HUD element of this frame draws into the frame target.
