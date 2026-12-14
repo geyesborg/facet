@@ -982,6 +982,8 @@ final class BackendDiagnostics {
                 + (funnel.textureRegistry != null ? funnel.textureRegistry.announcedImageBytes() : 0)
                 + " announcedEvictedMaterialized="
                 + (funnel.textureRegistry != null ? funnel.textureRegistry.evictedAnnouncedMaterialized() : 0)
+                + " announcedEvictedRetainedLarge="
+                + (funnel.textureRegistry != null ? funnel.textureRegistry.evictedAnnouncedRetainedLarge() : 0)
                 + " swapchainOutOfDate=" + (funnel.swapchain != null ? (funnel.swapchain.outOfDate() ? 1 : 0) : -1)
                 + " acquireOutOfDate=" + (funnel.swapchain != null ? funnel.swapchain.acquireOutOfDate() : -1)
                 + " retiredFlushes=" + frame.submissionStatistics.retiredFlushes() + " retire=" + VulkanRetireQueue.describe()

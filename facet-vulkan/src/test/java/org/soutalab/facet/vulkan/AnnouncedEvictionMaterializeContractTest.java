@@ -70,6 +70,27 @@ class AnnouncedEvictionMaterializeContractTest {
     }
 
     @Test
+    void evictionRetainsOversizedAnnouncementInsteadOfMaterializingIt() throws Exception {
+        // Issue #1626: a font-atlas-sized announcement (tens of MB as RGBA) must not be
+        // converted synchronously on the announcing thread at eviction time. It is
+        // retained - never dropped, it may be the sole copy - and its first draw
+        // materializes it through the ordinary path.
+        VulkanTextureRegistry registry = registry();
+        BufferedImage oversized = new BufferedImage(2048, 4096, BufferedImage.TYPE_INT_ARGB);
+        BufferedImage newest = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
+        putAnnounced(registry, 11, oversized);
+        setField(registry, "announcedImageBytes", VulkanTextureRegistry.MAX_ANNOUNCED_IMAGE_BYTES);
+        putAnnounced(registry, 12, newest);
+
+        assertEquals(0L, registry.evictedAnnouncedImages(),
+                "an oversized announcement is retained, not evicted");
+        assertEquals(1L, registry.evictedAnnouncedRetainedLarge(),
+                "the retention is counted so a leg can see the #1626 guard fired");
+        assertNotNull(removeAnnounced(registry, 11), "the oversized announcement stays pending");
+        assertNotNull(removeAnnounced(registry, 12), "the newest announcement is kept");
+    }
+
+    @Test
     void consumedGenerationMarkingIsRecordedPerTexture() throws Exception {
         VulkanTextureRegistry registry = registry();
         Method setConsumed = VulkanTextureRegistry.class
