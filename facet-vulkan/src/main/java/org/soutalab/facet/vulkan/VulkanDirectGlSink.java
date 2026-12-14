@@ -1378,7 +1378,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     public void closeHeldMainRendering(VkCommandBuffer cmd) {
         flushPendingCompute();
         if (cmd != null) {
-            closeOpenMainRendering(cmd);
+            endHeldMainRendering(cmd);
         }
     }
 
@@ -1397,12 +1397,24 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     /**
+     * Leaves {@code cmd} outside any main instance: the frame's coalesced pass, which a Lane 2
+     * window or a terrain layer may have left open for its successor, and the one held here.
+     * Every entrance of this sink that records a barrier or begins an instance comes through
+     * here first. {@link #closeHeldMainRendering} does not: the frame machinery calls it on
+     * the way to joining its own coalesced pass.
+     */
+    private void closeOpenMainRendering(VkCommandBuffer cmd) {
+        FrameCoordinator.closeMainCoalescedPassAny(cmd);
+        endHeldMainRendering(cmd);
+    }
+
+    /**
      * Closes the held main instance if it was recorded into {@code cmd}, and forgets the held
      * state either way. A held instance on a different buffer belongs to a recording its owner
      * has already ended; recording an end into {@code cmd} for it would close an instance this
      * recording never opened, so that state is dropped silently.
      */
-    private void closeOpenMainRendering(VkCommandBuffer cmd) {
+    private void endHeldMainRendering(VkCommandBuffer cmd) {
         if (this.openMainCmd == cmd && this.openMainTarget != null) {
             VulkanDynamicRendering.endRendering(cmd);
         }

@@ -22,6 +22,7 @@ import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -184,7 +185,7 @@ class DirectGlMainTargetBracketContractTest {
     @Test
     void theHeldBracketIsForgottenOrClosedOnAKeyMismatchNeverJoined() throws IOException {
         String source = sinkSource();
-        String close = methodBody(source, "private void closeOpenMainRendering(", "\n    }");
+        String close = methodBody(source, "private void endHeldMainRendering(", "\n    }");
         assertTrue(close.contains("if (this.openMainCmd == cmd && this.openMainTarget != null)"),
                 "an end is recorded only into the buffer the instance was opened on");
         assertTrue(close.contains("VulkanDynamicRendering.endRendering(cmd)"),
@@ -327,6 +328,39 @@ class DirectGlMainTargetBracketContractTest {
         emitHeldMainDraw(sink, deadBufferRec());
         assertEquals(dropsBefore + 2, DirectGlRefusalCensus.heldDeadBufferDrops(),
                 "repeated dead held emits drop independently");
+    }
+
+    /**
+     * Advanced Rocketry's sky: a replayed display list draws through this sink while the frame's
+     * coalesced pass, opened by a Lane 2 window, is still open. Beginning the sink's instance inside
+     * it nested two and left the next terrain layer ending a pass that was already gone.
+     */
+    @Test
+    void anEntranceClosesTheFramesCoalescedPassBeforeItRecords() throws Exception {
+        var sink = new VulkanDirectGlSink(newContext(), null, null);
+        VkCommandBuffer frameBuffer = dummyCommandBuffer();
+        var coordinator = new FrameCoordinator(null, null);
+        coordinator.commandBuffer = frameBuffer;
+        // Recording, with no pass: the bookkeeping runs, and no native end is due on the dummy.
+        coordinator.commandState = new VulkanCommandBufferState(1L);
+        coordinator.commandState.begin();
+
+        coordinator.noteMainCoalescedPassOpened(11L, 12L, 44, 126, 4, 4, 1);
+        closeOpenMainRendering(sink, dummyCommandBuffer());
+        assertTrue(coordinator.mainCoalescedPassOpen, "another buffer's recording leaves the frame's pass alone");
+        closeOpenMainRendering(sink, frameBuffer);
+        assertFalse(coordinator.mainCoalescedPassOpen, "the frame's own buffer has its pass closed first");
+
+        // The frame machinery's close, on the way to joining that same pass, must not end it.
+        coordinator.noteMainCoalescedPassOpened(11L, 12L, 44, 126, 4, 4, 1);
+        sink.closeHeldMainRendering(frameBuffer);
+        assertTrue(coordinator.mainCoalescedPassOpen, "the machinery keeps the pass it is about to reuse");
+    }
+
+    private static void closeOpenMainRendering(VulkanDirectGlSink sink, VkCommandBuffer cmd) throws Exception {
+        Method close = VulkanDirectGlSink.class.getDeclaredMethod("closeOpenMainRendering", VkCommandBuffer.class);
+        close.setAccessible(true);
+        close.invoke(sink, cmd);
     }
 
     // -- helpers ----------------------------------------------------------------
