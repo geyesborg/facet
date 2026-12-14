@@ -7606,7 +7606,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     void facet$jmDrawReadbackIfPending(String seat) {
         if (!JmDrawRecordProbe.READBACK_ENABLED || !this.jmTileDrewPending
-                || this.jmReadbackLines >= 4 || this.frameTarget == null
+                || (JmDrawRecordProbe.READBACK_LIMIT > 0 && this.jmReadbackLines >= JmDrawRecordProbe.READBACK_LIMIT)
+                || this.frameTarget == null
                 || this.frameTarget.colorImage() == 0L || this.targetWidth <= 0 || this.targetHeight <= 0
                 || this.owner == null) {
             return;
@@ -7614,14 +7615,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (JmDrawRecordProbe.READBACK_FRAME >= 0L && this.frame.frameId != JmDrawRecordProbe.READBACK_FRAME) {
             return;
         }
+        // #1608 owned-frame writer separation (q-facet-v040-1784): pin the destination identity
+        // the same way the HUD front-face post stage does, so a leg can tell whether this line
+        // reads the owned image the white signature accumulates in or a borrowed swapchain
+        // image. With the owned-only gate armed, a borrowed seat does not consume the pending
+        // draw: the first later owned seat still names it.
+        var borrow = this.frameTarget.borrowedPresentImage();
+        boolean borrowed = this.frameTarget instanceof GllessFrameTarget gllessTarget
+                ? gllessTarget.hasLivePresentBorrow() : borrow != null;
+        if (!JmDrawRecordProbe.facet$readbackGate(borrowed, JmDrawRecordProbe.READBACK_OWNED_ONLY)) {
+            return;
+        }
+        int borrowIndex = borrowed && borrow != null ? borrow.index() : -1;
+        long image = this.frameTarget.colorImage();
         this.jmTileDrewPending = false;
         this.jmReadbackLines++;
-        int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
+        int[] framePixels = this.owner.facet$readImageRectangle(image, 0, 0,
                 this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
         if (framePixels != null) {
             System.out.println(JmDrawRecordProbe.facet$jmReadbackLine(seat, this.frame.frameId,
                     this.immediateStatistics.immediateWindowsThisFrame(), framePixels,
-                    this.targetWidth, this.targetHeight, JmDrawRecordProbe.READBACK_RECT));
+                    this.targetWidth, this.targetHeight, JmDrawRecordProbe.READBACK_RECT)
+                    + " imgId dst=0x" + Long.toHexString(image)
+                    + " dstBorrow=" + (borrowed ? 1 : 0)
+                    + " dstIndex=" + borrowIndex);
         }
     }
 

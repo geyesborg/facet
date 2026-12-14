@@ -57,6 +57,29 @@ final class JmDrawRecordProbe {
     static final long READBACK_FRAME = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.jm.drawReadbackFrame", -1L).longValue();
 
     /**
+     * Whether the post-draw read-back fires only on frames whose destination carries no live
+     * present borrow ({@code facet.jm.drawReadbackOwnedOnly} in the probes list, #1608 /
+     * q-facet-v040-1784): the white signature of #1608 accumulates in the owned destination
+     * image, so a leg that wants the JM draw's own contribution to that exact image must not
+     * spend its line cap on borrowed swapchain images. While armed, a borrowed seat leaves
+     * the pending flag set, so the first later owned seat still names the draw's window.
+     */
+    static final boolean READBACK_OWNED_ONLY = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.drawReadbackOwnedOnly");
+
+    /** How many read-back lines one run prints ({@code facet.jm.drawReadbackLimit}; {@code <= 0} means unlimited). */
+    static final int READBACK_LIMIT = jmDrawReadbackLimit();
+
+    private static int jmDrawReadbackLimit() {
+        Integer value = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.jm.drawReadbackLimit");
+        return value != null ? value.intValue() : 4;
+    }
+
+    /** {@return whether a read-back seat may fire for a destination with this borrow state}. */
+    static boolean facet$readbackGate(boolean borrowed, boolean ownedOnly) {
+        return !ownedOnly || !borrowed;
+    }
+
+    /**
      * The optional read-back rectangle ({@code facet.jm.drawReadbackRectX} / {@code RectY} /
      * {@code RectW} / {@code RectH}, all four required): when set, each read-back line also carries
      * the channel means and the non-white count of that rectangle alone, so a leg can read the
