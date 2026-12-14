@@ -257,6 +257,46 @@ class FrameTailTimingsTest {
     }
 
     @Test
+    void theRestSegmentsSplitTheRestAtTheBlitAndFmlEndBrackets() {
+        // Rest 426.5 with the closing blit bracket at 400.0 and no FML end
+        // work (the 1763 seat hypothesis shape): blit files the bracket and
+        // glue keeps only what neither bracket covers.
+        long[] split = FrameTailTimings.restSegments(426_500_000L, 400_000_000L, 0L);
+        assertEquals(400_000_000L, split[0]);
+        assertEquals(0L, split[1]);
+        assertEquals(26_500_000L, split[2]);
+        // An unmeasured parent rest files every part unmeasured.
+        long[] missing = FrameTailTimings.restSegments(-1L, 0L, 0L);
+        assertEquals(-1L, missing[0]);
+        assertEquals(-1L, missing[1]);
+        assertEquals(-1L, missing[2]);
+        // Brackets wider than the rest floor glue at zero.
+        long[] floored = FrameTailTimings.restSegments(10_000_000L, 8_000_000L, 5_000_000L);
+        assertEquals(0L, floored[2]);
+    }
+
+    @Test
+    void fillRestCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
+        FrameTailTimings.Row row = new FrameTailTimings.Row();
+        FrameTailTimings.fillRestCpu(row, new long[] {400_000_000L, 0L, 26_500_000L});
+        assertEquals(400_000_000L, row.restBlitCpuNanos);
+        assertEquals(0L, row.restFmlEndCpuNanos);
+        assertEquals(26_500_000L, row.restGlueCpuNanos);
+        FrameTailTimings.fillRestCpu(row, null);
+        assertEquals(-1L, row.restBlitCpuNanos);
+        assertEquals(-1L, row.restFmlEndCpuNanos);
+        assertEquals(-1L, row.restGlueCpuNanos);
+    }
+
+    @Test
+    void borrowNamesCoverTheBlitOutcomes() {
+        assertEquals("live", FrameTailTimings.borrowName(FrameBudgetTimings.BORROW_LIVE));
+        assertEquals("miss", FrameTailTimings.borrowName(FrameBudgetTimings.BORROW_MISS));
+        assertEquals("none", FrameTailTimings.borrowName(FrameBudgetTimings.BORROW_NONE));
+        assertEquals("-", FrameTailTimings.borrowName(-1));
+    }
+
+    @Test
     void fillTailStageCpuFilesTheSplitAndUnmeasuredStaysMinusOne() {
         FrameTailTimings.Row row = new FrameTailTimings.Row();
         FrameTailTimings.fillTailStageCpu(row,
