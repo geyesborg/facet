@@ -132,4 +132,16 @@ class BorrowExtentGateContractTest {
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
     }
+
+    /** The loading screen rebuilds the swapchain under frame recordings that stay open, so none may hold its images. */
+    @Test
+    void nothingIsBorrowedUntilTheGameHasLoaded() throws IOException {
+        assertTrue(LoadingScreenSurface.loading(), "the frame target exists before the first loading frame");
+        LoadingScreenSurface.noteLoaded();
+        assertFalse(LoadingScreenSurface.loading(), "the borrow starts when loading ends");
+
+        String seat = ensureBody();
+        int gate = seat.indexOf("if (LoadingScreenSurface.loading())");
+        assertTrue(gate >= 0 && gate < seat.indexOf("borrowNextPresentImage("), "the gate stands before the acquire");
+    }
 }
