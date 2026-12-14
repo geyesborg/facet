@@ -171,7 +171,7 @@ class PackShadowGenerationContractTest {
         int opaque = executor.indexOf("drawShadowWindow(cmd, load, slot, env, pass, false);", translucent);
         int snapshot = executor.indexOf("snapshotShadowDepth(cmd);", opaque);
         int translucentPhase = executor.indexOf("drawShadowWindow(cmd, load, slot, env, pass, true);", snapshot);
-        int draw = executor.indexOf("terrainDriver.recordTerrainDrawsInScope", translucentPhase);
+        int draw = executor.indexOf("activeTerrainDriver().recordTerrainDrawsInScope", translucentPhase);
         assertTrue(translucent >= 0 && translucent < opaque && opaque < snapshot
                 && snapshot < translucentPhase && translucentPhase < draw);
         assertTrue(executor.contains("attachments.copyReadToWrite(cmd, \"shadowtex0\", \"shadowtex1\");"));

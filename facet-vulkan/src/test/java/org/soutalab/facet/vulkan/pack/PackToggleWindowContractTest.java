@@ -168,7 +168,7 @@ class PackToggleWindowContractTest {
                 "the executor reads the pack's cloud setting for the window policy");
         assertTrue(executor.contains("directives.getParticleRenderingSettings()"),
                 "the executor reads the pack's particle ordering for the window policy");
-        assertTrue(executor.contains("terrainDriver.prepareShadowCulling(shadowPass.culling())"),
+        assertTrue(executor.contains("activeTerrain.prepareShadowCulling(shadowPass.culling())"),
                 "the executor installs the plan's shadow culling on the terrain driver");
         assertTrue(executor.contains("gatherShadowBlockEntities(env.shadowFrustum()"),
                 "the block-entity gather always walks the shadow frustum under the unified pass");

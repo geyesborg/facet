@@ -136,8 +136,8 @@ class PackDescriptorSupplyContractTest {
     @Test
     void executorSuppliesTheSeatSlotAfterMainViewBeforeRecording() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
-        int mainView = executor.indexOf("terrainDriver.prepareMainView(");
-        int supply = executor.indexOf("terrainDriver.supplyFrameDescriptors(slot);");
+        int mainView = executor.indexOf("activeTerrain.prepareMainView(");
+        int supply = executor.indexOf("activeTerrain.supplyFrameDescriptors(slot);");
         // The executor records terrain through the in-scope entry since
         // P0-3 (the stage scopes carry the bracket); either form is a
         // terrain recording for this pin's purpose.

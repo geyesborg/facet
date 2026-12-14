@@ -83,9 +83,9 @@ class PackWorldDepthAndLane3OverlayContractTest {
         String exec = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertTrue(exec.contains("String depthTarget = selectPackWorldDepthTarget();"),
                 "PackFrameExecutor must resolve hand-free world depth via selectPackWorldDepthTarget()");
-        assertTrue(exec.contains("if (FrameCoordinator.hasHeldLane3EntriesAny()) {"),
+        assertTrue(exec.contains("depthSeedSnap.needed() : FrameCoordinator.hasHeldLane3EntriesAny();"),
                 "PackFrameExecutor must gate main depth seeding on held Lane 3 entries");
-        assertTrue(exec.contains("recordPackDepthSeedToMainTarget(cmd, slot);"),
+        assertTrue(exec.contains("recordPackDepthSeedToMainTarget(cmd, slot, depthSeedSnap);"),
                 "PackFrameExecutor must seed main depth after FinalPass for held Lane 3 overlays");
         assertTrue(exec.contains("mainDepthSeed.close();"),
                 "PackFrameExecutor.close() must release PackMainDepthSeed Vulkan resources");

@@ -65,7 +65,7 @@ class PackCenterDepthInlineUploadContractTest {
     void executorMirrorsCenterDepthSmoothWithoutTextureUpload() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertTrue(executor.contains(
-                "textures.setCenterDepthSmooth(pack.frameState().centerDepthSmooth);"),
+                "textures.setCenterDepthSmooth(frameState().centerDepthSmooth);"),
                 "the verify telemetry mirror remains in executeFrame");
         assertFalse(executor.contains("recordCenterDepthUpload"),
                 "no per-frame 1x1 centerDepthSmooth texture transfer runs in executeFrame");

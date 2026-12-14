@@ -323,8 +323,8 @@ class PackCenterDepthSmoothContractTest {
     @Test
     void pollRunsBeforeTheSupplyInExecuteFrame() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
-        int poll = executor.indexOf("centerDepthSampler.pollSample(slot, pack.frameState());");
-        int supply = executor.indexOf("textures.setCenterDepthSmooth(pack.frameState().centerDepthSmooth);");
+        int poll = executor.indexOf("centerDepthSampler.pollSample(slot, frameState());");
+        int supply = executor.indexOf("textures.setCenterDepthSmooth(frameState().centerDepthSmooth);");
         assertTrue(poll >= 0, "the poll seat exists in executeFrame");
         assertTrue(supply >= 0, "the T0-5 supply seat exists in executeFrame");
         assertTrue(poll < supply, "the poll must run before the supply reads the state");
