@@ -195,30 +195,42 @@ class TransferPreludeOrderingTest {
     }
 
     @Test
-    void textureBatchStackFrameIsPerUploadNotPerBatch() throws IOException {
-        // q-facet-v040-1331: the code shape is the contract here. A whole upload allocates a
-        // barrier, a copy, and a blit plus barrier per mip level from the MemoryStack, so a
-        // stack frame shared across the batch grows with the batch and a loading-finish drain
-        // of dozens of mipped textures crashed with OutOfMemoryError: Out of stack space.
-        // Both batch recorders must route through the per-upload helper, and neither may open
-        // a batch-wide stack frame of its own.
+    void textureBatchStackFrameIsChunkedNotPerUploadNorPerBatch() throws IOException {
+        // q-facet-v040-1331 + #1683: the code shape is the contract here. A whole upload
+        // allocates a barrier, a copy, and a blit plus barrier per mip level from the
+        // MemoryStack, so a stack frame shared across the whole batch grows with the batch
+        // and a loading-finish drain of dozens of mipped textures crashed with
+        // OutOfMemoryError: Out of stack space. The per-upload frame 0cb5326508c2 put in
+        // its place pays a stackPush/pop per texture and is the seat the #1683 bisect
+        // isolated for the RX BSL P50 step into the 6 ms band. The contract is therefore
+        // the chunked middle: both batch recorders route through the chunk driver, the
+        // driver alone opens stack frames (one per chunk of
+        // TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS uploads), and the per-upload helper opens
+        // none of its own.
         String context = read(CONTEXT);
         String submit = methodBody(context, "private long facet$submitTextureBatch",
                 "private long facet$recordTextureBatchIntoFrame");
-        assertTrue(submit.contains("facet$recordTextureUpload(commandBuffer, resolved)"),
-                "the standalone batch records each upload through the per-upload helper");
+        assertTrue(submit.contains("facet$recordTextureBatchChunked(commandBuffer, batch"),
+                "the standalone batch records through the chunk driver");
         assertFalse(submit.contains("MemoryStack.stackPush()"),
-                "the standalone batch must not hold one stack frame across the whole batch");
+                "the standalone batch must not open a stack frame of its own");
         String record = methodBody(context, "private long facet$recordTextureBatchIntoFrame",
-                "private void facet$recordTextureUpload(");
-        assertTrue(record.contains("facet$recordTextureUpload(frameBuffer, resolved)"),
-                "the frame-riding batch records each upload through the per-upload helper");
+                "private long facet$recordTextureBatchChunked");
+        assertTrue(record.contains("facet$recordTextureBatchChunked(frameBuffer, batch"),
+                "the frame-riding batch records through the chunk driver");
         assertFalse(record.contains("MemoryStack.stackPush()"),
-                "the frame-riding batch must not hold one stack frame across the whole batch");
+                "the frame-riding batch must not open a stack frame of its own");
+        String driver = methodBody(context, "private long facet$recordTextureBatchChunked",
+                "private void facet$recordTextureUpload(");
+        assertTrue(driver.contains("try (MemoryStack stack = MemoryStack.stackPush())"),
+                "the chunk driver opens (and pops) one stack frame per chunk");
+        assertTrue(driver.contains("TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS"),
+                "the chunk size is the named bounded constant, so the stack footprint "
+                        + "stays capped no matter how large the batch is");
         String helper = methodBody(context, "private void facet$recordTextureUpload(",
                 "private void facet$recordTextureUploadWhole");
-        assertTrue(helper.contains("try (MemoryStack stack = MemoryStack.stackPush())"),
-                "the helper opens (and pops) one stack frame per upload");
+        assertFalse(helper.contains("MemoryStack.stackPush()"),
+                "the per-upload helper must not push/pop a frame per upload (the #1683 seat)");
     }
 
     @Test
