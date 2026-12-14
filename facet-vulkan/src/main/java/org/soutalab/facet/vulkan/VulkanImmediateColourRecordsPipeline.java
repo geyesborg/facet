@@ -231,7 +231,17 @@ public final class VulkanImmediateColourRecordsPipeline {
      * whose fragment stage declares no push block at all - its alpha reference and fog arrive as flat varyings
      * off the record (see {@code immediate_color_fallback.frag}) - so its entries push nothing either.
      */
+    private boolean facet$usesZeroPushShader() {
+        return this.context.facet$pushConstantFallback()
+                || (Lane2ImmediateRecorder.BATCH_MDI_ENABLED
+                    && this.context.multiDrawIndirectEnabled()
+                    && this.context.drawIndirectFirstInstanceEnabled());
+    }
+
     public int facet$pushConstantBytes() {
+        if (facet$usesZeroPushShader()) {
+            return 0;
+        }
         return this.context.facet$pushConstantFallback() ? 0 : PUSH_CONSTANT_BYTES;
     }
 
@@ -300,7 +310,7 @@ public final class VulkanImmediateColourRecordsPipeline {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPipelineLayoutCreateInfo create = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default();
             create.pSetLayouts(stack.longs(this.recordsLayout));
-            if (!this.context.facet$pushConstantFallback()) {
+            if (!facet$usesZeroPushShader()) {
                 // The narrow form's fragment stage declares no push block, so its layout declares no range: a
                 // 208-byte range is exactly what a 128-byte device cannot host.
                 VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
@@ -316,7 +326,7 @@ public final class VulkanImmediateColourRecordsPipeline {
 
     private void createPipeline() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            boolean pushFallback = this.context.facet$pushConstantFallback();
+            boolean pushFallback = facet$usesZeroPushShader();
             ByteBuffer vertexCode = SpirvShaders.load(pushFallback
                     ? SpirvShaders.IMMEDIATE_COLOR_FALLBACK_VERTEX : SpirvShaders.IMMEDIATE_COLOR_RECORDS_VERTEX);
             ByteBuffer fragmentCode = SpirvShaders.load(pushFallback

@@ -143,7 +143,7 @@ final class Lane2AsyncStream {
     }
 
     private static boolean needsAsyncDistance(ImmediateGroup group) {
-        if (group.geometryLease != null || group.closedInUiBracket || group.fromFontRun) {
+        if (group.closedInUiBracket || group.fromFontRun) {
             return false;
         }
         VulkanDynamicMesh mesh = group.mesh;
