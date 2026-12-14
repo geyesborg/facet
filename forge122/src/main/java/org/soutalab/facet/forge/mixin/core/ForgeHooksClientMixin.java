@@ -4,6 +4,7 @@ import java.nio.FloatBuffer;
 
 import javax.vecmath.Matrix4f;
 
+import net.minecraft.client.gui.GuiScreen;
 import net.minecraftforge.client.ForgeHooksClient;
 
 import org.soutalab.facet.vulkan.FacetBackend;
@@ -52,5 +53,42 @@ public class ForgeHooksClientMixin {
         } catch (Throwable ignored) {
             // The backend records its own diagnostics; nothing here may break vanilla rendering.
         }
+    }
+
+    /**
+     * Outer {@code screen} bracket around {@code ForgeHooksClient.drawScreen} (issue #1723).
+     * <p>
+     * {@code GuiScreenDrawMixin} only hooks {@code GuiScreen.drawScreen}, and
+     * {@code GuiContainerDrawMixin} only covers {@code GuiContainer}. Every other screen subclass
+     * that overrides {@code drawScreen} - notably {@code GuiMainMenu}, which draws its translucent
+     * background gradients and opaque {@code MINECRAFT} / {@code JAVA EDITION} logos before calling
+     * {@code super.drawScreen} - previously executed those pre-super draws outside the
+     * {@code screen} bracket ({@code FramePassTimings.uiSectionActive() == false}). Without
+     * {@code closedInUiBracket}, the batcher treated the opaque logos as order-free and sorted them
+     * ahead of the translucent gradients, blending the two screen gradients on top of the logos.
+     * <p>
+     * Bracketing {@code ForgeHooksClient.drawScreen} (the single Forge entry point invoked by
+     * {@code EntityRenderer.updateCameraAndRender}) keeps {@code screen} open across
+     * {@code DrawScreenEvent.Pre}, the full {@code drawScreen} override, and
+     * {@code DrawScreenEvent.Post}. Both {@code FramePassTimings} and {@code FrameBudgetTimings}
+     * track bracket nesting by depth, so the inner {@code GuiScreen}/{@code GuiContainer} brackets
+     * compose cleanly. {@code remap = false} prevents Mixin from remapping Forge's {@code drawScreen}
+     * to {@code GuiScreen}'s SRG name.
+     */
+    @Inject(method = "drawScreen", at = @At("HEAD"), remap = false, require = 0)
+    private static void facet$drawScreenBegin(GuiScreen screen, int mouseX, int mouseY,
+                                              float partialTicks, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FrameCoordinator.ensureFrameRecordingAny();
+        org.soutalab.facet.vulkan.FramePassTimings.begin("screen");
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_SCREEN);
+    }
+
+    @Inject(method = "drawScreen", at = @At("RETURN"), remap = false, require = 0)
+    private static void facet$drawScreenEnd(GuiScreen screen, int mouseX, int mouseY,
+                                            float partialTicks, CallbackInfo info) {
+        org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketEnd(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_SCREEN);
+        org.soutalab.facet.vulkan.FramePassTimings.end("screen");
     }
 }
