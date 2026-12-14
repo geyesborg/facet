@@ -7621,12 +7621,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // image. With the owned-only gate armed, a borrowed seat does not consume the pending
         // draw: the first later owned seat still names it.
         var borrow = this.frameTarget.borrowedPresentImage();
-        boolean borrowed = borrow != null;
+        boolean borrowed = this.frameTarget instanceof GllessFrameTarget gllessTarget
+                ? gllessTarget.hasLivePresentBorrow() : borrow != null;
         if (!JmDrawRecordProbe.facet$readbackGate(borrowed, JmDrawRecordProbe.READBACK_OWNED_ONLY)) {
             return;
         }
-        int borrowIndex = borrowed ? borrow.index() : -1;
-        long image = borrowed ? borrow.image() : this.frameTarget.colorImage();
+        int borrowIndex = borrowed && borrow != null ? borrow.index() : -1;
+        long image = this.frameTarget.colorImage();
         this.jmTileDrewPending = false;
         this.jmReadbackLines++;
         int[] framePixels = this.owner.facet$readImageRectangle(image, 0, 0,
