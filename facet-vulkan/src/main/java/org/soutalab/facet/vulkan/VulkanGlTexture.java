@@ -543,8 +543,20 @@ public final class VulkanGlTexture {
      * only, and the menu background came out darker, desaturated and blurrier than vanilla (2026-12-11).
      */
     private boolean mipmapNearest;
-    /** Whether the current reach of 0 was forced by a non-mipmap min filter, so a later mipmap filter restores it. */
-    private boolean reachForcedByMinFilter;
+    /**
+     * The reach a non-mipmap min filter is holding at 0, for the next mipmap filter to restore; -1 while no such
+     * filter is in force. The game flips the block atlas between the two several times a frame (items and particles
+     * ask for GL_NEAREST, terrain for GL_NEAREST_MIPMAP_LINEAR), so what comes back has to be the reach the content
+     * justified and not the default, or the game's own levels 2..4 stay unread until the next animation upload.
+     */
+    private int reachHeldByMinFilter = -1;
+    /**
+     * The sampler the last parameter change replaced, and what it was built from. The game switches the block atlas
+     * back and forth between two filters several times a frame; with only one sampler every switch was a
+     * vkCreateSampler, a deferred destroy and a retire note that resets unrelated descriptor caches.
+     */
+    private long spareSampler;
+    private SamplerConfig spareSamplerConfig;
     /**
      * BH-32: the anisotropy this texture's sampler is asked for - the value the game recorded in
      * {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, read by {@link #confirmSamplerStateFromRecord} like
@@ -2561,7 +2573,7 @@ public final class VulkanGlTexture {
             setSamplerReach(this.deepestOwnLevel);
         }
         if (this.fullContentArrived && this.deepestOwnLevel == 0 && !this.mipChainDefined
-                && this.samplerMaxLod > 0) {
+                && Math.max(this.samplerMaxLod, this.reachHeldByMinFilter) > 0) {
             // N07's case, acted on. The coverage above completed a mirror whose producer only ever
             // supplied level 0, as patches: no chain was generated here (the whole-image path is the
             // only place that generates one) and no captured or guest levels were applied, so level 1
@@ -3461,7 +3473,7 @@ public final class VulkanGlTexture {
                 && (recordedMinFilter == org.lwjgl.opengl.GL11.GL_NEAREST
                         || recordedMinFilter == org.lwjgl.opengl.GL11.GL_LINEAR);
         int desiredReach = desiredSamplerReach(this.samplerMaxLod, nonMipmapMinFilter, maxLevelRecorded,
-                recordedMaxLevel, this.mipLevels, this.reachForcedByMinFilter);
+                recordedMaxLevel, this.mipLevels, this.reachHeldByMinFilter);
         boolean reachChanges = desiredReach != this.samplerMaxLod;
         // BH-32: the anisotropy request, from the same record as the filters above. The capture
         // seat records the float spellings rounded to the int record (FacetGllessHint), so the
@@ -3478,6 +3490,7 @@ public final class VulkanGlTexture {
         if (repeatU == this.wrapRepeatU && repeatV == this.wrapRepeatV
                 && magNearest == this.nearestFilter && minNearest == this.nearestMinFilter
                 && mipmapNearest == this.mipmapNearest && !reachChanges && !anisotropyChanges) {
+            holdReach(nonMipmapMinFilter, this.samplerMaxLod);
             this.confirmedParameterVersion = parameterVersion;
             return;
         }
@@ -3496,7 +3509,8 @@ public final class VulkanGlTexture {
         boolean prevMipmapNearest = this.mipmapNearest;
         float prevAnisotropy = this.samplerAnisotropy;
         int reachWas = this.samplerMaxLod;
-        boolean prevReachForcedByMinFilter = this.reachForcedByMinFilter;
+        int prevReachHeldByMinFilter = this.reachHeldByMinFilter;
+        SamplerConfig replaced = samplerConfig();
         this.wrapRepeatU = repeatU;
         this.wrapRepeatV = repeatV;
         this.nearestFilter = magNearest;
@@ -3506,10 +3520,12 @@ public final class VulkanGlTexture {
         if (reachChanges) {
             this.samplerMaxLod = desiredReach;
         }
-        this.reachForcedByMinFilter = nonMipmapMinFilter;
+        holdReach(nonMipmapMinFilter, reachWas);
+        SamplerConfig wanted = samplerConfig();
+        boolean swapped = this.spareSampler != 0L && wanted.equals(this.spareSamplerConfig);
         long createdSampler;
         try {
-            createdSampler = createSamplerHandle();
+            createdSampler = swapped ? this.spareSampler : createSamplerHandle();
         } catch (RuntimeException failure) {
             this.wrapRepeatU = prevWrapRepeatU;
             this.wrapRepeatV = prevWrapRepeatV;
@@ -3518,10 +3534,15 @@ public final class VulkanGlTexture {
             this.mipmapNearest = prevMipmapNearest;
             this.samplerAnisotropy = prevAnisotropy;
             this.samplerMaxLod = reachWas;
-            this.reachForcedByMinFilter = prevReachForcedByMinFilter;
+            this.reachHeldByMinFilter = prevReachHeldByMinFilter;
             throw failure;
         }
-        retireSampler();
+        if (!swapped) {
+            retireSampler(this.spareSampler);
+        }
+        // The sampler being replaced stays alive as the spare, so the sets that name it stay valid too.
+        this.spareSampler = this.sampler;
+        this.spareSamplerConfig = replaced;
         this.sampler = createdSampler;
         this.confirmedParameterVersion = parameterVersion;
         if (minRecorded) {
@@ -3543,7 +3564,10 @@ public final class VulkanGlTexture {
         }
         this.generation++;
         facet$noteHandlesChanged();
-        System.out.println("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " repeatU=" + repeatU
+        if (swapped) {
+            return;
+        }
+        FacetLogLimiter.emit("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " repeatU=" + repeatU
                 + " repeatV=" + repeatV + " mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
                 + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
                 + " mipmapMode=" + (this.mipmapNearest ? "NEAREST" : "LINEAR") + " maxLod=" + this.samplerMaxLod
@@ -3554,22 +3578,32 @@ public final class VulkanGlTexture {
                 + " (" + source + "; the sampler was built before the game set it) " + was);
     }
 
+    /** Starts or ends the hold a non-mipmap min filter has on {@code reach}; see {@link #reachHeldByMinFilter}. */
+    private void holdReach(boolean nonMipmapMinFilter, int reach) {
+        if (!nonMipmapMinFilter) {
+            this.reachHeldByMinFilter = -1;
+        } else if (this.reachHeldByMinFilter < 0) {
+            this.reachHeldByMinFilter = reach;
+        }
+    }
+
     /**
      * The sampler reach the recorded parameters justify. Pure, so the contract test drives it without a device.
      * A non-mipmap min filter samples the base level only in GL, so it forces reach 0 even when the mirror
      * generated a chain; a recorded {@code GL_TEXTURE_MAX_LEVEL} otherwise caps the reach at the game's chain;
-     * and when a min filter that forced 0 later becomes a mipmap filter, the default reach returns.
+     * and when a min filter that forced 0 later becomes a mipmap filter, the reach it held ({@code heldReach},
+     * -1 when none) returns.
      */
     static int desiredSamplerReach(int currentReach, boolean nonMipmapMinFilter, boolean maxLevelRecorded,
-            int recordedMaxLevel, int mipLevels, boolean reachForcedByMinFilter) {
+            int recordedMaxLevel, int mipLevels, int heldReach) {
         if (nonMipmapMinFilter) {
             return 0;
         }
         if (maxLevelRecorded && recordedMaxLevel >= 0) {
             return Math.max(0, Math.min(recordedMaxLevel, Math.max(1, mipLevels) - 1));
         }
-        if (reachForcedByMinFilter) {
-            return SAMPLER_MAX_LOD_DEFAULT;
+        if (heldReach >= 0) {
+            return heldReach;
         }
         return currentReach;
     }
@@ -3579,13 +3613,26 @@ public final class VulkanGlTexture {
      * still open, can name it (E2E-E leg e2ee-amd10: "VkSampler ... was destroyed which was used by VkDescriptorSet").
      */
     private void retireSampler() {
-        if (this.sampler != 0L) {
-            final long retiredSampler = this.sampler;
+        retireSampler(this.sampler);
+        this.sampler = 0L;
+    }
+
+    private void retireSampler(long retiredSampler) {
+        if (retiredSampler != 0L) {
             final VkDevice device = this.context.device();
             this.context.noteImageViewRetired(retiredSampler);
             VulkanRetireQueue.retire(device.address(), () -> org.lwjgl.vulkan.VK10.vkDestroySampler(device, retiredSampler, null));
-            this.sampler = 0L;
         }
+    }
+
+    /** Everything a texture-parameter change can move in {@link #createSamplerHandle}. */
+    private record SamplerConfig(boolean repeatU, boolean repeatV, boolean magNearest, boolean minNearest,
+            boolean mipmapNearest, float anisotropy, int maxLod) {
+    }
+
+    private SamplerConfig samplerConfig() {
+        return new SamplerConfig(this.wrapRepeatU, this.wrapRepeatV, this.nearestFilter, this.nearestMinFilter,
+                this.mipmapNearest, this.samplerAnisotropy, this.samplerMaxLod);
     }
 
     /**
@@ -3611,6 +3658,11 @@ public final class VulkanGlTexture {
         // that levels above a shallow patch's depth are defined for this image.
         this.mipChainDefined = true;
         int wanted = Math.max(0, Math.min(maxLod, Math.max(1, this.mipLevels) - 1));
+        if (this.reachHeldByMinFilter >= 0) {
+            // The game is asking for the base level only right now. The content still counts, once it asks for more.
+            this.reachHeldByMinFilter = Math.max(this.reachHeldByMinFilter, wanted);
+            return;
+        }
         if (wanted <= this.samplerMaxLod) {
             return;
         }
@@ -3646,6 +3698,10 @@ public final class VulkanGlTexture {
      * against the new one.
      */
     private void lowerReachToPatchDepth() {
+        if (this.reachHeldByMinFilter >= 0) {
+            this.reachHeldByMinFilter = 0;
+            return;
+        }
         int reachWas = this.samplerMaxLod;
         this.samplerMaxLod = 0;
         if (this.sampler != 0L) {
@@ -3774,6 +3830,8 @@ public final class VulkanGlTexture {
         // The shared layout fact is dropped with the last wrapper that named the image, so a later image that reuses
         // the handle starts from its own declaration rather than from a retired one (audit N05).
         releaseForeignImage();
+        retireSampler(this.spareSampler);
+        this.spareSampler = 0L;
         if (sampler != 0L) {
             final long retiredSampler = sampler;
             context.noteImageViewRetired(retiredSampler);
