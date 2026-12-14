@@ -1979,7 +1979,7 @@ public final class VulkanSwapchain {
                         .swapchainCount(1)
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
-                int presented = vkQueuePresentKHR(this.context.queue(), present);
+                int presented = this.context.queueAccess().present(this.context.queue(), present);
                 if (presented == VK_SUBOPTIMAL_KHR || presented == VK_ERROR_OUT_OF_DATE_KHR) {
                     // Classified as in the frame paths (BH16-2): the probe used to name only the
                     // two losses, so an out-of-date verdict left no rebuild request behind and
@@ -2102,6 +2102,20 @@ public final class VulkanSwapchain {
      * would build. A failed query or an unusable answer records nothing: the throttled in-present check
      * and the caller's ensure remain the fallback, exactly as when this entry did not exist.
      */
+    boolean loadingExtentDrifted() {
+        facet$noteLoadingExtentDrift();
+        return this.rebuildNeeded || this.surfaceLost;
+    }
+
+    void noteLoadingRebuildNeeded() {
+        this.outOfDate = true;
+        facet$noteRebuildNeeded("the loading screen's present reported the swapchain out of date");
+    }
+
+    long[] loadingImages() {
+        return this.images.clone();
+    }
+
     private void facet$noteLoadingExtentDrift() {
         if (this.swapchain == VK_NULL_HANDLE) {
             return;
@@ -2411,7 +2425,7 @@ public final class VulkanSwapchain {
                         .swapchainCount(1)
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
-                int bareResult = vkQueuePresentKHR(this.context.queue(), bare);
+                int bareResult = this.context.queueAccess().present(this.context.queue(), bare);
                 this.lastPresentedImageIndex = index.get(0);
                 return "present image (no record): presented image " + index.get(0) + " (" + bareResult + ")";
             }
@@ -2493,7 +2507,7 @@ public final class VulkanSwapchain {
                     .pImageIndices(index);
             facet$presentDiagnostics(image, index.get(0), acquire, renderFinished);
             long queueStartedNanos = System.nanoTime();
-            int presented = vkQueuePresentKHR(this.context.queue(), present);
+            int presented = this.context.queueAccess().present(this.context.queue(), present);
             this.lastPresentedImageIndex = index.get(0);
             presentQueueNanos += System.nanoTime() - queueStartedNanos;
             presentStageCalls++;
@@ -3803,7 +3817,7 @@ public final class VulkanSwapchain {
             }
         }
         VulkanContext.rawPresentSubmits++;
-        int result = vkQueueSubmit(this.context.queue(), submit, fence);
+        int result = this.context.queueAccess().submit(this.context.queue(), submit, fence);
         return result == VK_SUCCESS ? null : "present image: vkQueueSubmit failed with " + result;
     }
 
@@ -3979,7 +3993,7 @@ public final class VulkanSwapchain {
     /** Drains the queue before cleanup; a drain that is not confirmed idle is reported and the caller keeps its handles. */
     private boolean drainForCleanup(String what) {
         this.context.facet$awaitAsyncPresentIdle();
-        int result = vkQueueWaitIdle(this.context.queue());
+        int result = this.context.queueAccess().waitIdle(this.context.queue());
         String decision = cleanupDecision(result);
         if ("preserve".equals(decision)) {
             this.unconfirmedDrains++;

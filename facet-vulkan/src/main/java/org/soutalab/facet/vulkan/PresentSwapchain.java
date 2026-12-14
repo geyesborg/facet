@@ -172,6 +172,7 @@ final class PresentSwapchain {
      * consumption that follows one in the same frame is a no-op.
      */
     private void consumeSwapchainRebuildVerdicts() {
+        stopLoadingBackground();
         // The VSync option changed since this swapchain was built (task-56): the present mode is a creation parameter,
         // so the only way to honour it is a new swapchain. Dropping it here routes the rebuild through exactly the
         // path an out-of-date surface takes - the acquire semaphores, the per-image render-finished semaphores and the
@@ -249,6 +250,12 @@ final class PresentSwapchain {
         }
     }
 
+    private void stopLoadingBackground() {
+        if (this.seatOwner != null) {
+            this.seatOwner.loadingSurface.stopBackground();
+        }
+    }
+
     private static volatile boolean displayGetWindowResolved;
     private static volatile java.lang.reflect.Method displayGetWindowMethod;
 
@@ -293,6 +300,8 @@ final class PresentSwapchain {
     }
 
     private boolean ensureSwapchainExists(boolean consumeExtentMismatch) {
+        // Every client-thread present starts here, and the loading screen's worker may hold the window.
+        stopLoadingBackground();
         // Steady-state fast path: when a live swapchain already exists, skip the per-frame window-handle
         // lookup (and its reflective Display.getWindow() fallback under GL-less mode) unless an extent
         // mismatch actually drops the swapchain and forces recreation below.

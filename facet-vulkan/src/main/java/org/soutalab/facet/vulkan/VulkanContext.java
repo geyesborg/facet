@@ -174,6 +174,8 @@ public final class VulkanContext {
     // Deliberately leak device-owned handles until the failed process exits.
     private volatile boolean deviceLost;
     private VkQueue queue;
+    private final org.soutalab.facet.vulkan.hal.QueueAccess queueAccess =
+            new org.soutalab.facet.vulkan.hal.QueueAccess(FacetWindow::sdlPumpEvents);
     /** The owner of the swapchain lending contract (lanechat #8830); built with the queue, before any swapchain. */
     private PresentEngine presentEngine;
     /**
@@ -1775,6 +1777,11 @@ public final class VulkanContext {
         return this.queue;
     }
 
+    /** {@return the guard every use of {@link #queue()} goes through}. */
+    public org.soutalab.facet.vulkan.hal.QueueAccess queueAccess() {
+        return this.queueAccess;
+    }
+
     /** {@return this context's present engine}: the owner of the swapchain lending contract (lanechat #8830). */
     public PresentEngine presentEngine() {
         return this.presentEngine;
@@ -2167,7 +2174,7 @@ public final class VulkanContext {
                 } else {
                     queueSubmitBySemaphoreArray++;
                 }
-                        check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit(submitWithSemaphores)");
+                        check(this.queueAccess.submit(this.queue, submit, fence), "vkQueueSubmit(submitWithSemaphores)");
                 // From here the queue owns the command buffer and the fence. The three outcomes are kept apart,
                 // because the cleanup that is right for one is a validation error for another (audit A02):
                 //
@@ -2369,7 +2376,7 @@ public final class VulkanContext {
                     facet$awaitAsyncPresentIdle();
                     VulkanContext.queueSubmitCalls++;
                     noteQueueSubmitEndCommands(END_COMMANDS_LABEL.get());
-                        check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit");
+                        check(this.queueAccess.submit(this.queue, submit, fence), "vkQueueSubmit");
                         // The queue accepted this one-shot submission, so the layout transitions recorded into
                         // it are fact now - and only now (the recording was opened in beginCommands). This path
                         // waits on its own fence below, so acceptance here is the exact point the frame path's
@@ -3043,7 +3050,8 @@ public final class VulkanContext {
                                     submit.pSignalSemaphores(stack.longs(renderFinishedSemaphore));
                                 }
                                 VulkanContext.rawPresentSubmits++;
-                                int result = vkQueueSubmit(VulkanContext.this.queue, submit, acquireWaitFence);
+                                int result = VulkanContext.this.queueAccess.submit(
+                                        VulkanContext.this.queue, submit, acquireWaitFence);
                                 return result == VK_SUCCESS ? null
                                         : new IllegalStateException("present image: vkQueueSubmit failed with " + result);
                             } catch (Throwable error) {
@@ -3063,7 +3071,7 @@ public final class VulkanContext {
                                                 .swapchainCount(1)
                                                 .pSwapchains(stack.longs(swapchainHandle))
                                                 .pImageIndices(stack.ints(imageIndex));
-                                return org.lwjgl.vulkan.KHRSwapchain.vkQueuePresentKHR(
+                                return VulkanContext.this.queueAccess.present(
                                         VulkanContext.this.queue, present);
                             } finally {
                                 access.unlock();
@@ -3221,6 +3229,17 @@ public final class VulkanContext {
                 + " stalls=" + submitter.stalls()
                 + " staleDropped=" + submitter.staleDropped()
                 + " slowWaits=" + submitter.slowWaits();
+    }
+
+    /** Runs {@code task} on the present worker whenever it has no frame to send; see {@link LoadingScreenSurface}. */
+    void startPresentIdleTask(AsyncPresentSubmitter.IdleTask task) {
+        ensureAsyncPresentSubmitter().startIdleTask(task);
+    }
+
+    /** {@return whether the idle task has stopped and its last run is over}. */
+    boolean stopPresentIdleTask() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        return submitter == null || submitter.stopIdleTask(FacetWindow::sdlPumpEvents);
     }
 
     private void closeAsyncPresentSubmitter() {
@@ -3513,7 +3532,7 @@ public final class VulkanContext {
             try {
                 VulkanContext.queueSubmitCalls++;
                 long batchedSubmitStarted = System.nanoTime();
-                check(vkQueueSubmit(this.queue, submits, fence), "vkQueueSubmit (batched deferred)");
+                check(this.queueAccess.submit(this.queue, submits, fence), "vkQueueSubmit (batched deferred)");
                 batchedSubmitNanos += System.nanoTime() - batchedSubmitStarted;
                 batchedSubmitCalls++;
                 coalescedCommandBuffers += to - from;
@@ -4445,7 +4464,7 @@ public final class VulkanContext {
             // too (SUCCESS-equivalent for pending/in-use purposes); a wait that fails for any other reason does NOT,
             // because the queue may still own them and freeing here is the same VUID the quarantine exists to avoid.
             // The resources are then left to the process teardown, and the count is reported.
-            int idle = vkDeviceWaitIdle(this.device);
+            int idle = this.queueAccess.deviceWaitIdle(this.device);
             boolean releaseQuarantined = idle == VK_SUCCESS
                     || idle == org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST;
             if (!releaseQuarantined) {
@@ -4534,7 +4553,7 @@ public final class VulkanContext {
                 // release above rests on.
                 ringDrained = true;
                 if (!this.deferredSubmits.isEmpty()) {
-                    int drained = vkDeviceWaitIdle(this.device);
+                    int drained = this.queueAccess.deviceWaitIdle(this.device);
                     if (drained == org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST) {
                         this.deviceLost = true;
                         this.usable = false;
@@ -7100,7 +7119,7 @@ public final class VulkanContext {
             PointerBuffer handle = stack.mallocPointer(1);
             vkGetDeviceQueue(this.device, this.queueFamilyIndex, 0, handle);
             this.queue = new VkQueue(handle.get(0), this.device);
-            this.presentEngine = new PresentEngine(this.device, this.queue);
+            this.presentEngine = new PresentEngine(this.device, this.queue, this.queueAccess);
             VkCommandPoolCreateInfo pool = VkCommandPoolCreateInfo.calloc(stack).sType$Default()
                     .queueFamilyIndex(this.queueFamilyIndex)
                     .flags(VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT);

@@ -172,6 +172,13 @@ final class AsyncPresentSubmitter<B, E> {
         int present(long swapchainHandle, int imageIndex, long renderFinishedSemaphore);
     }
 
+    /** Work for the time between frames. It never runs while a frame is queued, and drains do not wait for it. */
+    @FunctionalInterface
+    interface IdleTask {
+        /** {@return the nanoseconds until the next run, or a negative value to stop}. */
+        long run();
+    }
+
     private final SubmitFn<B, E> submitFn;
     private final PresentFn presentFn;
     private final BiConsumer<B, ArrayList<E>> onSubmitFailure;
@@ -185,6 +192,9 @@ final class AsyncPresentSubmitter<B, E> {
     private final ArrayDeque<Verdict> verdicts = new ArrayDeque<>(4);
 
     private int inFlight;
+    private IdleTask idleTask;
+    private long idleDueNanos;
+    private boolean idleRunning;
     private boolean shutdown;
     private final Thread worker;
     private final AtomicBoolean alive = new AtomicBoolean(true);
@@ -506,14 +516,88 @@ final class AsyncPresentSubmitter<B, E> {
         this.waitBoundMillis = Math.max(0L, millis);
     }
 
+    void startIdleTask(IdleTask task) {
+        synchronized (this.lock) {
+            this.idleTask = task;
+            this.idleDueNanos = System.nanoTime();
+            this.lock.notifyAll();
+        }
+    }
+
+    /**
+     * Stops the idle task and waits for the run in progress. {@code whileWaiting} runs on the caller between waits:
+     * the run may be waiting for the caller's window to answer it.
+     *
+     * @return false when the run did not end within the wait bound
+     */
+    boolean stopIdleTask(Runnable whileWaiting) {
+        long startNanos = System.nanoTime();
+        boolean interrupted = false;
+        try {
+            while (true) {
+                synchronized (this.lock) {
+                    this.idleTask = null;
+                    if (!this.idleRunning || !this.alive.get()) {
+                        return true;
+                    }
+                    if (this.waitBoundMillis > 0L && System.nanoTime() - startNanos
+                            > TimeUnit.MILLISECONDS.toNanos(this.waitBoundMillis)) {
+                        this.reportStall("idle-task", this.waitBoundMillis, 0L);
+                        return false;
+                    }
+                    try {
+                        this.lock.wait(1L);
+                    } catch (InterruptedException caught) {
+                        interrupted = true;
+                    }
+                }
+                whileWaiting.run();
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void runIdleTask(IdleTask task) {
+        long delayNanos = -1L;
+        try {
+            delayNanos = task.run();
+        } catch (Throwable error) {
+            System.out.println("[Facet] FACET_PRESENT_IDLE_TASK stopped: " + error);
+        } finally {
+            synchronized (this.lock) {
+                this.idleRunning = false;
+                if (this.idleTask == task) {
+                    if (delayNanos < 0L) {
+                        this.idleTask = null;
+                    } else {
+                        this.idleDueNanos = System.nanoTime() + delayNanos;
+                    }
+                }
+                this.lock.notifyAll();
+            }
+        }
+    }
+
     private void runLoop() {
         try {
             while (true) {
                 Job<B, E> job;
+                IdleTask idle = null;
                 synchronized (this.lock) {
                     while (this.queue.isEmpty() && !this.shutdown) {
+                        long idleWaitNanos = this.idleTask == null ? 0L : this.idleDueNanos - System.nanoTime();
+                        if (this.idleTask != null && idleWaitNanos <= 0L) {
+                            idle = this.idleTask;
+                            this.idleRunning = true;
+                            break;
+                        }
                         try {
-                            this.lock.wait();
+                            // Zero waits for a notification, which is what a worker without an idle task wants.
+                            this.lock.wait(idleWaitNanos == 0L ? 0L
+                                    : Math.max(1L, TimeUnit.NANOSECONDS.toMillis(idleWaitNanos)));
                         } catch (InterruptedException interrupted) {
                             if (this.shutdown) {
                                 break;
@@ -525,7 +609,9 @@ final class AsyncPresentSubmitter<B, E> {
                     }
                     job = this.queue.pollFirst();
                 }
-                if (job != null) {
+                if (idle != null) {
+                    runIdleTask(idle);
+                } else if (job != null) {
                     executeJob(job);
                 }
             }

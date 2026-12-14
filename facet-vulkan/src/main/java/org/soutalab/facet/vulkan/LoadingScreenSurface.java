@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import java.awt.image.BufferedImage;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.soutalab.facet.harness.HarnessConfig;
 
 /**
@@ -87,21 +88,8 @@ public final class LoadingScreenSurface {
             int[] totals, int angle) {
         int[] size = layoutSize(width, height, swapchain.width(), swapchain.height());
         if (this.screen == null) this.screen = new NativeLoadingScreen(context);
-        NativeLoadingScreen.Style style = new NativeLoadingScreen.Style();
-        style.background = colors[0];
-        style.barBorder = colors[1];
-        style.bar = colors[2];
-        style.barBackground = colors[3];
-        style.memoryGood = colors[4];
-        style.memoryWarn = colors[5];
-        style.memoryLow = colors[6];
-        style.showMemory = showMemory;
-        style.rotate = rotate;
-        style.logoOffset = logoOffset;
-        NativeLoadingScreen.Bar[] bars = new NativeLoadingScreen.Bar[titles.length];
-        for (int i = 0; i < bars.length; i++) {
-            bars[i] = new NativeLoadingScreen.Bar(titles[i], messages[i], steps[i], totals[i]);
-        }
+        NativeLoadingScreen.Style style = style(colors, showMemory, rotate, logoOffset);
+        NativeLoadingScreen.Bar[] bars = bars(titles, messages, steps, totals);
         VulkanGlTexture image = this.screen.update(size[0], size[1], style, logo, forge, font, bars, angle);
         String directory = FRAME_DUMP_DIR;
         if (!this.dumped && directory != null
@@ -128,11 +116,186 @@ public final class LoadingScreenSurface {
         return size;
     }
 
+    private static NativeLoadingScreen.Style style(int[] colors, boolean showMemory, boolean rotate,
+            int logoOffset) {
+        NativeLoadingScreen.Style style = new NativeLoadingScreen.Style();
+        style.background = colors[0];
+        style.barBorder = colors[1];
+        style.bar = colors[2];
+        style.barBackground = colors[3];
+        style.memoryGood = colors[4];
+        style.memoryWarn = colors[5];
+        style.memoryLow = colors[6];
+        style.showMemory = showMemory;
+        style.rotate = rotate;
+        style.logoOffset = logoOffset;
+        return style;
+    }
+
+    private static NativeLoadingScreen.Bar[] bars(String[] titles, String[] messages, int[] steps, int[] totals) {
+        NativeLoadingScreen.Bar[] bars = new NativeLoadingScreen.Bar[titles.length];
+        for (int i = 0; i < bars.length; i++) {
+            bars[i] = new NativeLoadingScreen.Bar(titles[i], messages[i], steps[i], totals[i]);
+        }
+        return bars;
+    }
+
+    /** Draws Forge's frame for {@link #showInBackground}; the painter owns its canvas. */
+    static Painter forgePainter(int[] colors, boolean showMemory, boolean rotate, int logoOffset,
+            BufferedImage logo, BufferedImage forge, BufferedImage font, Supplier<Progress> progress) {
+        NativeLoadingScreen screen = new NativeLoadingScreen(null);
+        NativeLoadingScreen.Style style = style(colors, showMemory, rotate, logoOffset);
+        return (width, height) -> {
+            Progress now = progress.get();
+            return screen.paint(width, height, style, logo, forge, font,
+                    bars(now.titles(), now.messages(), now.steps(), now.totals()), now.angle());
+        };
+    }
+
+    /** Forge's bars at one moment; the arrays are not written after construction. */
+    public record Progress(String[] titles, String[] messages, int[] steps, int[] totals, int angle) {
+    }
+
+    /** Paints one loading frame at the asked size, on the present worker. */
+    @FunctionalInterface
+    public interface Painter {
+        BufferedImage paint(int width, int height);
+    }
+
+    private static final boolean BACKGROUND =
+            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.loadingThread"));
+    private static final int MAX_BACKGROUND_FAILURES = 3;
+
+    private LoadingFramePresenter background;
+    private boolean backgroundRefused;
+    private volatile boolean backgroundStale;
+    private volatile Throwable backgroundFailure;
+    /** Written by the worker, read by the client thread after the worker stopped. */
+    private int backgroundFrames;
+    private long backgroundLastNanos;
+    private long backgroundLongestNanos;
+
+    /**
+     * Keeps the loading screen moving from the present worker while the calling thread loads the game. Called by the
+     * client thread at every progress tick: it starts the worker's drawing, and restarts it after a resize.
+     * <p>
+     * Only one thread presents at a time. Every client-thread present and every swapchain rebuild calls
+     * {@link #stopBackground} first, and the next tick starts the drawing again.
+     *
+     * @param ensureSwapchain the window backend's own ensure, run with the worker stopped
+     * @return false when the caller has to draw the frame itself
+     */
+    boolean showInBackground(VulkanContext context, Supplier<VulkanSwapchain> ensureSwapchain,
+            VulkanSwapchain live, Painter painter, long intervalNanos) {
+        if (!BACKGROUND || this.backgroundRefused) return false;
+        Throwable failure = this.backgroundFailure;
+        if (failure != null) {
+            refuseBackground("the present worker failed: " + failure);
+            return false;
+        }
+        if (this.background != null) {
+            if (this.backgroundStale) live.noteLoadingRebuildNeeded();
+            if (!live.loadingExtentDrifted()) return true;
+            stopBackground();
+            if (this.backgroundRefused) return false;
+        }
+        VulkanSwapchain swapchain = ensureSwapchain.get();
+        if (swapchain == null) return true;
+        if (!LoadingFramePresenter.supports(swapchain.format(), context.presentEngine().swapchainUsage())) {
+            refuseBackground("the swapchain format " + swapchain.format() + " needs a converting blit");
+            return false;
+        }
+        this.backgroundContext = context;
+        context.queueAccess().claimWindowThread();
+        this.backgroundStale = false;
+        LoadingFramePresenter presenter;
+        try {
+            presenter = new LoadingFramePresenter(context, swapchain.swapchain(), swapchain.loadingImages(),
+                    swapchain.width(), swapchain.height(), swapchain.format());
+        } catch (RuntimeException | LinkageError error) {
+            refuseBackground("setup failed: " + error);
+            return false;
+        }
+        this.background = presenter;
+        int[] failures = new int[1];
+        context.startPresentIdleTask(() -> backgroundFrame(presenter, painter, intervalNanos, failures));
+        return true;
+    }
+
+    private VulkanContext backgroundContext;
+
+    private long backgroundFrame(LoadingFramePresenter presenter, Painter painter, long intervalNanos,
+            int[] failures) {
+        long started = System.nanoTime();
+        try {
+            BufferedImage picture = painter.paint(presenter.width(), presenter.height());
+            if (picture == null) throw new IllegalStateException("the loading picture was refused");
+            switch (presenter.present(picture)) {
+                case PRESENTED -> {
+                    if (this.backgroundFrames++ == 0) {
+                        System.out.println("[Facet] FACET_LOADING_SCREEN drawn by the present worker, size="
+                                + presenter.width() + "x" + presenter.height());
+                    }
+                    long now = System.nanoTime();
+                    if (this.backgroundLastNanos != 0L) {
+                        this.backgroundLongestNanos = Math.max(this.backgroundLongestNanos,
+                                now - this.backgroundLastNanos);
+                    }
+                    this.backgroundLastNanos = now;
+                }
+                case BUSY -> { }
+                case STALE -> {
+                    this.backgroundStale = true;
+                    return -1L;
+                }
+                case FAILED -> throw new IllegalStateException("the loading frame could not be presented");
+            }
+            failures[0] = 0;
+        } catch (RuntimeException | LinkageError error) {
+            if (++failures[0] >= MAX_BACKGROUND_FAILURES) {
+                this.backgroundFailure = error;
+                return -1L;
+            }
+        }
+        long took = System.nanoTime() - started;
+        // At most half of one core, however large the window is.
+        return Math.max(intervalNanos - took, took);
+    }
+
+    /** Client thread: returns once the worker no longer touches the window. */
+    void stopBackground() {
+        LoadingFramePresenter presenter = this.background;
+        if (presenter == null) return;
+        this.background = null;
+        if (!this.backgroundContext.stopPresentIdleTask()
+                || this.backgroundContext.queueAccess().waitIdle(this.backgroundContext.queue())
+                        != org.lwjgl.vulkan.VK10.VK_SUCCESS) {
+            // The worker or the GPU may still use the handles, so they are left to the process teardown.
+            refuseBackground("the present worker did not stop");
+            return;
+        }
+        presenter.delete();
+    }
+
+    private void refuseBackground(String reason) {
+        this.backgroundRefused = true;
+        System.out.println("[Facet] FACET_LOADING_SCREEN drawn by the client thread: " + reason);
+        stopBackground();
+    }
+
     /**
      * Releases the native screen once loading is finished, when {@code settleGpu} reports the GPU has
      * settled; without a settle the screen is kept, exactly as the backend's inline form did.
      */
     public void finish(BooleanSupplier settleGpu) {
+        stopBackground();
+        if (this.backgroundFrames > 0) {
+            System.out.println("[Facet] FACET_LOADING_SCREEN present worker frames=" + this.backgroundFrames
+                    + " longestGapMs=" + this.backgroundLongestNanos / 1_000_000L);
+            this.backgroundFrames = 0;
+            this.backgroundLastNanos = 0L;
+            this.backgroundLongestNanos = 0L;
+        }
         if (this.screen != null && settleGpu.getAsBoolean()) {
             this.screen.delete();
             this.screen = null;
@@ -141,6 +304,7 @@ public final class LoadingScreenSurface {
 
     /** Unconditional release, for the owning backend's full teardown (the GPU is already settled there). */
     public void delete() {
+        stopBackground();
         if (this.screen != null) {
             this.screen.delete();
             this.screen = null;

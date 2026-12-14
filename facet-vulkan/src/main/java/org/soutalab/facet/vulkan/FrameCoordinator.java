@@ -3610,7 +3610,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         // are dropped unsent by the submitter's own generation check.
         this.context.facet$awaitAsyncPresentIdle();
         long start = System.nanoTime();
-        int result = org.lwjgl.vulkan.VK10.vkDeviceWaitIdle(this.context.device());
+        int result = this.context.queueAccess().deviceWaitIdle(this.context.device());
         synchronized (this.deviceWaitLock) {
             // This call's wait returned: answer its own token so a late watchdog for it cannot call it a stall.
             this.deviceWaitFinishedToken = this.submissionStatistics.deviceWaitToken();

@@ -20,14 +20,12 @@ import static org.lwjgl.vulkan.KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR;
 import static org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 import static org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR;
 import static org.lwjgl.vulkan.KHRSwapchain.vkAcquireNextImageKHR;
-import static org.lwjgl.vulkan.KHRSwapchain.vkQueuePresentKHR;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED;
 import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 import static org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
-import static org.lwjgl.vulkan.VK10.vkQueueSubmit;
 
 /**
  * The synchronous present path of the new architecture: the frame's final submit and its present, run directly
@@ -85,6 +83,7 @@ public final class PresentEngine {
      * {@code vkQueuePresentKHR} (async submit/present worker). {@code vkQueueSubmit} never takes
      * this lock, so acquire and submit overlap freely.
      */
+    private final QueueAccess queueAccess;
     private final SwapchainAccess swapchainAccess = new SwapchainAccess();
     /** The handles currently lent out and not yet presented or invalidated. */
     private final List<BorrowedImage> liveHandles = new ArrayList<BorrowedImage>();
@@ -96,8 +95,13 @@ public final class PresentEngine {
     }
 
     public PresentEngine(VkDevice device, VkQueue queue) {
+        this(device, queue, new QueueAccess(() -> { }));
+    }
+
+    public PresentEngine(VkDevice device, VkQueue queue, QueueAccess queueAccess) {
         this.device = device;
         this.queue = queue;
+        this.queueAccess = queueAccess;
     }
 
     /**
@@ -422,7 +426,7 @@ public final class PresentEngine {
                     present.pWaitSemaphores(stack.longs(waitSemaphore));
                 }
                 this.presents++;
-                int result = vkQueuePresentKHR(this.queue, present);
+                int result = this.queueAccess.present(this.queue, present);
                 releaseHandle(image);
                 return result;
             }
@@ -533,7 +537,7 @@ public final class PresentEngine {
                     .pSignalSemaphores(stack.longs(signalSemaphore));
             this.submits++;
             org.soutalab.facet.vulkan.VulkanContext.rawPresentSubmits++;
-            int submitted = vkQueueSubmit(this.queue, submit, VK_NULL_HANDLE);
+            int submitted = this.queueAccess.submit(this.queue, submit, VK_NULL_HANDLE);
             if (submitted != VK_SUCCESS) {
                 return submitted;
             }
@@ -544,7 +548,7 @@ public final class PresentEngine {
                     .pSwapchains(stack.longs(swapchain))
                     .pImageIndices(stack.ints(imageIndex));
             this.presents++;
-            return vkQueuePresentKHR(this.queue, present);
+            return this.queueAccess.present(this.queue, present);
         }
     }
 

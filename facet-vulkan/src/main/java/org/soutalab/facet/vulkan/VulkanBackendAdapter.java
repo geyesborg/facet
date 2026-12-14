@@ -245,6 +245,28 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 renderer, progressStarted);
     }
 
+    /**
+     * Shows Forge's loading screen from the present worker, so it keeps moving while the client thread is inside one
+     * long loading step.
+     *
+     * @param progress the latest bars; read on the worker
+     * @return false when the caller has to present the frame itself through {@link #presentLoadingProgress}
+     */
+    public boolean showLoadingInBackground(int[] colors, boolean showMemory, boolean rotate, int logoOffset,
+            java.awt.image.BufferedImage logo, java.awt.image.BufferedImage forge, java.awt.image.BufferedImage font,
+            java.util.function.Supplier<LoadingScreenSurface.Progress> progress, long intervalNanos) {
+        return showLoadingInBackground(LoadingScreenSurface.forgePainter(colors, showMemory, rotate, logoOffset,
+                logo, forge, font, progress), intervalNanos);
+    }
+
+    public boolean showLoadingInBackground(LoadingScreenSurface.Painter painter, long intervalNanos) {
+        if (!this.windowBackend || this.frameCoordinator.gpuStalled) return false;
+        FacetWindow.sdlPumpEvents();
+        if (FacetWindow.sdl()) CopyReadSide.refreshLoadingSize(FacetWindow.liveSdlPixels());
+        return this.loadingSurface.showInBackground(this.context,
+                () -> ensureSwapchain() ? this.funnel.swapchain : null, this.funnel.swapchain, painter, intervalNanos);
+    }
+
     public void finishLoadingProgress() {
         this.loadingSurface.finish(() -> this.frameCoordinator.settleGpu("loading screen finished"));
         // Do not carry the last splash measurement into the menu.

@@ -229,7 +229,7 @@ public final class VulkanBuffer {
             // and the rollback, leaking the replacement buffer and its slab range and leaving this object
             // pointing at a buffer whose contents were never copied.
             try {
-                check(vkQueueWaitIdle(this.context.queue()), "vkQueueWaitIdle(buffer growth)");
+                check(this.context.queueAccess().waitIdle(this.context.queue()), "vkQueueWaitIdle(buffer growth)");
             } catch (RuntimeException | Error waitFailure) {
                 error.addSuppressed(waitFailure);
             }

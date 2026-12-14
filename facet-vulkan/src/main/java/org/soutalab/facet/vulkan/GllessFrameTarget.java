@@ -47,7 +47,6 @@ import static org.lwjgl.vulkan.VK10.vkCreateImageView;
 import static org.lwjgl.vulkan.VK10.vkDestroyImage;
 import static org.lwjgl.vulkan.VK10.vkDestroyImageView;
 import static org.lwjgl.vulkan.VK10.vkGetImageMemoryRequirements;
-import static org.lwjgl.vulkan.VK10.vkQueueSubmit;
 
 import java.nio.LongBuffer;
 import org.lwjgl.system.MemoryStack;
@@ -867,7 +866,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT));
             VulkanContext.queueSubmitCalls++;
             VulkanContext.rawBorrowDrainSubmits++;
-            check(vkQueueSubmit(this.context.queue(), submit, VK_NULL_HANDLE),
+            check(this.context.queueAccess().submit(this.context.queue(), submit, VK_NULL_HANDLE),
                     "vkQueueSubmit (borrow acquire drain)");
         }
     }

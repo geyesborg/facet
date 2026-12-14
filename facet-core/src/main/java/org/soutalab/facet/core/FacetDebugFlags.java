@@ -81,6 +81,7 @@ public final class FacetDebugFlags {
             "facet.releaseTextureCpuData",
             "facet.vulkan.asyncPresent",
             "facet.vulkan.asyncPresentWaitBoundMillis",
+            "facet.vulkan.loadingThread",
             "facet.vulkan.bindless",
             "facet.vulkan.disableFullscreenChainCache",
             "facet.vulkan.disableMainPassCoalesce",

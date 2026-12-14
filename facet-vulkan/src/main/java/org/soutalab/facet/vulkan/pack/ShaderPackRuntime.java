@@ -1010,7 +1010,7 @@ public final class ShaderPackRuntime {
                         .pCommandBuffers(cmdPointer);
                 context.facet$awaitAsyncPresentIdle();
                 VulkanContext.rawPackOneShotSubmits++;
-                if (vkQueueSubmit(context.queue(), submitInfo, fence) != VK_SUCCESS) {
+                if (context.queueAccess().submit(context.queue(), submitInfo, fence) != VK_SUCCESS) {
                     throw new IllegalStateException("vkQueueSubmit failed for " + label);
                 }
                 // The wait's result decides what the finally may destroy (audit #430): the
