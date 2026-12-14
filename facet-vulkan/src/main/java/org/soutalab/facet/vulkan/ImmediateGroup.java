@@ -241,6 +241,8 @@ public final class ImmediateGroup {
      * the state that was the batch's own" shape as the section stamps above.
      */
     public boolean fromFontRun;
+    /** Wave 8C: precomputed translucent centroid distance key from Lane2AsyncStream, or Integer.MIN_VALUE. */
+    volatile int asyncDistanceKey = Lane2AsyncStream.UNCOMPUTED_DISTANCE;
 
     /**
      * {@return a hash of the group's viewport and scissor state}.

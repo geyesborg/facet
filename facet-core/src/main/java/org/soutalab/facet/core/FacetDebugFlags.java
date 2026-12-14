@@ -21,7 +21,10 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 115 registered keys -> ceil(115 / 16) * 16 + 16 = 144.
+     * Current basis: 117 registered keys -> ceil(117 / 16) * 16 + 16 = 144.
+     * (116th/117th keys: {@code facet.vulkan.disableAsyncLane2} and
+     * {@code facet.vulkan.disableBatchMdi}, PR #1727 Wave 8: opt-outs for the
+     * Lane 2 async command-stream worker and batch MDI draw coalescing.)
      * (115th key: {@code facet.debug.hudFrontFaceReadback}, #1608 / q-facet-v040-1747:
      * the HUD cache front-face readback at the composite seat.)
      * (114th key: {@code facet.debug.samplingResolveTrace}, #1646: the draw-time
@@ -83,6 +86,8 @@ public final class FacetDebugFlags {
             "facet.vulkan.asyncPresentWaitBoundMillis",
             "facet.vulkan.loadingThread",
             "facet.vulkan.bindless",
+            "facet.vulkan.disableAsyncLane2",
+            "facet.vulkan.disableBatchMdi",
             "facet.vulkan.disableFullscreenChainCache",
             "facet.vulkan.disableMainPassCoalesce",
             "facet.vulkan.frameSlots",

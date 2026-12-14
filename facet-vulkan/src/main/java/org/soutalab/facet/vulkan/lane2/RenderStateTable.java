@@ -825,6 +825,98 @@ public final class RenderStateTable {
         return this.keyVersion + NativeRasterState.current().version();
     }
 
+    private long packedKeyVersion = -1L;
+    private long packedKeyBits = -1L;
+
+    /**
+     * Packs every key-relevant boolean/enum field owned by this table and {@link NativeRasterState}
+     * into a single 64-bit bitmask (bits 0..44), or {@code -1L} when an uncommon GL enum is active.
+     * Cached against {@link #keyVersion} so repeated queries on unchanged table state are O(1).
+     */
+    public long packedKeyState() {
+        int cullBits = NativeRasterState.current().packedCullBits();
+        if (cullBits < 0) {
+            return -1L;
+        }
+        long tableBits;
+        if (this.packedKeyVersion == this.keyVersion) {
+            tableBits = this.packedKeyBits;
+        } else {
+            tableBits = computePackedTableBits();
+            this.packedKeyBits = tableBits;
+            this.packedKeyVersion = this.keyVersion;
+        }
+        if (tableBits < 0L) {
+            return -1L;
+        }
+        return tableBits | (((long) cullBits) << 41);
+    }
+
+    private long computePackedTableBits() {
+        int sRgb = packBlendFactor(this.blendSrcRgb);
+        int dRgb = packBlendFactor(this.blendDstRgb);
+        int sAlpha = packBlendFactor(this.blendSrcAlpha);
+        int dAlpha = packBlendFactor(this.blendDstAlpha);
+        int eqRgb = packBlendEq(this.blendEquationRgb);
+        int eqAlpha = packBlendEq(this.blendEquationAlpha);
+        int aFunc = packCompareFunc(this.alphaFunc);
+        int dFunc = packCompareFunc(this.depthFunc);
+        if ((sRgb | dRgb | sAlpha | dAlpha | eqRgb | eqAlpha | aFunc | dFunc) < 0) {
+            return -1L;
+        }
+        return (this.blendEnabled ? 1L : 0L)
+                | (((long) sRgb) << 1)
+                | (((long) dRgb) << 6)
+                | (((long) sAlpha) << 11)
+                | (((long) dAlpha) << 16)
+                | (((long) eqRgb) << 21)
+                | (((long) eqAlpha) << 24)
+                | (((long) (this.colorWriteMask & 0xF)) << 27)
+                | (this.alphaTestEnabled ? (1L << 31) : 0L)
+                | (((long) aFunc) << 32)
+                | (this.depthTestEnabled ? (1L << 35) : 0L)
+                | (this.depthWriteEnabled ? (1L << 36) : 0L)
+                | (((long) dFunc) << 37)
+                | (this.lightingEnabled ? (1L << 40) : 0L);
+    }
+
+    private static int packBlendFactor(int glFactor) {
+        switch (glFactor) {
+            case 0: return 0;      // GL_ZERO
+            case 1: return 1;      // GL_ONE
+            case 0x0300: return 2; // GL_SRC_COLOR
+            case 0x0301: return 3; // GL_ONE_MINUS_SRC_COLOR
+            case 0x0302: return 4; // GL_SRC_ALPHA
+            case 0x0303: return 5; // GL_ONE_MINUS_SRC_ALPHA
+            case 0x0304: return 6; // GL_DST_ALPHA
+            case 0x0305: return 7; // GL_ONE_MINUS_DST_ALPHA
+            case 0x0306: return 8; // GL_DST_COLOR
+            case 0x0307: return 9; // GL_ONE_MINUS_DST_COLOR
+            case 0x0308: return 10; // GL_SRC_ALPHA_SATURATE
+            case 0x8001: return 11; // GL_CONSTANT_COLOR
+            case 0x8002: return 12; // GL_ONE_MINUS_CONSTANT_COLOR
+            case 0x8003: return 13; // GL_CONSTANT_ALPHA
+            case 0x8004: return 14; // GL_ONE_MINUS_CONSTANT_ALPHA
+            default: return -1;
+        }
+    }
+
+    private static int packBlendEq(int glEq) {
+        switch (glEq) {
+            case 0x8006: return 0; // GL_FUNC_ADD
+            case 0x8007: return 1; // GL_MIN
+            case 0x8008: return 2; // GL_MAX
+            case 0x800A: return 3; // GL_FUNC_SUBTRACT
+            case 0x800B: return 4; // GL_FUNC_REVERSE_SUBTRACT
+            default: return -1;
+        }
+    }
+
+    private static int packCompareFunc(int glFunc) {
+        int code = glFunc - 0x0200;
+        return (code >= 0 && code <= 7) ? code : -1;
+    }
+
     /** {@return the version of the projection stack; see {@link #stateVersion()}. */
     public long projectionVersion() {
         return this.projectionVersion;
