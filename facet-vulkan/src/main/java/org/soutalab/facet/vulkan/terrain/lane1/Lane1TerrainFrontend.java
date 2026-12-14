@@ -1987,6 +1987,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return rawCommandBuffer;
     }
 
+    private final ThreadLocal<VkCommandBuffer> foreignCommandBufferTls = new ThreadLocal<>();
+
     VkCommandBuffer commandBufferFor(VulkanCommandStream stream) {
         if (stream instanceof ShellStream shell) {
             return shell.commandBuffer();
@@ -1995,12 +1997,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return lane.commandBuffer();
         }
         long handle = stream.nativeCommandBuffer();
-        VkCommandBuffer cached = foreignCommandBuffer;
+        VkCommandBuffer cached = foreignCommandBufferTls.get();
         if (cached != null && cached.address() == handle) {
             return cached;
         }
-        foreignCommandBuffer = new VkCommandBuffer(handle, context.device());
-        return foreignCommandBuffer;
+        VkCommandBuffer fresh = new VkCommandBuffer(handle, context.device());
+        foreignCommandBufferTls.set(fresh);
+        return fresh;
     }
 
     /**

@@ -45,6 +45,8 @@ public final class PackTerrainSnapshot {
     private final float shadowGateDistance;
     private final TerrainFetchBuffers fetchBuffers;
     private final List<ShadowBlockEntitySnapshot> shadowBlockEntities;
+    private final boolean mainGpuIndirectArmed;
+    private final boolean shadowGpuIndirectArmed;
 
     public PackTerrainSnapshot(
             long frameId,
@@ -56,6 +58,22 @@ public final class PackTerrainSnapshot {
             float shadowGateDistance,
             TerrainFetchBuffers fetchBuffers,
             List<ShadowBlockEntitySnapshot> shadowBlockEntities) {
+        this(frameId, frameSlot, slotTable, mainView, shadowView, shadowCulling,
+                shadowGateDistance, fetchBuffers, shadowBlockEntities, false, false);
+    }
+
+    public PackTerrainSnapshot(
+            long frameId,
+            int frameSlot,
+            TerrainSectionStore.SlotTableSnapshot slotTable,
+            ViewSnapshot mainView,
+            ViewSnapshot shadowView,
+            ShadowCulling shadowCulling,
+            float shadowGateDistance,
+            TerrainFetchBuffers fetchBuffers,
+            List<ShadowBlockEntitySnapshot> shadowBlockEntities,
+            boolean mainGpuIndirectArmed,
+            boolean shadowGpuIndirectArmed) {
         this.frameId = frameId;
         this.frameSlot = frameSlot;
         this.slotTable = Objects.requireNonNull(slotTable, "slotTable");
@@ -67,6 +85,8 @@ public final class PackTerrainSnapshot {
         this.shadowBlockEntities = shadowBlockEntities == null || shadowBlockEntities.isEmpty()
                 ? List.of()
                 : Collections.unmodifiableList(new ArrayList<>(shadowBlockEntities));
+        this.mainGpuIndirectArmed = mainGpuIndirectArmed;
+        this.shadowGpuIndirectArmed = shadowGpuIndirectArmed;
     }
 
     /**
@@ -79,6 +99,19 @@ public final class PackTerrainSnapshot {
             float shadowGateDistance,
             TerrainFetchBuffers fetchBuffers,
             boolean gatherShadowBlockEntities) {
+        return captureFrom(world, frameId, frameSlot, shadowGateDistance, fetchBuffers,
+                gatherShadowBlockEntities, false, false);
+    }
+
+    public static PackTerrainSnapshot captureFrom(
+            TerrainWorld world,
+            long frameId,
+            int frameSlot,
+            float shadowGateDistance,
+            TerrainFetchBuffers fetchBuffers,
+            boolean gatherShadowBlockEntities,
+            boolean mainGpuIndirectArmed,
+            boolean shadowGpuIndirectArmed) {
         Objects.requireNonNull(world, "world");
         ViewSnapshot mainView;
         ViewSnapshot shadowView;
@@ -113,7 +146,9 @@ public final class PackTerrainSnapshot {
                 culling,
                 shadowGateDistance,
                 fetchBuffers,
-                gathered);
+                gathered,
+                mainGpuIndirectArmed,
+                shadowGpuIndirectArmed);
     }
 
     public long frameId() {
@@ -154,5 +189,13 @@ public final class PackTerrainSnapshot {
 
     public long residencyGeneration() {
         return slotTable.generation();
+    }
+
+    public boolean mainGpuIndirectArmed() {
+        return mainGpuIndirectArmed;
+    }
+
+    public boolean shadowGpuIndirectArmed() {
+        return shadowGpuIndirectArmed;
     }
 }

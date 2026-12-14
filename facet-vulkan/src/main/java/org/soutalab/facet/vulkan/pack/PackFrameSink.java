@@ -122,6 +122,25 @@ public interface PackFrameSink {
         return false;
     }
 
+    /**
+     * Wave 11: whether this sink supports same-frame deferred primary-CB batch splicing where
+     * {@link #submitDeferredPackBatch} hands a resolver to the async submitter thread so the
+     * main thread never stalls waiting for {@link PackRenderWorker}.
+     */
+    default boolean supportsDeferredPackBatch() {
+        return false;
+    }
+
+    /**
+     * Wave 11: ends the main buffer, enqueues {@code batchResolver} in exact submission order
+     * (awaited on the async submitter thread before {@code vkQueueSubmit}), and opens a fresh
+     * auxiliary primary buffer for {@link #endPackRecording()} and Lane 3 overlays.
+     */
+    default boolean submitDeferredPackBatch(
+            java.util.function.Supplier<java.util.List<org.lwjgl.vulkan.VkCommandBuffer>> batchResolver) {
+        return false;
+    }
+
     /** One seat-state reading: the raw recording truth and the reader's current frame id. */
     record SeatBufferRead(boolean recording, long currentFrameId) {
     }

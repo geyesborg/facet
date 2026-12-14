@@ -41,12 +41,12 @@ import static org.junit.jupiter.api.Assertions.*;
 class PackPipelineStage1ContractTest {
 
     @Test
-    void defaultOffSpawnsNoWorkerThreads() {
-        assertFalse(ShaderPackRuntime.packWorkerStage1Enabled(),
-                "facet.vulkan.packWorkerStage1 must default to OFF");
+    void defaultOnIsLazyAndSpawnsNoWorkerUntilFirstPackFrame() {
+        assertTrue(ShaderPackRuntime.packWorkerStage1Enabled(),
+                "PackRenderWorker must default to ON (opt-out via -Dfacet.vulkan.disablePackWorker=true)");
         boolean found = Thread.getAllStackTraces().keySet().stream()
                 .anyMatch(t -> "Facet-Pack-Worker".equals(t.getName()));
-        assertFalse(found, "No Facet-Pack-Worker thread should exist when probe is OFF");
+        assertFalse(found, "No Facet-Pack-Worker thread should exist lazily before a pack frame is submitted");
     }
 
     @Test

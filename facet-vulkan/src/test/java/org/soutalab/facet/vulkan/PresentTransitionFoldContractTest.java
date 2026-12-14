@@ -103,8 +103,8 @@ class PresentTransitionFoldContractTest {
                 "a timed-out external entry quarantines its fence only");
         assertEquals(3, count(context, "entry.externalBuffer = false;"),
                 "both owned entry points and the reclaim clear set the flag explicitly");
-        assertEquals(1, count(context, "entry.externalBuffer = true;"),
-                "only the external entry point marks an entry as borrowed");
+        assertEquals(2, count(context, "entry.externalBuffer = true;"),
+                "both external entry points (immediate and deferred pack batch) mark entries as borrowed");
         // The flush's layout-recording commit/abandon loops skip external entries: their owner
         // recorded the transitions itself, so there is no GL layout recording to settle.
         String flush = window(context, "public void facet$flushBatchedSubmits()", 6000);

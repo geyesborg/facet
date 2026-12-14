@@ -464,6 +464,62 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return true;
     }
 
+    @Override
+    public boolean supportsDeferredPackBatch() {
+        return true;
+    }
+
+    @Override
+    public boolean submitDeferredPackBatch(
+            java.util.function.Supplier<java.util.List<VkCommandBuffer>> batchResolver) {
+        if (batchResolver == null
+                || !this.frameBufferOpen || this.gpuStalled
+                || this.commandBuffer == null || this.commandState == null
+                || !this.commandState.recording()) {
+            return false;
+        }
+        int slot = this.frameSlot;
+        int used = this.slotAuxUsed[slot];
+        VkCommandBuffer[] auxRow = this.slotAuxCommandBuffers[slot];
+        if (used >= auxRow.length || auxRow[used] == null) {
+            return false;
+        }
+        closeMainCoalescedPassIfOpen();
+        VkCommandBuffer current = this.commandBuffer;
+        VkCommandBuffer next = auxRow[used];
+        DirectGlFrameBridge.closeConverterRendering(current);
+        long[] waitArray = facet$presentAcquireWait();
+        int[] stageArray = waitArray != null ? new int[] {
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+        } : null;
+        try {
+            check(vkEndCommandBuffer(current), "vkEndCommandBuffer(deferredPackSplice)");
+            VulkanGlTexture.commitLayoutRecording(current);
+            this.funnel.targetRegistry.commitNamedTargetLayoutRecording(current.address());
+            this.context.facet$submitDeferredExternal(current, waitArray, stageArray, null);
+            this.context.facet$submitDeferredExternalBatch(batchResolver);
+        } catch (RuntimeException | Error failure) {
+            if (waitArray != null) {
+                this.funnel.frameTarget.facet$restorePresentAcquireWait();
+            }
+            throw failure;
+        }
+        this.slotAuxUsed[slot] = used + 1;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            check(vkResetCommandBuffer(next, 0), "vkResetCommandBuffer(deferredPackAux)");
+            VkCommandBufferBeginInfo begin = VkCommandBufferBeginInfo.calloc(stack).sType$Default()
+                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT);
+            check(vkBeginCommandBuffer(next, begin), "vkBeginCommandBuffer(deferredPackAux)");
+        }
+        VulkanPushCache.SHARED.invalidate();
+        DirectGlFrameBridge.rebindCommandBuffer(next);
+        DirectGlFrameBridge.invalidateConverterDynamicState();
+        this.commandBuffer = next;
+        VulkanGlTexture.beginLayoutRecording(next);
+        this.funnel.targetRegistry.beginNamedTargetLayoutRecording(next.address());
+        return true;
+    }
+
     /** Whether the pack window is open on this frame. */
     public boolean packWindowOpen() {
         return this.packWindowOpen;
@@ -586,7 +642,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
 
     /** The open capture session of this frame, or null outside a capture zone. */
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession captureSession;
-    private org.soutalab.facet.vulkan.pack.Lane2CaptureSession reusableCaptureSession;
+    private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession[] slotCaptureSessions = new org.soutalab.facet.vulkan.pack.Lane2CaptureSession[FRAME_SLOTS];
 
     /**
      * The off-heap ring of the exclusive capture (final-form Step 4): one per
@@ -702,12 +758,15 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lane2CaptureSettleMismatch++;
             return null;
         }
-        if (this.reusableCaptureSession == null) {
-            this.reusableCaptureSession = new org.soutalab.facet.vulkan.pack.Lane2CaptureSession(captureFrameId);
+        int slot = Math.floorMod(this.frameSlot, FRAME_SLOTS);
+        org.soutalab.facet.vulkan.pack.Lane2CaptureSession slotSession = this.slotCaptureSessions[slot];
+        if (slotSession == null) {
+            slotSession = new org.soutalab.facet.vulkan.pack.Lane2CaptureSession(captureFrameId);
+            this.slotCaptureSessions[slot] = slotSession;
         } else {
-            this.reusableCaptureSession.reset(captureFrameId);
+            slotSession.reset(captureFrameId);
         }
-        this.captureSession = this.reusableCaptureSession;
+        this.captureSession = slotSession;
         this.lane2CapturesOpened++;
         // The exclusive-capture decision (final-form Step 4, contract PC-2): made
         // here, at the frame head, from the probe and the degradation latch -

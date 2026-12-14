@@ -187,9 +187,11 @@ class PackWindowWiringCensusTest {
         String runtime = read(VULKAN + "pack/ShaderPackRuntime.java");
         assertTrue(runtime.contains("seatState.seatAttemptDue = attemptDue;"));
         assertTrue(runtime.contains("attemptDue = seatState.seatAttemptDue;"));
-        int acquire = runtime.indexOf("sink.beginPackRecording(frameId)");
-        int record = runtime.indexOf("recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot)");
-        int release = runtime.indexOf("sink.endPackRecording()");
+        int seatedStart = runtime.indexOf("public boolean finishSeatedCapture(");
+        assertTrue(seatedStart >= 0);
+        int acquire = runtime.indexOf("sink.beginPackRecording(frameId)", seatedStart);
+        int record = runtime.indexOf("recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot)", seatedStart);
+        int release = runtime.indexOf("sink.endPackRecording()", seatedStart);
         assertTrue(acquire >= 0 && acquire < record && record < release);
         assertTrue(runtime.contains("attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId)"));
     }

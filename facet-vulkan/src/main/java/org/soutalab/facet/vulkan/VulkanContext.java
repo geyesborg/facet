@@ -505,6 +505,12 @@ public final class VulkanContext {
          * pool free: the caller's per-slot confirmation - the thing the armed slot fence used to stand for.
          */
         private java.util.function.Consumer<Boolean> slotReclaim;
+        /**
+         * Wave 11: optional deferred primary-CB batch resolver (e.g. PackRenderWorker ticket)
+         * awaited on AsyncPresentSubmitter's worker thread inside {@link #submitBatch} right
+         * before {@code vkQueueSubmit}, eliminating main-thread stalls for pack recording.
+         */
+        private java.util.function.Supplier<java.util.List<VkCommandBuffer>> deferredCommandBatch;
     }
 
     /**
@@ -539,6 +545,10 @@ public final class VulkanContext {
         private int waitTimelineStageMask;
         /** Wave 10: highest PipelinedRenderThread ticket whose spliced CB rides in this batch. */
         private long renderTicket;
+        /** Wave 11: highest TerrainRenderWorker ticket whose spliced CB rides in this batch. */
+        private long terrainTicket;
+        /** Wave 11: true when at least one DeferredSubmit in this batch carries a deferredCommandBatch. */
+        private boolean hasDeferredCommandBatches;
     }
 
     /**
@@ -2739,11 +2749,48 @@ public final class VulkanContext {
         entry.uploadSlotMask = 0L;
         entry.frameSlot = -1;
         entry.slotReclaim = null;
+        entry.deferredCommandBatch = null;
         entry.waitSemaphores = waits;
         entry.waitStages = stages;
         entry.signalSemaphores = signals;
         entry.batch = facet$currentBatch();
         entry.batch.pending++;
+        entry.fence = entry.batch.fence;
+        this.pendingBatchedSubmits.add(entry);
+        this.deferredSubmits.add(entry);
+        this.deferredSubmitsOutstanding++;
+        if (this.deferredSubmitsOutstanding > this.deferredSubmitsPeak) {
+            this.deferredSubmitsPeak = this.deferredSubmitsOutstanding;
+        }
+        return joined;
+    }
+
+    /**
+     * Wave 11: enqueues a placeholder external submission whose primary command buffer(s) are
+     * produced asynchronously on a render worker thread and resolved inside {@link #submitBatch}
+     * (on {@link AsyncPresentSubmitter}'s worker thread when enabled) right before
+     * {@code vkQueueSubmit}. The main thread never stalls waiting for the worker.
+     */
+    public boolean facet$submitDeferredExternalBatch(
+            java.util.function.Supplier<java.util.List<VkCommandBuffer>> batchResolver) {
+        if (batchResolver == null) {
+            throw new IllegalArgumentException("batchResolver must not be null");
+        }
+        requireUsable();
+        boolean joined = !this.pendingBatchedSubmits.isEmpty();
+        DeferredSubmit entry = takeDeferredEntry();
+        entry.commandBuffer = null;
+        entry.externalBuffer = true;
+        entry.uploadSlotMask = 0L;
+        entry.frameSlot = -1;
+        entry.slotReclaim = null;
+        entry.deferredCommandBatch = batchResolver;
+        entry.waitSemaphores = null;
+        entry.waitStages = null;
+        entry.signalSemaphores = null;
+        entry.batch = facet$currentBatch();
+        entry.batch.pending++;
+        entry.batch.hasDeferredCommandBatches = true;
         entry.fence = entry.batch.fence;
         this.pendingBatchedSubmits.add(entry);
         this.deferredSubmits.add(entry);
@@ -2845,6 +2892,7 @@ public final class VulkanContext {
         entry.signalSemaphores = null;
         entry.batch = null;
         entry.slotReclaim = null;
+        entry.deferredCommandBatch = null;
         entry.frameSlot = -1;
         entry.externalBuffer = false;
         if (this.deferredEntryPool.size() < DEFERRED_ENTRY_POOL_CAP) {
@@ -2899,6 +2947,9 @@ public final class VulkanContext {
                 batch.frameEntries = 0;
                 batch.deferredEntries = 0;
                 batch.semaphoreEntries = 0;
+                batch.renderTicket = 0L;
+                batch.terrainTicket = 0L;
+                batch.hasDeferredCommandBatches = false;
             }
             // R-56: a timeline device confirms a batch by the counter alone, so its batches never borrow a
             // fence - nothing is created, armed, queried or reset for them, which is also what makes the
@@ -3636,6 +3687,42 @@ public final class VulkanContext {
             if (renderThread != null) {
                 renderThread.awaitTicket(batch.renderTicket);
             }
+        }
+        if (batch != null && batch.hasDeferredCommandBatches) {
+            java.util.ArrayList<DeferredSubmit> expanded = new java.util.ArrayList<>(entries.size() + 4);
+            for (int i = 0; i < entries.size(); i++) {
+                DeferredSubmit e = entries.get(i);
+                java.util.function.Supplier<java.util.List<VkCommandBuffer>> resolver = e.deferredCommandBatch;
+                if (resolver == null) {
+                    expanded.add(e);
+                    continue;
+                }
+                e.deferredCommandBatch = null;
+                java.util.List<VkCommandBuffer> resolved = resolver.get();
+                if (resolved == null || resolved.isEmpty()) {
+                    continue;
+                }
+                boolean first = true;
+                for (int k = 0; k < resolved.size(); k++) {
+                    VkCommandBuffer cb = resolved.get(k);
+                    if (cb == null) {
+                        continue;
+                    }
+                    if (first) {
+                        e.commandBuffer = cb;
+                        expanded.add(e);
+                        first = false;
+                    } else {
+                        DeferredSubmit extra = new DeferredSubmit();
+                        extra.commandBuffer = cb;
+                        extra.externalBuffer = true;
+                        extra.batch = e.batch;
+                        extra.fence = e.fence;
+                        expanded.add(extra);
+                    }
+                }
+            }
+            entries = expanded;
         }
         // Stage 2: the batch's timeline value is allocated here, the one point every batch passes on its way
         // to the queue. Allocation order is submission order because the game thread's flush is the only
