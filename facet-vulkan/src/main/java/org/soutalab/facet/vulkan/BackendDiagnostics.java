@@ -327,6 +327,7 @@ final class BackendDiagnostics {
                 + " stateKeyCache=hit" + funnel.facet$stateKeyCacheSummary()
                 + " batchMdi=" + funnel.facet$batchMdiSummary()
                 + " asyncLane2=" + funnel.facet$asyncLane2Summary()
+                + " pipelinedRender=" + funnel.facet$pipelinedRenderSummary()
                 + " orderPreservingFlushes=" + funnel.immediateStatistics.orderPreservingFlushes()
                 + " actualFlushes=" + funnel.immediateStatistics.actualFlushes()
                 + " actualFlushMillis=" + (funnel.immediateStatistics.actualFlushNanos() / 1000000L)

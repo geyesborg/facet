@@ -349,6 +349,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 state != null && state.recording(), this.frameId);
     }
 
+    boolean canSpliceExternal() {
+        if (!this.frameBufferOpen || this.gpuStalled
+                || this.commandBuffer == null || this.commandState == null
+                || !this.commandState.recording()) {
+            return false;
+        }
+        int slot = this.frameSlot;
+        int used = this.slotAuxUsed[slot];
+        VkCommandBuffer[] auxRow = this.slotAuxCommandBuffers[slot];
+        return used < auxRow.length && auxRow[used] != null;
+    }
+
     @Override
     public VkCommandBuffer spliceExternalPrimary(VkCommandBuffer cachedPrimary) {
         if (cachedPrimary == null || !this.frameBufferOpen || this.gpuStalled
@@ -3307,7 +3319,7 @@ public void setLastFrameReachedQueue(boolean reached) {
     /** The frame slots, owned by the scheduler (refactoring plan R6). */
     static final int FRAME_SLOTS = FrameSubmissionScheduler.FRAME_SLOTS;
 
-    static final int MAX_AUX_BUFFERS_PER_SLOT = 6;
+    static final int MAX_AUX_BUFFERS_PER_SLOT = 36;
     final VkCommandBuffer[] slotCommandBuffers = new VkCommandBuffer[FRAME_SLOTS];
     final VkCommandBuffer[][] slotAuxCommandBuffers = new VkCommandBuffer[FRAME_SLOTS][MAX_AUX_BUFFERS_PER_SLOT];
     final int[] slotAuxUsed = new int[FRAME_SLOTS];
