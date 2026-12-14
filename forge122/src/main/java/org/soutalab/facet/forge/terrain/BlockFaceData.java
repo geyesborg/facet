@@ -183,6 +183,15 @@ public interface BlockFaceData {
     }
 
     /**
+     * The colour ({@code 0xRRGGBB}) baked into a liquid's own model, which the block colour handlers know nothing
+     * of: Forge's fluid model writes {@code Fluid.getColor} there, and a mod that draws its liquids from one grey
+     * texture has no other place for it. White for vanilla's liquids.
+     */
+    default int fluidColor(int state) {
+        return 0xFFFFFF;
+    }
+
+    /**
      * The baked vertex-colour alpha byte (0..255) for a dynamic-surface fluid state: 255 for
      * vanilla liquids, or the fluid colour's alpha captured from Forge's {@code BakedFluid}.
      */

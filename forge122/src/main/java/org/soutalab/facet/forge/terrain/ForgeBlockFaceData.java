@@ -131,6 +131,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] fluidFullLevel;
     private final boolean[] solidMaterial;
     private final byte[] fluidAlpha;
+    private final int[] fluidColor;
     private final boolean[] noGreedy;
     private final short[] mcEntity;
     private final float[] aoValue;
@@ -260,6 +261,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.fluidFullLevel = tables.fluidFullLevel;
         this.solidMaterial = tables.solidMaterial;
         this.fluidAlpha = tables.fluidAlpha;
+        this.fluidColor = tables.fluidColor;
         this.noGreedy = tables.noGreedy;
         this.mcEntity = tables.mcEntity;
         this.aoValue = tables.aoValue;
@@ -1697,6 +1699,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // Vanilla's formula is never zero for a block with an offset type. The block is asked, not
         // its type: some override getOffset (per state, or without declaring a type at all).
         t.positionOffset[id] = !Vec3d.ZERO.equals(offsetAt(state, BlockPos.ORIGIN));
+        if (model != null && block instanceof net.minecraftforge.fluids.BlockFluidBase) {
+            t.fluidColor[id] = bakedFluidColor(model, state);
+        }
         // The model's AO opt-out ("ambientocclusion": false - the door and trapdoor
         // templates and kin): vanilla renders such a model through the flat lighter,
         // so the mesher's corner fields must take the flat form for this state (see
@@ -2878,6 +2883,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * colour.
      */
     static int bakedAlphaByte(BakedQuad quad) {
+        return bakedColor(quad) >>> 24;
+    }
+
+    /** Corner 0's COLOR element as the buffer holds it, {@code 0xAABBGGRR}; opaque white without one. */
+    private static int bakedColor(BakedQuad quad) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
         int colorOffset = -1;
@@ -2889,9 +2899,30 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             elementByteOffset += element.getSize();
         }
         if (colorOffset >= 0 && vertexData.length > colorOffset) {
-            return (vertexData[colorOffset] >>> 24) & 0xFF;
+            return vertexData[colorOffset];
         }
-        return 255;
+        return 0xFFFFFFFF;
+    }
+
+    /**
+     * The colour ({@code 0xRRGGBB}) a liquid's model bakes into its quads; see {@link BlockFaceData#fluidColor}.
+     * Read here for rising gases as well, whose quads are captured per cell: the colour belongs to the fluid and
+     * not to the cell. A missing sprite marks a model that has nothing to say.
+     */
+    static int bakedFluidColor(IBakedModel model, IBlockState state) {
+        try {
+            for (EnumFacing facing : EnumFacing.VALUES) {
+                for (BakedQuad quad : model.getQuads(state, facing, 0L)) {
+                    if (quad.getSprite() != null && !"missingno".equals(quad.getSprite().getIconName())) {
+                        int abgr = bakedColor(quad);
+                        return (abgr & 0xFF) << 16 | abgr & 0xFF00 | (abgr >>> 16) & 0xFF;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // A model that needs a real cell keeps white, its colour before this was read.
+        }
+        return 0xFFFFFF;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -3029,6 +3060,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     @Override
     public boolean isSolidMaterial(int state) {
         return state >= 0 && state < stateCount && solidMaterial[state];
+    }
+
+    @Override
+    public int fluidColor(int state) {
+        return state >= 0 && state < stateCount ? fluidColor[state] : 0xFFFFFF;
     }
 
     @Override
@@ -3839,6 +3875,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] fluidFullLevel;
         boolean[] solidMaterial;
         byte[] fluidAlpha;
+        int[] fluidColor;
         boolean[] noGreedy;
         short[] mcEntity;
         float[] aoValue;
@@ -3886,6 +3923,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             solidMaterial = new boolean[size];
             fluidAlpha = new byte[size];
             java.util.Arrays.fill(fluidAlpha, (byte) 0xFF);
+            fluidColor = new int[size];
+            java.util.Arrays.fill(fluidColor, 0xFFFFFF);
             noGreedy = new boolean[size];
             mcEntity = new short[size];
             aoValue = new float[size];

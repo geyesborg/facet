@@ -36,9 +36,11 @@ class SectionMesherLiquidHeightContractTest {
         final boolean[] solidMaterials = new boolean[20];
         final int[] alphas = new int[20];
         final int[] emissions = new int[20];
+        final int[] colors = new int[20];
 
         FluidStub() {
             Arrays.fill(alphas, 255);
+            Arrays.fill(colors, 0xFFFFFF);
             solidMaterials[STONE] = true;
 
             configureLiquid(WATER_0, 1, TRANSLUCENT, 0, 20, 21, 0, 255);
@@ -113,6 +115,11 @@ class SectionMesherLiquidHeightContractTest {
         }
 
         @Override
+        public int fluidColor(int state) {
+            return colors[state];
+        }
+
+        @Override
         public int fluidAlpha(int state) {
             return alphas[state];
         }
@@ -168,6 +175,29 @@ class SectionMesherLiquidHeightContractTest {
             assertEquals(expected, top.cornerY(c), 1e-4f,
                     "still water surface sits at 8/9 - 0.001, never at full-block 1.0");
         }
+    }
+
+    /** Thaumcraft's liquid death and Advanced Rocketry's oxygen: grey textures coloured by the fluid itself. */
+    @Test
+    void aFluidsOwnColourReachesItsFacesAndMultipliesTheResolvedTint() {
+        FluidStub data = new FluidStub();
+        data.colors[MOD_FLUID] = 0xF00080;
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, MOD_FLUID);
+        MeshBuffers out = mesh(snap, data);
+        assertEquals(6, out.generalCount(TRANSLUCENT));
+        for (int q = 0; q < 6; q++) {
+            assertEquals(SectionMesher.tintFlags(0xF00080), out.generalQuad(TRANSLUCENT, q).flags());
+        }
+
+        snap.tintRgb()[WorldSectionSnapshot.index(9, 9, 9)] = 0x80FFFF;
+        assertEquals(SectionMesher.tintFlags(0x780080), mesh(snap, data).generalQuad(TRANSLUCENT, 0).flags());
+
+        // A rising gas has no surface of its own: its model's quads take the general path.
+        data.heights[MOD_FLUID] = 0.0f;
+        data.base.rows[MOD_FLUID].quads = new float[][] {new float[12]};
+        snap.tintRgb()[WorldSectionSnapshot.index(9, 9, 9)] = WorldSectionSnapshot.NO_TINT;
+        assertEquals(SectionMesher.tintFlags(0xF00080), mesh(snap, data).generalQuad(TRANSLUCENT, 0).flags());
     }
 
     @Test
