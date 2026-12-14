@@ -927,6 +927,7 @@ final class PresentSwapchain {
                 funnel.presentSkipsByReason[3]++;
                 return false;
             }
+            funnel.facet$hudFrontFaceReadbackPostIfPending();
             // Direct present (lanechat #8830 (3)(4)): the frame rendered into a swapchain image it
             // borrowed at frame start, so there is nothing to copy and no source layout to declare -
             // the target's own bookkeeping names the layout the borrowed image rests in, and the
