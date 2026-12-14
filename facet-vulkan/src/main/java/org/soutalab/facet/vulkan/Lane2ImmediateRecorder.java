@@ -3182,6 +3182,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long batchSingleDraws;
     /** Wave 8C: lock-free SPSC async command-stream worker for Lane 2 distance & bindless prewarm. */
     private Lane2AsyncStream asyncStream;
+    private PipelinedRenderThread pipelinedRender;
+    private boolean pipelinedRenderInitFailed;
+    private final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap offloadTwinIndexScratch =
+            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap(16);
+    long openPassColorView;
+    long openPassDepthView;
+    int openPassWidth;
+    int openPassHeight;
+    int openPassColorLayout;
+    boolean openPassDiscardDepth;
 
     /** Pipeline keys for the batcher, interned per record-reading twin object. */
     final java.util.IdentityHashMap<Object, Integer> batchPipelineKeys = new java.util.IdentityHashMap<>();
@@ -15775,6 +15785,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return this.asyncStream == null ? "off" : this.asyncStream.summary();
     }
 
+    String facet$pipelinedRenderSummary() {
+        return this.pipelinedRender == null ? "off" : this.pipelinedRender.summary();
+    }
+
     String facet$stateKeyCacheSummary() {
         return this.facet$keyCacheHits + "/" + this.facet$keyCacheMisses
                 + "[invalid=" + this.facet$keyMissInvalid + " state=" + this.facet$keyMissState
@@ -17001,6 +17015,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.asyncStream != null) {
             this.asyncStream.close();
             this.asyncStream = null;
+        }
+        if (this.pipelinedRender != null) {
+            if (this.context != null) {
+                this.context.facet$registerPipelinedRenderThread(null);
+            }
+            this.pipelinedRender.close();
+            this.pipelinedRender = null;
         }
         if (this.batchIndirectBuffers != null) {
             for (int i = 0; i < this.batchIndirectBuffers.length; i++) {
@@ -19862,6 +19883,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.openPassColorFormat = this.context.facet$frameColorFormat();
             this.openPassColorCount = 1;
             this.openPassDepthFormat = VulkanDepthFormat.chosen();
+            this.openPassColorView = this.frame.mainCoalescedColorView;
+            this.openPassDepthView = this.frame.mainCoalescedDepthView;
+            this.openPassWidth = this.frame.mainCoalescedWidth;
+            this.openPassHeight = this.frame.mainCoalescedHeight;
+            this.openPassColorLayout = GllessFrameTarget.COLOR_RENDER_LAYOUT;
+            this.openPassDiscardDepth = false;
             this.activeImmediateTarget = this.targetRegistry.currentIdentity();
             this.passAreaWidth = this.targetWidth;
             this.passAreaHeight = this.targetHeight;
@@ -20596,6 +20623,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.openPassColorFormat = passColorFormat;
         this.openPassColorCount = passColorCount;
         this.openPassDepthFormat = passDepthFormat;
+        this.openPassColorView = passColorCount == 1 ? passColorViews.get(passColorViews.position()) : VK_NULL_HANDLE;
+        this.openPassDepthView = passDepthView;
+        this.openPassWidth = passWidth;
+        this.openPassHeight = passHeight;
+        this.openPassColorLayout = windowColorLayout;
+        this.openPassDiscardDepth = discardDepth;
         FramePassTimings.end("winBeginPass");
         if (this.pendingChainPairClear != 0L) {
             // The pair clear the routing deferred (GllessFrameTarget.Pair.PAIR_CLEAR_IN_PASS): one
@@ -22390,6 +22423,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.openPassColorFormat = VK_FORMAT_UNDEFINED;
         this.openPassColorCount = 0;
         this.openPassDepthFormat = VK_FORMAT_UNDEFINED;
+        this.openPassColorView = VK_NULL_HANDLE;
+        this.openPassDepthView = VK_NULL_HANDLE;
+        this.openPassWidth = 0;
+        this.openPassHeight = 0;
+        this.openPassColorLayout = 0;
+        this.openPassDiscardDepth = false;
     }
 
     /**
@@ -24722,27 +24761,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // The segment binds its own pipelines and sets below: a model run drawn before it no longer
             // owns the bound state, so the model bind cache must not be trusted across it.
             this.modelBindValid = false;
-            long vertexBuffer = this.context.facet$frameLinearRing().buffer(this.frame.frameSlot);
-            long indexBuffer = this.context.sharedQuadIndexBuffer().buffer();
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                vkCmdBindVertexBuffers(this.frame.commandBuffer, 0, stack.longs(vertexBuffer), stack.longs(0L));
-                vkCmdBindIndexBuffer(this.frame.commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT32);
-                long droppedBefore = this.batchDroppedDraws;
-                int acceptedDraws = this.batchExecutor.execute(plan, this.batchDrawSink.reset(stack));
-                this.batchDrawSink.finish();
-                this.batchDrawSink.clearStack();
-                // The segment is accounted by the executor's verdict, not by submission
-                // (G2-24): each entry the sink refused was counted at the seat as it
-                // refused it, so the seat counter's growth over this call is the dropped
-                // tally and equals the entries the accepted tally leaves over. A sink
-                // that ever answered a drop without counting it would leave the loss
-                // keys short; count any such shortfall here, at the seat, so the keys
-                // the verification summary reads can never understate a drop. With the
-                // production sink the shortfall is always zero.
-                long countedDrops = this.batchDroppedDraws - droppedBefore;
-                int unaccountedDrops = plan.entryCount() - acceptedDraws - (int) countedDrops;
-                if (unaccountedDrops > 0) {
-                    this.batchDroppedDraws += unaccountedDrops;
+            if (!facet$tryOffloadBatchSegment(plan)) {
+                if (this.pipelinedRender != null) {
+                    this.pipelinedRender.noteInlineFallback();
+                }
+                long vertexBuffer = this.context.facet$frameLinearRing().buffer(this.frame.frameSlot);
+                long indexBuffer = this.context.sharedQuadIndexBuffer().buffer();
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    vkCmdBindVertexBuffers(this.frame.commandBuffer, 0, stack.longs(vertexBuffer), stack.longs(0L));
+                    vkCmdBindIndexBuffer(this.frame.commandBuffer, indexBuffer, 0L, VK_INDEX_TYPE_UINT32);
+                    long droppedBefore = this.batchDroppedDraws;
+                    int acceptedDraws = this.batchExecutor.execute(plan, this.batchDrawSink.reset(stack));
+                    this.batchDrawSink.finish();
+                    this.batchDrawSink.clearStack();
+                    // The segment is accounted by the executor's verdict, not by submission
+                    // (G2-24): each entry the sink refused was counted at the seat as it
+                    // refused it, so the seat counter's growth over this call is the dropped
+                    // tally and equals the entries the accepted tally leaves over. A sink
+                    // that ever answered a drop without counting it would leave the loss
+                    // keys short; count any such shortfall here, at the seat, so the keys
+                    // the verification summary reads can never understate a drop. With the
+                    // production sink the shortfall is always zero.
+                    long countedDrops = this.batchDroppedDraws - droppedBefore;
+                    int unaccountedDrops = plan.entryCount() - acceptedDraws - (int) countedDrops;
+                    if (unaccountedDrops > 0) {
+                        this.batchDroppedDraws += unaccountedDrops;
+                    }
                 }
             }
             // The segment bound pipelines, sets and buffers outside the immediate bind cache's knowledge:
@@ -24754,6 +24798,285 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.batchTextureBindings.clear();
         return executed;
     }
+
+    private PipelinedRenderThread facet$ensurePipelinedRenderThread() {
+        if (!PipelinedRenderThread.ENABLED || this.pipelinedRenderInitFailed
+                || this.context == null || this.context.device() == null) {
+            return null;
+        }
+        PipelinedRenderThread rt = this.pipelinedRender;
+        if (rt == null) {
+            try {
+                rt = new PipelinedRenderThread(this.context);
+                this.pipelinedRender = rt;
+                this.context.facet$registerPipelinedRenderThread(rt);
+            } catch (RuntimeException error) {
+                this.pipelinedRenderInitFailed = true;
+                System.err.println("[Facet] PipelinedRenderThread init failed, staying inline: " + error);
+                return null;
+            }
+        }
+        return rt.isUsable() ? rt : null;
+    }
+
+    /**
+     * Wave 10: Offloads a compiled Lane 2 {@link org.soutalab.facet.vulkan.batch.BatchPlan} to
+     * {@link PipelinedRenderThread} by snapshotting resolved Vulkan handles into a zero-GC packet,
+     * splicing the worker's pre-allocated primary command buffer into {@link FrameCoordinator}, and
+     * reopening the dynamic rendering pass on the next auxiliary command buffer.
+     *
+     * @return {@code true} if offloaded asynchronously; {@code false} to execute inline.
+     */
+    private boolean facet$tryOffloadBatchSegment(org.soutalab.facet.vulkan.batch.BatchPlan plan) {
+        if (!PipelinedRenderThread.ENABLED || plan == null
+                || (plan.entryCount() < PipelinedRenderThread.MIN_OFFLOAD_ENTRIES
+                        && plan.sourceItems() < PipelinedRenderThread.MIN_OFFLOAD_ENTRIES)) {
+            return false;
+        }
+        if (this.frame == null || !this.frame.canSpliceExternal()
+                || this.frame.commandState == null || !this.frame.commandState.inRenderPass()
+                || this.openPassColorCount != 1
+                || this.openPassColorView == VK_NULL_HANDLE
+                || this.openPassDepthView == VK_NULL_HANDLE
+                || this.openPassDiscardDepth) {
+            return false;
+        }
+        PipelinedRenderThread rt = facet$ensurePipelinedRenderThread();
+        if (rt == null) {
+            return false;
+        }
+        int slot = this.frame.frameSlot;
+        long frameId = this.frame.frameId;
+        if (!rt.canAccept(slot, frameId)) {
+            return false;
+        }
+
+        // Capture open pass parameters before closing/splicing.
+        boolean wasMainCoalesced = this.frame.mainCoalescedPassOpen;
+        long colorView = this.openPassColorView;
+        long depthView = this.openPassDepthView;
+        int colorFormat = this.openPassColorFormat;
+        int depthFormat = this.openPassDepthFormat;
+        int renderWidth = this.openPassWidth;
+        int renderHeight = this.openPassHeight;
+        int colorLayout = this.openPassColorLayout;
+        int areaW = this.passAreaWidth;
+        int areaH = this.passAreaHeight;
+        boolean targetFlipped = facet$currentTargetFlipped();
+
+        PipelinedRenderThread.RenderBatchPacket p = rt.preparePacket(slot, frameId);
+        if (p.cmd == null) {
+            return false;
+        }
+
+        p.colorView = colorView;
+        p.depthView = depthView;
+        p.depthFormat = depthFormat;
+        p.renderWidth = renderWidth;
+        p.renderHeight = renderHeight;
+        p.colorLayout = colorLayout;
+        p.passAreaWidth = areaW;
+        p.passAreaHeight = areaH;
+        p.targetFlipped = targetFlipped;
+
+        p.vertexBuffer = this.context.facet$frameLinearRing().buffer(slot);
+        p.indexBuffer = this.context.sharedQuadIndexBuffer().buffer();
+        p.captureRecordsSlice(this.drawRecords);
+        p.mdiEnabled = BATCH_MDI_ENABLED && this.context.multiDrawIndirectEnabled()
+                && this.context.drawIndirectFirstInstanceEnabled();
+
+        // 1. Snapshot dense state table (0 .. batchStateDonors.size() - 1).
+        int stateCount = this.batchStateDonors.size();
+        p.ensureStateCapacity(stateCount);
+        p.stateCount = stateCount;
+        for (int s = 0; s < stateCount; s++) {
+            ImmediateGroup donor = this.batchStateDonors.get(s);
+            int[] vp = donor.viewportValues;
+            if (vp != null && vp.length >= 4) {
+                int[] rect = facet$viewportScissorRectInto(vp, donor.scissorBox, donor.scissorEnabled,
+                        areaW, areaH, this.viewportRectScratch);
+                int vx = rect[0];
+                int vy = rect[1];
+                int vw = rect[2];
+                int vh = rect[3];
+                int sx = rect[4];
+                int sy = rect[5];
+                int sw = rect[6];
+                int sh = rect[7];
+                if (targetFlipped) {
+                    vy = PresentFlip.flipViewportY(areaH, vy);
+                    vh = -vh;
+                    sy = PresentFlip.flipY(areaH, sy, sh);
+                }
+                p.stateHasViewport[s] = true;
+                p.stateVpX[s] = vx;
+                p.stateVpY[s] = vy;
+                p.stateVpW[s] = vw;
+                p.stateVpH[s] = vh;
+                p.stateScX[s] = sx;
+                p.stateScY[s] = sy;
+                p.stateScW[s] = sw;
+                p.stateScH[s] = sh;
+            } else {
+                p.stateHasViewport[s] = false;
+            }
+            boolean particle = donor.formatId == VulkanImmediateFormats.PARTICLE;
+            int[] st = donor.state;
+            int compareOp = (st != null && st.length > 7) ? facet$vkCompareOp(st[7]) : VK_COMPARE_OP_LESS_OR_EQUAL;
+            if (particle) {
+                p.stateCullMode[s] = VK_CULL_MODE_NONE;
+                p.stateFrontFace[s] = PresentFlip.frontFace(VK_FRONT_FACE_CLOCKWISE, targetFlipped);
+                p.stateDepthTest[s] = true;
+                p.stateDepthWrite[s] = false;
+            } else {
+                int cullEncoded = (st != null && st.length > 5) ? st[5] : VulkanCullState.NONE;
+                p.stateCullMode[s] = VulkanCullState.vkCullMode(cullEncoded);
+                p.stateFrontFace[s] = PresentFlip.frontFace(VulkanCullState.vkFrontFace(cullEncoded), targetFlipped);
+                p.stateDepthTest[s] = st != null && st.length > 3 && st[3] != 0
+                        && (donor.formatId != VulkanImmediateFormats.POSITION_NORMAL || POSITION_NORMAL_DEPTH_TEST);
+                p.stateDepthWrite[s] = st != null && st.length > 4 && st[4] != 0;
+            }
+            p.stateDepthCompareOp[s] = compareOp;
+            boolean offsetEnabled = donor.polygonOffsetEnabled;
+            p.stateBiasC[s] = offsetEnabled ? donor.polygonOffsetUnits : 0.0F;
+            p.stateBiasS[s] = offsetEnabled ? donor.polygonOffsetFactor : 0.0F;
+            p.stateLineWidth[s] = donor.lineWidth;
+        }
+
+        // 2. Snapshot entries, dense twin table, and resolved per-texture descriptor handles.
+        int entries = plan.entryCount();
+        p.ensureEntryCapacity(entries);
+        p.entryCount = entries;
+        this.offloadTwinIndexScratch.clear();
+        this.offloadTwinIndexScratch.defaultReturnValue(-1);
+        int twinCount = 0;
+        int lastTexSlot = Integer.MIN_VALUE;
+        long lastTexDesc = 0L;
+        for (int i = 0; i < entries; i++) {
+            int pk = plan.pipelineKey(i);
+            int tIdx = this.offloadTwinIndexScratch.get(pk);
+            if (tIdx < 0) {
+                BatchTwinBinding twin = this.batchTwinBindings.get(pk);
+                if (twin == null) {
+                    return false;
+                }
+                tIdx = twinCount++;
+                p.ensureTwinCapacity(twinCount);
+                p.twinPipeline[tIdx] = twin.pipeline;
+                p.twinLayout[tIdx] = twin.layout;
+                p.twinRecordsSet[tIdx] = twin.recordsSet;
+                p.twinPushBytes[tIdx] = twin.pushBytes;
+                p.twinArray[tIdx] = twin.array;
+                p.twinArraySet[tIdx] = twin.arraySet;
+                p.twinLines[tIdx] = twin.lines;
+                this.offloadTwinIndexScratch.put(pk, tIdx);
+            }
+            p.twinIndices[i] = tIdx;
+            p.indexCounts[i] = plan.indexCount(i);
+            p.instanceCounts[i] = plan.instanceCount(i);
+            p.firstIndices[i] = plan.firstIndex(i);
+            p.vertexOffsets[i] = plan.vertexOffset(i);
+            p.firstInstances[i] = plan.firstInstance(i);
+            p.stateKeys[i] = plan.stateKey(i);
+            boolean inRec = plan.textureInRecord(i);
+            p.textureInRecord[i] = inRec;
+            if (!inRec && !p.twinArray[tIdx] && p.twinRecordsSet[tIdx] != 0) {
+                int texSlot = plan.textureSlot(i);
+                long desc;
+                if (texSlot == lastTexSlot) {
+                    desc = lastTexDesc;
+                } else {
+                    BatchTextureBinding binding = this.batchTextureBindings.get(texSlot);
+                    if (binding == null) {
+                        desc = 0L;
+                    } else if (binding.facet$setStillCached()) {
+                        desc = binding.descriptor;
+                    } else {
+                        VulkanGlTexture current = this.owner.facet$registry().get(texSlot);
+                        long rebuilt = current == null ? 0L : binding.facet$rebuild(current, this.lightmapTexture);
+                        if (rebuilt != 0L) {
+                            binding.descriptor = rebuilt;
+                        }
+                        desc = rebuilt;
+                    }
+                    lastTexSlot = texSlot;
+                    lastTexDesc = desc;
+                }
+                if (desc == 0L) {
+                    return false;
+                }
+                p.textureDescriptors[i] = desc;
+            } else {
+                p.textureDescriptors[i] = 0L;
+            }
+        }
+        p.twinCount = twinCount;
+
+        // 3. Close current dynamic rendering pass (if not main coalesced, close explicitly before splice).
+        if (!wasMainCoalesced && this.frame.commandState.inRenderPass()) {
+            org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
+            this.frame.commandState.endPass();
+            org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
+        }
+
+        VkCommandBuffer next = this.frame.spliceExternalPrimary(p.cmd);
+        if (next == null) {
+            // Reopen pass on current CB and fall back to inline execution.
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkRenderingInfo resume = facet$cachedWindowRenderingInfo(colorView, depthView, depthFormat,
+                        renderWidth, renderHeight, false, false, colorLayout);
+                VK13.vkCmdBeginRendering(this.frame.commandBuffer, resume);
+                this.frame.commandState.beginPass(this.activeImmediateTarget);
+                org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
+                if (wasMainCoalesced) {
+                    this.frame.noteMainCoalescedPassOpened(colorView, depthView, colorFormat, depthFormat,
+                            renderWidth, renderHeight, 1);
+                }
+                this.openPassColorFormat = colorFormat;
+                this.openPassColorCount = 1;
+                this.openPassDepthFormat = depthFormat;
+                this.openPassColorView = colorView;
+                this.openPassDepthView = depthView;
+                this.openPassWidth = renderWidth;
+                this.openPassHeight = renderHeight;
+                this.openPassColorLayout = colorLayout;
+                this.openPassDiscardDepth = false;
+                facet$resetDynamicStateTrackers();
+                setViewportAndScissor(stack, areaW, areaH);
+            }
+            return false;
+        }
+
+        // 4. Publish packet to PipelinedRenderThread and register ticket on VulkanContext.
+        long ticket = rt.commitPacket(p);
+        this.context.facet$notePendingRenderTicket(ticket);
+
+        // 5. Reopen dynamic rendering pass on the fresh auxiliary CB so subsequent draws continue seamlessly.
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkRenderingInfo resume = facet$cachedWindowRenderingInfo(colorView, depthView, depthFormat,
+                    renderWidth, renderHeight, false, false, colorLayout);
+            VK13.vkCmdBeginRendering(next, resume);
+            this.frame.commandState.beginPass(this.activeImmediateTarget);
+            org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
+            if (wasMainCoalesced) {
+                this.frame.noteMainCoalescedPassOpened(colorView, depthView, colorFormat, depthFormat,
+                        renderWidth, renderHeight, 1);
+            }
+            this.openPassColorFormat = colorFormat;
+            this.openPassColorCount = 1;
+            this.openPassDepthFormat = depthFormat;
+            this.openPassColorView = colorView;
+            this.openPassDepthView = depthView;
+            this.openPassWidth = renderWidth;
+            this.openPassHeight = renderHeight;
+            this.openPassColorLayout = colorLayout;
+            this.openPassDiscardDepth = false;
+            facet$resetDynamicStateTrackers();
+            setViewportAndScissor(stack, areaW, areaH);
+        }
+        return true;
+    }
+
 
 
     /**

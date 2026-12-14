@@ -537,6 +537,8 @@ public final class VulkanContext {
         private long waitTimelineSemaphore;
         private long waitTimelineValue;
         private int waitTimelineStageMask;
+        /** Wave 10: highest PipelinedRenderThread ticket whose spliced CB rides in this batch. */
+        private long renderTicket;
     }
 
     /**
@@ -3146,6 +3148,19 @@ public final class VulkanContext {
      * where the batch is detached: the present worker submits the batch later, and by then the render thread may
      * have registered the next frame's wait.
      */
+    private volatile PipelinedRenderThread pipelinedRenderThread;
+    private long pendingRenderTicket;
+
+    void facet$registerPipelinedRenderThread(PipelinedRenderThread thread) {
+        this.pipelinedRenderThread = thread;
+    }
+
+    void facet$notePendingRenderTicket(long ticket) {
+        if (ticket > this.pendingRenderTicket) {
+            this.pendingRenderTicket = ticket;
+        }
+    }
+
     private void takeGraphicsTimelineWait(SharedBatch batch) {
         batch.waitTimelineSemaphore = this.pendingGraphicsWaitTimelineSemaphore;
         batch.waitTimelineValue = this.pendingGraphicsWaitTimelineValue;
@@ -3153,6 +3168,8 @@ public final class VulkanContext {
         this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
         this.pendingGraphicsWaitTimelineValue = 0L;
         this.pendingGraphicsWaitTimelineStageMask = 0;
+        batch.renderTicket = this.pendingRenderTicket;
+        this.pendingRenderTicket = 0L;
     }
 
     /** {@return whether this context can offload the current pending batch + direct present to the async worker}. */
@@ -3302,6 +3319,10 @@ public final class VulkanContext {
     }
 
     private void closeAsyncPresentSubmitter() {
+        PipelinedRenderThread renderThread = this.pipelinedRenderThread;
+        if (renderThread != null) {
+            renderThread.drain();
+        }
         AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
         if (submitter != null) {
             submitter.awaitIdle();
@@ -3610,6 +3631,12 @@ public final class VulkanContext {
      *         {@link #abandonFailedBatch} on its own thread
      */
     private Throwable submitBatch(SharedBatch batch, java.util.ArrayList<DeferredSubmit> entries) {
+        if (batch != null && batch.renderTicket > 0L) {
+            PipelinedRenderThread renderThread = this.pipelinedRenderThread;
+            if (renderThread != null) {
+                renderThread.awaitTicket(batch.renderTicket);
+            }
+        }
         // Stage 2: the batch's timeline value is allocated here, the one point every batch passes on its way
         // to the queue. Allocation order is submission order because the game thread's flush is the only
         // caller; the lock keeps that true even if a second submitting thread ever appears.
