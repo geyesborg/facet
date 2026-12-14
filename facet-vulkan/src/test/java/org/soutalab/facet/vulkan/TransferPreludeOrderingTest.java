@@ -275,4 +275,17 @@ class TransferPreludeOrderingTest {
         assertTrue(upload.contains("this.lastLightmapFiledHash = this.pendingLightmapFiledHash;"),
                 "a landed upload commits the fold it was built from");
     }
+
+    /**
+     * The copies are invalid inside a rendering instance, and {@code commandState} does not know the main instance
+     * the converter keeps open between direct GL draws: the supplier has to end it before it hands the buffer out.
+     */
+    @Test
+    void theFrameBufferIsHandedOutOnlyOutsideTheConvertersHeldInstance() throws IOException {
+        String supplier = methodBody(read(COORDINATOR), "VkCommandBuffer facet$openFrameCommandBuffer()",
+                "public static boolean captureActiveAny()");
+        int close = supplier.indexOf("DirectGlFrameBridge.closeConverterRendering(this.commandBuffer);");
+        assertTrue(close >= 0, "the converter's held instance is ended");
+        assertTrue(close < supplier.indexOf("return this.commandBuffer;"), "before the buffer is handed out");
+    }
 }
