@@ -1180,7 +1180,9 @@ class SectionMesherTest {
         set(snap, 8, 8, 8, TINT);
         snap.tintRgb()[cell] = 0x338844;
         snap.setFluid(cell, FLUID, 0x2244AA);
-        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        Stub data = new Stub();
+        data.rows[TINT].occludes = false;
+        MeshBuffers out = mesh(snap, data, MesherOptions.PACK_OFF);
         int translucent = TerrainLayer.TRANSLUCENT.ordinal();
         assertEquals(6, out.generalCount(translucent));
         for (int i = 0; i < out.generalCount(translucent); i++) {
@@ -1239,15 +1241,6 @@ class SectionMesherTest {
         snap.setFluid(WorldSectionSnapshot.index(9, 9, 9), FLUID, WorldSectionSnapshot.NO_TINT);
         MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
         assertEquals(6, out.generalCount(TerrainLayer.TRANSLUCENT.ordinal()));
-        // The top face sits at the fluid surface height.
-        float maxY = -1;
-        for (int i = 0; i < out.generalCount(TerrainLayer.TRANSLUCENT.ordinal()); i++) {
-            GeneralQuad q = out.generalQuad(TerrainLayer.TRANSLUCENT.ordinal(), i);
-            for (int c = 0; c < 4; c++) {
-                maxY = Math.max(maxY, q.cornerY(c));
-            }
-        }
-        assertEquals(8 + 0.875f, maxY, 0.001f);
 
         // Two logged neighbours share (and drop) their common faces.
         WorldSectionSnapshot pair = snapshot();

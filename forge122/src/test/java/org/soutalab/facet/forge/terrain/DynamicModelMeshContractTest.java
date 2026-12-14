@@ -858,6 +858,40 @@ class DynamicModelMeshContractTest {
                 new net.minecraft.util.math.BlockPos(41, 53, -9)), asked);
     }
 
+    /** Logged fluids land in the section and in its apron, and cells further out are left alone. */
+    @Test
+    void captureFluidsFillsTheSectionAndItsApron() throws Exception {
+        IBlockState water = new Block(Material.ROCK) { }.getDefaultState();
+        ForgeBlockFaceData data = table(net.minecraft.init.Blocks.AIR.getDefaultState(), water);
+        int id = data.idOfState(water);
+        FluidloggedProbeTest.Capability.current = new FluidloggedProbeTest.Capability();
+        FluidloggedProbeTest.State fluid = new FluidloggedProbeTest.State(water);
+        for (char position : new char[] {
+                FluidloggedProbeTest.position(0, 48, 2), FluidloggedProbeTest.position(0, 47, 2),
+                FluidloggedProbeTest.position(0, 46, 2), FluidloggedProbeTest.position(15, 50, 2)}) {
+            FluidloggedProbeTest.Capability.current.container.fluids.put(position, fluid);
+        }
+        net.minecraft.world.chunk.Chunk[][] chunks = new net.minecraft.world.chunk.Chunk[3][3];
+        chunks[0][1] = chunks[1][1] = FluidloggedProbeTest.chunk();
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        snapshot.fill(2, 3, -1);
+
+        ForgeSectionScanner.captureFluids(snapshot, data, new FluidloggedProbe(
+                FluidloggedProbeTest.Capability.class, FluidloggedProbeTest.State.class),
+                null, chunks, 2, 3, -1);
+
+        java.util.Set<Integer> written = new java.util.TreeSet<>();
+        for (int i = 0; i < WorldSectionSnapshot.VOLUME; i++) {
+            if (snapshot.fluidAt(i) != 0) {
+                assertEquals(id, snapshot.fluidAt(i));
+                written.add(i);
+            }
+        }
+        assertEquals(new java.util.TreeSet<>(List.of(
+                WorldSectionSnapshot.index(1, 1, 3), WorldSectionSnapshot.index(1, 0, 3),
+                WorldSectionSnapshot.index(16, 3, 3), WorldSectionSnapshot.index(0, 3, 3))), written);
+    }
+
     /** A custom colour resolved on the render thread is the one the worker writes into the cell. */
     @Test
     void workerTakesACustomTintFromTheLiveCells() throws Exception {

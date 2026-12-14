@@ -101,14 +101,14 @@ final class RenderPerfAuditFix1205ForgeTest {
     }
 
     @Test
-    void sectionMesherEmitFluidsPreservesFluidAlpha() throws Exception {
+    void sectionMesherLiquidsPreserveFluidAlpha() throws Exception {
         String src = Files.readString(Path.of(
                 "src/main/java/org/soutalab/facet/forge/terrain/SectionMesher.java"));
-        int idx = src.indexOf("private void emitFluids(");
+        int idx = src.indexOf("private void emitLiquidBlock(");
         assertTrue(idx > 0);
-        String body = src.substring(idx, src.indexOf("private void writeFluidFace(", idx));
-        assertTrue(body.contains("data.fluidAlpha(fluid)"),
-                "emitFluids must pass data.fluidAlpha(fluid) into addGeneralQuad");
+        String body = src.substring(idx, src.indexOf("private void flushFlatWaterUnmerged(", idx));
+        assertTrue(body.contains("data.fluidAlpha(state)"),
+                "emitLiquidBlock, which also draws logged fluids, must pass the fluid's alpha on");
     }
 
     // ---- Execution tests (issue #451): the device-free seats behind the structural pins ----

@@ -269,7 +269,7 @@ public final class ForgeSectionScanner {
      * Falls back cleanly (returns {@code false}) whenever any state in the neighbourhood's
      * palettes needs live-world access that cannot run on a cloned snapshot:
      * TileEntity-bearing {@code getActualState} blocks, global registry palettes
-     * (&gt;256 states in one section), CTM biome capture, Fluidlogged API, or quickbench
+     * (&gt;256 states in one section), CTM biome capture, or quickbench
      * corpus capture. The fallback
      * conditions are evaluated per section before its slice is installed - a section
      * that needs live-world access is never cached, and its presence fails the whole
@@ -288,9 +288,6 @@ public final class ForgeSectionScanner {
         }
         TerrainCtm ctm = table.terrainCtm();
         if (ctm != null && ctm.usesBiomes) {
-            return false;
-        }
-        if (fluids != null && fluids.present()) {
             return false;
         }
         table.refreshColumnTintCacheable();
@@ -320,6 +317,7 @@ public final class ForgeSectionScanner {
             }
             captureStaticBlockEntities(snapshot, table, world, chunks, sectionX, sectionY, sectionZ);
             captureLiveCells(raw, snapshot, table, world);
+            captureFluids(snapshot, table, fluids, world, chunks, sectionX, sectionY, sectionZ);
             return true;
         } catch (RuntimeException | Error failure) {
             // A capture that throws midway must not strand the holds it already took:
@@ -946,6 +944,42 @@ public final class ForgeSectionScanner {
         }
     }
 
+    /**
+     * Reads the fluids the Fluidlogged API keeps inside blocks, on the render thread. The apron is
+     * read too: a fluid on the section's border joins the one next door. Both capture forms end
+     * here, and {@link #unpackRaw} leaves the snapshot's fluids alone.
+     */
+    static void captureFluids(WorldSectionSnapshot snapshot, ForgeBlockFaceData table,
+                                      FluidloggedProbe fluids, IBlockAccess world, Chunk[][] chunks,
+                                      int sectionX, int sectionY, int sectionZ) {
+        if (fluids == null || !fluids.present()) {
+            return;
+        }
+        for (int cx = 0; cx < 3; cx++) {
+            for (int cz = 0; cz < 3; cz++) {
+                int baseX = (cx - 1) * 16 + 1;
+                int baseZ = (cz - 1) * 16 + 1;
+                FluidloggedProbe.Sink sink = (lx, wy, lz, fluid) -> {
+                    int x = baseX + lx;
+                    int y = wy - (sectionY << 4) + 1;
+                    int z = baseZ + lz;
+                    int id = table.idOfState(fluid);
+                    if (id <= 0 || x < 0 || x >= WorldSectionSnapshot.SIZE || y < 0
+                            || y >= WorldSectionSnapshot.SIZE || z < 0 || z >= WorldSectionSnapshot.SIZE) {
+                        return;
+                    }
+                    int tint = WorldSectionSnapshot.NO_TINT;
+                    if (WorldSectionSnapshot.isInner(x, y, z)) {
+                        POS.setPos((sectionX << 4) + x - 1, wy, (sectionZ << 4) + z - 1);
+                        tint = resolveTint(world, POS, fluid, 0);
+                    }
+                    snapshot.setFluid(WorldSectionSnapshot.index(x, y, z), id, tint);
+                };
+                fluids.forEachFluid(chunks[cx][cz], Math.max(sectionY - 1, 0), Math.min(sectionY + 1, 15), sink);
+            }
+        }
+    }
+
     private static void finishUnpackedCell(WorldSectionSnapshot snapshot, ForgeBlockFaceData table,
                                            WorkerUnpackScratch scratch, BlockPos.MutableBlockPos pos,
                                            IBlockAccess access, int index, int wx, int wy, int wz,
@@ -1220,34 +1254,7 @@ public final class ForgeSectionScanner {
         // build worker applies it at the head of TerrainBuildScheduler.build
         // (S2-b-perf CPU-3). The fluid pass below does not touch the light arrays,
         // so moving the rule past it changes nothing.
-        if (fluids != null && fluids.present() && world instanceof net.minecraft.world.World realWorld2) {
-            Chunk chunk = realWorld2.getChunk(sectionX, sectionZ);
-            int[] sectionFluids = fluids.sectionFluids(chunk, sectionY);
-            if (sectionFluids.length == 4096) {
-                for (int y = 0; y < 16; y++) {
-                    for (int z = 0; z < 16; z++) {
-                        for (int x = 0; x < 16; x++) {
-                            int fluid = sectionFluids[x + 16 * (z + 16 * y)];
-                            if (fluid != 0) {
-                                IBlockState fluidState = Block.BLOCK_STATE_IDS.getByValue(fluid);
-                                // The probe encodes in BLOCK_STATE_IDS space (the
-                                // Fluidlogged API's own currency); the snapshot's fluid
-                                // column holds face-table ids like every other cell
-                                // value - the mesher reads it through BlockFaceData -
-                                // so translate here, at the boundary. An undecodable or
-                                // unknown fluid state records no fluid, not a wrong row.
-                                int fluidId = fluidState == null ? 0 : table.idOfState(fluidState);
-                                pos.setPos(baseX + x + 1, baseY + y + 1, baseZ + z + 1);
-                                int fluidTint = fluidState == null ? WorldSectionSnapshot.NO_TINT
-                                        : resolveTint(world, pos, fluidState, 0);
-                                snapshot.setFluid(WorldSectionSnapshot.index(x + 1, y + 1, z + 1),
-                                        Math.max(fluidId, 0), fluidTint);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        captureFluids(snapshot, table, fluids, world, chunks, sectionX, sectionY, sectionZ);
         // #429 section 2 producer (PERF-BUG-HUNT C-3): the section's static block
         // entities are captured after the cell loop, from the centre chunk's tile
         // entity map (the loop's own cells carry no tile-entity column). The store
