@@ -59,6 +59,9 @@ public final class FramePassTimings {
             // block entities the second injection renders inside the same bracket. `entGatherWalk` is the walk alone,
             // so `entGather - entGatherWalk` is the per-pass predicate pass over the gathered membership.
             "entGather", "entGatherWalk", "entCull", "entDraw", "entBlockEntities", "entSetTile",
+            // #1735: the block-entity phase's own seams inside entBlockEntities - the pre-batch
+            // reset, the walk (scan + cull + per-TE dispatcher render), and the batch flush.
+            "bePreDraw", "beWalk", "beDrawBatch",
             "setupTerrain", "stGraph", "stEvents", "stAsync", "stPrepare", "stUpload", "stUpdate", "stVisible", "stReclaim",
             // earlyS7 (2026-12-01): the setupTerrain split's second level, at the seams the Neon static
             // analysis of the terrain CPU seats named. stLightFingerprint is the post-fill fingerprint
