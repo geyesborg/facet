@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.LockSupport;
 import org.lwjgl.system.MemoryUtil;
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.vulkan.bindless.BindlessTextureBinding;
 
 /**
@@ -18,7 +19,7 @@ import org.soutalab.facet.vulkan.bindless.BindlessTextureBinding;
  * after release and no Vulkan command-buffer thread-safety rule is ever violated.
  */
 final class Lane2AsyncStream {
-    static final boolean ENABLED = !Boolean.getBoolean("facet.vulkan.disableAsyncLane2");
+    static final boolean ENABLED = !DebugProps.bool("facet.vulkan.disableAsyncLane2");
     static final int UNCOMPUTED_DISTANCE = Integer.MIN_VALUE;
 
     private static final int RING_CAPACITY = 1024;

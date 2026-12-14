@@ -3185,7 +3185,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int batchSegmentOrderedKind;
 
     /** Wave 8B: coalesce consecutive zero-push bindless/SSBO draws into vkCmdDrawIndexedIndirect. */
-    static final boolean BATCH_MDI_ENABLED = !Boolean.getBoolean("facet.vulkan.disableBatchMdi");
+    static final boolean BATCH_MDI_ENABLED = !DebugProps.bool("facet.vulkan.disableBatchMdi");
     static final int BATCH_MDI_CMD_BYTES = 20;
     static final int BATCH_MDI_INITIAL_CAPACITY = 4096;
     private VulkanHostBuffer[] batchIndirectBuffers;
