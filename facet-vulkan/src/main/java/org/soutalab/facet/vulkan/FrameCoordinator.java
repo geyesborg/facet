@@ -3281,6 +3281,18 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
     }
 
+    /**
+     * Ends the coalesced main pass if it is open in {@code buffer}. The converter sink calls this before it
+     * records a barrier or opens an instance of its own: instances do not nest, and the pass it would nest in
+     * is one only this class knows to be open.
+     */
+    static void closeMainCoalescedPassAny(VkCommandBuffer buffer) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority != null && buffer != null && authority.commandBuffer == buffer) {
+            authority.closeMainCoalescedPassIfOpen();
+        }
+    }
+
     final long[] slotFences = new long[FRAME_SLOTS];
 
     /**

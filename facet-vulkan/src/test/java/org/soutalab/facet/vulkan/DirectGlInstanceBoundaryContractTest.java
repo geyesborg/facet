@@ -96,7 +96,7 @@ class DirectGlInstanceBoundaryContractTest {
                 "the bridge's close delegates to the registered sink");
         String sink = read(SINK_SOURCE);
         String held = methodBody(sink, "public void closeHeldMainRendering(", "\n    }");
-        assertTrue(held.contains("closeOpenMainRendering(cmd)"),
+        assertTrue(held.contains("endHeldMainRendering(cmd)"),
                 "the sink's foreign-boundary close is the other-kind entrances' own end");
         assertTrue(read(FUNNEL_SOURCE).contains(
                         "DirectGlFrameBridge.registerConverterSink(funnel.directGlSink)"),
