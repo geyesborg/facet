@@ -965,11 +965,7 @@ public final class VulkanContext {
             }
         }
         VkCommandBuffer commandBuffer = beginCommands();
-        long batchBytes = 0L;
-        for (TextureUploadService.ResolvedUpload resolved : batch) {
-            facet$recordTextureUpload(commandBuffer, resolved);
-            batchBytes += resolved.request.byteCount;
-        }
+        long batchBytes = facet$recordTextureBatchChunked(commandBuffer, batch, null);
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
         for (TextureUploadService.ResolvedUpload resolved : batch) {
@@ -1017,12 +1013,8 @@ public final class VulkanContext {
      */
     private long facet$recordTextureBatchIntoFrame(VkCommandBuffer frameBuffer,
             java.util.List<TextureUploadService.ResolvedUpload> batch) {
-        long batchBytes = 0L;
-        for (TextureUploadService.ResolvedUpload resolved : batch) {
-            facet$recordTextureUpload(frameBuffer, resolved);
-            this.framePreludeTextureSlices.add(Long.valueOf(resolved.stagingOffset));
-            batchBytes += resolved.request.byteCount;
-        }
+        long batchBytes = facet$recordTextureBatchChunked(frameBuffer, batch,
+                stagingOffset -> this.framePreludeTextureSlices.add(Long.valueOf(stagingOffset)));
         UploadBudgetLedger ledger = facet$uploadBudget();
         ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
         for (TextureUploadService.ResolvedUpload resolved : batch) {
@@ -1035,27 +1027,65 @@ public final class VulkanContext {
     }
 
     /**
-     * Records one resolved upload: the staging write, then the whole-image or single-level
-     * recording under a stack frame of its own. The per-upload push/pop is load-bearing
-     * (q-facet-v040-1331): a whole upload allocates a barrier, a copy, and a blit plus a
-     * barrier per mip level from the stack, so one frame shared across a batch grows with
-     * the batch - a loading-finish drain carrying dozens of mipped textures exhausted the
-     * 64 KiB stack and crashed with {@code OutOfMemoryError: Out of stack space} inside
-     * {@code VkImageBlit.calloc}. Popping per upload is safe because the {@code vkCmd*}
-     * recordings copy their structs by value at record time; the batch-wide frame this
-     * replaced already popped before submission on the same assumption.
+     * How many uploads share one {@link MemoryStack} frame in a texture batch. The bound is
+     * the q-facet-v040-1331 crash budget, not a tuning knob: a whole upload allocates a
+     * barrier (~72 B), a copy (~56 B) and a blit plus a barrier (~152 B) per mip level from
+     * the stack, so even a 15-level upload stays near 2.3 KiB and a chunk of eight peaks
+     * around 18 KiB - far under the 64 KiB stack, with room for frames the caller already
+     * holds. One frame per batch (the pre-0cb5326508c2 shape) grows with the batch and
+     * crashed on loading-finish drains; one frame per upload (0cb5326508c2 itself) pays a
+     * stackPush/pop plus a fresh frame setup for every single texture and is the seat the
+     * #1683 bisect isolated for the RX BSL P50 step from the 3.5 ms band into the 6 ms band.
+     * Chunking keeps the bounded footprint and cuts the push/pop frequency by the chunk
+     * factor; the recordings themselves are byte-identical, because the {@code vkCmd*}
+     * calls copy their structs by value at record time whichever frame supplied them.
      */
-    private void facet$recordTextureUpload(VkCommandBuffer commandBuffer,
+    private static final int TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS = 8;
+
+    /**
+     * Records a whole texture batch in chunks of {@link #TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS}
+     * uploads per stack frame (see that constant for the budget). {@code sliceSink}, when
+     * non-null, receives each upload's staging offset right after its recording - the
+     * frame-riding form's slice ledger.
+     *
+     * @return the batch's total byte count
+     */
+    private long facet$recordTextureBatchChunked(VkCommandBuffer commandBuffer,
+            java.util.List<TextureUploadService.ResolvedUpload> batch,
+            java.util.function.LongConsumer sliceSink) {
+        long batchBytes = 0L;
+        for (int start = 0; start < batch.size(); start += TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS) {
+            int end = Math.min(batch.size(), start + TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                for (int i = start; i < end; i++) {
+                    TextureUploadService.ResolvedUpload resolved = batch.get(i);
+                    facet$recordTextureUpload(commandBuffer, stack, resolved);
+                    if (sliceSink != null) {
+                        sliceSink.accept(resolved.stagingOffset);
+                    }
+                    batchBytes += resolved.request.byteCount;
+                }
+            }
+        }
+        return batchBytes;
+    }
+
+    /**
+     * Records one resolved upload into the caller's stack frame: the staging write, then
+     * the whole-image or single-level recording. The frame is the caller's because the
+     * per-upload push/pop this replaced was the #1683 regression seat; the chunked frame
+     * in {@link #facet$recordTextureBatchChunked} is what keeps the batch's stack
+     * footprint bounded (q-facet-v040-1331).
+     */
+    private void facet$recordTextureUpload(VkCommandBuffer commandBuffer, MemoryStack stack,
             TextureUploadService.ResolvedUpload resolved) {
         TextureUploadService.UploadRequest request = resolved.request;
         MemoryUtil.memCopy(request.sourceAddress,
                 this.textureStagingAddress + resolved.stagingOffset, request.byteCount);
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            if (request.generateMips) {
-                facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
-            } else {
-                facet$recordTextureUploadLevel(commandBuffer, stack, request, resolved.stagingOffset);
-            }
+        if (request.generateMips) {
+            facet$recordTextureUploadWhole(commandBuffer, stack, request, resolved.stagingOffset);
+        } else {
+            facet$recordTextureUploadLevel(commandBuffer, stack, request, resolved.stagingOffset);
         }
     }
 
