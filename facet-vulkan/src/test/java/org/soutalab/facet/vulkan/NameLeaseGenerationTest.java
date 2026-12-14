@@ -266,6 +266,111 @@ class NameLeaseGenerationTest {
         }
     }
 
+    // --- The owned-entry read door (#1646), executed on a real registry --------
+    //
+    // The bare-name sampling doors answered with whatever entry the bare integer
+    // named: the memo, the announcements and the capture store were lease-stamped,
+    // the entry itself was not, so a delete that never reached forgetTexture left
+    // the previous owner's mirror answering for a recycled name - the seat behind
+    // the title panorama presenting font-atlas glyphs. The tests below drive
+    // facet$liveEntry itself, the door existing / get / imageFor / blitInto now
+    // share, on an allocated registry holding a filed entry.
+
+    private static VulkanTextureRegistry entryRegistry() throws Exception {
+        VulkanTextureRegistry registry = TestInstances.allocate(VulkanTextureRegistry.class);
+        setDoorField(registry, "entries",
+                new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Object>());
+        setDoorField(registry, "memoTextureIds", filledMemoIds());
+        setDoorField(registry, "memoTextures", new VulkanGlTexture[VulkanTextureRegistry.facet$memoSlots()]);
+        setDoorField(registry, "memoAnnouncedGenerations",
+                new int[VulkanTextureRegistry.facet$memoSlots()]);
+        setDoorField(registry, "memoLeaseGenerations", new int[VulkanTextureRegistry.facet$memoSlots()]);
+        setDoorField(registry, "staleIds", new it.unimi.dsi.fastutil.ints.IntOpenHashSet());
+        setDoorField(registry, "mirrorSourceById",
+                new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<String>());
+        return registry;
+    }
+
+    private static int[] filledMemoIds() {
+        int[] ids = new int[VulkanTextureRegistry.facet$memoSlots()];
+        java.util.Arrays.fill(ids, Integer.MIN_VALUE);
+        return ids;
+    }
+
+    private static Object fileEntry(VulkanTextureRegistry registry, int name, int stampedLease)
+            throws Exception {
+        Class<?> entryClass = Class.forName(
+                "org.soutalab.facet.vulkan.VulkanTextureRegistry$Entry");
+        java.lang.reflect.Constructor<?> ctor = entryClass.getDeclaredConstructor(
+                int.class, int.class, int.class, VulkanGlTexture.class, int.class, int.class);
+        ctor.setAccessible(true);
+        Object entry = ctor.newInstance(Integer.valueOf(name), Integer.valueOf(4), Integer.valueOf(4),
+                null, Integer.valueOf(1), Integer.valueOf(stampedLease));
+        Field entriesField = VulkanTextureRegistry.class.getDeclaredField("entries");
+        entriesField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Object> entries =
+                (it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Object>) entriesField.get(registry);
+        entries.put(name, entry);
+        return entry;
+    }
+
+    private static Object readEntryDoor(VulkanTextureRegistry registry, int name) throws Exception {
+        Method door = VulkanTextureRegistry.class
+                .getDeclaredMethod("facet$liveEntry", int.class);
+        door.setAccessible(true);
+        return door.invoke(registry, Integer.valueOf(name));
+    }
+
+    @Test
+    void entryDoorReturnsTheFiledEntryForTheCurrentLease() throws Exception {
+        GlsmNameLedger ledger = GlsmNameLedger.current();
+        int name = BASE + 20;
+        ledger.addName(name, GlsmNameLedger.NameKind.TEXTURE);
+        try {
+            VulkanTextureRegistry registry = entryRegistry();
+            Object entry = fileEntry(registry, name, ledger.leaseGeneration(name));
+
+            assertSame(entry, readEntryDoor(registry, name),
+                    "an entry filed under the name's current lease still answers");
+            assertEquals(0, registry.leaseStaleEntriesDropped());
+            assertTrue(VulkanTextureRegistry.facet$entryLeaseCurrent(
+                    ledger.leaseGeneration(name), ledger.leaseGeneration(name)));
+        } finally {
+            ledger.removeName(name);
+        }
+    }
+
+    @Test
+    void entryDoorDropsAnEntryFiledUnderAPreviousLease() throws Exception {
+        GlsmNameLedger ledger = GlsmNameLedger.current();
+        int name = BASE + 21;
+        ledger.addName(name, GlsmNameLedger.NameKind.TEXTURE);
+        try {
+            VulkanTextureRegistry registry = entryRegistry();
+            fileEntry(registry, name, ledger.leaseGeneration(name));
+
+            // The lease ends without the registry's forgetTexture running (the
+            // missed-delete seat), and the integer is generated again for a
+            // different texture.
+            ledger.removeName(name);
+            ledger.addName(name, GlsmNameLedger.NameKind.TEXTURE);
+
+            assertNull(readEntryDoor(registry, name),
+                    "the previous owner's mirror must not answer for the recycled name");
+            assertEquals(1, registry.leaseStaleEntriesDropped(),
+                    "the stale drop through the door must be counted");
+            assertNull(readEntryDoor(registry, name),
+                    "once dropped, the entry stays gone");
+            assertEquals(1, registry.leaseStaleEntriesDropped(),
+                    "a missing entry is not a second stale drop");
+            assertFalse(VulkanTextureRegistry.facet$entryLeaseCurrent(
+                    1, ledger.leaseGeneration(name)));
+        } finally {
+            ledger.removeName(name);
+        }
+    }
+
     @Test
     void aMalformedPendingEntryDoesNotAbortTheRemainingReplay() throws Exception {
         GlsmNameLedger ledger = GlsmNameLedger.current();

@@ -76,13 +76,24 @@ public final class VulkanTextureRegistry {
         long bindlessKey;
         boolean bindlessKeyValid;
         int contentVersion;
+        /**
+         * The name-lease generation ({@link GlsmNameLedger#leaseGeneration(int)}) this mirror was
+         * filed under, stamped at the one installation door ({@code facet$installEntry}). The
+         * memo, the retained announcements and the capture store already refuse answers stamped
+         * under a previous lease; the entry itself did not, so a delete that never reached
+         * {@code forgetTexture} left the previous owner's mirror answering for a recycled name
+         * through every bare-name door (#1646). {@code facet$liveEntry} is the check.
+         */
+        final int leaseGeneration;
 
-        Entry(int glId, int width, int height, VulkanGlTexture texture, int contentVersion) {
+        Entry(int glId, int width, int height, VulkanGlTexture texture, int contentVersion,
+                int leaseGeneration) {
             this.glId = glId;
             this.width = width;
             this.height = height;
             this.texture = texture;
             this.contentVersion = contentVersion;
+            this.leaseGeneration = leaseGeneration;
         }
     }
 
@@ -538,6 +549,79 @@ public final class VulkanTextureRegistry {
         return this.leaseStaleAnnouncementsDropped;
     }
 
+    /** Entries dropped because their name had moved to a new lease since the mirror was filed (#1646). */
+    private int leaseStaleEntriesDropped;
+
+    /** {@return entries dropped because their name had moved to a new lease}. */
+    public int leaseStaleEntriesDropped() {
+        return this.leaseStaleEntriesDropped;
+    }
+
+    /**
+     * {@return whether an entry stamped with {@code stampedLease} still describes the name's
+     * current lease}. Package-private and static so the recycled-name rule can be tested
+     * without a device, like {@link #facet$memoLeaseCurrent}.
+     */
+    static boolean facet$entryLeaseCurrent(int stampedLease, int currentLease) {
+        return stampedLease == currentLease;
+    }
+
+    /**
+     * {@return the entry held for {@code glTextureId} when it was filed under the name's
+     * current lease, or {@code null} when there is none - dropping a stale entry on the way}.
+     * <p>
+     * This is the lease door for the owned entries themselves (#1646): the bare-name sampling
+     * doors ({@link #existing}, the {@code get} entries hit, {@link #imageFor}, {@code blitInto})
+     * used to answer with whatever entry the bare integer named, so their correctness rested
+     * entirely on every delete path reaching {@link #forgetTexture}. A delete that missed the
+     * registry - the reporter's modpack session is exactly the environment where a third-party
+     * overlay can disturb the binding/delete seats - left the previous owner's mirror under the
+     * name, and a panorama face sampling the recycled name presented the previous texture (the
+     * font atlas in the report). The memo, announcement and capture doors already stamp and
+     * refuse; now the entry does too. The game's delete-and-reallocate is not a new lease (the
+     * generation does not move for it, see {@link GlsmNameLedger}), so that supply is untouched.
+     * <p>
+     * A dropped mirror is retired through the retire queue, as at the publish-supersede seat:
+     * a recorded frame may still name its view. Package-private so the door itself can be
+     * executed by tests on an allocated registry, like the announced-image door.
+     */
+    Entry facet$liveEntry(int glTextureId) {
+        Entry entry = this.entries.get((int) glTextureId);
+        if (entry == null || facet$entryLeaseCurrent(entry.leaseGeneration,
+                GlsmNameLedger.current().leaseGeneration(glTextureId))) {
+            return entry;
+        }
+        this.entries.remove((int) glTextureId);
+        this.mutations++;
+        this.leaseStaleEntriesDropped++;
+        facet$dropMemoFor(glTextureId);
+        this.staleIds.remove(glTextureId);
+        this.mirrorSourceById.remove(glTextureId);
+        facet$bindlessRelease(glTextureId);
+        if (this.context != null) {
+            this.context.noteImageViewRetired();
+            final VulkanGlTexture retired = entry.texture;
+            try {
+                VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
+                    @Override
+                    public void run() {
+                        retired.delete();
+                    }
+                });
+            } catch (RuntimeException | LinkageError ignored) {
+                // The device is already gone; the entry is dropped either way, which is the
+                // part the sampling side depends on.
+            }
+        }
+        if (this.leaseStaleEntriesDropped <= 8) {
+            System.out.println("[Facet] FACET_ENTRY_LEASE_DROPPED glTexture=" + glTextureId
+                    + " stampedLease=" + entry.leaseGeneration
+                    + " currentLease=" + GlsmNameLedger.current().leaseGeneration(glTextureId)
+                    + " (the mirror was filed under a previous owner of this name; #1646)");
+        }
+        return null;
+    }
+
     /** {@return current approximate heap bytes held by pending announced BufferedImages}. */
     public long announcedImageBytes() {
         return this.announcedImageBytes;
@@ -621,7 +705,8 @@ public final class VulkanTextureRegistry {
      * the slot of the mirror that replaced it.
      */
     private Entry facet$installEntry(int glTextureId, int width, int height, VulkanGlTexture texture) {
-        Entry entry = new Entry(glTextureId, width, height, texture, this.nextEntryContentVersion++);
+        Entry entry = new Entry(glTextureId, width, height, texture, this.nextEntryContentVersion++,
+                GlsmNameLedger.current().leaseGeneration(glTextureId));
         this.entries.put((int) glTextureId, entry);
         texture.facet$setHandlesChangedHook(() -> {
             Entry current = this.entries.get((int) glTextureId);
@@ -1209,7 +1294,7 @@ public final class VulkanTextureRegistry {
 
     /** {@return the mirror already held for this GL name}, never creating one; {@code null} when there is none. */
     public VulkanGlTexture existing(int glTextureId) {
-        Entry entry = this.entries.get((int) glTextureId);
+        Entry entry = facet$liveEntry(glTextureId);
         VulkanGlTexture texture = entry == null ? null : entry.texture;
         traceSamplingResolve("existing", glTextureId, texture);
         return texture;
@@ -1303,7 +1388,7 @@ public final class VulkanTextureRegistry {
      * @param nearestFilter see {@link VulkanGlTexture#create(VulkanContext, int, int, boolean)}
      */
     public VulkanGlTexture imageFor(int glTextureId, int width, int height, boolean nearestFilter) {
-        Entry entry = this.entries.get((int) (glTextureId));
+        Entry entry = facet$liveEntry(glTextureId);
         if (entry != null) {
             AtlasWriteJournal.watch(entry.texture, glTextureId);
             traceSamplingResolve("imageFor-hit", glTextureId, entry.texture);
@@ -3141,7 +3226,7 @@ public final class VulkanTextureRegistry {
         if (sourceImage == 0L) {
             return "the source image is not one this renderer owns";
         }
-        Entry entry = this.entries.get((int) (glTextureId));
+        Entry entry = facet$liveEntry(glTextureId);
         if (entry == null) {
             return "no mirror exists for GL texture " + glTextureId;
         }
@@ -3185,7 +3270,7 @@ public final class VulkanTextureRegistry {
             this.lastBlitRefusal = refusal;
             return refusal;
         }
-        Entry entry = this.entries.get((int) (glTextureId));
+        Entry entry = facet$liveEntry(glTextureId);
         String reason = entry.texture.blitRectangleFrom(commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy,
                 width, height, xoffset, yoffset, opaqueCopy, sourceFlipped, sourceLayout);
         if (reason != null) {
@@ -3328,7 +3413,7 @@ public final class VulkanTextureRegistry {
         // frame) could go its whole life without ever re-consulting the parameters the game sets after the upload.
         // Hoisting it costs one map lookup on a path that already does several, and the method itself returns
         // immediately when nothing moved.
-        samplerEntry = this.entries.get(glTextureId);
+        samplerEntry = facet$liveEntry(glTextureId);
         if (samplerEntry != null) {
             samplerEntry.texture.confirmSamplerStateFromRecord(glTextureId);
             // As in the memoised lookup: a confirmation that rebuilt the sampler in place leaves
@@ -3376,7 +3461,7 @@ public final class VulkanTextureRegistry {
             }
         }
         // Nothing between the early lookup and here mutates the table unless an announcement was consumed.
-        Entry existing = announced == null ? samplerEntry : this.entries.get(glTextureId);
+        Entry existing = announced == null ? samplerEntry : facet$liveEntry(glTextureId);
         if (existing != null) {
             if (!this.staleIds.isEmpty() && this.staleIds.remove(glTextureId)) {
                 if (canSkipReadback(glTextureId)) {
