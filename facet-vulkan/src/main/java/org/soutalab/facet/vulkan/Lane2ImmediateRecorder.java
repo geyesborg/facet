@@ -9268,6 +9268,58 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /**
+     * #1608 pre-composite destination readback (q-facet-v040-1779): at the composite seat,
+     * immediately before {@code HudCacheCompositePass.record} runs, read the destination
+     * image itself back, pinned to the destination identity in effect at this instant
+     * (the same identity {@link #facet$captureHudCompositeDstIdentity} snapshots after the
+     * record). Only fires for a frame the front stage armed. The {@code post} stage showed
+     * the white signature already sat in the owned destination before the composite could
+     * write it, but only by arithmetic exclusion of the front face's alpha footprint; this
+     * line names the destination directly, so a bright rectangle here was written upstream
+     * (main render into the frame target, or a window-side writer) between owned reuses.
+     * Called inside each record branch, after any {@code beginFrame} that can change the
+     * destination identity, so the pin names the image the composite is about to write.
+     * The synchronous copy path only observes already-submitted work, so on a frame whose
+     * main render is still only recorded this reads the destination as the last submission
+     * left it - exactly the between-reuses state the upstream writer acts on; same-frame
+     * main-render writes land after this line and are separated by the {@code post} stage.
+     */
+    private void facet$hudFrontFaceReadbackPre() {
+        if (this.hudFrontFaceReadbackPostFrame != this.frame.frameId || this.frameTarget == null
+                || this.owner == null || this.targetWidth <= 0 || this.targetHeight <= 0) {
+            return;
+        }
+        long dstImage = this.frameTarget.colorImage();
+        int layout = this.frameTarget.colorImageLayout();
+        if (dstImage == 0L || layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return;
+        }
+        boolean borrowed = false;
+        int index = -1;
+        if (this.frameTarget instanceof GllessFrameTarget) {
+            GllessFrameTarget gllessTarget = (GllessFrameTarget) this.frameTarget;
+            borrowed = gllessTarget.hasLivePresentBorrow();
+            org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrow =
+                    gllessTarget.borrowedPresentImage();
+            if (borrow != null) {
+                index = borrow.index();
+            }
+        }
+        int[] pixels = this.owner.facet$readImageRectangle(dstImage, 0, 0,
+                this.targetWidth, this.targetHeight, layout);
+        if (pixels != null) {
+            System.out.println(HudFrontFaceReadback.formatLine(HudFrontFaceReadback.STAGE_PRE,
+                    this.frame.frameId, this.hudFrontFaceReadbackPostFace,
+                    this.targetWidth, this.targetHeight, pixels,
+                    HudFrontFaceReadback.readbackRect())
+                    + " imgId dst=0x" + Long.toHexString(dstImage)
+                    + " dstBorrow=" + (borrowed ? 1 : 0)
+                    + " dstIndex=" + index
+                    + " layout=" + layout);
+        }
+    }
+
     // Consume only after submission and before direct present returns the borrowed image.
     void facet$hudFrontFaceReadbackPostIfPending() {
         if (this.hudFrontFaceReadbackPostFrame < 0L || this.frame.frameBufferOpen) {
@@ -9359,6 +9411,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 } else {
                     this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
                 }
+                facet$hudFrontFaceReadbackPre();
                 if (this.hudCacheCompositePass == null) {
                     this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
                 }
@@ -9398,6 +9451,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 } else {
                     this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
                 }
+                facet$hudFrontFaceReadbackPre();
                 if (this.hudCacheCompositePass == null) {
                     this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
                 }

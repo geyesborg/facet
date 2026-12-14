@@ -70,6 +70,17 @@ public final class HudFrontFaceReadback {
     public static final String STAGE_POST = "post";
 
     /**
+     * Stage name for the composite destination read at the composite seat, immediately
+     * before {@code HudCacheCompositePass.record} runs, pinned to the destination identity
+     * in effect at that instant (q-facet-v040-1779). The {@code post} stage proved the
+     * #1608 white signature accumulates in the owned destination, but only arithmetically:
+     * no instrument read the destination itself before the composite. This stage closes
+     * that gap - a bright rectangle already present on the {@code pre} line was written by
+     * an upstream writer between owned reuses, not by the composite.
+     */
+    public static final String STAGE_PRE = "pre";
+
+    /**
      * Stage name for the back (non-front) face read at the composite seat (q-facet-v040-1754).
      * The composite seat runs at the frame tail, after this frame's capture pass into the back
      * face has completed, so this line names the capture build exactly as the capture stage
