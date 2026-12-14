@@ -2197,19 +2197,24 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         if (distances[mid - 1] >= distances[mid]) {
             return;
         }
-        System.arraycopy(order, lo, orderScratch, lo, len);
-        System.arraycopy(distances, lo, distanceScratch, lo, len);
+        // Copy only the left half into scratch; the right half is read in place.
+        // The write cursor k always trails the right-read cursor j while any left
+        // element remains, so in-place right reads are never overwritten early.
+        // When the left run is exhausted k == j, so the remaining right tail is
+        // already in its final position and needs no copy back.
+        System.arraycopy(order, lo, orderScratch, lo, mid - lo);
+        System.arraycopy(distances, lo, distanceScratch, lo, mid - lo);
         int i = lo;
         int j = mid;
         int k = lo;
         while (i < mid && j < hi) {
-            if (distanceScratch[i] >= distanceScratch[j]) {
+            if (distanceScratch[i] >= distances[j]) {
                 order[k] = orderScratch[i];
                 distances[k] = distanceScratch[i];
                 i++;
             } else {
-                order[k] = orderScratch[j];
-                distances[k] = distanceScratch[j];
+                order[k] = order[j];
+                distances[k] = distances[j];
                 j++;
             }
             k++;
@@ -2218,12 +2223,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             order[k] = orderScratch[i];
             distances[k] = distanceScratch[i];
             i++;
-            k++;
-        }
-        while (j < hi) {
-            order[k] = orderScratch[j];
-            distances[k] = distanceScratch[j];
-            j++;
             k++;
         }
     }
