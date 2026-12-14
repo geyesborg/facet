@@ -29,6 +29,7 @@ import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.common.property.ExtendedBlockState;
 import net.minecraftforge.common.property.IExtendedBlockState;
@@ -150,6 +151,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private long blockColorRegistration;
     private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
     private final boolean[] dynamicModel;  // per state: model reads the extended state (R-143)
+    private final boolean[] positionOffset; // per state: the block shifts its model by position
     private final int[] boardFlags;        // precomputed packed SectionMesher.buildBoards flags per state
     private final Tables tables;
     private final org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings;
@@ -277,6 +279,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.blockColorMapSize = tables.blockColorMapSize;
         this.blockColorRegistration = tables.blockColorRegistration;
         this.dynamicModel = tables.dynamicModel;
+        this.positionOffset = tables.positionOffset;
         this.boardFlags = precomputeBoardFlags(tables);
         this.terrainCtm = CtmAtlas.bind(sprites, this);
     }
@@ -1691,6 +1694,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // (every Forge fluid; vanilla water and lava under the Fluidlogged API). Marked dynamic,
         // it returned below before its fluid sprites were recorded and drew sprite 0.
         t.dynamicModel[id] = t.fluidHeight[id] <= 0.0f && isDynamicModelState(state, model);
+        // Vanilla's formula is never zero for a block with an offset type. The block is asked, not
+        // its type: some override getOffset (per state, or without declaring a type at all).
+        t.positionOffset[id] = !Vec3d.ZERO.equals(offsetAt(state, BlockPos.ORIGIN));
         // The model's AO opt-out ("ambientocclusion": false - the door and trapdoor
         // templates and kin): vanilla renders such a model through the flat lighter,
         // so the mesher's corner fields must take the flat form for this state (see
@@ -3098,6 +3104,28 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public boolean hasPositionOffset(int state) {
+        return state >= 0 && state < stateCount && positionOffset[state];
+    }
+
+    @Override
+    public void positionOffset(int state, int worldX, int worldY, int worldZ, float[] out) {
+        Vec3d offset = offsetAt(states.get(state), new BlockPos(worldX, worldY, worldZ));
+        out[0] = (float) offset.x;
+        out[1] = (float) offset.y;
+        out[2] = (float) offset.z;
+    }
+
+    /** The block's own answer; a block that needs a real world for it stays unshifted. */
+    private static Vec3d offsetAt(IBlockState state, BlockPos pos) {
+        try {
+            return state.getOffset(STUB_ACCESS, pos);
+        } catch (Throwable ignored) {
+            return Vec3d.ZERO;
+        }
+    }
+
+    @Override
     public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
         StateQuads quads = stateQuads.get(state);
         if (quads == null || quadIndex < 0 || quadIndex >= quads.count) {
@@ -3829,6 +3857,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int blockColorMapSize;
         long blockColorRegistration;
         boolean[] dynamicModel;
+        boolean[] positionOffset;
         boolean[] modelAo;
         int[] generalOffset;
         int[] generalCount;
@@ -3875,6 +3904,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];
             dynamicModel = new boolean[size];
+            positionOffset = new boolean[size];
             modelAo = new boolean[size];
             java.util.Arrays.fill(modelAo, true);
             generalOffset = new int[size];

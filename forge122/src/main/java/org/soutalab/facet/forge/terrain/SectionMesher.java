@@ -107,6 +107,8 @@ public final class SectionMesher {
 
     private final BlockFaceData.ModelQuadView quadView = new BlockFaceData.ModelQuadView();
     private final float[] generalPositions = new float[12];
+    /** The current general cell's position offset, in blocks. */
+    private final float[] cellOffset = new float[3];
     /** Scratch per-corner packed UVs for synthesised liquid side faces. */
     private final int[] fluidUvs = new int[4];
     /** Scratch for the quad currently being emitted: its four packed corner-light fields. */
@@ -1405,6 +1407,11 @@ public final class SectionMesher {
             firstQuad = variants[variant * 2];
             count = variants[variant * 2 + 1];
         }
+        boolean shifted = data.hasPositionOffset(state);
+        if (shifted) {
+            data.positionOffset(state, snapshot.sectionX() * 16 + x - 1,
+                    snapshot.sectionY() * 16 + y - 1, snapshot.sectionZ() * 16 + z - 1, cellOffset);
+        }
         for (int q = firstQuad; q < firstQuad + count; q++) {
             quadView.layerFace = -1;
             if (dynamic) {
@@ -1520,6 +1527,11 @@ public final class SectionMesher {
             generalCornerFields(snapshot, data, lightIndex, faceDir,
                     data.lightValue(state), generalPositions, x - 1, y - 1, z - 1,
                     flatModel);
+            if (shifted) {
+                // After culling and light: both belong to the cell, not to the shifted model.
+                shiftQuad(quadView.positions, cellOffset);
+                shiftQuad(generalPositions, cellOffset);
+            }
             // mc_midTexCoord (Q8): the average of the quad's four corner atlas
             // UVs - the corners' sprite-local UVs composed with the sprite's
             // atlas rectangle, the same composition the vertex stage applies.
@@ -1565,6 +1577,12 @@ public final class SectionMesher {
                     aux, midBlockFields);
             noteEmittedGeneral(state, texture, true);
             countPath(state, false);
+        }
+    }
+
+    private static void shiftQuad(float[] positions, float[] offset) {
+        for (int i = 0; i < 12; i++) {
+            positions[i] += offset[i % 3];
         }
     }
 

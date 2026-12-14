@@ -936,7 +936,7 @@ class DynamicModelMeshContractTest {
         assertEquals(0x778899, snapshot.tintAt(second, 0), "cells of one column keep their own colour");
     }
 
-    private static ForgeBlockFaceData table(IBlockState... states) throws Exception {
+    static ForgeBlockFaceData table(IBlockState... states) throws Exception {
         return data(tables(states));
     }
 
