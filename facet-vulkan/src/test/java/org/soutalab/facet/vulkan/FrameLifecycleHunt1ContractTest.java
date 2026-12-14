@@ -240,11 +240,11 @@ class FrameLifecycleHunt1ContractTest {
                         + "reactivates when no later submission or present consumes the wait");
 
         String coordinator = Files.readString(findRepoFile(COORDINATOR_SOURCE));
-        assertEquals(3, countOccurrences(coordinator,
+        assertEquals(4, countOccurrences(coordinator,
                         "this.funnel.frameTarget.facet$restorePresentAcquireWait();"),
-                "all three submit paths (direct, frame-boundary and splice) hand the wait back on failure");
-        assertEquals(3, countOccurrences(coordinator, "catch (RuntimeException | Error failure)"),
-                "all three hand-backs sit in the catch around the pre-submit failure seats");
+                "all four submit paths (direct, frame-boundary, splice and external batch) hand the wait back on failure");
+        assertEquals(4, countOccurrences(coordinator, "catch (RuntimeException | Error failure)"),
+                "all four hand-backs sit in the catch around the pre-submit failure seats");
     }
 
     /** BH1-3: every waitForSlot failure exit closes the pack seat and unbinds the Lane 3 publication. */

@@ -503,6 +503,22 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private long indirectFrame;
     private boolean armed;
 
+    /** The draw sink this stage was built with (worker backend wiring, Stage 1). */
+    public DrawSink drawSink() {
+        return drawSink;
+    }
+
+    /**
+     * Captures the immutable pack terrain snapshot for a worker packet on the main thread
+     * (Stage 1 pipelining, P-3): slot table, both views and fetch buffers frozen together.
+     */
+    public PackTerrainSnapshot capturePackSnapshot(long frameId, int frameSlot,
+                                                   boolean gatherShadowBlockEntities) {
+        return PackTerrainSnapshot.captureFrom(world, frameId, frameSlot,
+                (float) world.shadowDistance(), terrainFetchBuffers(frameSlot),
+                gatherShadowBlockEntities);
+    }
+
     public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, DrawSink drawSink) {
         this.world = world;
         this.drawSink = drawSink;

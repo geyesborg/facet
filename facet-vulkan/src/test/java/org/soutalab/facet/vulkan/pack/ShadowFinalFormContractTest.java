@@ -73,8 +73,8 @@ class ShadowFinalFormContractTest {
         assertTrue(body.contains("indirectSink.drawPass(cmd, kind, layerOf(kind), program)"),
                 "P1-1: indirect sink dispatches with the caller's TerrainStageProgram");
         String executor = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
-        assertTrue(executor.contains("terrainDriver.recordDualCullDispatch(")
-                        && executor.contains("terrainDriver.recordMainCullDispatch("),
+        assertTrue(executor.contains("activeTerrain.recordDualCullDispatch(")
+                        && executor.contains("activeTerrain.recordMainCullDispatch("),
                 "P1-1 / R-369 + §2.2 P1 DualCull: PackFrameExecutor dispatches the main and"
                         + " shadow GPU compute culls as one DualCull batch when shadow is"
                         + " active, and the main cull alone otherwise");

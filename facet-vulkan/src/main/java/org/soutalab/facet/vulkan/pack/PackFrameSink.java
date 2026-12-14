@@ -108,6 +108,20 @@ public interface PackFrameSink {
         return null;
     }
 
+    /**
+     * Appends an ordered batch of already-ended worker-recorded primary command buffers into
+     * the current frame's deferred submission batch on the main thread (P-1/P-2). Ends the
+     * currently recording frame command buffer, queues it followed by every non-null buffer in
+     * {@code primaryBuffers}, and opens a fresh auxiliary primary command buffer for the
+     * remainder of the frame (including {@link #endPackRecording()} and Lane 3 overlays).
+     *
+     * @return {@code true} when the batch was accepted into the frame's deferred submission batch
+     */
+    default boolean submitExternalBatch(
+            java.util.List<org.lwjgl.vulkan.VkCommandBuffer> primaryBuffers) {
+        return false;
+    }
+
     /** One seat-state reading: the raw recording truth and the reader's current frame id. */
     record SeatBufferRead(boolean recording, long currentFrameId) {
     }

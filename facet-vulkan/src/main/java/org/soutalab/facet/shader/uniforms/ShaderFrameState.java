@@ -300,6 +300,72 @@ public final class ShaderFrameState {
     public float currentPlayerAir = 1.0f;
     public float maxPlayerAir = 300.0f;
 
+    /**
+     * Returns a deep copy frozen at this frame boundary: every scalar is copied by value and
+     * every vector, matrix and the biome define map is copied into fresh storage owned by the
+     * copy, so later mutation of this live instance (the next frame's feeder fill, the shadow
+     * rebase swap, the centre-depth smoothing write) never leaks into the copy. Stage 1
+     * pipelining carries this copy on the worker packet so the pack worker reads only its own
+     * frame's state while the main thread already fills the next frame.
+     */
+    public ShaderFrameState deepCopy() {
+        ShaderFrameState c = new ShaderFrameState();
+        c.viewWidth = viewWidth; c.viewHeight = viewHeight;
+        c.atlasWidth = atlasWidth; c.atlasHeight = atlasHeight;
+        c.worldTime = worldTime; c.worldDay = worldDay; c.moonPhase = moonPhase;
+        c.dimensionId = dimensionId;
+        c.sunAngle = sunAngle; c.shadowAngle = shadowAngle; c.skyAngle = skyAngle;
+        c.celestialAngle = celestialAngle;
+        c.frameTime = frameTime; c.frameTimeCounter = frameTimeCounter; c.frameCounter = frameCounter;
+        c.rainStrength = rainStrength; c.wetness = wetness; c.thunderStrength = thunderStrength;
+        c.isEyeInWater = isEyeInWater; c.eyeBrightnessBlock = eyeBrightnessBlock;
+        c.eyeBrightnessSky = eyeBrightnessSky;
+        c.eyeBrightnessSmoothBlock = eyeBrightnessSmoothBlock;
+        c.eyeBrightnessSmoothSky = eyeBrightnessSmoothSky;
+        c.centerDepthSmooth = centerDepthSmooth;
+        c.nightVision = nightVision; c.blindness = blindness;
+        c.darknessFactor = darknessFactor; c.darknessLightFactor = darknessLightFactor;
+        c.screenBrightness = screenBrightness;
+        c.nearPlane = nearPlane; c.farPlane = farPlane;
+        c.sunPathRotation = sunPathRotation; c.shadowDistance = shadowDistance;
+        c.shadowFov = shadowFov; c.shadowNearPlane = shadowNearPlane;
+        c.shadowFarPlane = shadowFarPlane; c.shadowIntervalSize = shadowIntervalSize;
+        c.cloudHeight = cloudHeight;
+        c.cameraPosition.set(cameraPosition); c.previousCameraPosition.set(previousCameraPosition);
+        c.skyColor.set(skyColor); c.fogColor.set(fogColor);
+        c.fogDensity = fogDensity; c.fogStart = fogStart; c.fogEnd = fogEnd;
+        c.fogMode = fogMode; c.fogShape = fogShape; c.fogColorAlpha = fogColorAlpha;
+        c.colorModulator.set(colorModulator); c.renderStage = renderStage;
+        c.gbufferModelView.set(gbufferModelView); c.gbufferModelViewInverse.set(gbufferModelViewInverse);
+        c.gbufferPreviousModelView.set(gbufferPreviousModelView);
+        c.gbufferProjection.set(gbufferProjection); c.gbufferProjectionInverse.set(gbufferProjectionInverse);
+        c.gbufferPreviousProjection.set(gbufferPreviousProjection);
+        c.shadowModelView.set(shadowModelView); c.shadowModelViewInverse.set(shadowModelViewInverse);
+        c.shadowProjection.set(shadowProjection); c.shadowProjectionInverse.set(shadowProjectionInverse);
+        c.sunPosition.set(sunPosition); c.moonPosition.set(moonPosition);
+        c.shadowLightPosition.set(shadowLightPosition); c.upPosition.set(upPosition);
+        c.lightningBoltPosition.set(lightningBoltPosition);
+        c.biomeIdsByDefine.putAll(biomeIdsByDefine);
+        c.weatherParams0.set(weatherParams0); c.weatherParams1.set(weatherParams1);
+        c.weatherParams2.set(weatherParams2); c.weatherParams3.set(weatherParams3);
+        c.heldItemId = heldItemId; c.heldBlockLightValue = heldBlockLightValue;
+        c.heldItemId2 = heldItemId2; c.heldBlockLightValue2 = heldBlockLightValue2;
+        c.entityId = entityId; c.blockEntityId = blockEntityId;
+        c.currentRenderedItemId = currentRenderedItemId; c.entityColor.set(entityColor);
+        c.biomeId = biomeId; c.biomeCategory = biomeCategory; c.biomePrecipitation = biomePrecipitation;
+        c.biomeTemperature = biomeTemperature; c.biomeRainfall = biomeRainfall;
+        c.hideGUI = hideGUI; c.firstPersonCamera = firstPersonCamera;
+        c.isSneaking = isSneaking; c.isSprinting = isSprinting; c.isOnGround = isOnGround;
+        c.isFlying = isFlying; c.isSpectator = isSpectator; c.isHurt = isHurt;
+        c.isInvisible = isInvisible; c.isBurning = isBurning; c.isRightHanded = isRightHanded;
+        c.playerLookVector.set(playerLookVector);
+        c.playerMood = playerMood; c.currentPlayerHealth = currentPlayerHealth;
+        c.maxPlayerHealth = maxPlayerHealth; c.currentPlayerHunger = currentPlayerHunger;
+        c.maxPlayerHunger = maxPlayerHunger; c.currentPlayerAir = currentPlayerAir;
+        c.maxPlayerAir = maxPlayerAir;
+        return c;
+    }
+
     public float aspectRatio() {
         return viewHeight > 0 ? (float) viewWidth / (float) viewHeight : 1.0f;
     }

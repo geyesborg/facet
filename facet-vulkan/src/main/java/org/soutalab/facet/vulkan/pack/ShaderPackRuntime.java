@@ -57,6 +57,27 @@ public final class ShaderPackRuntime {
     /** Frames in flight the executor rings its per-frame state over. */
     public static final int FRAMES_IN_FLIGHT = org.soutalab.facet.vulkan.FrameSubmissionScheduler.FRAME_SLOTS;
 
+    /**
+     * Stage 1 pipelined pack recording probe
+     * ({@code -Dfacet.debug.probes=facet.vulkan.packWorkerStage1}, default OFF).
+     * When OFF, zero worker threads are spawned and the existing synchronous pack recording path
+     * is completely untouched.
+     */
+    private static final boolean PACK_WORKER_STAGE1 =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.packWorkerStage1");
+
+    public static boolean packWorkerStage1Enabled() {
+        return PACK_WORKER_STAGE1;
+    }
+
+    private PackRenderWorker packWorker;
+    // Stage 1 one-frame pipeline state: the previous frame's in-flight worker ticket and its
+    // main-thread prepared seat, joined and committed at the next finishSeatedCapture.
+    private PackRenderWorker.Ticket pendingPackTicket;
+    private PackFrameBracket.PreparedSeat pendingPreparedSeat;
+    private PackFrameSink pendingPackSink;
+    private long pendingPackMainStartNanos;
+
     private final Path shaderpacksRoot;
     private final FacetPackCompiler compiler = new FacetPackCompiler();
     private final Map<String, String> pendingOptionValues = new LinkedHashMap<>();
@@ -416,9 +437,16 @@ public final class ShaderPackRuntime {
      * 2). The queue drains only after a wait that actually succeeded.
      */
     private void retireExecutor() {
+        drainPendingPackFrame();
+        if (packWorker != null) {
+            PackRenderWorker doomedWorker = packWorker;
+            packWorker = null;
+            doomedWorker.close();
+        }
         if (executor != null) {
             PackFrameExecutor doomed = executor;
             executor = null;
+            doomed.setWorkerOwnerThread(null);
             org.soutalab.facet.vulkan.VulkanRetireQueue.retire(executorDevice, doomed::close);
         }
     }
@@ -446,18 +474,118 @@ public final class ShaderPackRuntime {
         return recordFrame(context, cmd, ctx, env, terrainDriverFactory, seatFrameId, seatFrameSlot);
     }
 
+    /** Builds the executor on first use (shared by the synchronous and Stage 1 paths). */
+    private void ensureExecutor(VulkanContext context,
+                                Function<VulkanContext, PackTerrainDriver> terrainDriverFactory) {
+        if (executor == null) {
+            PackTerrainDriver driver = terrainDriverFactory.apply(context);
+            int shadowExtent = shadowExtentOf(compiledPack);
+            executor = new PackFrameExecutor(context, compiledPack, driver,
+                    oneShotSubmitter(context), FRAMES_IN_FLIGHT, shadowExtent);
+            executorDevice = context.device().address();
+        }
+    }
+
+    private PackRenderWorker ensurePackWorker(VulkanContext context) {
+        if (packWorker == null) {
+            packWorker = new PackRenderWorker(new PackRenderWorker.VulkanPrimaryBatchBackend(
+                    context, executor, executor.terrainDrawSinkForWorker(), FRAMES_IN_FLIGHT));
+        }
+        return packWorker;
+    }
+
+    /**
+     * Stage 1 pipeline join point: awaits the previous frame's worker ticket and commits its
+     * outcome on the main thread (batch splice, endPackRecording, settle, promote, machine
+     * accounting) through {@link PackFrameBracket#commitOutcome}. Returns true when a pending
+     * frame was drained.
+     */
+    private boolean drainPendingPackFrame() {
+        PackRenderWorker.Ticket ticket = pendingPackTicket;
+        if (ticket == null) {
+            return false;
+        }
+        PackFrameBracket.PreparedSeat prepared = pendingPreparedSeat;
+        PackFrameSink sink = pendingPackSink;
+        long mainStart = pendingPackMainStartNanos;
+        pendingPackTicket = null;
+        pendingPreparedSeat = null;
+        pendingPackSink = null;
+        PackFrameBracket.RecordingOutcome outcome =
+                PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
+        PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
+        return true;
+    }
+
+    /**
+     * Stage 1 pipelined finish (flag {@code facet.vulkan.packWorkerStage1}, default OFF):
+     * freezes this frame's inputs into a {@link PackWorkerPacket} (environment snapshot,
+     * terrain snapshot, depth-seed snapshot and a deep copy of {@code ShaderFrameState}),
+     * prepares the seat on the main thread and submits recording to {@link PackRenderWorker};
+     * settlement happens one frame later in {@link #drainPendingPackFrame}. Returns null when
+     * the frame is not pipeline-eligible (held Lane 3 synchronous drain, or a terrain driver
+     * that cannot snapshot) so the caller falls back to the synchronous path unchanged.
+     */
+    private Boolean tryPipelinedFinish(VulkanContext context, FrameContext ctx,
+                                       PackFrameEnvironment env,
+                                       Function<VulkanContext, PackTerrainDriver> factory,
+                                       PackFrameSink sink, Lane2CaptureSession session,
+                                       long frameId, int frameSlot) {
+        PackDepthSeedSnapshot depthSeed = PackDepthSeedSnapshot.captureCurrent();
+        if (depthSeed.requiresSynchronousDrain()) {
+            return null;
+        }
+        try {
+            ensureExecutor(context, factory);
+        } catch (Throwable e) {
+            return null;
+        }
+        // Advance evaluation of shadow reuse for THIS frame, before the packet is frozen:
+        // the prediction must describe the frame being submitted, not the next one.
+        boolean reuseShadow = willReuseShadowThisFrame();
+        org.soutalab.facet.vulkan.terrain.lane1.PackTerrainSnapshot terrainSnapshot =
+                executor.captureTerrainSnapshot(frameId, frameSlot, !reuseShadow);
+        if (terrainSnapshot == null) {
+            return null;
+        }
+        boolean recordingBegun = false;
+        String refusal = null;
+        if (sink == null || sink.beginPackRecording(frameId)) {
+            recordingBegun = true;
+        } else {
+            refusal = sink.lastPackRecordingRejection();
+        }
+        PackFrameBracket.PreparedSeat prepared = new PackFrameBracket.PreparedSeat(
+                frameId, frameSlot, true, recordingBegun, refusal, session, depthSeed);
+        if (!recordingBegun) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' seated frame {} failed without"
+                            + " recording: beginPackRecording refused ({})",
+                    activePackName, frameId,
+                    refusal != null ? refusal : "the sink gave no reason");
+            machine.frameFailed(frameId);
+            if (session != null && sink != null) {
+                sink.settleCapture(frameId, false);
+            }
+            return false;
+        }
+        PackWorkerPacket packet = new PackWorkerPacket(
+                frameId, frameSlot, ctx, PackFrameEnvironmentSnapshot.copyOf(env),
+                terrainSnapshot, depthSeed, compiledPack.frameState().deepCopy());
+        long mainStart = System.nanoTime();
+        PackRenderWorker.Ticket ticket = ensurePackWorker(context).submit(packet);
+        pendingPackTicket = ticket;
+        pendingPreparedSeat = prepared;
+        pendingPackSink = sink;
+        pendingPackMainStartNanos = mainStart;
+        return true;
+    }
+
     private boolean recordFrame(VulkanContext context, VkCommandBuffer cmd, FrameContext ctx,
                                 PackFrameEnvironment env,
                                 Function<VulkanContext, PackTerrainDriver> terrainDriverFactory,
                                 long seatFrameId, int seatFrameSlot) {
         try {
-            if (executor == null) {
-                PackTerrainDriver driver = terrainDriverFactory.apply(context);
-                int shadowExtent = shadowExtentOf(compiledPack);
-                executor = new PackFrameExecutor(context, compiledPack, driver,
-                        oneShotSubmitter(context), FRAMES_IN_FLIGHT, shadowExtent);
-                executorDevice = context.device().address();
-            }
+            ensureExecutor(context, terrainDriverFactory);
             frameAttempts++;
             if (faultInjectAt > 0 && frameAttempts == faultInjectAt) {
                 throw new IllegalStateException(
@@ -818,6 +946,7 @@ public final class ShaderPackRuntime {
             seatState.seatCapture = null;
             seatState.seatAttemptDue = null;
         }
+        drainPendingPackFrame();
         if (context == null || cmd == null || factory == null || env == null) {
             if (session != null && sink != null) {
                 sink.settleCapture(frameId, false);
@@ -840,6 +969,15 @@ public final class ShaderPackRuntime {
             session.seal();
         }
         noteSeatConsumption(seatState, sink, frameId, frameSlot);
+        boolean dueEarly = attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId);
+        if (PACK_WORKER_STAGE1 && dueEarly && ctx != null && compiledPack != null) {
+            Boolean pipelined = tryPipelinedFinish(context, ctx, env, factory, sink, session,
+                    frameId, frameSlot);
+            if (pipelined != null) {
+                org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
+                return pipelined;
+            }
+        }
         boolean recorded = false;
         boolean due = attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId);
         boolean recordingBegun = false;

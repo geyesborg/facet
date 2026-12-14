@@ -386,7 +386,7 @@ class PackAttachmentReadbackContractTest {
                         "builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);")
                         && executor.contains("this.attachmentReadback = builtAttachmentReadback;"),
                 "the executor creates the probe with its frames-in-flight count");
-        int pollSampler = executor.indexOf("centerDepthSampler.pollSample(slot, pack.frameState());");
+        int pollSampler = executor.indexOf("centerDepthSampler.pollSample(slot, frameState());");
         int pollProbe = executor.indexOf("attachmentReadback.poll(slot);");
         assertTrue(pollSampler >= 0 && pollProbe > pollSampler,
                 "the probe poll rides the same frame-head seat as the sampler poll");
