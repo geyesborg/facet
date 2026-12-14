@@ -1,12 +1,16 @@
 package org.soutalab.facet.forge.terrain;
 
 import net.minecraft.client.renderer.block.model.BakedQuad;
+import net.minecraft.client.renderer.block.model.IBakedModel;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.client.renderer.vertex.VertexFormat;
 import net.minecraft.util.EnumFacing;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.GeneralQuad;
+
+import java.lang.reflect.Proxy;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -69,6 +73,22 @@ class ForgeBlockFaceDataAlphaCaptureTest {
                 quadWithColour(0x803F76E4, EnumFacing.UP)));
         assertEquals(0x00, ForgeBlockFaceData.bakedAlphaByte(
                 quadWithColour(0x003F76E4, EnumFacing.UP)));
+    }
+
+    @Test
+    void theFluidModelsOwnColourIsReadInRgbOrder() {
+        // The buffer holds 0xAABBGGRR; the mesher's tints are 0xRRGGBB.
+        assertEquals(0xF02040, ForgeBlockFaceData.bakedFluidColor(
+                modelOf(quadWithColour(0x804020F0, EnumFacing.UP)), null));
+        assertEquals(0xFFFFFF, ForgeBlockFaceData.bakedFluidColor(
+                modelOf(quadWithoutColour(EnumFacing.UP)), null));
+        assertEquals(0xFFFFFF, ForgeBlockFaceData.bakedFluidColor(modelOf(null), null), "no quads at all");
+    }
+
+    private static IBakedModel modelOf(BakedQuad quad) {
+        return (IBakedModel) Proxy.newProxyInstance(ForgeBlockFaceDataAlphaCaptureTest.class.getClassLoader(),
+                new Class<?>[] {IBakedModel.class}, (proxy, method, args) ->
+                        quad != null && args[1] == EnumFacing.UP ? List.of(quad) : List.of());
     }
 
     @Test

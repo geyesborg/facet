@@ -1318,6 +1318,20 @@ public final class SectionMesher {
                 | ((tint & 0xFF) << 24);
     }
 
+    /** A resolved tint times a model's own colour, both {@code 0xRRGGBB}, as vanilla multiplies the two. */
+    static int multiplyTint(int tint, int color) {
+        if (color == 0xFFFFFF) {
+            return tint;
+        }
+        if (tint == WorldSectionSnapshot.NO_TINT) {
+            return color;
+        }
+        int r = (tint >>> 16 & 0xFF) * (color >>> 16 & 0xFF) / 255;
+        int g = (tint >>> 8 & 0xFF) * (color >>> 8 & 0xFF) / 255;
+        int b = (tint & 0xFF) * (color & 0xFF) / 255;
+        return r << 16 | g << 8 | b;
+    }
+
     private void emitGeneralQuads(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out) {
         if (!hasGeneral) {
             return;
@@ -1517,7 +1531,8 @@ public final class SectionMesher {
             // tint index: vanilla's fluid renderer applies the block colour
             // handlers to fluids unconditionally, and a liquid's model quads
             // never carry a tint index for the model path to see.
-            int tint = snapshot.tintAt(i, liquid ? 0 : quadView.tintIndex);
+            int tint = liquid ? multiplyTint(snapshot.tintAt(i, 0), data.fluidColor(state))
+                    : snapshot.tintAt(i, quadView.tintIndex);
             int flags = tint == WorldSectionSnapshot.NO_TINT ? 0 : tintFlags(tint);
             for (int c = 0; c < 4; c++) {
                 generalPositions[c * 3] = quadView.positions[c * 3] + (x - 1);
@@ -1739,6 +1754,7 @@ public final class SectionMesher {
         int by = y - 1;
         int bz = z - 1;
         int layer = data.layer(state);
+        tint = multiplyTint(tint, data.fluidColor(state));
         int flags = tint == WorldSectionSnapshot.NO_TINT ? 0 : tintFlags(tint);
         int alpha = data.fluidAlpha(state);
         int emission = data.lightValue(state);
