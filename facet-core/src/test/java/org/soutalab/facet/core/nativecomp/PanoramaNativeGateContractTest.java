@@ -30,11 +30,11 @@ class PanoramaNativeGateContractTest {
         return new FrameFacts(enabled, exact, foreign, faces, generation, reader, timer);
     }
 
-    /** A gate armed at generation 1 (its first frame at a generation always declines). */
+    /** A gate that has drawn a frame at generation 1, so later frames meet it in its usual state. */
     private static PanoramaNativeGate armedGate() {
         PanoramaNativeGate gate = new PanoramaNativeGate();
         Result first = gate.evaluate(facts(true, true, false, 6, 1L, true, 0));
-        assertEquals(DeclineReason.RESOURCE_RELOAD_INVALIDATED, first.reason());
+        assertEquals(Decision.RENDER, first.decision(), "the first menu frame is native too");
         return gate;
     }
 
@@ -75,13 +75,12 @@ class PanoramaNativeGateContractTest {
     }
 
     @Test
-    void reloadInvalidatesThenRearms() {
+    void reloadDrawsTheNewFacesAtOnceEvenUnderAFrozenTimer() {
         PanoramaNativeGate gate = armedGate();
         assertEquals(Decision.RENDER, gate.evaluate(facts(true, true, false, 6, 1L, true, 10)).decision());
-        Result reload = gate.evaluate(facts(true, true, false, 6, 2L, true, 11));
-        assertEquals(DeclineReason.RESOURCE_RELOAD_INVALIDATED, reload.reason());
-        // After the reload frame, a fully loaded frame at the new generation re-arms.
-        assertEquals(Decision.RENDER, gate.evaluate(facts(true, true, false, 6, 2L, true, 11)).decision());
+        // Not capture, which draws the panorama differently, and not a skip of the old faces.
+        assertEquals(Decision.RENDER, gate.evaluate(facts(true, true, false, 6, 2L, true, 10)).decision());
+        assertEquals(Decision.SKIP_UNCHANGED, gate.evaluate(facts(true, true, false, 6, 2L, true, 10)).decision());
     }
 
     @Test
