@@ -14359,6 +14359,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             ImmediateGroup.recycle(group);
         }
         this.groupQueueMutation++;
+            if (this.asyncStream != null) { this.asyncStream.drain(); }
             this.immediateGroups.clear();
         if (this.vanillaFastPath != null && !this.vanillaFastPathReplaying) {
             this.vanillaFastPath.reset();
@@ -18969,6 +18970,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         TargetFormatClass pairClass = facet$currentPairFormatClass();
         int targetColors = facet$currentTargetColors();
         long targetKey = facet$immediateTargetKey(pairClass.vkFormat(), targetColors, VulkanDepthFormat.chosen());
+        // Wave 9A: canonicalize cull/depth dynamic axes before prepareCache lookup so draws differing
+        // only in VK 1.3 dynamic cull/depth state hit the same PreparedImmediate entry.
+        key = facet$pipelineStateKey(format, key, state);
         long effectiveKey = facet$pipelineColorKey(facet$pipelineKey(key, pairClass.ordinal()), targetColors);
         // Prepared materials depend on the target signature and texture view generations.
         // Uploads within a live view keep its descriptor valid.
@@ -19691,7 +19695,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * pass has to see that new membership, or it answers with the count from before the window ran.
      */
     void facet$retainQueuedImmediateGroups(java.util.List<ImmediateGroup> kept) {
-        this.immediateGroups.clear();
+        if (this.asyncStream != null) { this.asyncStream.drain(); }
+            this.immediateGroups.clear();
         this.immediateGroups.addAll(kept);
         this.groupQueueMutation++;
     }
@@ -21180,6 +21185,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.frame.retiredImmediateGroups.add(group);
         }
         this.groupQueueMutation++;
+            if (this.asyncStream != null) { this.asyncStream.drain(); }
             this.immediateGroups.clear();
         this.pendingImmediateIndices = 0;
         if (this.currentGeometryLease != null) {

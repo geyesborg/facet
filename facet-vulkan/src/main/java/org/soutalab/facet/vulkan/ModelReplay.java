@@ -11,6 +11,12 @@ import static org.lwjgl.vulkan.VK10.*;
  * {@link Lane2ImmediateRecorder} unchanged; the state it reads stays there.
  */
 final class ModelReplay {
+    private static final float[] PACK_ZERO_UV = {0.0f, 0.0f};
+    private static final float[] PACK_FULL_BRIGHT_LIGHTMAP = {240.0f, 240.0f};
+    private static final org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants PACK_DEFAULT_CONSTANTS =
+            new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
+                    null, PACK_ZERO_UV, PACK_FULL_BRIGHT_LIGHTMAP, null);
+
     private final Lane2ImmediateRecorder b;
 
     // -- interface 2 receptacle (S3-a item 5) --------------------------------------
@@ -474,12 +480,11 @@ final class ModelReplay {
                 : null;
         float[] lightmap = lightCoord != null && lightCoord.length >= 2
                 ? new float[]{lightCoord[0], lightCoord[1]}
-                // Raw light space (0..240), as lightCoord itself travels in:
-                // the no-coordinate fallback is full bright, the funnel's
-                // FULL_BRIGHT_LIGHTMAP value.
-                : new float[]{240.0f, 240.0f};
-        var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
-                color, new float[]{0.0f, 0.0f}, lightmap, overlay);
+                : PACK_FULL_BRIGHT_LIGHTMAP;
+        var constants = (color == null && overlay == null && lightmap == PACK_FULL_BRIGHT_LIGHTMAP)
+                ? PACK_DEFAULT_CONSTANTS
+                : new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
+                        color, PACK_ZERO_UV, lightmap, overlay);
         // The batch seat's rule (diagnosis T1-1 (1e)) applies at this seat too:
         // a model submitted inside the block-entity section is a block entity
         // draw whatever phase surrounds it. Most vanilla TESRs (chests, signs,
