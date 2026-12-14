@@ -597,6 +597,7 @@ public final class FacetTerrainDriver {
                 + buildFailureSurface.censusFragment()
                 + " oldestDirtyAgeFrames=" + oldestDirtyAgeFrames()
                 + " oldestPendingAgeMs=" + oldestPendingAgeMillis()
+                + (scheduler != null ? scheduler.buildTimingCensusFragment() : " meshDone=na")
                 + littleTiles.censusFragment();
     }
 
