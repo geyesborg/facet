@@ -85,7 +85,7 @@ public final class PresentEngine {
      * {@code vkQueuePresentKHR} (async submit/present worker). {@code vkQueueSubmit} never takes
      * this lock, so acquire and submit overlap freely.
      */
-    private final Object swapchainLock = new Object();
+    private final SwapchainAccess swapchainAccess = new SwapchainAccess();
     /** The handles currently lent out and not yet presented or invalidated. */
     private final List<BorrowedImage> liveHandles = new ArrayList<BorrowedImage>();
     /** The result of the most recent {@link #acquireNextImage} call, successful or not. */
@@ -218,7 +218,8 @@ public final class PresentEngine {
      * Adopts a swapchain generation together with its image format and creation usage flags.
      */
     public void adoptSwapchain(long swapchain, long[] images, long[] views, int format, int usage) {
-        synchronized (this.swapchainLock) {
+        this.swapchainAccess.lock();
+        try {
             invalidateLiveHandles();
             this.generation++;
             this.swapchain = swapchain;
@@ -227,6 +228,8 @@ public final class PresentEngine {
             this.swapchainFormat = format;
             this.swapchainUsage = usage;
             this.presentedOnce = new boolean[this.swapchainImages.length];
+        } finally {
+            this.swapchainAccess.unlock();
         }
     }
 
@@ -271,7 +274,8 @@ public final class PresentEngine {
      * contract, and the recreation path that built the generation is the one that tears it down.
      */
     public void retireSwapchain() {
-        synchronized (this.swapchainLock) {
+        this.swapchainAccess.lock();
+        try {
             invalidateLiveHandles();
             this.generation++;
             this.swapchain = VK_NULL_HANDLE;
@@ -280,6 +284,8 @@ public final class PresentEngine {
             this.swapchainImages = new long[0];
             this.swapchainViews = new long[0];
             this.presentedOnce = new boolean[0];
+        } finally {
+            this.swapchainAccess.unlock();
         }
     }
 
@@ -295,13 +301,16 @@ public final class PresentEngine {
      * the same validity lens the rest of this class uses (this engine's handle, still valid).
      */
     public void abandon(BorrowedImage image) {
-        synchronized (this.swapchainLock) {
+        this.swapchainAccess.lock();
+        try {
             if (image == null || image.owner != this || !image.isValid()) {
                 return;
             }
             image.invalidate();
             this.liveHandles.remove(image);
             this.borrowAbandoned = true;
+        } finally {
+            this.swapchainAccess.unlock();
         }
     }
 
@@ -310,10 +319,13 @@ public final class PresentEngine {
      * by reading it, so the rebuild it asks for is requested once, not on every frame that follows).
      */
     public boolean borrowAbandoned() {
-        synchronized (this.swapchainLock) {
+        this.swapchainAccess.lock();
+        try {
             boolean abandoned = this.borrowAbandoned;
             this.borrowAbandoned = false;
             return abandoned;
+        } finally {
+            this.swapchainAccess.unlock();
         }
     }
 
@@ -354,15 +366,16 @@ public final class PresentEngine {
      *         surface for a surface rebuild; neither lends an image)
      */
     public BorrowedImage acquireNextImage(long acquireSemaphore, int frameSlot) {
-        synchronized (this.swapchainLock) {
-            if (this.device == null || this.swapchain == VK_NULL_HANDLE) {
-                this.lastAcquireResult = VK_ERROR_OUT_OF_DATE_KHR;
-                return null;
-            }
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                IntBuffer index = stack.mallocInt(1);
-                int result = vkAcquireNextImageKHR(this.device, this.swapchain, Long.MAX_VALUE, acquireSemaphore,
-                        VK_NULL_HANDLE, index);
+        if (this.device == null || this.swapchain == VK_NULL_HANDLE) {
+            this.lastAcquireResult = VK_ERROR_OUT_OF_DATE_KHR;
+            return null;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer index = stack.mallocInt(1);
+            int result = this.swapchainAccess.acquire(timeout -> vkAcquireNextImageKHR(this.device, this.swapchain,
+                    timeout, acquireSemaphore, VK_NULL_HANDLE, index));
+            this.swapchainAccess.lock();
+            try {
                 this.lastAcquireResult = result;
                 if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
                     return null;
@@ -380,6 +393,8 @@ public final class PresentEngine {
                         frameSlot, this.generation, initialLayout);
                 this.liveHandles.add(handle);
                 return handle;
+            } finally {
+                this.swapchainAccess.unlock();
             }
         }
     }
@@ -395,7 +410,8 @@ public final class PresentEngine {
      *         violation the caller must not paper over
      */
     public int present(BorrowedImage image, long waitSemaphore) {
-        synchronized (this.swapchainLock) {
+        this.swapchainAccess.lock();
+        try {
             checkLiveHandle(image);
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default()
@@ -410,6 +426,8 @@ public final class PresentEngine {
                 releaseHandle(image);
                 return result;
             }
+        } finally {
+            this.swapchainAccess.unlock();
         }
     }
 
@@ -528,6 +546,11 @@ public final class PresentEngine {
             this.presents++;
             return vkQueuePresentKHR(this.queue, present);
         }
+    }
+
+    /** {@return the host-access guard every acquire and present of the window's swapchain goes through}. */
+    public SwapchainAccess swapchainAccess() {
+        return this.swapchainAccess;
     }
 
     /** {@return how many presents this engine has attempted} (a failed submit attempts none). */
