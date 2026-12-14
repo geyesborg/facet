@@ -1068,6 +1068,9 @@ public final class VulkanSwapchain {
      * rather than as a sentence the caller would have to re-read.
      */
     public static final class CreationOutcome {
+        /** In: the swapchain being replaced on a reused surface. The creation owns it from here, whatever the outcome. */
+        long previousSwapchain;
+
         /** Set when the attempt stopped because the surface pins a 0x0 extent (a minimised window). */
         public boolean awaitingSurfaceSize;
         /** Set when the attempt stopped because the window is still in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR). */
@@ -1788,6 +1791,9 @@ public final class VulkanSwapchain {
                 // for a caller that has nothing to delete it with, on exactly the configuration the audit names
                 // (present unsupported on the chosen queue family), which is also the path BH-19 will make reachable
                 // when another candidate is considered. Released here so the next candidate starts clean.
+                if (outcome.previousSwapchain != VK_NULL_HANDLE) {
+                    vkDestroySwapchainKHR(context.device(), outcome.previousSwapchain, null);
+                }
                 vkDestroySurfaceKHR(context.instance(), surface, null);
                 if (!forcedUnsupported) {
                     outcome.presentUnsupported = true;
@@ -1797,6 +1803,7 @@ public final class VulkanSwapchain {
         }
 
         VulkanSwapchain swapchain = new VulkanSwapchain(context, surface, platform, window);
+        swapchain.previous = outcome.previousSwapchain;
         try {
             if (!swapchain.createSwapchain(width, height, reasons)) {
                 if (swapchain.creationAwaitingSurfaceSize) {
@@ -2103,6 +2110,7 @@ public final class VulkanSwapchain {
      * and the caller's ensure remain the fallback, exactly as when this entry did not exist.
      */
     boolean loadingExtentDrifted() {
+        releasePreviousWhenReplaced();
         facet$noteLoadingExtentDrift();
         return this.rebuildNeeded || this.surfaceLost;
     }
@@ -4059,6 +4067,35 @@ public final class VulkanSwapchain {
         return detached;
     }
 
+    /**
+     * Hands the swapchain itself to the next one, which names it as its {@code oldSwapchain} and keeps it until its own
+     * first frames are out. Destroying it first leaves the window with nothing to show, which is a black flash.
+     */
+    long detachSwapchain() {
+        long detached = this.swapchain;
+        this.swapchain = VK_NULL_HANDLE;
+        return detached;
+    }
+
+    /** The swapchain this one replaced, still holding the picture on the window; see {@link #detachSwapchain}. */
+    private long previous;
+    private int previousKeptFor;
+    private static final int PREVIOUS_KEPT_FOR = 3;
+
+    /** Once per presented frame or loading tick, on the client thread. */
+    private void releasePreviousWhenReplaced() {
+        if (this.previous != VK_NULL_HANDLE && ++this.previousKeptFor > PREVIOUS_KEPT_FOR) {
+            releasePrevious();
+        }
+    }
+
+    private void releasePrevious() {
+        if (this.previous != VK_NULL_HANDLE) {
+            vkDestroySwapchainKHR(this.context.device(), this.previous, null);
+            this.previous = VK_NULL_HANDLE;
+        }
+    }
+
     public void delete() {
         delete(false);
     }
@@ -4143,6 +4180,7 @@ public final class VulkanSwapchain {
             this.imageInitialized = null;
             this.imageInitializationFailed = null;
         }
+        releasePrevious();
         if (this.swapchain != VK_NULL_HANDLE) {
             vkDestroySwapchainKHR(this.context.device(), this.swapchain, null);
             this.swapchain = VK_NULL_HANDLE;
@@ -4209,6 +4247,7 @@ public final class VulkanSwapchain {
      * fallback for a surface that pins no extent; a pinned one answers for itself.
      */
     public boolean matchesSurfaceExtent(int framebufferWidth, int framebufferHeight) {
+        releasePreviousWhenReplaced();
         long now = System.nanoTime();
         if (framebufferWidth == this.extentCacheFramebufferWidth
                 && framebufferHeight == this.extentCacheFramebufferHeight
@@ -4505,7 +4544,7 @@ public final class VulkanSwapchain {
                     .compositeAlpha(compositeAlpha)
                     .presentMode(this.presentMode)
                     .clipped(true)
-                    .oldSwapchain(VK_NULL_HANDLE);
+                    .oldSwapchain(this.previous);
             LongBuffer handle = stack.mallocLong(1);
             // The argument values are recorded next to the call: LWJGL's generated checks throw a
             // NullPointerException when a buffer it considers required is null, and a bare frame list does not say

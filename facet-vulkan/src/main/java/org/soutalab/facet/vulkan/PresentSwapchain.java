@@ -61,6 +61,8 @@ final class PresentSwapchain {
     /** A surface kept across a rebuild: it belongs to the window, and recreating it breaks Wayland's explicit sync. */
     private long reusableSurface;
     private long reusableSurfaceWindow;
+    /** The swapchain last shown on {@link #reusableSurface}; it keeps its picture up until the next one presents. */
+    private long replacedSwapchain;
 
     /**
      * A surface-lost drop is waiting for its recreation: set by the drop, cleared by the creation
@@ -92,6 +94,7 @@ final class PresentSwapchain {
             // and sway closes the connection on it.
             this.reusableSurface = funnel.swapchain.detachSurface();
             this.reusableSurfaceWindow = window;
+            this.replacedSwapchain = funnel.swapchain.detachSwapchain();
         }
         funnel.swapchain.delete();
         funnel.swapchain = null;
@@ -345,6 +348,10 @@ final class PresentSwapchain {
         this.reusableSurface = 0L;
         this.reusableSurfaceWindow = 0L;
         VulkanSwapchain.CreationOutcome creationOutcome = new VulkanSwapchain.CreationOutcome();
+        if (adopt != 0L) {
+            creationOutcome.previousSwapchain = this.replacedSwapchain;
+            this.replacedSwapchain = 0L;
+        }
         funnel.swapchain = VulkanSwapchain.create(frame.context, window, framebufferWidth, framebufferHeight, reasons, adopt,
                 creationOutcome);
         if (funnel.swapchain != null) {
