@@ -551,6 +551,13 @@ public final class VulkanGlTexture {
      */
     private int reachHeldByMinFilter = -1;
     /**
+     * The sampler the last parameter change replaced, and what it was built from. The game switches the block atlas
+     * back and forth between two filters several times a frame; with only one sampler every switch was a
+     * vkCreateSampler, a deferred destroy and a retire note that resets unrelated descriptor caches.
+     */
+    private long spareSampler;
+    private SamplerConfig spareSamplerConfig;
+    /**
      * BH-32: the anisotropy this texture's sampler is asked for - the value the game recorded in
      * {@code GL_TEXTURE_MAX_ANISOTROPY_EXT}, read by {@link #confirmSamplerStateFromRecord} like
      * the filters and wrap above. GL's initial value is 1.0 (no anisotropic filtering), which is
@@ -3503,6 +3510,7 @@ public final class VulkanGlTexture {
         float prevAnisotropy = this.samplerAnisotropy;
         int reachWas = this.samplerMaxLod;
         int prevReachHeldByMinFilter = this.reachHeldByMinFilter;
+        SamplerConfig replaced = samplerConfig();
         this.wrapRepeatU = repeatU;
         this.wrapRepeatV = repeatV;
         this.nearestFilter = magNearest;
@@ -3513,9 +3521,11 @@ public final class VulkanGlTexture {
             this.samplerMaxLod = desiredReach;
         }
         holdReach(nonMipmapMinFilter, reachWas);
+        SamplerConfig wanted = samplerConfig();
+        boolean swapped = this.spareSampler != 0L && wanted.equals(this.spareSamplerConfig);
         long createdSampler;
         try {
-            createdSampler = createSamplerHandle();
+            createdSampler = swapped ? this.spareSampler : createSamplerHandle();
         } catch (RuntimeException failure) {
             this.wrapRepeatU = prevWrapRepeatU;
             this.wrapRepeatV = prevWrapRepeatV;
@@ -3527,7 +3537,12 @@ public final class VulkanGlTexture {
             this.reachHeldByMinFilter = prevReachHeldByMinFilter;
             throw failure;
         }
-        retireSampler();
+        if (!swapped) {
+            retireSampler(this.spareSampler);
+        }
+        // The sampler being replaced stays alive as the spare, so the sets that name it stay valid too.
+        this.spareSampler = this.sampler;
+        this.spareSamplerConfig = replaced;
         this.sampler = createdSampler;
         this.confirmedParameterVersion = parameterVersion;
         if (minRecorded) {
@@ -3549,7 +3564,10 @@ public final class VulkanGlTexture {
         }
         this.generation++;
         facet$noteHandlesChanged();
-        System.out.println("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " repeatU=" + repeatU
+        if (swapped) {
+            return;
+        }
+        FacetLogLimiter.emit("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " repeatU=" + repeatU
                 + " repeatV=" + repeatV + " mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
                 + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
                 + " mipmapMode=" + (this.mipmapNearest ? "NEAREST" : "LINEAR") + " maxLod=" + this.samplerMaxLod
@@ -3595,13 +3613,26 @@ public final class VulkanGlTexture {
      * still open, can name it (E2E-E leg e2ee-amd10: "VkSampler ... was destroyed which was used by VkDescriptorSet").
      */
     private void retireSampler() {
-        if (this.sampler != 0L) {
-            final long retiredSampler = this.sampler;
+        retireSampler(this.sampler);
+        this.sampler = 0L;
+    }
+
+    private void retireSampler(long retiredSampler) {
+        if (retiredSampler != 0L) {
             final VkDevice device = this.context.device();
             this.context.noteImageViewRetired(retiredSampler);
             VulkanRetireQueue.retire(device.address(), () -> org.lwjgl.vulkan.VK10.vkDestroySampler(device, retiredSampler, null));
-            this.sampler = 0L;
         }
+    }
+
+    /** Everything a texture-parameter change can move in {@link #createSamplerHandle}. */
+    private record SamplerConfig(boolean repeatU, boolean repeatV, boolean magNearest, boolean minNearest,
+            boolean mipmapNearest, float anisotropy, int maxLod) {
+    }
+
+    private SamplerConfig samplerConfig() {
+        return new SamplerConfig(this.wrapRepeatU, this.wrapRepeatV, this.nearestFilter, this.nearestMinFilter,
+                this.mipmapNearest, this.samplerAnisotropy, this.samplerMaxLod);
     }
 
     /**
@@ -3799,6 +3830,8 @@ public final class VulkanGlTexture {
         // The shared layout fact is dropped with the last wrapper that named the image, so a later image that reuses
         // the handle starts from its own declaration rather than from a retired one (audit N05).
         releaseForeignImage();
+        retireSampler(this.spareSampler);
+        this.spareSampler = 0L;
         if (sampler != 0L) {
             final long retiredSampler = sampler;
             context.noteImageViewRetired(retiredSampler);

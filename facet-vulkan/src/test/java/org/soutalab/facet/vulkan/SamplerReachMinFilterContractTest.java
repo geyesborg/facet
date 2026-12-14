@@ -1,10 +1,12 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.opengl.GL11;
 
 import java.lang.reflect.Field;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * The title-screen panorama's sampler reach (2026-12-11): the cube faces record GL_NEAREST and the
@@ -56,6 +58,67 @@ class SamplerReachMinFilterContractTest {
         Field held = VulkanGlTexture.class.getDeclaredField("reachHeldByMinFilter");
         held.setAccessible(true);
         assertEquals(4, held.getInt(texture), "the deepest content is what the next mipmap filter restores");
+    }
+
+    /**
+     * The block atlas in a world: items and particles switch it to GL_NEAREST, terrain switches it back, several
+     * times a frame. Driven through the production record and confirmation; with no device, any vkCreateSampler
+     * or retire after the first pair exists would throw.
+     */
+    @Test
+    void flippingBetweenTwoFiltersReusesBothSamplersAndKeepsTheReach() throws Exception {
+        int name = 987_001;
+        TextureParameterRecord record = VulkanTextureRegistry.captureStore().parameters();
+        record.set(name, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST, "test");
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        set(texture, "mipLevels", 13);
+        set(texture, "samplerMaxLod", 4);
+        setBoolean(texture, "nearestFilter");
+        setBoolean(texture, "nearestMinFilter");
+        setBoolean(texture, "wrapRepeatU");
+        setBoolean(texture, "wrapRepeatV");
+        setLong(texture, "sampler", 40L);
+        // The first switch builds the second sampler; stand in for that one build.
+        setLong(texture, "spareSampler", 10L);
+        Object current = config(texture);
+        set(texture, "samplerMaxLod", 0);
+        setObject(texture, "spareSamplerConfig", config(texture));
+        set(texture, "samplerMaxLod", 4);
+        assertEquals(current, config(texture));
+
+        for (int frame = 0; frame < 3; frame++) {
+            long keyBefore = texture.key();
+            record.set(name, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST, "test");
+            texture.confirmSamplerStateFromRecord(name);
+            assertEquals(10L, texture.sampler());
+            assertEquals(0, texture.samplerMaxLod());
+            assertNotEquals(keyBefore, texture.key(), "a descriptor keyed on the other sampler is rewritten");
+
+            record.set(name, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST_MIPMAP_LINEAR, "test");
+            texture.confirmSamplerStateFromRecord(name);
+            assertEquals(40L, texture.sampler());
+            assertEquals(4, texture.samplerMaxLod(), "the game's own levels are readable again at once");
+        }
+    }
+
+    private static Object config(VulkanGlTexture texture) throws Exception {
+        var method = VulkanGlTexture.class.getDeclaredMethod("samplerConfig");
+        method.setAccessible(true);
+        return method.invoke(texture);
+    }
+
+    private static void setBoolean(VulkanGlTexture texture, String name) throws Exception {
+        setObject(texture, name, true);
+    }
+
+    private static void setLong(VulkanGlTexture texture, String name, long value) throws Exception {
+        setObject(texture, name, value);
+    }
+
+    private static void setObject(VulkanGlTexture texture, String name, Object value) throws Exception {
+        Field field = VulkanGlTexture.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(texture, value);
     }
 
     private static void set(VulkanGlTexture texture, String name, int value) throws Exception {
