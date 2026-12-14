@@ -8730,16 +8730,40 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // mirror and no published image, and the minimap sampled black), while the
         // registration junction is where the name-to-pair association is made. The
         // publish is idempotent over the same image.
+        // Gate (issue #1683, q-facet-v040-1787): registration runs on every raw bind, so the
+        // unconditional publish above repeated the full publication (validate, route,
+        // ensureChainPair + initializeChainPairForSampling, registry publish) for every
+        // raw framebuffer on every frame - measured +1.391ms P50 on the RX/BSL fixed point
+        // when aa3f15f17 landed (point 202 P50=5.982ms -> point 203 P50=7.373ms). Publish
+        // once per (colour name, identity, extent) tuple: a successful publish is recorded,
+        // repeats over the same tuple are skipped, and a refused publish is not recorded so
+        // the next registration retries it. The pair image a tuple resolves to is stable
+        // while the tuple is (the pair is only re-ensured on a tuple change, above), and the
+        // sampling-side publications remain unconditional, so a pair recreated under an
+        // unchanged tuple is still published at the sampling site that needs it.
         if (color != 0 && colorExtent != null && colorExtent.length >= 2
                 && colorExtent[0] > 0 && colorExtent[1] > 0) {
-            facet$publishFramebufferColorTexture(color, identity,
-                    new long[] {color, colorExtent[0], colorExtent[1]});
+            long[] published = this.rawPublishedColorTuples.get(framebuffer);
+            boolean alreadyPublished = published != null && published.length == 4
+                    && published[0] == color && published[1] == identity
+                    && published[2] == colorExtent[0] && published[3] == colorExtent[1];
+            if (!alreadyPublished
+                    && facet$publishFramebufferColorTexture(color, identity,
+                            new long[] {color, colorExtent[0], colorExtent[1]})) {
+                this.rawPublishedColorTuples.put(framebuffer,
+                        new long[] {color, identity, colorExtent[0], colorExtent[1]});
+            }
         }
     }
 
 
     /** Last registered (colour, depth, colour extent, depth extent, shared?, format class) per raw name. */
     final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]> rawRegisteredTargets =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]>();
+
+
+    /** Last successfully published (colour name, identity, colour extent) per raw framebuffer name (issue #1683 gate). */
+    final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]> rawPublishedColorTuples =
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<long[]>();
 
 
