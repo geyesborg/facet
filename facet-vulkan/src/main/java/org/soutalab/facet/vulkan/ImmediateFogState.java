@@ -381,15 +381,12 @@ public final class ImmediateFogState {
         } else {
             mode = 2; // GL_EXP, which is also GlStateManager.FogState's default
         }
-        boolean planar;
-        if (DISTANCE_PLANAR) {
-            planar = true;
-        } else if (DISTANCE_AUTO) {
-            planar = !this.radialRequested;
-        } else {
-            planar = false; // radial
-        }
-        return mode + (planar ? 16 : 0); // shape 2 = planar, and 2 << 3 = 16
+        return mode + (planarDistance() ? 16 : 0); // shape 2 = planar, and 2 << 3 = 16
+    }
+
+    /** {@return whether the fog coordinate is the eye-space depth instead of the distance from the eye}. */
+    public boolean planarDistance() {
+        return DISTANCE_PLANAR || DISTANCE_AUTO && !this.radialRequested;
     }
 
     /** The last array handed out; never mutated, so a group holding it keeps the values it was captured with. */

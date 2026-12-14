@@ -27,11 +27,14 @@ import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.stacks.FogStateStack;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
+import org.soutalab.facet.glcompat.states.FogState;
 import org.soutalab.facet.glcompat.states.TextureUnitArray;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
 import org.soutalab.facet.vulkan.GlsmImmediateState;
+import org.soutalab.facet.vulkan.ImmediateFogState;
 import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
 import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
@@ -352,6 +355,7 @@ public final class DirectGlStateTracker {
             // disableLighting(). Without this seed, Lane 3 FFP guns shade dark/flicker black and
             // aircraft glow parts stay lit instead of unlit.
             syncLightingFromImmediate(immediate);
+            syncFog(ImmediateFogState.current());
             GLStateManager.seedCurrentColor(
                     immediate.colorRed(), immediate.colorGreen(),
                     immediate.colorBlue(), immediate.colorAlpha());
@@ -413,6 +417,38 @@ public final class DirectGlStateTracker {
             GLStateManager.bumpLightingGeneration();
         }
         lightingSyncCount++;
+    }
+
+    /**
+     * Seeds the GLSM fog from the game's. Every {@code GlStateManager} and {@code glFog} call lands in the game's
+     * fog owner only, so a generated program never had fog: Advanced Rocketry's sky dome, a display list drawn
+     * with fog on, ended in a hard edge at the horizon. Value-guarded like the lighting seed.
+     */
+    private static void syncFog(ImmediateFogState game) {
+        GLStateManager.getFogMode().setEnabled(game.enabled());
+        if (!game.enabled()) {
+            return;
+        }
+        float[] color = game.getFogColor();
+        int distance = game.planarDistance() ? FogState.DISTANCE_EYE_PLANE_ABS : FogState.DISTANCE_EYE_RADIAL;
+        FogStateStack fog = GLStateManager.getFogState();
+        if (fog.getFogMode() == game.glMode() && fog.getFogDistanceMode() == distance
+                && fog.getDensity() == game.getFogDensity() && fog.getStart() == game.getFogStart()
+                && fog.getEnd() == game.getFogEnd() && fog.getFogAlpha() == game.colorAlpha()
+                && fog.getFogColor().equals(color[0], color[1], color[2])) {
+            return;
+        }
+        // Written directly: the glFog entrances would record the values into a display list being compiled.
+        fog.beforeModify();
+        fog.setFogMode(game.glMode());
+        fog.setFogDistanceMode(distance);
+        fog.setDensity(game.getFogDensity());
+        fog.setStart(game.getFogStart());
+        fog.setEnd(game.getFogEnd());
+        fog.setFogAlpha(game.colorAlpha());
+        fog.getFogColor().set(color[0], color[1], color[2]);
+        fog.getFogColorBuffer().put(0, color[0]).put(1, color[1]).put(2, color[2]).put(3, game.colorAlpha());
+        GLStateManager.ctx().fragmentGeneration++;
     }
 
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
