@@ -153,7 +153,10 @@ public abstract class RenderGlobalAnchorMixin {
                 TileEntityRendererDispatcher.instance.preDrawBatch();
                 for (var te : this.setTileEntities) {
                     if (te.shouldRenderInPass(pass)) {
-                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                        // #1735 follow-up (1859): the drive goes through the driver's
+                        // timed seat so this loop's per-class cost (Fairy Lights'
+                        // FenceFastenerRepresentative above all) joins the census.
+                        facet$driver().renderSetTileBlockEntityTimed(te, partialTicks, pass);
                         facet$driver().noteMainPassBlockEntityDriven(te);
                     }
                 }

@@ -368,14 +368,23 @@ public final class FacetTerrainDriver {
     private final org.soutalab.facet.core.frame.StaticBlockEntityBake.Census staticBeBakeCensus =
             new org.soutalab.facet.core.frame.StaticBlockEntityBake.Census();
     /**
-     * #1735 per-class block-entity render census: TE class name -> {count, totalNanos, maxNanos}
-     * over {@code TileEntityRendererDispatcher.render} calls, accumulated only while the pass
-     * split timings are on (the leg harness switch), so a normal frame pays one boolean check.
-     * Cumulative for the life of the driver; printed as FACET_BE_CENSUS lines.
+     * #1735 per-class block-entity render census, extended by the 1859 follow-up to
+     * every drive seat: key is seat + render pass + TE class name -> {count, totalNanos,
+     * maxNanos} over {@code TileEntityRendererDispatcher.render} calls, where seat is
+     * {@code main} ({@link #renderBlockEntities}), {@code setTile} (the RenderGlobal
+     * mixin seat's {@code setTileEntities} loop, home of Fairy Lights'
+     * {@code FenceFastenerRepresentative}) or {@code shadow} (the shadow supply
+     * sweep's re-drive). Accumulated only while the pass split timings are on (the
+     * leg harness switch), so a normal frame pays one boolean check. Cumulative for
+     * the life of the driver; printed as FACET_BE_CENSUS lines, whose {@code flTotalMs}
+     * field is the single Fairy Lights total: every seat and pass summed over the
+     * {@code BlockEntityFastener} and {@code FenceFastenerRepresentative} classes.
      */
     private final java.util.HashMap<String, long[]> beCensus = new java.util.HashMap<>();
     private long beCensusFrames;
     private long beCensusDrivenTotal;
+    private long beCensusSetTileDriven;
+    private long beCensusShadowDriven;
     private int beCensusSincePrint;
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
@@ -3560,16 +3569,9 @@ public final class FacetTerrainDriver {
      * renderers (see {@link #walkLoadedTileEntities}).
      */
 
-    /** Times one dispatcher render into the #1735 census (no-op unless the census is on). */
-    private void renderBlockEntityTimed(TileEntity te, float partialTicks, boolean census) {
-        if (!census) {
-            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
-            return;
-        }
-        long start = System.nanoTime();
-        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
-        long elapsed = System.nanoTime() - start;
-        String key = te.getClass().getName();
+    /** Records one timed dispatcher render into the #1735 census under its seat and pass. */
+    private void noteBeCensus(String seat, int pass, TileEntity te, long elapsed) {
+        String key = seat + '|' + pass + '|' + te.getClass().getName();
         long[] slot = beCensus.get(key);
         if (slot == null) {
             slot = new long[3];
@@ -3582,19 +3584,107 @@ public final class FacetTerrainDriver {
         }
     }
 
-    /** Emits the cumulative #1735 census line: driven TE total plus the top classes by total time. */
+    private static boolean isFairyLightsFastenerClass(String className) {
+        return className.endsWith(".BlockEntityFastener")
+                || className.endsWith(".FenceFastenerRepresentative");
+    }
+
+    /** Times one main-seat dispatcher render into the #1735 census (untimed unless the census is on). */
+    private void renderBlockEntityTimed(TileEntity te, float partialTicks, boolean census, int pass) {
+        if (!census) {
+            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+            return;
+        }
+        long start = System.nanoTime();
+        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+        noteBeCensus("main", pass, te, System.nanoTime() - start);
+    }
+
+    /**
+     * Times one {@code setTileEntities}-seat dispatcher render into the #1735 census:
+     * the RenderGlobal mixin seat calls this for its loop, which is where Fairy
+     * Lights' {@code FenceFastenerRepresentative} (one dummy TE whose renderer draws
+     * every fence fastener in the client) is driven - outside the main census seat
+     * until this follow-up. The census gate is read here so the seat pays one
+     * boolean check per drive while the census is off.
+     */
+    public void renderSetTileBlockEntityTimed(TileEntity te, float partialTicks, int pass) {
+        if (!org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
+            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+            return;
+        }
+        long start = System.nanoTime();
+        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+        noteBeCensus("setTile", pass, te, System.nanoTime() - start);
+        beCensusSetTileDriven++;
+    }
+
+    /** Times one shadow-sweep dispatcher render into the #1735 census (seat {@code shadow}). */
+    private void renderShadowBlockEntityTimed(TileEntity te, float partialTicks, int pass, boolean census) {
+        if (!census) {
+            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+            return;
+        }
+        long start = System.nanoTime();
+        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+        noteBeCensus("shadow", pass, te, System.nanoTime() - start);
+        beCensusShadowDriven++;
+    }
+
+    /**
+     * Emits the cumulative #1735 census line: driven TE totals per seat, the render
+     * total split by seat and by render pass, the single Fairy Lights total
+     * ({@code flTotalMs}/{@code flN}: BlockEntityFastener + FenceFastenerRepresentative
+     * over every seat and pass, shadow re-drives included), plus the top classes by
+     * total time with their seat and pass in the key.
+     */
     private void printBeCensus(int pass) {
         java.util.ArrayList<java.util.Map.Entry<String, long[]>> entries =
                 new java.util.ArrayList<>(beCensus.entrySet());
         entries.sort((a, b) -> Long.compare(b.getValue()[1], a.getValue()[1]));
         long totalNanos = 0L;
+        long flNanos = 0L;
+        long flCount = 0L;
+        java.util.HashMap<String, long[]> seatTotals = new java.util.HashMap<>();
+        java.util.TreeMap<Integer, long[]> passTotals = new java.util.TreeMap<>();
         for (java.util.Map.Entry<String, long[]> e : entries) {
-            totalNanos += e.getValue()[1];
+            long[] v = e.getValue();
+            totalNanos += v[1];
+            String key = e.getKey();
+            int firstSep = key.indexOf('|');
+            int secondSep = key.indexOf('|', firstSep + 1);
+            String seat = key.substring(0, firstSep);
+            int entryPass = Integer.parseInt(key.substring(firstSep + 1, secondSep));
+            String className = key.substring(secondSep + 1);
+            long[] seatSlot = seatTotals.computeIfAbsent(seat, k -> new long[2]);
+            seatSlot[0] += v[0];
+            seatSlot[1] += v[1];
+            long[] passSlot = passTotals.computeIfAbsent(entryPass, k -> new long[2]);
+            passSlot[0] += v[0];
+            passSlot[1] += v[1];
+            if (isFairyLightsFastenerClass(className)) {
+                flCount += v[0];
+                flNanos += v[1];
+            }
         }
         StringBuilder line = new StringBuilder("[Facet] FACET_BE_CENSUS pass=").append(pass)
                 .append(" frames=").append(beCensusFrames)
                 .append(" drivenTotal=").append(beCensusDrivenTotal)
-                .append(" renderTotalMs=").append(totalNanos / 1_000_000L);
+                .append(" setTileDriven=").append(beCensusSetTileDriven)
+                .append(" shadowDriven=").append(beCensusShadowDriven)
+                .append(" renderTotalMs=").append(totalNanos / 1_000_000L)
+                .append(" flTotalMs=").append(flNanos / 1_000_000L)
+                .append(" flN=").append(flCount);
+        for (java.util.Map.Entry<String, long[]> e : seatTotals.entrySet()) {
+            line.append(" seat_").append(e.getKey())
+                    .append(":n=").append(e.getValue()[0])
+                    .append(",ms=").append(e.getValue()[1] / 1_000_000L);
+        }
+        for (java.util.Map.Entry<Integer, long[]> e : passTotals.entrySet()) {
+            line.append(" pass").append(e.getKey())
+                    .append(":n=").append(e.getValue()[0])
+                    .append(",ms=").append(e.getValue()[1] / 1_000_000L);
+        }
         int shown = 0;
         for (java.util.Map.Entry<String, long[]> e : entries) {
             if (shown++ >= 12) {
@@ -3639,7 +3729,7 @@ public final class FacetTerrainDriver {
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
-                        renderBlockEntityTimed(te, partialTicks, beCensusOn);
+                        renderBlockEntityTimed(te, partialTicks, beCensusOn, pass);
                     }
                 }
             });
@@ -3685,7 +3775,7 @@ public final class FacetTerrainDriver {
                     }
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
-                        renderBlockEntityTimed(te, partialTicks, beCensusOn);
+                        renderBlockEntityTimed(te, partialTicks, beCensusOn, pass);
                     }
                 }
             }
@@ -3694,7 +3784,7 @@ public final class FacetTerrainDriver {
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
                     if (shouldInvokeStaticBeTesr(te)) {
-                        renderBlockEntityTimed(te, partialTicks, beCensusOn);
+                        renderBlockEntityTimed(te, partialTicks, beCensusOn, pass);
                     }
                 }
             }
@@ -3820,13 +3910,14 @@ public final class FacetTerrainDriver {
             Iterable<TileEntity> extraCandidates,
             org.soutalab.facet.vulkan.pack.Lane2CaptureSession session) {
         boolean[] batchOpen = {false};
+        boolean censusOn = org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled();
         ShadowSweepOutcome outcome = sweepShadowSupply(shadowCamera, pass, extraCandidates,
                 session, te -> {
                     if (!batchOpen[0]) {
                         TileEntityRendererDispatcher.instance.preDrawBatch();
                         batchOpen[0] = true;
                     }
-                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    renderShadowBlockEntityTimed(te, partialTicks, pass, censusOn);
                 });
         if (batchOpen[0]) {
             TileEntityRendererDispatcher.instance.drawBatch(pass);
