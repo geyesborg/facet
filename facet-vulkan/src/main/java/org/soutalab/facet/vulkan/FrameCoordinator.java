@@ -746,11 +746,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * Step 3): the context's flush records pending copies into it through the supplier the backend
      * installed. Null on every other seat - before begin, after the buffer is ended, on a stalled frame
      * whose buffer was never begun - which is what keeps those flushes on the standalone submit.
+     * <p>
+     * The copies and their barriers are invalid inside a rendering instance. {@code commandState} knows this
+     * class's own passes but not the main instance the converter holds open between direct GL draws, so that one
+     * is ended here; the next direct draw resumes it.
      */
     VkCommandBuffer facet$openFrameCommandBuffer() {
-        return this.frameBufferOpen && !this.gpuStalled && this.commandState != null
-                && this.commandState.recording() && !this.commandState.inRenderPass()
-                ? this.commandBuffer : null;
+        if (!this.frameBufferOpen || this.gpuStalled || this.commandState == null
+                || !this.commandState.recording() || this.commandState.inRenderPass()) {
+            return null;
+        }
+        DirectGlFrameBridge.closeConverterRendering(this.commandBuffer);
+        return this.commandBuffer;
     }
 
     public static boolean captureActiveAny() {
