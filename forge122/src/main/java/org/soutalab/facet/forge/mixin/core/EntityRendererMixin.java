@@ -61,14 +61,24 @@ public abstract class EntityRendererMixin {
     @Inject(method = "func_181560_a", at = @At("RETURN"), require = 0)
     private void facet$frameEnd(float partialTicks, long finishTimeNano,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
-        org.soutalab.facet.vulkan.FramePassTimings.endFrame();
-        // The FFP layer's frame clocks advance from ShaderManager.endFrame, and this
-        // bracket is its caller: without the call the FfpMatrixDump window clock never
-        // leaves frame 0, so its Frame window could only ever match the process's
-        // first frame. A clock must never break the frame it counts.
+        // The post-world rest glue's frame-end bracket (q-facet-v040-1770, issue
+        // #1654): this return hook runs inside the tail instrument's post-world
+        // span with no bracket of its own, so its CPU filed as unnamed glue.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_FRAME_END);
         try {
-            org.soutalab.facet.glcompat.ffp.ShaderManager.endFrame();
-        } catch (Throwable ignored) {
+            org.soutalab.facet.vulkan.FramePassTimings.endFrame();
+            // The FFP layer's frame clocks advance from ShaderManager.endFrame, and this
+            // bracket is its caller: without the call the FfpMatrixDump window clock never
+            // leaves frame 0, so its Frame window could only ever match the process's
+            // first frame. A clock must never break the frame it counts.
+            try {
+                org.soutalab.facet.glcompat.ffp.ShaderManager.endFrame();
+            } catch (Throwable ignored) {
+            }
+        } finally {
+            org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                    org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_FRAME_END);
         }
     }
 

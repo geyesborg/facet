@@ -65,11 +65,23 @@ public abstract class GuiIngameMixin {
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FrameBudgetTimings.renderStageBracketEnd(
                 org.soutalab.facet.vulkan.FrameBudgetTimings.RENDER_BRACKET_GUI);
-        org.soutalab.facet.vulkan.FramePassTimings.end("gui");
-        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameEnd(
-                System.nanoTime() - this.facet$guiHeadNanos);
-        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
-            org.soutalab.facet.vulkan.GuiTexTrace.windowEnd();
+        // The post-world rest glue's HUD-tail bracket (q-facet-v040-1770, issue
+        // #1654): everything this hook runs after the GUI bracket closes - the
+        // pass-timing close, the HUD cache's frame end and the texture trace's
+        // window close - sits inside the tail instrument's post-world span with
+        // no bracket of its own, so its CPU filed as unnamed glue.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketBegin(
+                org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_HUD_TAIL);
+        try {
+            org.soutalab.facet.vulkan.FramePassTimings.end("gui");
+            org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameEnd(
+                    System.nanoTime() - this.facet$guiHeadNanos);
+            if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+                org.soutalab.facet.vulkan.GuiTexTrace.windowEnd();
+            }
+        } finally {
+            org.soutalab.facet.vulkan.FrameBudgetTimings.glueBracketEnd(
+                    org.soutalab.facet.vulkan.FrameBudgetTimings.GLUE_BRACKET_HUD_TAIL);
         }
     }
 }

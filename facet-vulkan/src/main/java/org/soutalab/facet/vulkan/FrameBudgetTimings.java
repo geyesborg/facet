@@ -657,6 +657,27 @@ public final class FrameBudgetTimings {
     private static final long[] restBracketCpu = new long[2];
     /** Present-borrow state observed by the current tail interval's closing blit. */
     private static int restBorrowState = BORROW_NONE;
+    /**
+     * The rest glue's own split (q-facet-v040-1770, issue #1654): the accumulated
+     * client CPU of the frame-end, toast-draw and HUD-tail brackets inside the
+     * current tail interval, filed beside the rest split for
+     * {@link FrameTailTimings}' {@code loopTailGlueCpuMs}. The three brackets wrap
+     * the only Facet-owned seats the static census found inside the post-world
+     * span that no existing bracket names (see {@link FrameTailTimings#glueSegments}).
+     */
+    private static final long[] loopGlueFrameEndCpuRing = new long[CAPACITY];
+    private static final long[] loopGlueToastCpuRing = new long[CAPACITY];
+    private static final long[] loopGlueHudTailCpuRing = new long[CAPACITY];
+    private static final long[] loopGlueRestCpuRing = new long[CAPACITY];
+    /** Bracket kinds for {@link #glueBracketBegin(int)}: frame end, toast draw, HUD tail. */
+    public static final int GLUE_BRACKET_FRAME_END = 0;
+    public static final int GLUE_BRACKET_TOAST = 1;
+    public static final int GLUE_BRACKET_HUD_TAIL = 2;
+    /** Open-bracket CPU stamps and depths, per glue bracket kind; only the outermost pair measures. */
+    private static final long[] glueBracketStartCpu = {-1L, -1L, -1L};
+    private static final int[] glueBracketDepth = new int[3];
+    /** Accumulated bracket CPU inside the current tail interval, per glue kind; 0 when it never ran. */
+    private static final long[] glueBracketCpu = new long[3];
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -774,6 +795,21 @@ public final class FrameBudgetTimings {
                 loopRestGlueCpuRing[slot]};
     }
 
+    /**
+     * {@return the most recently filed tail sample's rest glue split}, in
+     * {@link FrameTailTimings#glueSegments} order (frameEnd, toast, hudTail,
+     * rest) - or all -1 when no tail sample has been filed yet, or its glue
+     * was unmeasured.
+     */
+    static long[] lastGlueCpu() {
+        if (loopTailSamples <= 0) {
+            return new long[] {-1L, -1L, -1L, -1L};
+        }
+        int slot = (loopTailSamples - 1) % CAPACITY;
+        return new long[] {loopGlueFrameEndCpuRing[slot], loopGlueToastCpuRing[slot],
+                loopGlueHudTailCpuRing[slot], loopGlueRestCpuRing[slot]};
+    }
+
     /** {@return the most recently filed tail sample's present-borrow state}, or -1 when none. */
     static int lastRestBorrow() {
         if (loopTailSamples <= 0) {
@@ -810,6 +846,37 @@ public final class FrameBudgetTimings {
                 restBracketCpu[kind] += endCpu - restBracketStartCpu[kind];
             }
             restBracketStartCpu[kind] = -1L;
+        }
+    }
+
+    /**
+     * Opens one of the rest glue's named brackets (frame end, toast draw, HUD
+     * tail) for CPU accumulation inside the current tail interval. Called from
+     * the mixin seats that run those calls, on the client thread. Nested pairs
+     * of one kind measure only at the outermost pair. A no-op while no tail
+     * interval is open or the tail instrument is unarmed.
+     */
+    public static void glueBracketBegin(int kind) {
+        if (loopBoundaryNanos == 0L || !FrameTailTimings.armed()
+                || kind < 0 || kind >= glueBracketDepth.length) {
+            return;
+        }
+        if (glueBracketDepth[kind]++ == 0) {
+            glueBracketStartCpu[kind] = WinHeadSlowTimings.currentThreadCpuNanos();
+        }
+    }
+
+    /** Closes a bracket opened by {@link #glueBracketBegin(int)}; see it for the nesting rule. */
+    public static void glueBracketEnd(int kind) {
+        if (kind < 0 || kind >= glueBracketDepth.length || glueBracketDepth[kind] <= 0) {
+            return;
+        }
+        if (--glueBracketDepth[kind] == 0 && glueBracketStartCpu[kind] >= 0L) {
+            long endCpu = WinHeadSlowTimings.currentThreadCpuNanos();
+            if (endCpu >= glueBracketStartCpu[kind]) {
+                glueBracketCpu[kind] += endCpu - glueBracketStartCpu[kind];
+            }
+            glueBracketStartCpu[kind] = -1L;
         }
     }
 
@@ -1038,6 +1105,9 @@ public final class FrameBudgetTimings {
         java.util.Arrays.fill(restBracketDepth, 0);
         java.util.Arrays.fill(restBracketCpu, 0L);
         restBorrowState = BORROW_NONE;
+        java.util.Arrays.fill(glueBracketStartCpu, -1L);
+        java.util.Arrays.fill(glueBracketDepth, 0);
+        java.util.Arrays.fill(glueBracketCpu, 0L);
         if (loopOutsideSamples > 0 && loopOutsideSamples % REPORT_EVERY_FRAMES == 0
                 && loopSpanLines < MAX_LINES) {
             loopSpanLines++;
@@ -1093,6 +1163,13 @@ public final class FrameBudgetTimings {
                 loopRestBlitCpuRing[slot] = restCpu[0];
                 loopRestFmlEndCpuRing[slot] = restCpu[1];
                 loopRestGlueCpuRing[slot] = restCpu[2];
+                long[] glueCpu = FrameTailTimings.glueSegments(restCpu[2],
+                        glueBracketCpu[GLUE_BRACKET_FRAME_END], glueBracketCpu[GLUE_BRACKET_TOAST],
+                        glueBracketCpu[GLUE_BRACKET_HUD_TAIL]);
+                loopGlueFrameEndCpuRing[slot] = glueCpu[0];
+                loopGlueToastCpuRing[slot] = glueCpu[1];
+                loopGlueHudTailCpuRing[slot] = glueCpu[2];
+                loopGlueRestCpuRing[slot] = glueCpu[3];
                 loopRestBorrowRing[slot] = restBorrowState;
                 renderStageWorldEndCpu = -1L;
                 tailStageCpuStart = -1L;
