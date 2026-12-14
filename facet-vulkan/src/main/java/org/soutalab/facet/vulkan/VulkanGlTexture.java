@@ -604,13 +604,14 @@ public final class VulkanGlTexture {
      * The owner's window into the image is not visible here - the off-target colour image is cleared by a transfer,
      * drawn into as a colour attachment and sampled or written by the post chain's fragment shaders - so the barrier
      * that moves it names all of them. Both masks are the same set because either direction can follow any of those
-     * uses. Every access flag below is supported by at least one of the named stages, which is what validation
-     * checks (VUID-VkImageMemoryBarrier-srcAccessMask-02815 and its destination twin).
+     * uses; a pass that loads its attachment also reads it. Every access flag below is supported by at least one of
+     * the named stages, which is what validation checks (VUID-VkImageMemoryBarrier-srcAccessMask-02815 and its destination twin).
      */
     private static final int WORKING_STAGES = VK_PIPELINE_STAGE_TRANSFER_BIT
             | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    private static final int WORKING_ACCESS = VK_ACCESS_TRANSFER_WRITE_BIT
-            | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    static final int WORKING_ACCESS = VK_ACCESS_TRANSFER_WRITE_BIT
+            | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+            | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
 
     /**
      * The depth twin of {@link #WORKING_STAGES} / {@link #WORKING_ACCESS}: a published depth image is written by
