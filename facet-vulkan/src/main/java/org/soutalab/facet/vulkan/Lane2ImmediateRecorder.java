@@ -9485,6 +9485,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             barrier.get(0).subresourceRange()
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+            BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
             org.lwjgl.vulkan.VkBufferImageCopy.Buffer region =
@@ -9501,6 +9502,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     .dstAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
                     .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
                     .newLayout(layout);
+            BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier);
         } catch (RuntimeException | LinkageError failure) {
