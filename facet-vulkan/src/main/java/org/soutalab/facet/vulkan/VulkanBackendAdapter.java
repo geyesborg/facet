@@ -261,13 +261,23 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
 
     public boolean showLoadingInBackground(LoadingScreenSurface.Painter painter, long intervalNanos) {
         if (!this.windowBackend || this.frameCoordinator.gpuStalled) return false;
+        this.loadingDrag.start();
         FacetWindow.sdlPumpEvents();
+        this.loadingDrag.follow();
         if (FacetWindow.sdl()) CopyReadSide.refreshLoadingSize(FacetWindow.liveSdlPixels());
         return this.loadingSurface.showInBackground(this.context,
                 () -> ensureSwapchain() ? this.funnel.swapchain : null, this.funnel.swapchain, painter, intervalNanos);
     }
 
+    private final LoadingWindowDrag loadingDrag = new LoadingWindowDrag();
+
+    /** {@return whether the player is dragging the loading window}, which wants a tick for every frame it moves. */
+    public boolean loadingWindowDragged() {
+        return this.loadingDrag.active();
+    }
+
     public void finishLoadingProgress() {
+        this.loadingDrag.stop();
         this.loadingSurface.finish(() -> this.frameCoordinator.settleGpu("loading screen finished"));
         // Do not carry the last splash measurement into the menu.
         if (FacetWindow.sdl()) CopyReadSide.refreshLoadingSize(null);

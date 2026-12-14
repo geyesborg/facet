@@ -28,6 +28,9 @@ import org.soutalab.facet.vulkan.VulkanBackendAdapter;
  */
 public final class FacetLoadingProgress {
     private static final long BACKGROUND_INTERVAL_NANOS = 33_000_000L;
+    /** Between two looks at the window's messages while the worker draws: a click is noticed this soon. */
+    private static final long BACKGROUND_TICK_NANOS = 33_000_000L;
+    private static final long DRAG_TICK_NANOS = 8_000_000L;
     private static boolean active;
     private static boolean refreshing;
     private static long nextRefresh;
@@ -146,6 +149,7 @@ public final class FacetLoadingProgress {
         VulkanBackendAdapter backend = (VulkanBackendAdapter) current;
         if (!backend.facet$isWindowBackend() || mc.displayWidth <= 0 || mc.displayHeight <= 0) return;
         refreshing = true;
+        boolean background = false;
         long frameStart = System.nanoTime();
         try {
             if (!clsRead) {
@@ -154,6 +158,7 @@ public final class FacetLoadingProgress {
                         openResource(mc, new ResourceLocation(namespace, path)));
             }
             if (showInBackground(mc, backend)) {
+                background = true;
                 presented++;
                 return;
             }
@@ -242,8 +247,11 @@ public final class FacetLoadingProgress {
             // startup wall clock on rendering and hashing splash frames.
             long took = System.nanoTime() - frameStart;
             // A frame the present worker draws costs this thread only the tick.
-            long interval = cls == null ? 100_000_000L : Math.max(100_000_000L, cls.intervalNanos());
-            nextRefresh = System.nanoTime() + Math.max(interval, 16L * took);
+            long interval = background
+                    ? (backend.loadingWindowDragged() ? DRAG_TICK_NANOS : BACKGROUND_TICK_NANOS)
+                    : cls == null ? 100_000_000L : Math.max(100_000_000L, cls.intervalNanos());
+            // A drag step that rebuilds the swapchain leaves at least as long for loading.
+            nextRefresh = System.nanoTime() + Math.max(interval, background ? took : 16L * took);
         }
     }
 
