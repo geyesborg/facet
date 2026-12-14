@@ -302,10 +302,12 @@ public final class VulkanImmediateBlockRecordsPipeline {
             }
             long set = handle.get(0);
             VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
+            texture.facet$issueQueuedUploads();
             image.get(0).imageLayout(texture.samplingLayout())
                     .imageView(texture.view())
                     .sampler(texture.sampler());
             VkDescriptorImageInfo.Buffer lightImage = VkDescriptorImageInfo.calloc(1, stack);
+            lightmap.facet$issueQueuedUploads();
             lightImage.get(0).imageLayout(lightmap.samplingLayout())
                     .imageView(lightmap.view())
                     .sampler(lightmap.sampler());

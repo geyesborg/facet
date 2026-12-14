@@ -510,6 +510,7 @@ public final class VulkanImmediateItemRecordsPipeline {
                 return 0L;
             }
             VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
+            texture.facet$issueQueuedUploads();
             image.get(0).imageLayout(texture.samplingLayout())
                     .imageView(texture.view())
                     .sampler(texture.sampler());
@@ -594,10 +595,12 @@ public final class VulkanImmediateItemRecordsPipeline {
                 return 0L;
             }
             VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
+            texture.facet$issueQueuedUploads();
             image.get(0).imageLayout(texture.samplingLayout())
                     .imageView(texture.view())
                     .sampler(texture.sampler());
             VkDescriptorImageInfo.Buffer lightImage = VkDescriptorImageInfo.calloc(1, stack);
+            lightmap.facet$issueQueuedUploads();
             lightImage.get(0).imageLayout(lightmap.samplingLayout())
                     .imageView(lightmap.view())
                     .sampler(lightmap.sampler());

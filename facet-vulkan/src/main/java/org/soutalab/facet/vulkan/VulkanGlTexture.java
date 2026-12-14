@@ -3290,6 +3290,13 @@ public final class VulkanGlTexture {
         return ((this.view * 31L) ^ this.generation) * 31L + samplingLayout();
     }
 
+    /** Puts this texture's queued pixels ahead of the draw a descriptor is being written for. */
+    void facet$issueQueuedUploads() {
+        if (context != null) {
+            context.facet$issueTextureUploadsFor(this.image);
+        }
+    }
+
     /** Marks this wrapper as standing for one of the renderer's pair images; see {@link #samplingLayout()}. */
     public void notePairImage(boolean pairImage) {
         this.pairImage = pairImage;

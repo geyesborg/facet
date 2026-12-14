@@ -847,6 +847,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 refuseDraw(FEEDBACK, "sampler " + i + " aliases the draw attachment");
                 return null;
             }
+            texture.facet$issueQueuedUploads();
             resolved[i] = new ResolvedSampler(image, texture.view(), texture.sampler(),
                     texture.samplingLayout(), texture.isExternal() ? texture : null);
             if (i == 1 && org.soutalab.facet.core.DebugProps.bool("facet.debug.samplerResolve")
