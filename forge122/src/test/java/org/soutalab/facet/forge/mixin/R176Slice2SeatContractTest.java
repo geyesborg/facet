@@ -55,7 +55,7 @@ class R176Slice2SeatContractTest {
         assertTrue(setTileEnd > seat && sweep > setTileEnd && lightmap > sweep,
                 "the sweep sits after the setTileEntities drive and before disableLightmap");
         int render = mixin.indexOf(
-                "TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);", seat);
+                "renderSetTileBlockEntityTimed(te, partialTicks, pass);", seat);
         int note = mixin.indexOf("noteMainPassBlockEntityDriven(te)", seat);
         assertTrue(render > seat && note > render,
                 "the setTileEntities drive is recorded into the driven set");
@@ -84,7 +84,7 @@ class R176Slice2SeatContractTest {
         int seat = driver.indexOf("public void renderBlockEntities(ICamera camera, float partialTicks)");
         assertTrue(seat >= 0, "the block-entity drive was not found");
         int clear = driver.indexOf("mainDrivenBlockEntities.clear();", seat);
-        int render = driver.indexOf("TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);", seat);
+        int render = driver.indexOf("renderBlockEntityTimed(te, partialTicks, beCensusOn, pass);", seat);
         assertTrue(clear > seat && render > clear,
                 "the driven set is cleared at the pass head, before any drive can record into it");
         assertTrue(driver.contains("Collections.newSetFromMap(new IdentityHashMap<>())"),
