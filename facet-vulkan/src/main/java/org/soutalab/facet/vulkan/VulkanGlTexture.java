@@ -5872,10 +5872,15 @@ public final class VulkanGlTexture {
                 // Reused across ticks and freed in delete() so steady-state animation ticks do not calloc/free per level.
                 VkBufferImageCopy.Buffer copies = this.deferredCopyScratch;
                 if (copies == null || copies.capacity() < maxRegions) {
+                    // Allocate the replacement before freeing the old buffer (hardening, issue #1626): if
+                    // calloc throws OutOfMemoryError after the free, the field would keep pointing at the
+                    // freed buffer and delete() would free it a second time. Allocating first leaves the
+                    // field holding the still-valid old buffer when the allocation fails.
+                    VkBufferImageCopy.Buffer fresh = VkBufferImageCopy.calloc(maxRegions);
                     if (copies != null) {
                         copies.free();
                     }
-                    copies = VkBufferImageCopy.calloc(maxRegions);
+                    copies = fresh;
                     this.deferredCopyScratch = copies;
                 }
                 for (int level = 0; level < depth; level++) {

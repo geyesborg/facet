@@ -188,10 +188,19 @@ public final class IndexedDrawCapture {
             }
             if (tightSrc && sharedSrcStride != tightStride) tightSrc = false;
 
-            vertexData = MemoryUtilities.memAlloc(vertexCount * tightStride);
+            // A-42 hardening (issue #1626): the copy below is already long, so size the allocation in long too.
+            // An int product wraps past 2 GiB of snapshot geometry and would hand memCopy a far larger extent
+            // than the wrapped, undersized buffer holds. Refuse such a capture instead of allocating a size
+            // the copy cannot honour (same shape as PR #1628's rgbaOf guard).
+            final long vertexBytes = (long) vertexCount * tightStride;
+            if (vertexBytes > Integer.MAX_VALUE) {
+                GLStateManager.warnOnce("vtx-alloc-overflow", "[IndexedDrawCapture] vertex extent {} bytes exceeds the allocatable range - skipping", vertexBytes);
+                return null;
+            }
+            vertexData = MemoryUtilities.memAlloc((int) vertexBytes);
             final long dstAddr = MemoryUtilities.memAddress0(vertexData);
             if (tightSrc) {
-                MemoryUtilities.memCopy(sharedSrcBase, dstAddr, (long) vertexCount * tightStride);
+                MemoryUtilities.memCopy(sharedSrcBase, dstAddr, vertexBytes);
             } else {
                 for (int a = 0; a < enabledCount; a++) {
                     final AttribSnapshot.AttribDesc d = snap.get(locations[a]);
@@ -207,12 +216,23 @@ public final class IndexedDrawCapture {
             final int bakedIndexCount;
             if (mode == GL11.GL_QUADS) {
                 final int quadCount = indicesCount / 4;
-                bakedIndexCount = quadCount * 6;
+                // A-42 sibling: quadCount * 6 and the * 4 byte product below are int expressions too; size
+                // them in long and refuse past the allocatable range, same as the vertex extent above.
+                final long bakedCount = (long) quadCount * 6L;
+                if (bakedCount > Integer.MAX_VALUE / 4) {
+                    GLStateManager.warnOnce("idx-alloc-overflow", "[IndexedDrawCapture] baked index extent {} exceeds the allocatable range - skipping", bakedCount * 4L);
+                    return null;
+                }
+                bakedIndexCount = (int) bakedCount;
                 indexData = MemoryUtilities.memAlloc(bakedIndexCount * 4);
                 QuadConverter.triangulateQuads(indexSrcAddr, srcIndexType, MemoryUtilities.memAddress0(indexData), GL11.GL_UNSIGNED_INT, quadCount, minVtx);
                 bakedDrawMode = GL11.GL_TRIANGLES;
             } else {
                 bakedIndexCount = indicesCount;
+                if ((long) bakedIndexCount * 4L > Integer.MAX_VALUE) {
+                    GLStateManager.warnOnce("idx-alloc-overflow", "[IndexedDrawCapture] index extent {} bytes exceeds the allocatable range - skipping", (long) bakedIndexCount * 4L);
+                    return null;
+                }
                 indexData = MemoryUtilities.memAlloc(bakedIndexCount * 4);
                 QuadConverter.widenIndices(indexSrcAddr, srcIndexType, MemoryUtilities.memAddress0(indexData), GL11.GL_UNSIGNED_INT, indicesCount, minVtx);
                 bakedDrawMode = mode;

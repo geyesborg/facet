@@ -2509,10 +2509,15 @@ public final class VulkanTextureRegistry {
         }
         java.nio.ByteBuffer buffer = this.announceScratch[level];
         if (buffer == null || buffer.capacity() < bytes) {
+            // Allocate the replacement before freeing the old buffer (hardening, issue #1626): if memAlloc
+            // throws OutOfMemoryError after the free, the field would keep pointing at the freed buffer and
+            // the next announce (or the shutdown sweep) would free it a second time. Allocating first leaves
+            // the field holding the still-valid old buffer when the allocation fails.
+            java.nio.ByteBuffer fresh = org.lwjgl.system.MemoryUtil.memAlloc(Math.max(bytes, 1));
             if (buffer != null) {
                 org.lwjgl.system.MemoryUtil.memFree(buffer);
             }
-            buffer = org.lwjgl.system.MemoryUtil.memAlloc(Math.max(bytes, 1));
+            buffer = fresh;
             this.announceScratch[level] = buffer;
         }
         buffer.clear();
