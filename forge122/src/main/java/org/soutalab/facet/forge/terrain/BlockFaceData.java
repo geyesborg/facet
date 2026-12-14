@@ -289,6 +289,24 @@ public interface BlockFaceData {
         return false;
     }
 
+    /**
+     * Whether vanilla draws this state's model shifted by position ({@code Block.getOffset}): tall
+     * grass, flowers and the like. Only then does the mesher ask {@link #positionOffset}.
+     */
+    default boolean hasPositionOffset(int state) {
+        return false;
+    }
+
+    /**
+     * Writes the shift of this state's model at a world position into {@code out} (x, y, z in
+     * blocks). Called from the mesher's threads.
+     */
+    default void positionOffset(int state, int worldX, int worldY, int worldZ, float[] out) {
+        out[0] = 0.0f;
+        out[1] = 0.0f;
+        out[2] = 0.0f;
+    }
+
     /** Bit layout for {@link #cellBoardFlags(int)} used by {@link SectionMesher} board construction. */
     int BOARD_OCCL_MASK = 0x3F;           // bits 0..5: occludes(dir 0..5)
     int BOARD_FULL_CUBE = 1 << 6;         // bit 6: isFullCube

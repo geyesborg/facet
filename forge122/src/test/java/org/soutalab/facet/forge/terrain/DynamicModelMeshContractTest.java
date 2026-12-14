@@ -805,7 +805,7 @@ class DynamicModelMeshContractTest {
         return tables;
     }
 
-    private static ForgeBlockFaceData table(IBlockState... states) throws Exception {
+    static ForgeBlockFaceData table(IBlockState... states) throws Exception {
         Object tables = tables(states);
         Constructor<ForgeBlockFaceData> ctor = ForgeBlockFaceData.class.getDeclaredConstructor(
                 AtlasSpriteIndex.class, tables.getClass(),

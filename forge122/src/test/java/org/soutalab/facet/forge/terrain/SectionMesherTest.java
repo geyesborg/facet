@@ -79,6 +79,10 @@ class SectionMesherTest {
             int[] quadNormals = null;
             /** Per-quad signed-duplicate mark (#429 section 10); null = none. */
             boolean[] quadDuplicates = null;
+            /** The real table and its state id that answer for this row's position offset; null = none. */
+            BlockFaceData offsetSource = null;
+            int offsetState = 0;
+            boolean dynamic = false;
         }
 
         final Row[] rows = new Row[16];
@@ -273,6 +277,22 @@ class SectionMesherTest {
         @Override
         public int generalQuadCount(int state) {
             return rows[state].quads.length;
+        }
+
+        @Override
+        public boolean isDynamicModel(int state) {
+            return rows[state].dynamic;
+        }
+
+        @Override
+        public boolean hasPositionOffset(int state) {
+            Row row = rows[state];
+            return row.offsetSource != null && row.offsetSource.hasPositionOffset(row.offsetState);
+        }
+
+        @Override
+        public void positionOffset(int state, int worldX, int worldY, int worldZ, float[] out) {
+            rows[state].offsetSource.positionOffset(rows[state].offsetState, worldX, worldY, worldZ, out);
         }
 
         @Override
