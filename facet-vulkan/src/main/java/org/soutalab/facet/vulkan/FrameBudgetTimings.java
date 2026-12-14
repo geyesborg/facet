@@ -664,20 +664,37 @@ public final class FrameBudgetTimings {
      * {@link FrameTailTimings}' {@code loopTailGlueCpuMs}. The three brackets wrap
      * the only Facet-owned seats the static census found inside the post-world
      * span that no existing bracket names (see {@link FrameTailTimings#glueSegments}).
+     * The second census (q-facet-v040-1774) added three more: the unbind hint
+     * (whose target-change flush can do real recording work), the closing blit
+     * redirect's head (screenshot drain and borrow check, which run before the
+     * blit bracket opens and, on the borrow-live path, instead of it) and the
+     * swap point's prologue (the updateDisplay head work before the flush's
+     * swap stamp).
      */
     private static final long[] loopGlueFrameEndCpuRing = new long[CAPACITY];
     private static final long[] loopGlueToastCpuRing = new long[CAPACITY];
     private static final long[] loopGlueHudTailCpuRing = new long[CAPACITY];
+    private static final long[] loopGlueUnbindHintCpuRing = new long[CAPACITY];
+    private static final long[] loopGlueBlitHeadCpuRing = new long[CAPACITY];
+    private static final long[] loopGlueSwapPrologueCpuRing = new long[CAPACITY];
     private static final long[] loopGlueRestCpuRing = new long[CAPACITY];
-    /** Bracket kinds for {@link #glueBracketBegin(int)}: frame end, toast draw, HUD tail. */
+    /**
+     * Bracket kinds for {@link #glueBracketBegin(int)}: frame end, toast draw,
+     * HUD tail, plus the second census' three (q-facet-v040-1774, issue #1654):
+     * the framebuffer-unbind hint, the closing blit redirect's head and the
+     * swap point's prologue.
+     */
     public static final int GLUE_BRACKET_FRAME_END = 0;
     public static final int GLUE_BRACKET_TOAST = 1;
     public static final int GLUE_BRACKET_HUD_TAIL = 2;
+    public static final int GLUE_BRACKET_UNBIND_HINT = 3;
+    public static final int GLUE_BRACKET_BLIT_HEAD = 4;
+    public static final int GLUE_BRACKET_SWAP_PROLOGUE = 5;
     /** Open-bracket CPU stamps and depths, per glue bracket kind; only the outermost pair measures. */
-    private static final long[] glueBracketStartCpu = {-1L, -1L, -1L};
-    private static final int[] glueBracketDepth = new int[3];
+    private static final long[] glueBracketStartCpu = {-1L, -1L, -1L, -1L, -1L, -1L};
+    private static final int[] glueBracketDepth = new int[6];
     /** Accumulated bracket CPU inside the current tail interval, per glue kind; 0 when it never ran. */
-    private static final long[] glueBracketCpu = new long[3];
+    private static final long[] glueBracketCpu = new long[6];
     /** Outside parts accumulated since the last filed outside sample. */
     private static long outsidePacingPending;
     private static long outsideEventsPending;
@@ -798,16 +815,18 @@ public final class FrameBudgetTimings {
     /**
      * {@return the most recently filed tail sample's rest glue split}, in
      * {@link FrameTailTimings#glueSegments} order (frameEnd, toast, hudTail,
-     * rest) - or all -1 when no tail sample has been filed yet, or its glue
-     * was unmeasured.
+     * unbindHint, blitHead, swapPrologue, rest) - or all -1 when no tail
+     * sample has been filed yet, or its glue was unmeasured.
      */
     static long[] lastGlueCpu() {
         if (loopTailSamples <= 0) {
-            return new long[] {-1L, -1L, -1L, -1L};
+            return new long[] {-1L, -1L, -1L, -1L, -1L, -1L, -1L};
         }
         int slot = (loopTailSamples - 1) % CAPACITY;
         return new long[] {loopGlueFrameEndCpuRing[slot], loopGlueToastCpuRing[slot],
-                loopGlueHudTailCpuRing[slot], loopGlueRestCpuRing[slot]};
+                loopGlueHudTailCpuRing[slot], loopGlueUnbindHintCpuRing[slot],
+                loopGlueBlitHeadCpuRing[slot], loopGlueSwapPrologueCpuRing[slot],
+                loopGlueRestCpuRing[slot]};
     }
 
     /** {@return the most recently filed tail sample's present-borrow state}, or -1 when none. */
@@ -1165,11 +1184,15 @@ public final class FrameBudgetTimings {
                 loopRestGlueCpuRing[slot] = restCpu[2];
                 long[] glueCpu = FrameTailTimings.glueSegments(restCpu[2],
                         glueBracketCpu[GLUE_BRACKET_FRAME_END], glueBracketCpu[GLUE_BRACKET_TOAST],
-                        glueBracketCpu[GLUE_BRACKET_HUD_TAIL]);
+                        glueBracketCpu[GLUE_BRACKET_HUD_TAIL], glueBracketCpu[GLUE_BRACKET_UNBIND_HINT],
+                        glueBracketCpu[GLUE_BRACKET_BLIT_HEAD], glueBracketCpu[GLUE_BRACKET_SWAP_PROLOGUE]);
                 loopGlueFrameEndCpuRing[slot] = glueCpu[0];
                 loopGlueToastCpuRing[slot] = glueCpu[1];
                 loopGlueHudTailCpuRing[slot] = glueCpu[2];
-                loopGlueRestCpuRing[slot] = glueCpu[3];
+                loopGlueUnbindHintCpuRing[slot] = glueCpu[3];
+                loopGlueBlitHeadCpuRing[slot] = glueCpu[4];
+                loopGlueSwapPrologueCpuRing[slot] = glueCpu[5];
+                loopGlueRestCpuRing[slot] = glueCpu[6];
                 loopRestBorrowRing[slot] = restBorrowState;
                 renderStageWorldEndCpu = -1L;
                 tailStageCpuStart = -1L;

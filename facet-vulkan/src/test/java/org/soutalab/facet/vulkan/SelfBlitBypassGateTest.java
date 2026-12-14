@@ -67,7 +67,11 @@ class SelfBlitBypassGateTest {
         String mixin = read(MIXIN);
         int redirect = mixin.indexOf("private void facet$timedFramebufferRender");
         assertTrue(redirect >= 0, "the runGameLoop framebufferRender redirect must exist");
-        String body = mixin.substring(redirect, redirect + 2400);
+        // 3000 since q-facet-v040-1774: the redirect's head now also opens
+        // the glue blit-head bracket (a no-op while the tail instrument is
+        // unarmed), which lengthens the head without changing the guarantee
+        // pinned here.
+        String body = mixin.substring(redirect, redirect + 3000);
         assertTrue(body.contains("fb.framebufferRender(width, height);"),
                 "the ordinary path still issues the composite");
         assertTrue(body.contains("GameLoopTiming.blitStarted();")
