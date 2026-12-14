@@ -530,6 +530,13 @@ final class PresentSwapchain {
         if (funnel.facet$recordingOpen()) {
             return;
         }
+        // 0. The game is still loading. Mods open a frame recording while they initialise and the game
+        //    submits it seconds later; a resize in between rebuilds the swapchain, and the submission would then
+        //    draw into, and wait on the acquire of, an image that no longer exists.
+        if (LoadingScreenSurface.loading()) {
+            facet$noteBorrowBypass("loading");
+            return;
+        }
         // Borrow bypass conditions (designer audit 2026-11-25, section 1 Stage 1): a borrowed image is
         // the swapchain's own - it was created without SAMPLED usage - so a frame whose colour must be
         // sampled keeps its own image and takes the composed present. The conditions are named here, at
