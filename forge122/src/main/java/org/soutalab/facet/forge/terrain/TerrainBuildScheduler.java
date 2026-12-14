@@ -53,6 +53,15 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     private final ThreadLocal<byte[][]> lightRuleScratch = ThreadLocal.withInitial(() ->
             new byte[][]{new byte[WorldSectionSnapshot.VOLUME], new byte[WorldSectionSnapshot.VOLUME]});
     private final int meshThreads;
+    // Per-build timing instrument (q-facet-v040-1834): queue wait / preMesh / mesh service,
+    // aggregated lock-free; read by the driver census via buildTimingCensusFragment().
+    private final java.util.concurrent.atomic.AtomicLong timingDone=new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong timingQueueWaitNanos=new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong timingQueueWaitMaxNanos=new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong timingPreMeshNanos=new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong timingMeshNanos=new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong timingMeshMaxNanos=new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong timingCancelledQueued=new java.util.concurrent.atomic.AtomicLong();
 
     public TerrainBuildScheduler() {
         this(Math.max(2, Runtime.getRuntime().availableProcessors() - 2));
@@ -144,8 +153,14 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     public CompletableFuture<MeshBuffers> build(WorldSectionSnapshot snapshot, BlockFaceData data,
                                                 MesherOptions options, Runnable preMesh) {
         CompletableFuture<MeshBuffers> future = new CompletableFuture<>();
+        final long enqueuedNanos = System.nanoTime();
         meshPool.execute(() -> {
+            final long startedNanos = System.nanoTime();
+            long queueWait = startedNanos - enqueuedNanos;
+            timingQueueWaitNanos.addAndGet(queueWait);
+            timingQueueWaitMaxNanos.accumulateAndGet(queueWait, Math::max);
             if (future.isCancelled()) {
+                timingCancelledQueued.incrementAndGet();
                 // Cancelled while queued: nothing is checked out, nothing to return.
                 return;
             }
@@ -155,9 +170,12 @@ public final class TerrainBuildScheduler implements AutoCloseable {
             } else {
                 out = new MeshBuffers();
             }
+            long preMeshNanos = 0L;
             try {
                 if (preMesh != null) {
+                    long preMeshStart = System.nanoTime();
                     preMesh.run();
+                    preMeshNanos = System.nanoTime() - preMeshStart;
                 }
                 byte[][] scratch = lightRuleScratch.get();
                 snapshot.applyRenderLightRule(scratch[0], scratch[1]);
@@ -180,6 +198,11 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 future.completeExceptionally(failure);
                 return;
             }
+            long meshNanos = System.nanoTime() - startedNanos - preMeshNanos;
+            timingPreMeshNanos.addAndGet(preMeshNanos);
+            timingMeshNanos.addAndGet(meshNanos);
+            timingMeshMaxNanos.accumulateAndGet(meshNanos, Math::max);
+            timingDone.incrementAndGet();
             if (!future.complete(out)) {
                 // Cancelled while meshing (F-7): the future refuses the buffers, so
                 // they return to the pool here instead of being dropped with the
@@ -188,6 +211,21 @@ public final class TerrainBuildScheduler implements AutoCloseable {
             }
         });
         return future;
+    }
+
+    /** Census fragment for the per-build timing instrument: averages/maxima in ms over completed builds. */
+    public String buildTimingCensusFragment() {
+        long done = timingDone.get();
+        if (done == 0) {
+            return " meshDone=0 meshCancelledQueued=" + timingCancelledQueued.get();
+        }
+        return " meshDone=" + done
+                + " meshQueueWaitMsAvg=" + (timingQueueWaitNanos.get() / done / 1_000_000L)
+                + " meshQueueWaitMsMax=" + (timingQueueWaitMaxNanos.get() / 1_000_000L)
+                + " meshPreMeshMsAvg=" + (timingPreMeshNanos.get() / done / 1_000_000L)
+                + " meshServiceMsAvg=" + (timingMeshNanos.get() / done / 1_000_000L)
+                + " meshServiceMsMax=" + (timingMeshMaxNanos.get() / 1_000_000L)
+                + " meshCancelledQueued=" + timingCancelledQueued.get();
     }
 
     /** Returns buffers to the pool after the consumer has copied the geometry out, bounded by {@link #maxPooledBuffers}. */
