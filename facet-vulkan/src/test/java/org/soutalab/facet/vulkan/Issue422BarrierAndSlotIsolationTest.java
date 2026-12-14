@@ -37,6 +37,14 @@ class Issue422BarrierAndSlotIsolationTest {
     }
 
     @Test
+    void theFirstAcquireWaitsInTheStagesThePresentAcquireIsWaitedForIn() {
+        int waited = VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK10.VK_PIPELINE_STAGE_TRANSFER_BIT;
+        assertEquals(waited, GllessFrameTarget.layoutBarrierSourceStages(false, true) & waited);
+        assertEquals(0, GllessFrameTarget.layoutBarrierSourceStages(false, true)
+                & VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT);
+    }
+
+    @Test
     void subsequentAcquireAndReleaseCarryFullColorAndDepthAccessMasks() {
         int[] colorAcquire = GllessFrameTarget.layoutBarrierAccessMasks(false, false, false);
         assertTrue((colorAcquire[0] & VK10.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT) != 0);
