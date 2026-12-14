@@ -7,6 +7,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -120,5 +121,46 @@ class TextureUploadGateTest {
                 TextureUploadService.Urgency.DEFERRABLE,
                 new TextureUploadService.Region(0, 0, 1, 0, 0, 0, 1, 1, 1), 0x1000L, 100L, 5);
         assertEquals(5, chained.imageLevels);
+    }
+
+    @Test
+    void aDrawnImagesUploadGoesOutPastTheBudgetAndWhatStandsBehindItKeepsWaiting() {
+        TextureUploadService service = new TextureUploadService(4096L, 1L);
+        FakeSubmitter submitter = new FakeSubmitter();
+        TextureUploadService.UploadRequest ahead = request(11L, 100L, TextureUploadService.Urgency.DEFERRABLE);
+        TextureUploadService.UploadRequest first = request(12L, 200L, TextureUploadService.Urgency.DEFERRABLE);
+        TextureUploadService.UploadRequest second = request(12L, 300L, TextureUploadService.Urgency.DEFERRABLE);
+        TextureUploadService.UploadRequest behind = request(13L, 400L, TextureUploadService.Urgency.DEFERRABLE);
+        service.enqueue(ahead);
+        service.enqueue(first);
+        service.enqueue(second);
+        service.enqueue(behind);
+
+        assertEquals(second, service.lastQueuedFor(12L));
+        assertNull(service.lastQueuedFor(99L));
+        TextureUploadService.FlushResult result = service.flush(0L, submitter,
+                TextureUploadService.throughRequest(second, request -> false));
+
+        assertEquals(3, result.requestsSubmitted());
+        assertFalse(service.isQueued(first));
+        assertFalse(service.isQueued(second));
+        assertTrue(service.isQueued(behind));
+    }
+
+    @Test
+    void theGateStaysOpenToTheDrawnUploadWhenStagingSpaceSplitsTheBatch() {
+        TextureUploadService service = new TextureUploadService(300L, 1L);
+        FakeSubmitter submitter = new FakeSubmitter();
+        TextureUploadService.UploadRequest ahead = request(11L, 200L, TextureUploadService.Urgency.DEFERRABLE);
+        TextureUploadService.UploadRequest drawn = request(12L, 200L, TextureUploadService.Urgency.DEFERRABLE);
+        service.enqueue(ahead);
+        service.enqueue(drawn);
+        TextureUploadService.DeferralGate gate = TextureUploadService.throughRequest(drawn, request -> false);
+
+        service.flush(0L, submitter, gate);
+        assertTrue(service.isQueued(drawn), "no space until the first batch completes");
+
+        service.flush(100L, submitter, gate);
+        assertFalse(service.isQueued(drawn));
     }
 }

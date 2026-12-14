@@ -405,6 +405,34 @@ public final class TextureUploadService {
         }
     }
 
+    /** {@return the last queued request naming {@code image}}, or null when none is queued. */
+    public UploadRequest lastQueuedFor(long image) {
+        java.util.Iterator<UploadRequest> it = this.queue.descendingIterator();
+        while (it.hasNext()) {
+            UploadRequest request = it.next();
+            if (request.image == image) {
+                return request;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * {@return a gate that lets everything up to and including {@code last} through, then asks {@code gate}}. The
+     * queue is strictly first in, first out, so what stands ahead of a request goes with it; what stands behind it
+     * keeps waiting for the budget.
+     */
+    static DeferralGate throughRequest(UploadRequest last, DeferralGate gate) {
+        boolean[] passed = { false };
+        return request -> {
+            if (request == last) {
+                passed[0] = true;
+                return true;
+            }
+            return !passed[0] || gate.mayIssue(request);
+        };
+    }
+
     /** {@return whether this exact request instance is still queued} (identity, not equality). */
     public boolean isQueued(UploadRequest request) {
         for (UploadRequest queued : this.queue) {

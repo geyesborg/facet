@@ -1337,6 +1337,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
             }
             long fillView = facet$jmTileFillView(texture);
             VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
+            texture.facet$issueQueuedUploads();
             image.get(0).imageLayout(texture.samplingLayout())
                     .imageView(fillView != 0L ? fillView : texture.view())
                     .sampler(texture.sampler());
@@ -1443,10 +1444,12 @@ public final class VulkanImmediateTextureRecordsPipeline {
             }
             long fillView = facet$jmTileFillView(texture);
             VkDescriptorImageInfo.Buffer textureImage = VkDescriptorImageInfo.calloc(1, stack);
+            texture.facet$issueQueuedUploads();
             textureImage.get(0).imageLayout(texture.samplingLayout())
                     .imageView(fillView != 0L ? fillView : texture.view())
                     .sampler(texture.sampler());
             VkDescriptorImageInfo.Buffer lightmapImage = VkDescriptorImageInfo.calloc(1, stack);
+            lightmap.facet$issueQueuedUploads();
             lightmapImage.get(0).imageLayout(lightmap.samplingLayout())
                     .imageView(lightmap.view())
                     .sampler(lightmap.sampler());

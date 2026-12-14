@@ -1252,6 +1252,11 @@ public final class VulkanContext {
      * the texture call sites and from the deferred poll's tail; re-entrant calls return.
      */
     public void facet$flushTextureUploads() {
+        facet$flushTextureUploads(this::facet$textureUploadMayIssue);
+    }
+
+    /** {@link #facet$flushTextureUploads()} under another gate. */
+    private void facet$flushTextureUploads(TextureUploadService.DeferralGate gate) {
         TextureUploadService service = this.textureUploadService;
         if (service == null || this.textureFlushDriving) {
             return;
@@ -1259,12 +1264,12 @@ public final class VulkanContext {
         this.textureFlushDriving = true;
         try {
             TextureUploadService.FlushResult result = service.flush(facet$textureUploadCompletedValue(),
-                    this::facet$submitTextureBatch, this::facet$textureUploadMayIssue);
+                    this::facet$submitTextureBatch, gate);
             int guard = 0;
             while (result.blockedOnValue() > 0L && guard++ < 64) {
                 facet$awaitTextureStamp(result.blockedOnValue());
                 result = service.flush(facet$textureUploadCompletedValue(),
-                        this::facet$submitTextureBatch, this::facet$textureUploadMayIssue);
+                        this::facet$submitTextureBatch, gate);
             }
         } finally {
             this.textureFlushDriving = false;
@@ -1413,6 +1418,30 @@ public final class VulkanContext {
                     + " bytes stayed queued behind the upload budget but its source bytes"
                     + " could not be snapshotted; refusing to defer against a caller-owned"
                     + " source buffer");
+        }
+    }
+
+    /**
+     * Issues the queued uploads of an image that is about to be drawn, whatever the budget says.
+     * <p>
+     * The budget may hold a picture back while nobody looks at it. Drawn before its upload, the image shows whatever
+     * its memory held before: on an integrated GPU, whose budget the menu's pictures do not fit, the first menu frame
+     * was the loading screen smeared over the panorama with blank buttons. Called where a descriptor is written, so a
+     * draw whose descriptor is cached pays nothing.
+     */
+    void facet$issueTextureUploadsFor(long image) {
+        TextureUploadService service = this.textureUploadService;
+        if (service == null || service.pendingRequests() == 0) {
+            return;
+        }
+        TextureUploadService.UploadRequest last = service.lastQueuedFor(image);
+        if (last == null) {
+            return;
+        }
+        facet$flushTextureUploads(TextureUploadService.throughRequest(last, this::facet$textureUploadMayIssue));
+        if (service.isQueued(last)) {
+            // No staging space left for it: the drain waits for the space, as every synchronous seat does.
+            facet$drainTextureUploads(() -> !service.isQueued(last));
         }
     }
 
