@@ -1636,7 +1636,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // (eliminating the separate SIMULTANEOUS_USE_BIT transition buffer on the hot path).
         int layoutBeforePresentFold = -1;
         GllessFrameTarget foldedTarget = null;
-        if (!SKIP_PRESENT && this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget
+        // #1608: keep the pinned composite layout through the post read. For this
+        // sample presentDirect records the transition after readback instead.
+        if (!SKIP_PRESENT && this.funnel.hudFrontFaceReadbackPostFrame < 0L
+                && this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget
                 && gllessTarget.hasLivePresentBorrow()) {
             int restingLayout = gllessTarget.colorImageLayout();
             if (restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
