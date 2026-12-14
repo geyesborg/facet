@@ -9280,6 +9280,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * (main render into the frame target, or a window-side writer) between owned reuses.
      * Called inside each record branch, after any {@code beginFrame} that can change the
      * destination identity, so the pin names the image the composite is about to write.
+     * The synchronous copy path only observes already-submitted work, so on a frame whose
+     * main render is still only recorded this reads the destination as the last submission
+     * left it - exactly the between-reuses state the upstream writer acts on; same-frame
+     * main-render writes land after this line and are separated by the {@code post} stage.
      */
     private void facet$hudFrontFaceReadbackPre() {
         if (this.hudFrontFaceReadbackPostFrame != this.frame.frame.frameId || this.frameTarget == null
