@@ -76,6 +76,7 @@ public final class ForgeSectionScanner {
     private static final int RAW_STATE_CACHE_MASK = 255;
     private static final byte RAW_FLAG_DYNAMIC = 1;
     private static final byte RAW_FLAG_FALLBACK = 2;
+    private static final byte RAW_FLAG_LIVE = 4;
     private static final IBlockState[] RAW_CACHE_STATES = new IBlockState[RAW_STATE_CACHE_MASK + 1];
     private static final int[] RAW_CACHE_IDS = new int[RAW_STATE_CACHE_MASK + 1];
     private static final byte[] RAW_CACHE_FLAGS = new byte[RAW_STATE_CACHE_MASK + 1];
@@ -261,11 +262,15 @@ public final class ForgeSectionScanner {
      * {@link RawSectionCache#releaseAll}; a capture that fails or throws releases them
      * here, so the fallback to the synchronous fill starts clean.
      * <p>
+     * Cells whose model (R-143) or custom tint handler (R-112) needs the live world are read
+     * here, one by one, for the built section only ({@link #captureLiveCells}); the mesher
+     * never emits the neighbours' cells, so a neighbour with such a state costs nothing.
+     * <p>
      * Falls back cleanly (returns {@code false}) whenever any state in the neighbourhood's
-     * palettes needs live-world access that cannot run on a cloned snapshot: modded dynamic
-     * models (R-143), TileEntity-bearing {@code getActualState} blocks, non-column-cacheable
-     * custom tint handlers (R-112), global registry palettes (&gt;256 states in one section),
-     * CTM biome capture, Fluidlogged API, or quickbench corpus capture. The fallback
+     * palettes needs live-world access that cannot run on a cloned snapshot:
+     * TileEntity-bearing {@code getActualState} blocks, global registry palettes
+     * (&gt;256 states in one section), CTM biome capture, Fluidlogged API, or quickbench
+     * corpus capture. The fallback
      * conditions are evaluated per section before its slice is installed - a section
      * that needs live-world access is never cached, and its presence fails the whole
      * capture exactly as before.
@@ -314,6 +319,7 @@ public final class ForgeSectionScanner {
                 return false;
             }
             captureStaticBlockEntities(snapshot, table, world, chunks, sectionX, sectionY, sectionZ);
+            captureLiveCells(raw, snapshot, table, world);
             return true;
         } catch (RuntimeException | Error failure) {
             // A capture that throws midway must not strand the holds it already took:
@@ -529,21 +535,30 @@ public final class ForgeSectionScanner {
                         cache.installSection(key, slice);
                     }
                     raw.heldSlices[(cx * 3 + cz) * 3 + sy] = slice;
-                    raw.storagePresent[cx][cz][sy] = slice.storagePresent;
-                    raw.storageNonEmpty[cx][cz][sy] = slice.storageNonEmpty;
-                    raw.bitsPerEntry[cx][cz][sy] = slice.bitsPerEntry;
-                    raw.backingLongs[cx][cz][sy] = slice.backingLongs;
-                    raw.backingLengths[cx][cz][sy] = slice.backingLength;
-                    raw.paletteStates[cx][cz][sy] = slice.paletteStates;
-                    raw.paletteDenseIds[cx][cz][sy] = slice.paletteDenseIds;
-                    raw.paletteDynamic[cx][cz][sy] = slice.paletteDynamic;
-                    raw.paletteLengths[cx][cz][sy] = slice.paletteLength;
-                    raw.skyLight[cx][cz][sy] = slice.skyLight;
-                    raw.blockLight[cx][cz][sy] = slice.blockLight;
+                    viewSlice(raw, slice, cx, cz, sy);
                 }
             }
         }
         return true;
+    }
+
+    /** Points one section of the neighbourhood at a slice. */
+    static void viewSlice(RawSectionNeighborhood raw, ClonedSectionSlice slice, int cx, int cz, int sy) {
+        raw.storagePresent[cx][cz][sy] = slice.storagePresent;
+        raw.storageNonEmpty[cx][cz][sy] = slice.storageNonEmpty;
+        raw.bitsPerEntry[cx][cz][sy] = slice.bitsPerEntry;
+        raw.backingLongs[cx][cz][sy] = slice.backingLongs;
+        raw.backingLengths[cx][cz][sy] = slice.backingLength;
+        raw.paletteStates[cx][cz][sy] = slice.paletteStates;
+        raw.paletteDenseIds[cx][cz][sy] = slice.paletteDenseIds;
+        raw.paletteDynamic[cx][cz][sy] = slice.paletteDynamic;
+        raw.paletteLive[cx][cz][sy] = slice.paletteLive;
+        raw.paletteLengths[cx][cz][sy] = slice.paletteLength;
+        raw.skyLight[cx][cz][sy] = slice.skyLight;
+        raw.blockLight[cx][cz][sy] = slice.blockLight;
+        if (cx == 1 && cz == 1 && sy == 1) {
+            raw.hasLive = slice.hasLive;
+        }
     }
 
     /** The per-column half of the direct capture, written into a {@link ClonedColumnSlice}. */
@@ -575,7 +590,7 @@ public final class ForgeSectionScanner {
      * unreadable, palette out of range, a state that needs live-world access), and the
      * caller drops the half-filled slice instead of installing it.
      */
-    private static boolean captureSectionInto(ClonedSectionSlice slice,
+    static boolean captureSectionInto(ClonedSectionSlice slice,
             net.minecraft.world.chunk.storage.ExtendedBlockStorage storage,
             ForgeBlockFaceData table) {
         if (storage == null) {
@@ -632,18 +647,12 @@ public final class ForgeSectionScanner {
                 if (id < 0) {
                     id = fallbackStateId(table, s);
                 }
-                boolean fallback = table.isDynamicModel(id);
-                boolean dyn = !fallback && table.stateResolvesActualState(id);
-                if (dyn && s.getBlock().hasTileEntity(s)) {
-                    fallback = true;
-                }
-                if (!fallback && !table.isLiquid(id)) {
-                    int[] tintIndices = table.stateTintIndices(id);
-                    if (tintIndices != null && !table.stateUsesColumnTintCache(id)) {
-                        fallback = true;
-                    }
-                }
-                flags = (byte) ((dyn ? RAW_FLAG_DYNAMIC : 0) | (fallback ? RAW_FLAG_FALLBACK : 0));
+                boolean dyn = table.stateResolvesActualState(id);
+                boolean fallback = dyn && s.getBlock().hasTileEntity(s);
+                boolean live = table.isDynamicModel(id) || !table.isLiquid(id)
+                        && table.stateTintIndices(id) != null && !table.stateUsesColumnTintCache(id);
+                flags = (byte) ((dyn ? RAW_FLAG_DYNAMIC : 0) | (fallback ? RAW_FLAG_FALLBACK : 0)
+                        | (live ? RAW_FLAG_LIVE : 0));
                 RAW_CACHE_STATES[slot] = s;
                 RAW_CACHE_IDS[slot] = id;
                 RAW_CACHE_FLAGS[slot] = flags;
@@ -654,6 +663,8 @@ public final class ForgeSectionScanner {
             pStates[p] = s;
             pIds[p] = id;
             pDyn[p] = (flags & RAW_FLAG_DYNAMIC) != 0;
+            slice.paletteLive[p] = (flags & RAW_FLAG_LIVE) != 0;
+            slice.hasLive |= slice.paletteLive[p];
         }
         if (paletteScan == 0 || pStates[0] == null) {
             pStates[0] = Blocks.AIR.getDefaultState();
@@ -785,6 +796,7 @@ public final class ForgeSectionScanner {
                         long[] backingLongs = raw.backingLongs[1][cz][sy];
                         int[] paletteDenseIds = raw.paletteDenseIds[1][cz][sy];
                         boolean[] paletteDynamic = raw.paletteDynamic[1][cz][sy];
+                        boolean[] paletteLive = raw.paletteLive[1][cz][sy];
                         IBlockState[] paletteStates = raw.paletteStates[1][cz][sy];
                         int wxBase = baseX + 1;
                         for (int lx = 0; lx < 16; lx++) {
@@ -819,7 +831,7 @@ public final class ForgeSectionScanner {
                                 continue;
                             }
                             finishUnpackedCell(snapshot, table, scratch, pos, access,
-                                    index, wx, wy, wz, id, state, blockLight, skyLight);
+                                    index, wx, wy, wz, id, state, paletteLive[pIdx], blockLight, skyLight);
                         }
                     }
                 }
@@ -882,13 +894,63 @@ public final class ForgeSectionScanner {
             return;
         }
         finishUnpackedCell(snapshot, table, scratch, pos, access,
-                index, wx, wy, wz, id, state, blockLight, skyLight);
+                index, wx, wy, wz, id, state, raw.paletteLive[cx][cz][sy][pIdx], blockLight, skyLight);
+    }
+
+    /**
+     * Reads the built section's live cells from the world, on the render thread: the quads of a
+     * dynamic model and the colours of a custom tint handler, exactly as {@link #fill} reads
+     * them. {@link #unpackRaw} does every other cell on a worker and takes these tints from the
+     * snapshot.
+     */
+    static void captureLiveCells(RawSectionNeighborhood raw, WorldSectionSnapshot snapshot,
+                                 ForgeBlockFaceData table, IBlockAccess world) {
+        if (!raw.hasLive) {
+            return;
+        }
+        int bits = raw.bitsPerEntry[1][1][1];
+        long entryMask = (1L << bits) - 1L;
+        long[] longs = raw.backingLongs[1][1][1];
+        boolean[] live = raw.paletteLive[1][1][1];
+        BlockPos.MutableBlockPos pos = POS;
+        for (int cell = 0; cell < 4096; cell++) {
+            int p = RawSectionNeighborhood.getBitAt(longs, bits, entryMask, cell);
+            if (!live[p]) {
+                continue;
+            }
+            int x = cell & 15;
+            int y = cell >> 8;
+            int z = (cell >> 4) & 15;
+            pos.setPos((raw.sectionX << 4) + x, (raw.sectionY << 4) + y, (raw.sectionZ << 4) + z);
+            IBlockState state = raw.paletteStates[1][1][1][p];
+            int id = raw.paletteDenseIds[1][1][1][p];
+            if (raw.paletteDynamic[1][1][1][p]) {
+                IBlockState actual = resolveActualState(state, world, pos);
+                int actualId = actual == state ? id : table.idOfState(actual);
+                if (actualId >= 0) {
+                    state = actual;
+                    id = actualId;
+                }
+            }
+            int index = WorldSectionSnapshot.index(x + 1, y + 1, z + 1);
+            if (table.isDynamicModel(id)) {
+                // Before the tints: the capture is where the state's tint indices are found.
+                table.captureDynamicCell(snapshot, index, id, state, world, pos);
+            }
+            int[] tintIndices = table.isLiquid(id) ? null : table.stateTintIndices(id);
+            if (tintIndices != null) {
+                for (int tintIndex : tintIndices) {
+                    snapshot.setExtraTint(index, tintIndex, resolveTint(world, pos, state, tintIndex));
+                }
+            }
+        }
     }
 
     private static void finishUnpackedCell(WorldSectionSnapshot snapshot, ForgeBlockFaceData table,
                                            WorkerUnpackScratch scratch, BlockPos.MutableBlockPos pos,
                                            IBlockAccess access, int index, int wx, int wy, int wz,
-                                           int id, IBlockState state, int blockLight, int skyLight) {
+                                           int id, IBlockState state, boolean live,
+                                           int blockLight, int skyLight) {
         int tint = WorldSectionSnapshot.NO_TINT;
         if (table.isLiquid(id)) {
             pos.setPos(wx, wy, wz);
@@ -904,7 +966,8 @@ public final class ForgeSectionScanner {
                 pos.setPos(wx, wy, wz);
                 long column = ((long) (wx & 0xFFFF) << 16) | (wz & 0xFFFFL);
                 for (int tintIndex : tintIndices) {
-                    int resolved = scratch.resolveColumnCached(column, id, tintIndex, access, state);
+                    int resolved = live ? snapshot.liveTintAt(index, tintIndex)
+                            : scratch.resolveColumnCached(column, id, tintIndex, access, state);
                     if (tintIndex == 0) {
                         tint = resolved;
                     } else if (resolved != WorldSectionSnapshot.NO_TINT) {

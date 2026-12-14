@@ -40,7 +40,10 @@ final class RawSectionNeighborhood {
     final IBlockState[][][][] paletteStates = new IBlockState[3][3][3][256];
     final int[][][][] paletteDenseIds = new int[3][3][3][256];
     final boolean[][][][] paletteDynamic = new boolean[3][3][3][256];
+    final boolean[][][][] paletteLive = new boolean[3][3][3][256];
     final int[][][] paletteLengths = new int[3][3][3];
+    /** Whether the built section itself has a live palette entry. */
+    boolean hasLive;
 
     final byte[][][][] skyLight = new byte[3][3][3][];
     final byte[][][][] blockLight = new byte[3][3][3][];

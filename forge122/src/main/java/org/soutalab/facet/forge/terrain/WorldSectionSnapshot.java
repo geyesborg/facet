@@ -491,6 +491,11 @@ public final class WorldSectionSnapshot {
         extraTints.put(tintKey(index, tintIndex), tint);
     }
 
+    /** A tint {@code captureLiveCells} resolved, index 0 included; {@link #NO_TINT} when it stored none. */
+    int liveTintAt(int index, int tintIndex) {
+        return extraTints == null ? NO_TINT : extraTints.get(tintKey(index, tintIndex));
+    }
+
     public int tintAt(int index, int tintIndex) {
         if (tintIndex == 0) {
             return tintAt(index);
