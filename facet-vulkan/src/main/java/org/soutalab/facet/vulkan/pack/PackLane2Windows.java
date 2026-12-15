@@ -1998,7 +1998,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 case NONE -> 1;
             };
             case ENTITY, MODEL -> 11;
-            case BLOCK_ENTITY, TESR -> 12;
+            // The beacon beam is a TESR draw (issue #429): the pack compiler's
+            // render-stage table has no beacon-specific stage, so the beam
+            // reports BLOCK_ENTITIES like the TESR it is captured from.
+            case BLOCK_ENTITY, TESR, BEACON_BEAM -> 12;
             case PARTICLE -> 19;
             case HAND -> input.translucent() ? 23 : 16;
             case WATER -> 17;

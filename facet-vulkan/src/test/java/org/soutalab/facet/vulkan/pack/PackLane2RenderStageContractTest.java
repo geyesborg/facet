@@ -41,6 +41,11 @@ class PackLane2RenderStageContractTest {
         assertEquals(12, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.TESR, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));
+        // The beacon beam (issue #429) is a TESR draw and the define table
+        // has no beacon-specific stage, so it reports BLOCK_ENTITIES too.
+        assertEquals(12, PackLane2Windows.renderStageOrdinal(
+                input(Lane2CaptureLedger.InputKind.BEACON_BEAM, false,
+                        Lane2CaptureLedger.SkySubStage.NONE)));
         assertEquals(19, PackLane2Windows.renderStageOrdinal(
                 input(Lane2CaptureLedger.InputKind.PARTICLE, false,
                         Lane2CaptureLedger.SkySubStage.NONE)));
