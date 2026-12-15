@@ -3244,22 +3244,10 @@ public void setLastFrameReachedQueue(boolean reached) {
         // whenever the pack window or exclusive capture is active (before promoteToPackTemplate()
         // flips frameTemplate to PACK_EXECUTOR), eliminating redundant async-compute submits on
         // the empty main target.
-        if (this.vanillaHiZBuiltThisFrame) {
-            this.worldEndHiZSilentBuiltAlready++;
-            return;
-        }
-        if (this.frameTemplate == FrameTemplate.PACK_EXECUTOR) {
-            this.worldEndHiZSilentPackExecutor++;
-            return;
-        }
-        if (this.packWindowOpen) {
-            this.worldEndHiZSilentPackWindow++;
-            return;
-        }
-        if (this.captureSession != null && this.captureSession.exclusiveCapture()) {
-            this.worldEndHiZSilentExclusiveCapture++;
-            return;
-        }
+        if (this.vanillaHiZBuiltThisFrame) { facet$noteWorldEndHiZSilent(0); return; }
+        if (this.frameTemplate == FrameTemplate.PACK_EXECUTOR) { facet$noteWorldEndHiZSilent(1); return; }
+        if (this.packWindowOpen) { facet$noteWorldEndHiZSilent(2); return; }
+        if (this.captureSession != null && this.captureSession.exclusiveCapture()) { facet$noteWorldEndHiZSilent(3); return; }
         // #1121 R1: every guard skip is counted with its reason. A silent skip used
         // to leave the frame-end seat free to rebuild from post-GUI depth.
         if (this.commandBuffer == null) {
@@ -3338,6 +3326,16 @@ public void setLastFrameReachedQueue(boolean reached) {
     static boolean facet$hiZSpanWasInlineBuild(boolean spanRecorded, long inlineBuildsBefore,
                                                long inlineBuildsAfter) {
         return !spanRecorded && inlineBuildsAfter > inlineBuildsBefore;
+    }
+
+    /** S3 census (#1748): counts one world-end silent return, by condition, in priority order. */
+    private void facet$noteWorldEndHiZSilent(int reason) {
+        switch (reason) {
+            case 0 -> this.worldEndHiZSilentBuiltAlready++;
+            case 1 -> this.worldEndHiZSilentPackExecutor++;
+            case 2 -> this.worldEndHiZSilentPackWindow++;
+            default -> this.worldEndHiZSilentExclusiveCapture++;
+        }
     }
 
     /** #1121 R1: counts one world-end Hi-Z guard skip and marks this frame skipped. */

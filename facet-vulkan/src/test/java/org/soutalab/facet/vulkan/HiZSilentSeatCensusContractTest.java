@@ -90,10 +90,10 @@ class HiZSilentSeatCensusContractTest {
         assertTrue(start >= 0, "facet$recordWorldPassHiZBuild() must exist");
         String window = coordinator.substring(start,
                 Math.min(coordinator.length(), start + 2600));
-        int built = window.indexOf("worldEndHiZSilentBuiltAlready++");
-        int packExecutor = window.indexOf("worldEndHiZSilentPackExecutor++");
-        int packWindow = window.indexOf("worldEndHiZSilentPackWindow++");
-        int exclusive = window.indexOf("worldEndHiZSilentExclusiveCapture++");
+        int built = window.indexOf("facet$noteWorldEndHiZSilent(0)");
+        int packExecutor = window.indexOf("facet$noteWorldEndHiZSilent(1)");
+        int packWindow = window.indexOf("facet$noteWorldEndHiZSilent(2)");
+        int exclusive = window.indexOf("facet$noteWorldEndHiZSilent(3)");
         assertTrue(built >= 0 && packExecutor > built && packWindow > packExecutor
                         && exclusive > packWindow,
                 "the split silent return must count in the original compound order");
