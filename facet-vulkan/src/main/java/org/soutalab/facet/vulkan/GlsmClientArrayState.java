@@ -72,8 +72,14 @@ public final class GlsmClientArrayState {
 
     public static GlsmClientArrayState current() { return CURRENT; }
 
-    /** Client arrays are per generic client state, keyed by the array enum (GL_VERTEX_ARRAY &c.). */
-    private final Map<Integer, Pointer> clientPointers = new HashMap<Integer, Pointer>();
+    /**
+     * Client arrays are per generic client state, keyed by the array enum (GL_VERTEX_ARRAY &c.).
+     * The enums (0x8074..0x8078) sit outside the Integer cache, so a boxed map allocated a key on
+     * every gl*Pointer and push/pop-client-attrib lookup; keyed by the primitive like
+     * {@link #vaoAttribRecords} below.
+     */
+    private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Pointer> clientPointers =
+            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Pointer>();
     /** Per-VAO generic attribute records, keyed by the VAO name; {@link #currentAttribs} is the bound VAO's array. */
     private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<VaoAttrib[]> vaoAttribRecords =
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<VaoAttrib[]>();
@@ -90,20 +96,13 @@ public final class GlsmClientArrayState {
     private GlsmClientArrayState() {
     }
 
-    private static Pointer mutable(Map<?, Pointer> map, Object key, boolean create) {
-        Pointer pointer = map.get(key);
+    public Pointer clientPointer(int array, boolean create) {
+        Pointer pointer = this.clientPointers.get(array);
         if (pointer == null && create) {
             pointer = new Pointer();
-            // Map is the typed map above; the cast is safe by construction.
-            @SuppressWarnings("unchecked")
-            Map<Object, Pointer> typed = (Map<Object, Pointer>) map;
-            typed.put(key, pointer);
+            this.clientPointers.put(array, pointer);
         }
         return pointer;
-    }
-
-    public Pointer clientPointer(int array, boolean create) {
-        return mutable(this.clientPointers, array, create);
     }
 
     public void setClientPointer(int array, int size, int type, int stride, long offset, int buffer) {
