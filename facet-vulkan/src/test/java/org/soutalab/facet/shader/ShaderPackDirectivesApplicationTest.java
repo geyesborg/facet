@@ -45,6 +45,8 @@ class ShaderPackDirectivesApplicationTest {
                 "alphaTest.gbuffers_terrain = GREATER 0.1",
                 "alphaTest.prepare = GREATER 0.25",
                 "blend.world0/composite = off",
+                "flip.composite.colortex0 = true",
+                "flip.composite.colortex1 = true",
                 "flip.world0/composite.colortex0 = false",
                 ""));
         writeProgram(world0, "composite");
@@ -64,7 +66,10 @@ class ShaderPackDirectivesApplicationTest {
         assertEquals(Optional.of(BlendModeOverride.OFF), composite.getBlendModeOverride());
         // Key form follows the name-keyed explicit-flip contract (hunt O-2):
         // the same directive and value, keyed by the canonical target name.
-        assertEquals(Map.of("colortex0", false), composite.getExplicitFlips());
+        // The qualified flip wins over the bare flip for the same buffer
+        // (merging both spellings must not throw on the duplicate key),
+        // and a bare-only flip still applies inside the folder.
+        assertEquals(Map.of("colortex0", false, "colortex1", true), composite.getExplicitFlips());
 
         ProgramDirectives terrain = overworld.getGbuffersTerrain().orElseThrow().getDirectives();
         assertTrue(terrain.getAlphaTestOverride().isPresent());

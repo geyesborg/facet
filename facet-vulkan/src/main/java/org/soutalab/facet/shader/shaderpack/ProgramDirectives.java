@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -96,8 +97,18 @@ public class ProgramDirectives {
 				explicitFlips = bareFlips;
 			} else {
 				final ImmutableMap<String, Boolean> qualifiedFlips = packDirectives.getExplicitFlips(qualifiedName);
-				explicitFlips = qualifiedFlips.isEmpty() ? bareFlips
-						: ImmutableMap.<String, Boolean>builder().putAll(bareFlips).putAll(qualifiedFlips).build();
+				if (qualifiedFlips.isEmpty()) {
+					explicitFlips = bareFlips;
+				} else {
+					// Merge through a plain map so a buffer named by both the bare
+					// and the qualified spelling resolves to the qualified value
+					// (the more specific key wins, as in lookupOverride above)
+					// instead of throwing on the duplicate key an ImmutableMap
+					// builder rejects.
+					final Map<String, Boolean> mergedFlips = new LinkedHashMap<>(bareFlips);
+					mergedFlips.putAll(qualifiedFlips);
+					explicitFlips = ImmutableMap.copyOf(mergedFlips);
+				}
 			}
 		} else {
 			viewportScale = ViewportData.defaultValue();
