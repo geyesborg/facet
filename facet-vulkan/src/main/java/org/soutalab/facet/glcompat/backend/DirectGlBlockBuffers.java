@@ -23,9 +23,14 @@ final class DirectGlBlockBuffers {
     private static final int GL_UNIFORM_BUFFER = 0x8A11;
     private static final int GL_SHADER_STORAGE_BUFFER = 0x90D2;
 
-    /** The GL binding point one block listens to, by the precedence in the class doc. */
-    static int guestBindingPoint(BlockBinding block, Integer ledgerPoint) {
-        if (ledgerPoint != null) {
+    /**
+     * The GL binding point one block listens to, by the precedence in the class doc.
+     * {@code ledgerPoint} is the program ledger's answer for the block's uniform index,
+     * or a negative value when the ledger has no entry for it: binding points are
+     * guest-assigned and never negative, so the negative sentinel cannot collide.
+     */
+    static int guestBindingPoint(BlockBinding block, int ledgerPoint) {
+        if (ledgerPoint >= 0) {
             return ledgerPoint;
         }
         return block.declaredPoint() >= 0 ? block.declaredPoint() : 0;
@@ -53,13 +58,15 @@ final class DirectGlBlockBuffers {
         for (int i = 0; i < blocks.size(); i++) {
             BlockBinding block = blocks.get(i);
             boolean storage = "buffer".equals(block.storage());
-            Integer ledgerPoint = null;
+            int ledgerPoint = -1;
             int target;
             if (storage) {
                 target = GL_SHADER_STORAGE_BUFFER;
             } else {
                 target = GL_UNIFORM_BUFFER;
-                ledgerPoint = program.uniformBlockBindingPoints.get(uniformIndex);
+                if (program.uniformBlockBindingPoints.containsKey(uniformIndex)) {
+                    ledgerPoint = program.uniformBlockBindingPoints.get(uniformIndex);
+                }
                 uniformIndex++;
             }
             int point = guestBindingPoint(block, ledgerPoint);

@@ -1174,7 +1174,7 @@ final class DirectGlDrawAssembler {
                 if (!"buffer".equals(block.storage())) {
                     continue;
                 }
-                int point = DirectGlBlockBuffers.guestBindingPoint(block, null);
+                int point = DirectGlBlockBuffers.guestBindingPoint(block, -1);
                 int guestBuffer = this.shell.resourceStore.getIndexedBufferBinding(0x90D2, point);
                 if (guestBuffer != 0) {
                     DirectGlRecords.Buffer rec = this.shell.resourceStore.buffers.get(guestBuffer);

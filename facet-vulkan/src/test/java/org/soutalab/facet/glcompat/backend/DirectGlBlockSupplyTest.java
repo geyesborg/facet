@@ -250,9 +250,9 @@ class DirectGlBlockSupplyTest {
         BlockBinding declared = new BlockBinding("b", "uniform", 0, 1, 3);
         BlockBinding undeclared = new BlockBinding("b", "uniform", 0, 2, -1);
         assertEquals(7, DirectGlBlockBuffers.guestBindingPoint(declared, 7));
-        assertEquals(3, DirectGlBlockBuffers.guestBindingPoint(declared, null),
+        assertEquals(3, DirectGlBlockBuffers.guestBindingPoint(declared, -1),
                 "the declared GL point 3, not the descriptor seat 1 the translator assigned");
-        assertEquals(0, DirectGlBlockBuffers.guestBindingPoint(undeclared, null),
+        assertEquals(0, DirectGlBlockBuffers.guestBindingPoint(undeclared, -1),
                 "an undeclared block with no ledger entry listens at point 0");
     }
 
