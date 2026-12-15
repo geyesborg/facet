@@ -1943,7 +1943,7 @@ public final class TerrainSectionStore {
         for (int i = 0; i < n; i++) {
             tmp[i] = slotResidents[activeSlots[i]];
         }
-        Arrays.sort(tmp, (a, b) -> Long.compare(a.key, b.key));
+        Arrays.sort(tmp, 0, n, (a, b) -> Long.compare(a.key, b.key));
         for (int i = 0; i < n; i++) {
             sortedResidents[i] = tmp[i];
             sortedKeys[i] = tmp[i].key;
