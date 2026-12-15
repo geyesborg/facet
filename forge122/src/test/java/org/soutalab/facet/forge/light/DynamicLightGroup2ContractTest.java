@@ -14,13 +14,22 @@ import net.minecraft.init.Items;
 import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
+import net.minecraftforge.common.capabilities.Capability;
+import net.minecraftforge.common.capabilities.ICapabilityProvider;
 import net.minecraftforge.fluids.Fluid;
 import net.minecraftforge.fluids.FluidStack;
-import net.minecraftforge.fluids.IFluidContainerItem;
+import net.minecraftforge.fluids.FluidUtil;
+import net.minecraftforge.fluids.capability.CapabilityFluidHandler;
+import net.minecraftforge.fluids.capability.FluidTankProperties;
+import net.minecraftforge.fluids.capability.IFluidHandlerItem;
+import net.minecraftforge.fluids.capability.IFluidTankProperties;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import javax.annotation.Nullable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -34,8 +43,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class DynamicLightGroup2ContractTest {
 
-    /** A non-bucket fluid container carrying a fixed fluid, standing in for a modded tank/bucket. */
-    private static final class TestFluidContainer extends Item implements IFluidContainerItem {
+    /**
+     * A non-bucket fluid container carrying a fixed fluid, standing in for a modded tank.
+     * Forge 1.12.2 exposes item fluid storage through the fluid-handler capability
+     * (the old {@code IFluidContainerItem} interface no longer exists in this Forge), so
+     * the container answers {@link FluidUtil#getFluidContained} through an
+     * {@link IFluidHandlerItem} capability provider attached in
+     * {@link Item#initCapabilities}. The fluid lives on the item itself, so the provider
+     * rebuilt for a copied stack (FluidUtil queries a copy) reports the same contents.
+     */
+    private static final class TestFluidContainer extends Item {
         private final FluidStack contained;
 
         TestFluidContainer(FluidStack contained) {
@@ -43,33 +60,50 @@ class DynamicLightGroup2ContractTest {
         }
 
         @Override
-        public FluidStack getFluid(ItemStack container) {
-            return contained == null ? null : contained.copy();
-        }
+        public ICapabilityProvider initCapabilities(ItemStack stack, NBTTagCompound nbt) {
+            IFluidHandlerItem handler = new IFluidHandlerItem() {
+                @Override
+                public ItemStack getContainer() {
+                    return stack;
+                }
 
-        @Override
-        public int getCapacity(ItemStack container) {
-            return 1000;
-        }
+                @Override
+                public IFluidTankProperties[] getTankProperties() {
+                    return new IFluidTankProperties[]{
+                            new FluidTankProperties(contained == null ? null : contained.copy(), 1000)};
+                }
 
-        @Override
-        public boolean canFillFluidType(ItemStack container, FluidStack fluid) {
-            return false;
-        }
+                @Override
+                public int fill(FluidStack resource, boolean doFill) {
+                    return 0;
+                }
 
-        @Override
-        public boolean canDrainFluidType(ItemStack container, FluidStack fluid) {
-            return false;
-        }
+                @Override
+                public FluidStack drain(FluidStack resource, boolean doDrain) {
+                    return null;
+                }
 
-        @Override
-        public FluidStack drain(ItemStack container, int maxDrain, boolean doDrain) {
-            return null;
-        }
+                @Override
+                public FluidStack drain(int maxDrain, boolean doDrain) {
+                    return null;
+                }
+            };
+            return new ICapabilityProvider() {
+                @Override
+                public boolean hasCapability(Capability<?> capability, @Nullable EnumFacing facing) {
+                    return capability == CapabilityFluidHandler.FLUID_HANDLER_ITEM_CAPABILITY;
+                }
 
-        @Override
-        public int fill(ItemStack container, FluidStack resource, boolean doFill) {
-            return 0;
+                @Nullable
+                @Override
+                @SuppressWarnings("unchecked")
+                public <T> T getCapability(Capability<T> capability, @Nullable EnumFacing facing) {
+                    // No Capability.cast here: the capability field is only injected while
+                    // FML is running, and this provider must answer the same comparison
+                    // FluidUtil makes whether or not injection has happened.
+                    return hasCapability(capability, facing) ? (T) handler : null;
+                }
+            };
         }
     }
 
