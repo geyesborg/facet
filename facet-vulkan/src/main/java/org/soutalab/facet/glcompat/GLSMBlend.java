@@ -30,6 +30,7 @@ import static org.soutalab.facet.glcompat.GLStateManager.beforeUncapturedStateCh
 import static org.soutalab.facet.glcompat.GLStateManager.ctx;
 import static org.soutalab.facet.glcompat.GLStateManager.isCachingEnabled;
 import static org.soutalab.facet.glcompat.GLStateManager.issueBlendFunc;
+import static org.soutalab.facet.glcompat.GLStateManager.issueBlendFuncSeparatei;
 import static org.soutalab.facet.glcompat.GLStateManager.mod;
 import static org.soutalab.facet.glcompat.GLStateManager.postBlendFuncChange;
 import static org.soutalab.facet.glcompat.GLStateManager.postVanillaBlendChangeIfMoved;
@@ -110,17 +111,21 @@ public final class GLSMBlend {
     }
 
     public static void glBlendEquationSeparate(int modeRGB, int modeAlpha) {
-        applyBlendEquation(modeRGB, modeAlpha, true,
+        applyBlendEquation(modeRGB, modeAlpha, true, false,
                 "glBlendEquationSeparate in display lists not yet implemented - if you see this, please report!");
     }
 
-    private static void applyBlendEquation(int modeRGB, int modeAlpha, boolean separate, String recordingMessage) {
+    private static void applyBlendEquation(int modeRGB, int modeAlpha, boolean separate,
+                                           boolean bufferZeroOnly, String recordingMessage) {
         rejectExitCapture();
         if (DisplayListManager.isRecording()) {
             throw new UnsupportedOperationException(recordingMessage);
         }
         final boolean caching = isCachingEnabled();
-        if (bypassCache(caching) || ctx().blendState.isEquationUnknown()
+        // A buffer-0-only write does not broadcast, so it neither needs nor consumes the
+        // invalidation an indexed write above 0 left (as in glColorMaski(0, ...)).
+        final boolean broadcastOwed = !bufferZeroOnly && ctx().blendState.isEquationUnknown();
+        if (bypassCache(caching) || broadcastOwed
                 || ctx().blendState.getEquationRgb() != modeRGB || ctx().blendState.getEquationAlpha() != modeAlpha) {
             // The batch records the blend factors per draw but not the equation, so changing it
             // has to drain what is already queued.
@@ -129,9 +134,11 @@ public final class GLSMBlend {
                 mod(ctx().blendState);
                 ctx().blendState.setEquationRgb(modeRGB);
                 ctx().blendState.setEquationAlpha(modeAlpha);
-                ctx().blendState.clearEquationUnknownState();
+                if (!bufferZeroOnly) ctx().blendState.clearEquationUnknownState();
             }
-            if (separate) {
+            if (bufferZeroOnly) {
+                EXECUTOR.blendEquationSeparatei(0, modeRGB, modeAlpha);
+            } else if (separate) {
                 EXECUTOR.blendEquationSeparate(modeRGB, modeAlpha);
             } else {
                 EXECUTOR.blendEquation(modeRGB);
@@ -273,7 +280,19 @@ public final class GLSMBlend {
 
     public static void glBlendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         rejectExitCapture();
+        // Buffer 0 takes the unindexed path for the cache/deferred seats but must not
+        // broadcast over the other buffers' recorded factors (as glColorMaski(0, ...) does):
+        // the cache and glGet answer for buffer 0, and the unknown marking stays so the
+        // next unindexed set still broadcasts over buffers above 0. While recording, keep
+        // the direct executor write the indexed form has always taken.
+        if (buf == 0 && !DisplayListManager.isRecording()) {
+            tryBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha, true);
+            return;
+        }
         EXECUTOR.blendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha);
+        if (buf == 0 && isCachingEnabled()) {
+            mod(ctx().blendState).setAll(srcRGB, dstRGB, srcAlpha, dstAlpha);
+        }
         ctx().blendState.setFuncUnknownState();
     }
 
@@ -284,8 +303,21 @@ public final class GLSMBlend {
         // The batch does not record the equation per draw (see applyBlendEquation); draining
         // here also moves the batch generation, so a popAttrib that re-broadcasts the restored
         // equations over this write drains the draws made under it first.
+        if (buf == 0 && !DisplayListManager.isRecording()) {
+            // As in glBlendFuncSeparatei(0, ...): cache/deferred seats via the unindexed
+            // path, no broadcast over buffers above 0, unknown marking kept for them.
+            applyBlendEquation(modeRGB, modeAlpha, true, true,
+                    "glBlendEquationSeparatei in display lists not yet implemented - if you see this, please report!");
+            ctx().blendState.setEquationUnknownState(ctx().attribDepth);
+            return;
+        }
         beforeUncapturedStateChange();
         EXECUTOR.blendEquationSeparatei(buf, modeRGB, modeAlpha);
+        if (buf == 0 && isCachingEnabled()) {
+            final BlendStateStack blend = mod(ctx().blendState);
+            blend.setEquationRgb(modeRGB);
+            blend.setEquationAlpha(modeAlpha);
+        }
         ctx().blendState.setEquationUnknownState(ctx().attribDepth);
     }
 
@@ -334,11 +366,16 @@ public final class GLSMBlend {
     }
 
     public static void glBlendEquation(int mode) {
-        applyBlendEquation(mode, mode, false,
+        applyBlendEquation(mode, mode, false, false,
                 "glBlendEquation in display lists not yet implemented - if you see this, please report!");
     }
 
     public static void tryBlendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        tryBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha, false);
+    }
+
+    private static void tryBlendFuncSeparate(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha,
+                                             boolean bufferZeroOnly) {
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.writeBlend();
         if (compileOnly(() -> DisplayListManager.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha))) {
@@ -355,13 +392,21 @@ public final class GLSMBlend {
         // Cache thread check - only update state on main thread, but always make GL call if needed
         final boolean caching = isCachingEnabled();
         final BlendStateStack blend = glCtx.blendState;
-        if (bypassCache(caching) || blend.isFuncUnknown() || blend.getSrcRgb() != srcRgb || blend.getDstRgb() != dstRgb
+        // A buffer-0-only write neither needs nor consumes the broadcast an indexed
+        // write above 0 left owed (as in glColorMaski(0, ...)).
+        final boolean broadcastOwed = !bufferZeroOnly && blend.isFuncUnknown();
+        if (bypassCache(caching) || broadcastOwed || blend.getSrcRgb() != srcRgb || blend.getDstRgb() != dstRgb
             || blend.getSrcAlpha() != srcAlpha || blend.getDstAlpha() != dstAlpha) {
             if (caching) {
                 mod(blend).setAll(srcRgb, dstRgb, srcAlpha, dstAlpha);
-                blend.clearFuncUnknownState();
+                if (!bufferZeroOnly) blend.clearFuncUnknownState();
             }
-            issueBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            if (bufferZeroOnly) {
+                issueBlendFuncSeparatei(0, srcRgb, dstRgb, srcAlpha, dstAlpha);
+                blend.setFuncUnknownState();
+            } else {
+                issueBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+            }
             postBlendFuncChange(srcRgb, dstRgb, srcAlpha, dstAlpha);
         }
         postVanillaBlendChangeIfMoved(snapshotted);
