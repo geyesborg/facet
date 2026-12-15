@@ -13,7 +13,9 @@ import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
  * translators switch on GL's values - so the identifiers and the household defaults must
  * carry GL's own values. They used to be an internal ordinal numbering (SRC_ALPHA as 2),
  * which no translator knows: until a caller set a blend function, the converter tracker's
- * switch fell to its default factor and the recorder's translator answered -1.
+ * switch fell to its default factor and the recorder's translator answered -1. The
+ * household defaults are GL's initial ONE, ZERO (#1822); the non-trivial factors are
+ * pinned through the translator directly so the encoding check keeps its bite.
  */
 final class BlendFactorEncodingContractTest {
 
@@ -34,10 +36,10 @@ final class BlendFactorEncodingContractTest {
     @Test
     void freshRasterStateDefaultsAreTheGlEnumsTheyName() {
         NativeRasterState fresh = new NativeRasterState();
-        assertEquals(0x0302, fresh.blendSrcRgb(), "the household default is GL_SRC_ALPHA itself");
-        assertEquals(0x0303, fresh.blendDstRgb(), "the household default is GL_ONE_MINUS_SRC_ALPHA itself");
-        assertEquals(1, fresh.blendSrcAlpha(), "the household default is GL_ONE itself");
-        assertEquals(0x0303, fresh.blendDstAlpha(), "the household default is GL_ONE_MINUS_SRC_ALPHA itself");
+        assertEquals(1, fresh.blendSrcRgb(), "the household default is GL's initial GL_ONE itself");
+        assertEquals(0, fresh.blendDstRgb(), "the household default is GL's initial GL_ZERO itself");
+        assertEquals(1, fresh.blendSrcAlpha(), "the household default is GL's initial GL_ONE itself");
+        assertEquals(0, fresh.blendDstAlpha(), "the household default is GL's initial GL_ZERO itself");
         assertEquals(0x8006, fresh.blendEquationRgb(), "the household default is GL_FUNC_ADD itself");
         assertEquals(0x8006, fresh.blendEquationAlpha(), "the household default is GL_FUNC_ADD itself");
     }
@@ -45,14 +47,24 @@ final class BlendFactorEncodingContractTest {
     @Test
     void recorderTranslatorKnowsTheHouseholdDefaults() {
         NativeRasterState fresh = new NativeRasterState();
-        assertEquals(VK10.VK_BLEND_FACTOR_SRC_ALPHA,
+        assertEquals(VK10.VK_BLEND_FACTOR_ONE,
                 Lane2ImmediateRecorder.glBlendFactorToVk(fresh.blendSrcRgb()),
                 "the seeded default must translate to the factor it names, not the -1 fallthrough");
-        assertEquals(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        assertEquals(VK10.VK_BLEND_FACTOR_ZERO,
                 Lane2ImmediateRecorder.glBlendFactorToVk(fresh.blendDstRgb()));
         assertEquals(VK10.VK_BLEND_FACTOR_ONE,
                 Lane2ImmediateRecorder.glBlendFactorToVk(fresh.blendSrcAlpha()));
-        assertEquals(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+        assertEquals(VK10.VK_BLEND_FACTOR_ZERO,
                 Lane2ImmediateRecorder.glBlendFactorToVk(fresh.blendDstAlpha()));
+    }
+
+    @Test
+    void recorderTranslatorKnowsTheNamedFactorConstants() {
+        assertEquals(VK10.VK_BLEND_FACTOR_SRC_ALPHA,
+                Lane2ImmediateRecorder.glBlendFactorToVk(Lane2ImmediateState.BLEND_SRC_ALPHA));
+        assertEquals(VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                Lane2ImmediateRecorder.glBlendFactorToVk(Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA));
+        assertEquals(VK10.VK_BLEND_FACTOR_DST_COLOR,
+                Lane2ImmediateRecorder.glBlendFactorToVk(Lane2ImmediateState.BLEND_DST_COLOR));
     }
 }

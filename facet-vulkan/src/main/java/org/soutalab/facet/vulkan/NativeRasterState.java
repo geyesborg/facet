@@ -32,10 +32,17 @@ public final class NativeRasterState {
     }
 
     private boolean blendEnabled;
-    private int blendSrcRgb = Lane2ImmediateState.BLEND_SRC_ALPHA;
-    private int blendDstRgb = Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA;
+    // GL's initial blend function is ONE, ZERO for both the RGB and the alpha pair, and every
+    // other seat starts there: the GLSM BlendState, the Lane 3 DirectGlStateTracker, the
+    // RenderStateTable and the Lane2StateMirror (#1822). This owner started at SRC_ALPHA,
+    // ONE_MINUS_SRC_ALPHA / ONE, ONE_MINUS_SRC_ALPHA instead, so until the game's first
+    // blend-function write a GL_BLEND_SRC_RGB query, an excursion seed and a blended Lane 2
+    // draw all answered factors no other seat (and no GL driver) would - the same kind of
+    // drift the depth function's LEQUAL initial was corrected for (R-136).
+    private int blendSrcRgb = Lane2ImmediateState.BLEND_ONE;
+    private int blendDstRgb = Lane2ImmediateState.BLEND_ZERO;
     private int blendSrcAlpha = Lane2ImmediateState.BLEND_ONE;
-    private int blendDstAlpha = Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA;
+    private int blendDstAlpha = Lane2ImmediateState.BLEND_ZERO;
     private int blendEquationRgb = Lane2ImmediateState.BLEND_FUNC_ADD;
     private int blendEquationAlpha = Lane2ImmediateState.BLEND_FUNC_ADD;
     private int colorMask = 0xF;

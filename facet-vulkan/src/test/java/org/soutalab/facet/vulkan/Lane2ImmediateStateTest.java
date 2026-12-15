@@ -101,8 +101,8 @@ class Lane2ImmediateStateTest {
         state.blendEnabled(true);
         assertNotEquals(base, state.pipelineKey(42), "enabling blend needs another pipeline");
         long blended = state.pipelineKey(42);
-        state.blendFunc(Lane2ImmediateState.BLEND_ONE, Lane2ImmediateState.BLEND_ZERO, Lane2ImmediateState.BLEND_ONE,
-                Lane2ImmediateState.BLEND_ZERO);
+        state.blendFunc(Lane2ImmediateState.BLEND_SRC_ALPHA, Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA,
+                Lane2ImmediateState.BLEND_ONE, Lane2ImmediateState.BLEND_ZERO);
         assertNotEquals(blended, state.pipelineKey(42), "a different blend function needs another pipeline");
         state.blendEnabled(false);
         assertEquals(base, state.pipelineKey(42), "disabling blend returns to the earlier pipeline");

@@ -49,8 +49,9 @@ class ReplayValueVersionTest {
     @Test void everyStateSetterMovesTheStateVersion() {
         Lane2ImmediateState state = new Lane2ImmediateState();
         stateMoves(state, "blendEnabled", () -> state.blendEnabled(true));
-        stateMoves(state, "blendFunc", () -> state.blendFunc(Lane2ImmediateState.BLEND_ONE, Lane2ImmediateState.BLEND_ZERO,
-                Lane2ImmediateState.BLEND_ONE, Lane2ImmediateState.BLEND_ZERO));
+        stateMoves(state, "blendFunc", () -> state.blendFunc(Lane2ImmediateState.BLEND_SRC_ALPHA,
+                Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA, Lane2ImmediateState.BLEND_ONE,
+                Lane2ImmediateState.BLEND_ZERO));
         stateMoves(state, "blendEquation", () -> state.blendEquation(Lane2ImmediateState.BLEND_FUNC_SUBTRACT,
                 Lane2ImmediateState.BLEND_FUNC_ADD));
         stateMoves(state, "colorMask", () -> state.colorMask(Lane2ImmediateState.COLOR_CHANNEL_ALL & ~0x8));
