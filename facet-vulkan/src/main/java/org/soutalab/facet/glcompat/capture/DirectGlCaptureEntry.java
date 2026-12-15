@@ -1165,39 +1165,43 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // Indexed blend state (q-1163): these sat in the no-op table, so even buf=0 -
             // the one attachment this renderer has - silently kept the previous factors,
             // while the transformer route applied index 0 to the native raster seat.
-            // Buffer 0 is the unindexed call (both seats, as above); buffers beyond 0 are
+            // Buffer 0 writes both seats (GLSM cache + native raster) through the indexed
+            // route, so buffers beyond 0 keep their records; buffers beyond 0 are
             // recorded in the tracker (blendFuncForBuffer/blendEquationForBuffer) instead
             // of vanishing, matching blendFuncSeparatei's existing record contract.
             case SEM_BLEND_FUNC_I:
-                if ((int) c[0] == 0) {
-                    GLSMBlend.glBlendFunc((int) c[1], (int) c[2]);
-                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[1], (int) c[2]);
-                } else if ((int) c[0] > 0) {
+                if ((int) c[0] >= 0) {
+                    // Indexed even for buffer 0: the unindexed form would broadcast over
+                    // (and clear) the per-buffer records above 0, as glColorMaski(0, ...)
+                    // already avoids. Buffer 0 also moves the native raster seat.
                     GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                    if ((int) c[0] == 0) {
+                        NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[1], (int) c[2]);
+                    }
                 }
                 return 0L;
             case SEM_BLEND_FUNC_SEPARATE_I:
-                if ((int) c[0] == 0) {
-                    GLSMBlend.glBlendFuncSeparate((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                    NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                } else if ((int) c[0] > 0) {
+                if ((int) c[0] >= 0) {
                     GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                    if ((int) c[0] == 0) {
+                        NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
+                    }
                 }
                 return 0L;
             case SEM_BLEND_EQUATION_I:
-                if ((int) c[0] == 0) {
-                    GLSMBlend.glBlendEquation((int) c[1]);
-                    NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
-                } else if ((int) c[0] > 0) {
+                if ((int) c[0] >= 0) {
                     GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
+                    if ((int) c[0] == 0) {
+                        NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
+                    }
                 }
                 return 0L;
             case SEM_BLEND_EQUATION_SEPARATE_I:
-                if ((int) c[0] == 0) {
-                    GLSMBlend.glBlendEquationSeparate((int) c[1], (int) c[2]);
-                    NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
-                } else if ((int) c[0] > 0) {
+                if ((int) c[0] >= 0) {
                     GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
+                    if ((int) c[0] == 0) {
+                        NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
+                    }
                 }
                 return 0L;
             case SEM_BLEND_COLOR:
@@ -1725,20 +1729,171 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
 
-    // ---- framebuffer blit / readback notes: split to DirectGlCaptureFramebufferReadback (#449) ----
-    private final DirectGlCaptureFramebufferReadback framebufferReadback =
-            new DirectGlCaptureFramebufferReadback();
+    // ---- framebuffer blit / readback notes, ported from the monolith (E4-b2) -----------------
+    private int blitDepthRequests;
+    private int blitUnservedRequests;
+    private int readPixelsEntries;
+    private int readPixelsCalls;
+    private int pixelBufferRefusals;
+    private static int readPixelsRefusals;
+    private static final java.util.Set<String> BLIT_DEPTH_SHAPES = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<String> BLIT_UNSERVED_SHAPES = java.util.concurrent.ConcurrentHashMap.newKeySet();
     static final java.util.concurrent.atomic.AtomicLong MATRIX_MULTIPLY_ARRIVALS = new java.util.concurrent.atomic.AtomicLong();
     static final java.util.concurrent.atomic.AtomicLong MATRIX_MULTIPLY_APPLIED = new java.util.concurrent.atomic.AtomicLong();
 
+    private void noteUnservedBlit(int srcX0, int srcY0, int srcX1, int srcY1,
+            int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
+        this.blitUnservedRequests++;
+        String bits = (mask & 0x00004000) != 0
+                ? ((mask & 0x00000400) != 0 ? "color+stencil" : "color")
+                : "stencil";
+        String key = bits + "/" + (srcX1 - srcX0) + "x" + (srcY1 - srcY0)
+                + "->" + (dstX1 - dstX0) + "x" + (dstY1 - dstY0)
+                + "/filter=0x" + Integer.toHexString(filter)
+                + "/readFbo=" + FramebufferBindings.current().readFramebuffer() + "/drawFbo=" + FramebufferBindings.current().drawFramebuffer();
+        if (BLIT_UNSERVED_SHAPES.size() < 8 && BLIT_UNSERVED_SHAPES.add(key)) {
+            System.out.println("[Facet] FACET_BLIT_UNSERVED glBlitFramebuffer bits=" + bits
+                    + " source=" + srcX0 + "," + srcY0 + " " + (srcX1 - srcX0) + "x" + (srcY1 - srcY0)
+                    + " dest=" + dstX0 + "," + dstY0 + " " + (dstX1 - dstX0) + "x" + (dstY1 - dstY0)
+                    + " readFbo=" + FramebufferBindings.current().readFramebuffer() + " drawFbo=" + FramebufferBindings.current().drawFramebuffer()
+                    + " requests=" + this.blitUnservedRequests
+                    + " site=[" + callSite(8) + "]");
+        }
+    }
+
     private void noteBlitFramebuffer(int srcX0, int srcY0, int srcX1, int srcY1,
             int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
-        this.framebufferReadback.noteBlitFramebuffer(this, srcX0, srcY0, srcX1, srcY1,
-                dstX0, dstY0, dstX1, dstY1, mask, filter);
+        if ((mask & (0x00004000 | 0x00000400)) != 0) {
+            noteUnservedBlit(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+        }
+        if ((mask & 0x00000100) == 0) {
+            return;
+        }
+        this.blitDepthRequests++;
+        int sourceTexture = FramebufferAttachmentTable.current().depthTexture(FramebufferBindings.current().readFramebuffer());
+        int destTexture = FramebufferAttachmentTable.current().depthTexture(FramebufferBindings.current().drawFramebuffer());
+        int width = srcX1 - srcX0;
+        int height = srcY1 - srcY0;
+        String servedFrom;
+        if (sourceTexture == 0 || destTexture == 0) {
+            servedFrom = "refused-depth-unrecorded: readFbo=" + FramebufferBindings.current().readFramebuffer() + " drawFbo=" + FramebufferBindings.current().drawFramebuffer()
+                    + " sourceTexture=" + sourceTexture + " destTexture=" + destTexture;
+        } else if (width <= 0 || height <= 0 || dstX1 - dstX0 != width || dstY1 - dstY0 != height
+                || filter != 0x2600) {
+            servedFrom = "refused-depth-shape: src=" + width + "x" + height + " dst=" + (dstX1 - dstX0) + "x"
+                    + (dstY1 - dstY0) + " filter=0x" + Integer.toHexString(filter)
+                    + " (only an equal-extent NEAREST depth blit is a copy)";
+        } else {
+            try {
+                Object backend = org.soutalab.facet.vulkan.FacetBackends.current();
+                servedFrom = vulkanBackend() != null
+                        ? vulkanBackend().facet$serveDepthCopy(sourceTexture, destTexture, srcX0, srcY0, width, height,
+                                dstX0, dstY0)
+                        : "refused-no-vulkan-backend";
+            } catch (RuntimeException | LinkageError error) {
+                servedFrom = "refused-serve-failed: " + error;
+            }
+            if ("served".equals(servedFrom)) {
+                servedFrom = "native-depth";
+            }
+        }
+        String key = width + "x" + height + "/readFbo=" + FramebufferBindings.current().readFramebuffer() + "/drawFbo=" + FramebufferBindings.current().drawFramebuffer()
+                + "/" + servedFrom;
+        if (BLIT_DEPTH_SHAPES.size() < 8 && BLIT_DEPTH_SHAPES.add(key)) {
+            System.out.println("[Facet] FACET_BLIT_DEPTH glBlitFramebuffer"
+                    + " source=" + srcX0 + "," + srcY0 + " " + width + "x" + height
+                    + " dest=" + dstX0 + "," + dstY0
+                    + " readFbo=" + FramebufferBindings.current().readFramebuffer() + " drawFbo=" + FramebufferBindings.current().drawFramebuffer()
+                    + " servedFrom=" + servedFrom + " requests=" + this.blitDepthRequests
+                    + " site=[" + callSite(8) + "]");
+        }
     }
 
     private void serveReadPixels(int x, int y, int width, int height, int format, int type, long address) {
-        this.framebufferReadback.serveReadPixels(this, x, y, width, height, format, type, address);
+        if (this.readPixelsEntries < 6) {
+            this.readPixelsEntries++;
+            System.out.println("[Facet] FACET_READ_PIXELS_ENTRY readFbo=" + FramebufferBindings.current().readFramebuffer()
+                    + " rect=" + x + "," + y + " " + width + "x" + height
+                    + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
+        }
+        if (this.pixelPackBuffer > 0) {
+            serveReadPixelsIntoPackBuffer(x, y, width, height, format, type, address);
+            this.readPixelsCalls++;
+            return;
+        }
+        try {
+            Object backend = org.soutalab.facet.vulkan.FacetBackends.current();
+            boolean served = vulkanBackend() != null
+                    && vulkanBackend().facet$readPixels(FramebufferBindings.current().readFramebuffer(), x, y, width, height, format, type, address);
+            if (!served && readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS refused readFbo=" + FramebufferBindings.current().readFramebuffer()
+                        + " rect=" + x + "," + y + " " + width + "x" + height
+                        + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type)
+                        + " backend=" + (backend == null ? "none" : backend.getClass().getSimpleName()));
+            }
+            this.readPixelsCalls++;
+        } catch (RuntimeException | LinkageError error) {
+            if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS failed: " + error);
+            }
+        }
+    }
+
+    /** The bounded FACET_PBO_REFUSED note: the first few refusals are logged, all are counted here. */
+    private void notePboRefusal(String refusal) {
+        if (this.pixelBufferRefusals < 8) {
+            this.pixelBufferRefusals++;
+            System.out.println("[Facet] FACET_PBO_REFUSED " + refusal);
+        }
+    }
+
+    /**
+     * A {@code glReadPixels} with {@code GL_PIXEL_PACK_BUFFER} bound: the address argument is an
+     * offset into the bound buffer, and the destination is that buffer's recorded storage - the
+     * same resolution {@link #serveGetTexImage} makes for its pack form. The offset is never
+     * dereferenced as a client pointer (the audit #360 refusal this replaces); it is resolved
+     * against the buffer's recorded size and the backend's capacity form carries the bound to
+     * the write seat, so a rectangle that does not fit is a counted refusal, never a write past
+     * the storage's end. A bound buffer with no recorded storage, or an offset outside its
+     * recorded size, is likewise a counted refusal - nothing is zero-filled in its place.
+     * Content only the GPU holds stays the backend's refusal, exactly as the client-pointer
+     * form answers it. A served readback is a write to the buffer's content, so the storage's
+     * generation is bumped: adopted copies of the buffer read as stale, and a following map of
+     * the buffer (which returns this same storage) observes the pixels.
+     */
+    private void serveReadPixelsIntoPackBuffer(int x, int y, int width, int height, int format, int type, long offset) {
+        ByteBuffer storage = GlsmBufferState.current().storage(this.pixelPackBuffer);
+        int logicalSize = storage == null ? 0
+                : BufferStorageRecord.current().logicalSizeOf(this.pixelPackBuffer, storage.capacity());
+        long capacity = storage == null ? -1L : TextureCaptureStore.packReadbackCapacity(logicalSize, offset);
+        if (capacity < 0L) {
+            notePboRefusal("glReadPixels with a pixel pack buffer bound (buffer=" + this.pixelPackBuffer
+                    + " offset=" + offset + "): " + (storage == null
+                            ? "the bound buffer has no recorded storage to resolve the offset against"
+                            : "the offset is outside the buffer's recorded size " + logicalSize));
+            return;
+        }
+        try {
+            boolean served = vulkanBackend() != null
+                    && vulkanBackend().facet$readPixels(FramebufferBindings.current().readFramebuffer(),
+                            x, y, width, height, format, type, MemoryUtil.memAddress(storage) + offset, capacity);
+            if (served) {
+                GlsmBufferState.current().noteStorageWrite(this.pixelPackBuffer);
+            } else if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS refused into pack buffer=" + this.pixelPackBuffer
+                        + " offset=" + offset + " rect=" + x + "," + y + " " + width + "x" + height
+                        + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type));
+            }
+        } catch (RuntimeException | LinkageError error) {
+            if (readPixelsRefusals < 8) {
+                readPixelsRefusals++;
+                System.out.println("[Facet] FACET_READ_PIXELS failed into pack buffer=" + this.pixelPackBuffer
+                        + ": " + error);
+            }
+        }
     }
 
     static String callSite(int limit) {
