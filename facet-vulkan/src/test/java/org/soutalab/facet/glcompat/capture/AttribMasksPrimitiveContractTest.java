@@ -7,7 +7,7 @@ import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
+import org.soutalab.facet.vulkan.TestInstances;
 
 /**
  * perfnext12: {@link DirectGlCaptureEntry}'s {@code attribMasks} census map was
@@ -26,12 +26,9 @@ import sun.misc.Unsafe;
 class AttribMasksPrimitiveContractTest {
 
     private static DirectGlCaptureEntry newEntry() throws Exception {
-        Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        Unsafe unsafe = (Unsafe) unsafeField.get(null);
-        // allocateInstance skips the constructor (which would need a live GL
-        // context), so the field initializer is replayed by hand here.
-        DirectGlCaptureEntry entry = (DirectGlCaptureEntry) unsafe.allocateInstance(DirectGlCaptureEntry.class);
+        // TestInstances.allocate skips the constructor (which would need a live
+        // GL context), so the field initializer is replayed by hand here.
+        DirectGlCaptureEntry entry = TestInstances.allocate(DirectGlCaptureEntry.class);
         Field field = DirectGlCaptureEntry.class.getDeclaredField("attribMasks");
         field.setAccessible(true);
         field.set(entry, new Int2LongOpenHashMap());
