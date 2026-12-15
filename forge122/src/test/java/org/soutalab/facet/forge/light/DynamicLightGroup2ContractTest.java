@@ -265,6 +265,24 @@ class DynamicLightGroup2ContractTest {
     }
 
     @Test
+    void entityOverrideZeroSuppressesEvenABurningEntity() {
+        EntityZombie zombie = new EntityZombie(null);
+        zombie.setFire(10);
+        assertEquals(15, MinecraftDynamicLightService.lightLevel(zombie),
+                "a burning entity is a level-15 source with no override");
+        DynamicLightPolicy suppressed = DynamicLightPolicy.of(
+                true, true, true, true, true,
+                java.util.List.of(), java.util.List.of("minecraft:zombie=0"));
+        assertEquals(0, MinecraftDynamicLightService.lightLevel(zombie, suppressed, null),
+                "a level-0 entity override suppresses the source, burning included");
+        DynamicLightPolicy mobsOff = DynamicLightPolicy.of(
+                true, true, true, false, true,
+                java.util.List.of(), java.util.List.of());
+        assertEquals(15, MinecraftDynamicLightService.lightLevel(zombie, mobsOff, null),
+                "the burning category stays independent of the mobs toggle");
+    }
+
+    @Test
     void baublesAbsentMeansNoBaublesLight() {
         EntityZombie zombie = new EntityZombie(null);
         assertEquals(0, BaublesDynamicLightCompat.baublesLight(zombie),
