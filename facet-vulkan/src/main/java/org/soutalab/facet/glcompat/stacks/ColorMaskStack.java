@@ -19,7 +19,8 @@ public final class ColorMaskStack extends ColorMask implements CowStateStack<Col
     private final CowDepths cow = new CowDepths(StateSet.R_COLOR_MASK);
 
      private VanillaStateLayer<ColorMask> vanillaLayer;
-    private boolean maskUnknown;
+    /** Attrib depth at which the cached mask went stale, or -1 while it holds for every buffer. */
+    private int maskUnknownDepth = -1;
 
     public ColorMaskStack(int id) {
         cow.id = id;
@@ -53,17 +54,31 @@ public final class ColorMaskStack extends ColorMask implements CowStateStack<Col
     }
 
     /** Marks the cached mask stale after an indexed write beyond buffer 0, so the next
-     * unindexed glColorMask reaches the executor and broadcasts over every draw buffer. */
-    public void setMaskUnknownState() {
-        maskUnknown = true;
+     * unindexed glColorMask reaches the executor and broadcasts over every draw buffer.
+     * {@code attribDepth} is the attrib depth of the write; an already-stale cache keeps the
+     * outer depth it went stale at. */
+    public void setMaskUnknownState(int attribDepth) {
+        if (maskUnknownDepth < 0) maskUnknownDepth = attribDepth;
     }
 
     public void clearMaskUnknownState() {
-        maskUnknown = false;
+        maskUnknownDepth = -1;
     }
 
     public boolean isMaskUnknown() {
-        return maskUnknown;
+        return maskUnknownDepth >= 0;
+    }
+
+    /** Whether the mask went stale inside a level deeper than {@code attribDepth}: a pop back
+     * to it must broadcast the restored mask, since GL's pop resets every buffer to the
+     * push-time value and the cache was uniform at that push. */
+    public boolean isMaskUnknownAbove(int attribDepth) {
+        return maskUnknownDepth > attribDepth;
+    }
+
+    /** After a pop to {@code attribDepth}: a staleness that survived it now belongs to that level. */
+    public void clampMaskUnknownDepth(int attribDepth) {
+        if (maskUnknownDepth > attribDepth) maskUnknownDepth = attribDepth;
     }
 
     public ColorMask readEffective(ColorMask out) {
