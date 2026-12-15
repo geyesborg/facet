@@ -95,6 +95,39 @@ class RandomEntitiesContractTest {
     }
 
     @Test
+    void hugeSkinRangeCollapsesToOneSkipSlotLikeTileRange() {
+        // A typo'd range must not expand unboundedly during pack scan:
+        // TileRange caps span at 65536 with one SKIP slot, and skins.N
+        // mirrors it so weights.N stays aligned for later tokens.
+        MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2 1-200000 3\nweights.1=0 0 1\n"
+                        + "skins.2=200000-1\n"
+                        + "skins.3=1-65538\n"));
+        assertEquals(3, rules.entries().get(0).skins().size(),
+                "huge range collapses to one slot instead of expanding");
+        assertEquals(List.of(2, TileRange.SKIP, 3), rules.entries().get(0).skins());
+        assertEquals(List.of(TileRange.SKIP), rules.entries().get(1).skins(),
+                "reverse huge range collapses the same way, entry kept");
+        assertEquals(List.of(TileRange.SKIP), rules.entries().get(2).skins(),
+                "span 65537 is over the cap");
+
+        // Weight alignment preserved: only slot 2 (skin 3) has weight.
+        List<String> variants = List.of("v1.png", "v2.png", "v3.png");
+        assertEquals("v3.png",
+                RandomEntityResolver.resolveWithSeed(0, "v1.png", variants, rules, 0, 64, 0, null));
+        // Picking the sentinel slot falls back to the base texture, like
+        // an out-of-range skin number.
+        MobRuleList sentinelPicked = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2 1-200000 3\nweights.1=0 1 0\n"));
+        assertEquals("v1.png",
+                RandomEntityResolver.resolveWithSeed(0, "v1.png", variants, sentinelPicked, 0, 64, 0, null));
+
+        // Boundary: span exactly 65536 still expands in full.
+        MobRuleList boundary = MobRuleList.parse(McPatcherProperties.parse("skins.1=1-65537\n"));
+        assertEquals(65537, boundary.entries().get(0).skins().size());
+    }
+
+    @Test
     void biomeAndHeightMismatchFallsBackToBaseTexture() {
         MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
                 "skins.1=2\nbiomes.1=ExtremeHills Desert\nheights.1=10 60-70\n"));
