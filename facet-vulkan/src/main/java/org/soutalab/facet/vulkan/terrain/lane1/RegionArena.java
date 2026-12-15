@@ -77,7 +77,13 @@ public final class RegionArena implements SlabAllocator {
     private final List<int[]> freePageRuns = new ArrayList<>();
     /** Large allocations by start offset: [startPage, pageCountTaken]. */
     private final Map<Long, int[]> largeTakes = new HashMap<>();
-    private final List<long[]> pendingFrees = new ArrayList<>(); // [offset, size, timelineValue]
+    // Deferred releases as primitive parallel arrays (offset / size / timelineValue),
+    // grown geometrically: the release path runs per slab range of every section
+    // residency teardown, so it must not allocate a long[3] per release.
+    private long[] pendingOffsets = new long[8];
+    private long[] pendingSizes = new long[8];
+    private long[] pendingTimelines = new long[8];
+    private int pendingCount;
     private long usedBytes;
 
     public RegionArena(long capacityBytes) {
@@ -152,23 +158,33 @@ public final class RegionArena implements SlabAllocator {
             throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
                     + ") is outside the region of " + capacity + " bytes");
         }
-        pendingFrees.add(new long[]{offset, sizeBytes, timelineValue});
+        if (pendingCount == pendingOffsets.length) {
+            int grown = pendingOffsets.length * 2;
+            pendingOffsets = java.util.Arrays.copyOf(pendingOffsets, grown);
+            pendingSizes = java.util.Arrays.copyOf(pendingSizes, grown);
+            pendingTimelines = java.util.Arrays.copyOf(pendingTimelines, grown);
+        }
+        pendingOffsets[pendingCount] = offset;
+        pendingSizes[pendingCount] = sizeBytes;
+        pendingTimelines[pendingCount] = timelineValue;
+        pendingCount++;
     }
 
     @Override
     public void collectCompleted(long completedTimelineValue) {
-        // The pending list is a bag, exactly as in SlabRegion: a completed entry is
+        // The pending set is a bag, exactly as in SlabRegion: a completed entry is
         // removed by swapping the tail into its slot.
-        for (int i = pendingFrees.size() - 1; i >= 0; i--) {
-            long[] pending = pendingFrees.get(i);
-            if (pending[2] > completedTimelineValue) {
+        for (int i = pendingCount - 1; i >= 0; i--) {
+            if (pendingTimelines[i] > completedTimelineValue) {
                 continue;
             }
-            int last = pendingFrees.size() - 1;
-            pendingFrees.set(i, pendingFrees.get(last));
-            pendingFrees.remove(last);
-            usedBytes -= pending[1];
-            long offset = pending[0];
+            long offset = pendingOffsets[i];
+            long size = pendingSizes[i];
+            int last = --pendingCount;
+            pendingOffsets[i] = pendingOffsets[last];
+            pendingSizes[i] = pendingSizes[last];
+            pendingTimelines[i] = pendingTimelines[last];
+            usedBytes -= size;
             int[] large = largeTakes.remove(offset);
             if (large != null) {
                 insertFreePageRun(large[0], large[1]);
@@ -176,7 +192,7 @@ public final class RegionArena implements SlabAllocator {
             }
             int pageIndex = (int) (offset / PAGE_BYTES);
             Page page = pages[pageIndex];
-            insertPageRun(page, (int) (offset - (long) pageIndex * PAGE_BYTES), (int) pending[1]);
+            insertPageRun(page, (int) (offset - (long) pageIndex * PAGE_BYTES), (int) size);
             page.liveCount--;
             if (page.liveCount == 0) {
                 // Eviction: the page is whole again, so it leaves the class stacks
@@ -192,7 +208,7 @@ public final class RegionArena implements SlabAllocator {
 
     @Override
     public int pendingFreeCount() {
-        return pendingFrees.size();
+        return pendingCount;
     }
 
     /** Number of pages currently let to the small-allocation pool. */
