@@ -1699,12 +1699,14 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * {@code vkFreeDescriptorSets} call per pool.
      */
     static final class RetiredDescriptorSets {
-        private final java.util.ArrayList<Long> pools = new java.util.ArrayList<Long>();
-        private final java.util.ArrayList<Long> sets = new java.util.ArrayList<Long>();
+        private final it.unimi.dsi.fastutil.longs.LongArrayList pools =
+                new it.unimi.dsi.fastutil.longs.LongArrayList();
+        private final it.unimi.dsi.fastutil.longs.LongArrayList sets =
+                new it.unimi.dsi.fastutil.longs.LongArrayList();
 
         void add(long pool, long set) {
-            this.pools.add(Long.valueOf(pool));
-            this.sets.add(Long.valueOf(set));
+            this.pools.add(pool);
+            this.sets.add(set);
         }
 
         int size() {
@@ -1718,25 +1720,33 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
         /** Removes every pair and groups the set handles by pool, in first-seen pool order. */
         java.util.Map<Long, long[]> drainGrouped() {
-            java.util.Map<Long, java.util.ArrayList<Long>> grouped =
-                    new java.util.LinkedHashMap<Long, java.util.ArrayList<Long>>();
+            // Same unboxed grouping as the shared store: first-seen pool order, counts, then one fill pass.
+            it.unimi.dsi.fastutil.longs.LongArrayList poolOrder =
+                    new it.unimi.dsi.fastutil.longs.LongArrayList();
+            int[] counts = new int[this.sets.size()];
+            int poolCount = 0;
             for (int i = 0; i < this.sets.size(); i++) {
-                java.util.ArrayList<Long> bucket = grouped.get(this.pools.get(i));
-                if (bucket == null) {
-                    bucket = new java.util.ArrayList<Long>();
-                    grouped.put(this.pools.get(i), bucket);
+                int idx = poolOrder.indexOf(this.pools.getLong(i));
+                if (idx < 0) {
+                    poolOrder.add(this.pools.getLong(i));
+                    idx = poolCount++;
                 }
-                bucket.add(this.sets.get(i));
+                counts[idx]++;
+            }
+            long[][] buckets = new long[poolCount][];
+            for (int q = 0; q < poolCount; q++) {
+                buckets[q] = new long[counts[q]];
+            }
+            int[] filled = new int[poolCount];
+            for (int i = 0; i < this.sets.size(); i++) {
+                int idx = poolOrder.indexOf(this.pools.getLong(i));
+                buckets[idx][filled[idx]++] = this.sets.getLong(i);
             }
             this.pools.clear();
             this.sets.clear();
             java.util.Map<Long, long[]> drained = new java.util.LinkedHashMap<Long, long[]>();
-            for (java.util.Map.Entry<Long, java.util.ArrayList<Long>> entry : grouped.entrySet()) {
-                long[] handles = new long[entry.getValue().size()];
-                for (int i = 0; i < handles.length; i++) {
-                    handles[i] = entry.getValue().get(i).longValue();
-                }
-                drained.put(entry.getKey(), handles);
+            for (int q = 0; q < poolCount; q++) {
+                drained.put(Long.valueOf(poolOrder.getLong(q)), buckets[q]);
             }
             return drained;
         }
