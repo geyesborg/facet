@@ -155,7 +155,7 @@ class ReadPixelsPackBufferContractTest {
 
     @Test
     void theCaptureServeResolvesThePackFormInsteadOfRefusingIt() throws IOException {
-        String entry = source("facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java");
+        String entry = source("facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureFramebufferReadback.java");
         assertTrue(entry.contains("serveReadPixelsIntoPackBuffer("),
                 "the pack form has its own serve");
         assertFalse(entry.contains("pixelBufferRefusal(this.pixelPackBuffer"),
@@ -164,7 +164,7 @@ class ReadPixelsPackBufferContractTest {
                 "the offset is resolved against the recorded size");
         assertTrue(entry.contains("MemoryUtil.memAddress(storage) + offset, capacity"),
                 "the backend is called at the resolved address with the remaining capacity");
-        assertTrue(entry.contains("GlsmBufferState.current().noteStorageWrite(this.pixelPackBuffer)"),
+        assertTrue(entry.contains("GlsmBufferState.current().noteStorageWrite(entry.pixelPackBuffer)"),
                 "a served readback records the storage write, so adopted copies read as stale");
     }
 

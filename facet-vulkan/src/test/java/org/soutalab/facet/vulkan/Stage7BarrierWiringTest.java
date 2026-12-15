@@ -48,6 +48,9 @@ class Stage7BarrierWiringTest {
     private static final String FRONTEND =
             "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java";
     private static final String BACKEND = ROOT + "Lane2ImmediateRecorder.java";
+    // #449 split: the readback serve lives in its own capture class now.
+    private static final String READBACK =
+            "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureFramebufferReadback.java";
     private static final String COPY_SIDE = ROOT + "CopyReadSide.java";
     private static final String COPY_SERVICE = ROOT + "TextureCopyService.java";
 
@@ -126,7 +129,7 @@ class Stage7BarrierWiringTest {
                         "// ---- attribute stacks")
                         .contains("FramebufferBindings.current().bind(target, name);"),
                 "with no entry installed the route still lands on the bindings seat");
-        assertTrue(frontend.contains("vulkanBackend().facet$readPixels(FramebufferBindings.current().readFramebuffer()"),
+        assertTrue(read(READBACK).contains("vulkanBackend().facet$readPixels(FramebufferBindings.current().readFramebuffer()"),
                 "the readback serve reaches the backend's readPixels entry");
         assertTrue(frontend.contains("vulkan.facet$getTexImage(NativeTextureBindings.current().texture2d()"),
                 "the getTexImage serve reaches the backend's readback entry");
