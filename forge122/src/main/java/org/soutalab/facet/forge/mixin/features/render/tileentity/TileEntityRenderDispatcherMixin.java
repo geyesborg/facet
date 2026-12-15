@@ -51,6 +51,13 @@ public class TileEntityRenderDispatcherMixin {
     private void facet$blockEntitiesBegin(TileEntity tileEntity, float partialTicks,
             int destroyStage, CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("blockEntities");
+        if (tileEntity instanceof net.minecraft.tileentity.TileEntityBeacon) {
+            // The beacon beam bracket (issue #429): inside the blockEntities
+            // bracket, so the capture seat can tell the beam's batches apart
+            // from the beacon block's own TESR draws and route them to
+            // gbuffers_beaconbeam. Closed by the matching end inject below.
+            org.soutalab.facet.vulkan.FramePassTimings.begin("beaconBeam");
+        }
         facet$pushBlockEntityId(tileEntity);
     }
 
@@ -59,6 +66,9 @@ public class TileEntityRenderDispatcherMixin {
     private void facet$blockEntitiesEnd(TileEntity tileEntity, float partialTicks,
             int destroyStage, CallbackInfo info) {
         facet$popBlockEntityId();
+        if (tileEntity instanceof net.minecraft.tileentity.TileEntityBeacon) {
+            org.soutalab.facet.vulkan.FramePassTimings.end("beaconBeam");
+        }
         org.soutalab.facet.vulkan.FramePassTimings.end("blockEntities");
     }
 
