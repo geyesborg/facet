@@ -216,6 +216,44 @@ Facet was ahead on p50 in both pairs. The frame-time tail is not there yet:
 warm p95 / p99 are still wider than Celeritas (pair 2: Facet 0.8485 / 1.3951 ms
 vs Celeritas 0.4449 / 0.9650 ms).
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmark-wave19-vanilla-dark.svg">
+  <img alt="FPS of Facet (Wave 19) and Celeritas at p50, p95 and p99 in Vanilla Static on AMD RX 6400, 2-run averages" src="docs/img/benchmark-wave19-vanilla-light.svg">
+</picture>
+
+### AMD Radeon RX 6400 — shader packs vs Demonica, measured 2026-12-15
+
+Same machine and form as the head-to-head above (RX 6400, RADV NAVI24;
+validation layers off; `bench-overworld` at render distance 4), with shader
+packs on. Facet is Wave 19 (PR #1775). All three scenes completed with zero
+validation errors and zero frame loss. Warm sample counts: BSL static 1,108
+frames, BSL fly 1,211, Complementary static 834.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmark-wave19-shaders-dark.svg">
+  <img alt="FPS of Facet (Wave 19) and Demonica 0.9.1 at p50, p95 and p99 with BSL v10.1.8 and ComplementaryReimagined r5.9.3 on AMD RX 6400" src="docs/img/benchmark-wave19-shaders-light.svg">
+</picture>
+
+| Scene | | Facet | Demonica 0.9.1 |
+| --- | --- | ---: | ---: |
+| BSL v10.1.8, static | p50 | 3.3173 ms, 301 FPS | 4.3726 ms, 229 FPS |
+| | p95 | 5.7295 ms | 5.2405 ms |
+| | p99 | 7.9887 ms | 6.9950 ms |
+| BSL v10.1.8, fly 20 | p50 | 3.2599 ms, 307 FPS | — |
+| | p95 | 3.8840 ms | — |
+| | p99 | 4.5995 ms | — |
+| ComplementaryReimagined r5.9.3, static | p50 | 4.8058 ms, 208 FPS | 6.0595 ms, 165 FPS |
+| | p95 | 5.5557 ms | 6.5732 ms |
+| | p99 | 6.2176 ms | 6.9761 ms |
+
+On p50 Facet is ahead in both packs: BSL by 1.0553 ms (−24.1%) and
+Complementary by 1.2537 ms (−20.7%), and Complementary is also ahead at p95
+(−1.0175 ms) and p99 (−0.7585 ms). In this BSL static run the Facet tail
+(p95 5.7295 ms, p99 7.9887 ms) was wider than Demonica's (5.2405 / 6.9950 ms).
+BSL fly has no Demonica figure; at 3.2599 ms p50 it ran at static-scene frame
+times, and the 395 ms p99 spike seen in the validation-on run of the same
+scene was validation-layer overhead, absent with validation off.
+
 ## Why It's Fast
 
 Facet is not an OpenGL renderer with a Vulkan shim underneath. The game window is
