@@ -1450,23 +1450,25 @@ final class DirectGlProgramStore {
         if (member == null || block == null || matrices == null || matrixCount <= 0) {
             return;
         }
-        FloatBuffer view = matrices.duplicate();
         int count = columns * rows;
-        int matricesToWrite = Math.min(matrixCount, view.remaining() / count);
+        int matricesToWrite = Math.min(matrixCount, matrices.remaining() / count);
         matricesToWrite = Math.min(matricesToWrite, Math.max(1, member.arrayLength()));
         if (matricesToWrite <= 0) {
             return;
         }
-        float[] values = new float[count * matricesToWrite];
-        view.get(values);
+        // Absolute reads from the caller's position: the same values a duplicate's bulk
+        // get copied out, without the per-call view and float[] (the FFP and compat
+        // uniform uploaders hand one reused mat4 buffer here on every matrix change), and
+        // the caller's position stays where it was, as with the duplicate.
+        int base = matrices.position();
         int offset = member.offset();
         // The block layout is std140-style: each matrix column occupies a vec4 slot,
         // and an array of matrices strides by one whole matrix of column slots.
         for (int m = 0; m < matricesToWrite; m++) {
             for (int column = 0; column < columns; column++) {
                 for (int row = 0; row < rows; row++) {
-                    float value = transpose ? values[m * count + row * columns + column]
-                            : values[m * count + column * rows + row];
+                    float value = transpose ? matrices.get(base + m * count + row * columns + column)
+                            : matrices.get(base + m * count + column * rows + row);
                     int at = offset + (m * columns * 4 + column * 4 + row) * 4;
                     if (at + 4 <= block.capacity()) {
                         block.putFloat(at, value);
