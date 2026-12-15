@@ -80,6 +80,35 @@ class Lane1VanillaShaderFastPathContractTest {
         }
     }
 
+    @Test
+    void noDynLightShaderVariantsCompileWithoutDynamicLightCode() {
+        assertTrue(ModShaderCompiler.available(),
+                "shaderc must be available in test runtime: " + ModShaderCompiler.unavailableReason());
+        for (String vertex : new String[]{
+                Lane1Shaders.AXIS_VERTEX_NO_DYNLIGHT,
+                Lane1Shaders.GENERAL_VERTEX_NO_DYNLIGHT
+        }) {
+            assertFalse(vertex.contains("evaluateLights"), "no-dynlight vertex must omit evaluateLights");
+            assertFalse(vertex.contains("fragLightSums"), "no-dynlight vertex must omit fragLightSums export");
+            assertFalse(vertex.contains("LightGrid"), "no-dynlight vertex must omit LightGrid SSBO");
+            assertValidSpirv(ModShaderCompiler.compile(vertex, true));
+        }
+        for (String frag : new String[]{
+                Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT,
+                Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT,
+                Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT,
+                Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT,
+                Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT
+        }) {
+            assertFalse(frag.contains("evaluateLights"), "no-dynlight fragment must omit evaluateLights");
+            assertFalse(frag.contains("fragLightSums"), "no-dynlight fragment must omit fragLightSums input");
+            assertFalse(frag.contains("int64"), "no-dynlight fragment must omit int64 extension");
+            assertValidSpirv(ModShaderCompiler.compile(frag, false));
+        }
+        assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT.contains("layout(early_fragment_tests) in;"));
+        assertTrue(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT.contains("layout(early_fragment_tests) in;"));
+    }
+
     private static void assertValidSpirv(byte[] bytes) {
         assertTrue(bytes != null && bytes.length > 4, "compiled SPIR-V must be non-empty");
         int magic = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(0);

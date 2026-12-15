@@ -675,6 +675,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private final TerrainStageProgram[] axisPrograms = new TerrainStageProgram[KIND_COUNT];
     private final TerrainStageProgram[] generalPrograms = new TerrainStageProgram[KIND_COUNT];
+    private final TerrainStageProgram[] axisNoLightPrograms = new TerrainStageProgram[KIND_COUNT];
+    private final TerrainStageProgram[] generalNoLightPrograms = new TerrainStageProgram[KIND_COUNT];
     private final Map<Long, Long> shaderModules = new HashMap<>();
     private final Map<PipelineKey, Long> pipelines = new HashMap<>();
 
@@ -818,7 +820,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             new java.util.concurrent.atomic.AtomicInteger();
 
     private record PipelineKey(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
-                               boolean reversedDepth) {
+                               boolean reversedDepth, boolean noDynLight) {
     }
 
     public Lane1TerrainFrontend(VulkanContext context) {
@@ -1877,9 +1879,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         ShellStream stream = new ShellStream(commandBuffer, colorFormat, depthFormat, slot, kindOrdinal);
         if (kind.isMain() && drawStage.indirectArmed(frameId)
                 && indirectSlot == slot && indirectCommandBuffer == commandBuffer.address()) {
-            drawStage.recordTerrainPassIndirect(stream, kind, axisPrograms[kindOrdinal], null);
+            drawStage.recordTerrainPassIndirect(stream, kind, axisProgramFor(kindOrdinal), null);
         } else {
-            drawStage.recordTerrainPass(stream, kind, axisPrograms[kindOrdinal], null);
+            drawStage.recordTerrainPass(stream, kind, axisProgramFor(kindOrdinal), null);
         }
     }
 
@@ -1932,8 +1934,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
 
         // Pre-resolve pipelines, descriptor sets, layout, and push constants on main thread.
-        long axisPipe = pipelineFor(colorFormat, depthFormat, kindOrdinal, false, axisPrograms[kindOrdinal]);
-        long generalPipe = pipelineFor(colorFormat, depthFormat, kindOrdinal, true, generalPrograms[kindOrdinal]);
+        long axisPipe = pipelineFor(colorFormat, depthFormat, kindOrdinal, false, axisProgramFor(kindOrdinal));
+        long generalPipe = pipelineFor(colorFormat, depthFormat, kindOrdinal, true, generalProgramFor(kindOrdinal));
         long layout = captureFamilyArmed() ? capturePipelineLayout : pipelineLayout;
         long axisSet = captureFamilyArmed() ? captureSets[slot][kindOrdinal][0] : sets[slot][kindOrdinal][0];
         long generalSet = captureFamilyArmed() ? captureSets[slot][kindOrdinal][1] : sets[slot][kindOrdinal][1];
@@ -1956,7 +1958,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 @Override public int frameSlot() { return slot; }
                 @Override public long frameId() { return Lane1TerrainFrontend.this.frameId; }
             };
-            drawStage.recordTerrainPass(captureStream, kind, axisPrograms[kindOrdinal], null);
+            drawStage.recordTerrainPass(captureStream, kind, axisProgramFor(kindOrdinal), null);
         } finally {
             workerCaptureActive = false;
         }
@@ -2415,7 +2417,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (shell != null) {
                 int progKind = distantCutout ? TerrainPassKind.MAIN_SOLID.ordinal() : kind.ordinal();
                 shell.bindTerrainProgram(general
-                        ? generalPrograms[progKind] : axisPrograms[progKind]);
+                        ? generalProgramFor(progKind) : axisProgramFor(progKind));
             }
             if (usedSortedIndices) {
                 VK10.vkCmdBindIndexBuffer(cmd, sortedIndexBuffers[slot].buffer(), 0L,
@@ -4075,7 +4077,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         for (int streamIndex = 0; streamIndex < 2; streamIndex++) {
             if (shell != null) {
                 shell.bindTerrainProgram(streamIndex == 0
-                        ? axisPrograms[kind.ordinal()] : generalPrograms[kind.ordinal()]);
+                        ? axisProgramFor(kind.ordinal()) : generalProgramFor(kind.ordinal()));
             } else if (program != null) {
                 TerrainStageProgram streamProgram = streamIndex == 0
                         ? program
@@ -5103,7 +5105,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 return;
             }
             boolean general = program == generalPrograms[kindOrdinal]
-                    || (kindOrdinal > 0 && program == generalPrograms[kindOrdinal - 1]);
+                    || program == generalNoLightPrograms[kindOrdinal]
+                    || (kindOrdinal > 0 && (program == generalPrograms[kindOrdinal - 1]
+                            || program == generalNoLightPrograms[kindOrdinal - 1]));
             long pipeline = pipelineFor(colorFormat, depthFormat, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             // P21: the terrain pipelines declare VK_DYNAMIC_STATE_FRONT_FACE. A main-view pass
@@ -5242,6 +5246,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int[] solidGeneralFragmentWords = (sampleCaptureArmed || fragmentCaptureArmed)
                 ? generalFragmentWords
                 : words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE, false));
+        boolean buildNoLight = !captureFamilyArmed();
+        int[] noLightAxisWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.AXIS_VERTEX_NO_DYNLIGHT, true)) : axisWords;
+        int[] noLightGeneralWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_VERTEX_NO_DYNLIGHT, true)) : generalWords;
+        int[] noLightFragmentWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT, false)) : fragmentWords;
+        int[] noLightCutoutFragmentWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT, false)) : cutoutFragmentWords;
+        int[] noLightGeneralFragmentWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT, false)) : generalFragmentWords;
+        int[] noLightSolidFragmentWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT, false)) : solidFragmentWords;
+        int[] noLightSolidGeneralFragmentWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT, false)) : solidGeneralFragmentWords;
         AttachmentFormatKey formats = AttachmentFormatKey.of(
                 new int[]{context.facet$frameColorFormat()}, VulkanFormatDepth(), 0);
         DescriptorBindingPlan plan = captureFamilyArmed() ? captureBindingPlan(sampleCaptureArmed, vertexCaptureArmed, fragmentCaptureArmed) : bindingPlan();
@@ -5274,7 +5293,28 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             generalPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(generalWords, solid ? solidGeneralFragmentWords : generalFragmentWords), formats, blend,
                     alphaCutoff(kind), !translucent, true, plan);
+            axisNoLightPrograms[kind] = buildNoLight
+                    ? new TerrainStageProgram(passKind,
+                            SpirvModuleBundle.of(noLightAxisWords,
+                                    solid ? noLightSolidFragmentWords : cutout ? noLightCutoutFragmentWords : noLightFragmentWords),
+                            formats, blend, alphaCutoff(kind), !translucent, true, plan)
+                    : axisPrograms[kind];
+            generalNoLightPrograms[kind] = buildNoLight
+                    ? new TerrainStageProgram(passKind,
+                            SpirvModuleBundle.of(noLightGeneralWords, solid ? noLightSolidGeneralFragmentWords : noLightGeneralFragmentWords),
+                            formats, blend, alphaCutoff(kind), !translucent, true, plan)
+                    : generalPrograms[kind];
         }
+    }
+
+    private TerrainStageProgram axisProgramFor(int kindOrdinal) {
+        return (this.lightCount <= 0 && !captureFamilyArmed() && axisNoLightPrograms[kindOrdinal] != null)
+                ? axisNoLightPrograms[kindOrdinal] : axisPrograms[kindOrdinal];
+    }
+
+    private TerrainStageProgram generalProgramFor(int kindOrdinal) {
+        return (this.lightCount <= 0 && !captureFamilyArmed() && generalNoLightPrograms[kindOrdinal] != null)
+                ? generalNoLightPrograms[kindOrdinal] : generalPrograms[kindOrdinal];
     }
 
     private static int VulkanFormatDepth() {
@@ -5408,7 +5448,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (reversedDepth) {
             org.soutalab.facet.vulkan.R287DepthCensus.noteLane1ReversedBind();
         }
-        PipelineKey key = new PipelineKey(colorFormat, depthFormat, kindOrdinal, general, reversedDepth);
+        boolean noDynLight = program == axisNoLightPrograms[kindOrdinal]
+                || program == generalNoLightPrograms[kindOrdinal];
+        PipelineKey key = new PipelineKey(colorFormat, depthFormat, kindOrdinal, general, reversedDepth, noDynLight);
         Long cached = pipelines.get(key);
         if (cached != null) {
             return cached;
