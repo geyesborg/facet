@@ -962,7 +962,8 @@ public final class SectionVisibilityGraph {
             if (sy > maxY) maxY = sy;
             if (sz < minZ) minZ = sz;
             if (sz > maxZ) maxZ = sz;
-            if ((descs[slot].flags() & SectionDesc.FLAG_VISIBILITY_BAKED) != 0) {
+            SectionDesc d = descs[slot];
+            if (d != null && (d.flags() & SectionDesc.FLAG_VISIBILITY_BAKED) != 0) {
                 baked = true;
             }
         }
@@ -1000,9 +1001,13 @@ public final class SectionVisibilityGraph {
             int ry = coords[cBase + 1] - minY;
             int rz = coords[cBase + 2] - minZ;
             int cell = rx + sizeX * (rz + sizeZ * ry);
+            SectionDesc d = descs[slot];
+            if (d == null) {
+                continue;
+            }
             gridWrittenCells[gridWrittenCount++] = cell;
             slotAtCell[cell] = slot + 1;
-            flagsAtCell[cell] = descs[slot].flags();
+            flagsAtCell[cell] = d.flags();
         }
     }
 

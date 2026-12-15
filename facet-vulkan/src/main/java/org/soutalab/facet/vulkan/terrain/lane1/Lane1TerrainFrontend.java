@@ -4629,7 +4629,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private void uploadMainVisMask(int slot, CameraPose pose, FrustumPlanes mainFrustum) {
         MemorySegment dst = mapped(cullVisMask[slot], SECTION_BITS_BYTES);
         int words = (descCount + 31) >>> 5;
-        TerrainSectionStore.SlotView view = store.slotView();
+        TerrainSectionStore.SlotView view = store.snapshotSlotView();
         if (view.slotHighWater == descCount && pose != null && mainFrustum != null) {
             SectionVisibilityGraph vg = drawStage.visibilityGraph();
             int[] bits = vg.computeMainVisibility(view, pose, mainFrustum);
@@ -4651,7 +4651,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                      FrustumPlanes mainFrustum, CameraPose shadowPose) {
         MemorySegment dst = mapped(shadowCullVisMask[slot], SECTION_BITS_BYTES);
         int words = (descCount + 31) >>> 5;
-        TerrainSectionStore.SlotView view = store.slotView();
+        TerrainSectionStore.SlotView view = store.snapshotSlotView();
         if (view.slotHighWater == descCount) {
             SectionVisibilityGraph vg = drawStage.visibilityGraph();
             int[] bits = vg.computeShadowVisibility(view, mainPose, mainFrustum, shadowPose);

@@ -9298,7 +9298,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.fontBatch.facet$flushPendingFontBatch("hud-cache-boundary");
             flushPendingBeforeGlDraw();
         }
-        if (active || this.frame.deferredFrameActive
+        if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null) {
+            this.hudCacheRedirectActive = active;
+            this.hudCacheOverrideSuspendedOffMain = false;
+            facet$setHudCacheOverride(active);
+            return;
+        }
+        if (active
                 || (this.frame.fullFrameRenderThread != null && !this.frame.fullFrameRenderThread.isIdle())) {
             this.frame.flushDeferredFrameAndAwaitIdle("hud-cache-redirect");
         }
@@ -9719,8 +9725,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return;
         }
         if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null) {
-            if (this.hudFrontFaceReadbackPostFrame != this.frame.frameId
-                    && hudTarget.faceLayout(frontFace) == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            if (this.hudFrontFaceReadbackPostFrame != this.frame.frameId) {
                 FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_HUD_COMPOSITE);
                 op.hudTarget = hudTarget;
                 op.hudFrontFace = frontFace;
@@ -20163,12 +20168,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.wsRouteNanos += now - this.wsMark;
             this.wsMark = now;
         }
-        if (offTarget == null && this.hudCacheRedirectActive
+        org.soutalab.facet.vulkan.hud.HudCacheTarget acquiredHudTarget = null;
+        int acquiredBackFace = 0;
+        boolean acquiredHudClear = false;
+        if (offTarget == null && this.replayHudBackFaceOp != null
+                && this.replayHudBackFaceOp.hudTarget != null
+                && this.replayHudBackFaceOp.hudTarget.allocated()) {
+            acquiredHudTarget = this.replayHudBackFaceOp.hudTarget;
+            acquiredBackFace = this.replayHudBackFaceOp.hudBackFaceIndex;
+            acquiredHudClear = this.replayHudBackFaceOp.hudNeedsClear;
+        } else if (offTarget == null && this.replayExplicitGroups == null && this.hudCacheRedirectActive
                 && org.soutalab.facet.vulkan.hud.HudCacheRuntime.acquireBackFacePass(
                         this.targetWidth, this.targetHeight, passColorFormat, passDepthFormat,
                         this.hudBackFacePass)) {
-            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget = this.hudBackFacePass.target;
-            int backFace = this.hudBackFacePass.backFace;
+            acquiredHudTarget = this.hudBackFacePass.target;
+            acquiredBackFace = this.hudBackFacePass.backFace;
+            acquiredHudClear = this.hudBackFacePass.needsClear;
+            this.hudBackFacePass.target = null;
+        }
+        if (acquiredHudTarget != null) {
+            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget = acquiredHudTarget;
+            int backFace = acquiredBackFace;
             long backImage = hudTarget.faceImage(backFace);
             long backView = hudTarget.faceView(backFace);
             long cacheDepthImage = hudTarget.depthImage();
@@ -20205,8 +20225,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.passAttachedColorImage = backImage;
             this.passAttachedDepthImage = cacheDepthImage;
             hudBackFaceWindow = true;
-            hudCacheClear = this.hudBackFacePass.needsClear;
-            this.hudBackFacePass.target = null;
+            hudCacheClear = acquiredHudClear;
         }
         this.passHudBackFace = hudBackFaceWindow;
         if (hudBackFaceWindow) {
@@ -20901,7 +20920,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // The pass close on its own (see winPrefix): the unnamed remainder of a window is either its prefix or this.
         boolean keepMainPassOpen = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
                 && this.frame.frameBufferOpen
-                && !this.hudCacheRedirectActive
+                && (this.replayExplicitGroups != null || !this.hudCacheRedirectActive)
                 && !hudBackFaceWindow
                 && this.targetRegistry.currentIsMain()
                 && !windowIdentity
@@ -26869,10 +26888,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     private java.util.List<ImmediateGroup> replayExplicitGroups;
     private QueuedClear replayExplicitPreClear;
+    private FullFrameRenderThread.Op replayHudBackFaceOp;
 
     /** Wave 15: captures pending main-target groups + clear state into the active DeferredFramePacket on MC thread. */
     boolean facet$captureDeferredGroupsOp(boolean isPreflush, int windowTrigger) {
-        if (this.immediateWindowBusy || this.frame.gpuStalled || this.hudCacheRedirectActive
+        if (this.immediateWindowBusy || this.frame.gpuStalled
                 || this.targetRegistry.replacementInProgress()
                 || !this.targetRegistry.currentIsMain()
                 || this.targetRegistry.currentIdentity() == 0L) {
@@ -26886,6 +26906,40 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (!this.immediateGroups.isEmpty()
                 && countGroupsForTarget(mainId) != this.immediateGroups.size()) {
             return false;
+        }
+        if (this.hudCacheRedirectActive) {
+            if (!org.soutalab.facet.vulkan.hud.HudCacheRuntime.acquireBackFacePass(
+                    this.targetWidth, this.targetHeight,
+                    this.context.facet$frameColorFormat(), VulkanDepthFormat.chosen(),
+                    this.hudBackFacePass)) {
+                return false;
+            }
+            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget = this.hudBackFacePass.target;
+            int backFace = this.hudBackFacePass.backFace;
+            boolean needsClear = this.hudBackFacePass.needsClear;
+            this.hudBackFacePass.target = null;
+            if (this.immediateGroups.isEmpty() && !needsClear && !isPreflush) {
+                return true;
+            }
+            FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_CLEAR_AND_DRAW_GROUPS);
+            op.hudBackFace = true;
+            op.hudTarget = hudTarget;
+            op.hudBackFaceIndex = backFace;
+            op.hudNeedsClear = needsClear;
+            if (!this.immediateGroups.isEmpty()) {
+                op.groups = new java.util.ArrayList<ImmediateGroup>(this.immediateGroups);
+                this.immediateGroups.clear();
+                this.pendingImmediateIndices = 0;
+            } else {
+                op.groups = new java.util.ArrayList<ImmediateGroup>(0);
+            }
+            op.targetIdentity = mainId;
+            op.targetWidth = this.targetWidth;
+            op.targetHeight = this.targetHeight;
+            op.windowTrigger = windowTrigger;
+            op.isPreflush = isPreflush;
+            this.frame.activeDeferredPacket.addOp(op);
+            return true;
         }
         GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
                 ? (GllessFrameTarget) this.frameTarget : null;
@@ -26907,6 +26961,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (!this.immediateGroups.isEmpty()) {
             op.groups = new java.util.ArrayList<ImmediateGroup>(this.immediateGroups);
             this.immediateGroups.clear();
+            this.pendingImmediateIndices = 0;
         } else {
             op.groups = new java.util.ArrayList<ImmediateGroup>(0);
         }
@@ -26922,6 +26977,32 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Wave 15: replays a captured OP_CLEAR_AND_DRAW_GROUPS on FullFrameRenderThread without touching MC's live queues. */
     void facet$replayDeferredGroupsOp(FullFrameRenderThread.Op op) {
         if (this.frame.gpuStalled || !this.frame.frameBufferOpen || !this.frame.commandState.recording()) {
+            return;
+        }
+        if (op.hudBackFace) {
+            if (op.hudTarget == null || !op.hudTarget.allocated()) {
+                return;
+            }
+            if ((op.groups == null || op.groups.isEmpty()) && !op.hudNeedsClear) {
+                return;
+            }
+            this.frame.closeMainCoalescedPassIfOpen();
+            this.targetRegistry.installReplayIdentity(op.targetIdentity);
+            try {
+                this.reusingMainCoalescedPass = false;
+                this.replayHudBackFaceOp = op;
+                this.replayExplicitGroups = op.groups != null ? op.groups : java.util.Collections.emptyList();
+                this.replayExplicitPreClear = null;
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    recordImmediateOnlyPass(stack);
+                } finally {
+                    this.replayHudBackFaceOp = null;
+                    this.replayExplicitGroups = null;
+                    this.replayExplicitPreClear = null;
+                }
+            } finally {
+                this.targetRegistry.clearReplayIdentity();
+            }
             return;
         }
         GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
@@ -26988,6 +27069,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             boolean dstDisplayOrder = gllessTarget.hasLivePresentBorrow();
             if (HUD_COMPOSITE_COALESCE_ENABLED
                     && this.frame.mainCoalescedPassOpen
+                    && op.hudTarget.faceLayout(op.hudFrontFace)
+                            == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                     && this.frame.canReuseMainCoalescedPass(
                             this.frameTarget.colorView(), this.frameTarget.depthStencilView(),
                             this.context.facet$frameColorFormat(), VulkanDepthFormat.chosen(),
@@ -28635,6 +28718,11 @@ this.frame.frameBufferOpen = false;
         // the pair's untouched clear) are still just commands. Submitting them first is what the wait means, and
         // `withFrameSemaphores=false` leaves the frame's acquire/done pair for the boundary to consume exactly
         // once - on this single queue, submission order already provides the ordering the pair encoded.
+        if (this.frame.fullFrameRenderThread != null
+                && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle())) {
+            this.frame.flushDeferredFrameAndAwaitIdle("wait-for-idle");
+        }
         submitOpenFrameBuffer();
         // Every pending slot, not only the current one: the callers of this method (the present, endFrame, teardown,
         // the recovery paths) need "the GPU has finished everything submitted". Each slot's own fence carries the

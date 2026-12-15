@@ -1810,7 +1810,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
      * which is the ONE vkQueueSubmit the frame pays.
      */
     public void facet$finishFrameBuffer() {
-        if (!this.frameCoordinator.frameBufferOpen) {
+        if (!this.frameCoordinator.frameBufferOpen
+                || (this.frameCoordinator.deferredFrameActive
+                        && this.frameCoordinator.fullFrameRenderThread != null
+                        && !this.frameCoordinator.fullFrameRenderThread.isCurrentThreadWorker())) {
             return;
         }
         // The recording ends here: whatever records next is a new recording,

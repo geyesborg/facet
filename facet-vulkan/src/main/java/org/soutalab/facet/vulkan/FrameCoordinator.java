@@ -1760,7 +1760,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * unified buffer is open (a fallback direct submit already ran).
      */
     void facet$finishFrameBuffer() {
-        if (!this.frameBufferOpen) {
+        if (!this.frameBufferOpen
+                || (this.deferredFrameActive
+                        && this.fullFrameRenderThread != null
+                        && !this.fullFrameRenderThread.isCurrentThreadWorker())) {
             return;
         }
         if (this.gpuStalled) {
