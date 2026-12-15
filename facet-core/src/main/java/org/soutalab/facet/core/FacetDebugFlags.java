@@ -21,7 +21,10 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 121 registered keys -> ceil(121 / 16) * 16 + 16 = 144.
+     * Current basis: 122 registered keys -> ceil(122 / 16) * 16 + 16 = 144.
+     * (122nd key: {@code facet.debug.leaseTrace}, PR #1758: the opt-in trace for
+     * shader/program names entering the live-name set without moving a texture's
+     * lease in GlsmNameLedger, read there through DebugProps.)
      * (120th/121st keys: {@code facet.vulkan.disablePackWorker} and
      * {@code facet.vulkan.packWorkerStage1}, PR #1741 Wave 11: opt-out and
      * stage gate for the zero-stall async PackRenderWorker.)
@@ -151,6 +154,7 @@ public final class FacetDebugFlags {
             "facet.debug.hudFrontFaceReadback",
             "facet.debug.indirectGateDump",
             "facet.debug.indirectGateDumpLimit",
+            "facet.debug.leaseTrace",
             "facet.debug.lightLevelDump",
             "facet.debug.lightLevelDumpLimit",
             "facet.debug.lineNoDepth",

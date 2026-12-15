@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.core.DebugProps;
+
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -51,6 +53,8 @@ public final class GlsmNameLedger {
         TRANSFORM_FEEDBACK,
         UNKNOWN
     }
+
+    private static final boolean LEASE_TRACE = DebugProps.bool("facet.debug.leaseTrace", false);
 
     private static final GlsmNameLedger CURRENT = new GlsmNameLedger();
 
@@ -130,7 +134,20 @@ public final class GlsmNameLedger {
 
     /** Registers a name with its object kind; a null or UNKNOWN kind leaves the name untagged. */
     public void addName(int name, NameKind kind) {
-        addName(name);
+        if (kind == NameKind.SHADER || kind == NameKind.PROGRAM) {
+            // Shader and program names come from the program executor's own counter, not the
+            // shared window textures are issued from, so the same integer can be a live texture
+            // too. Their lease must not move a texture's: a mod compiling a shader that drew the
+            // block atlas's number made the atlas mirror read as a previous owner's and dropped
+            // it, and the atlas, uploaded once, could not be rebuilt (black terrain). No lease
+            // reader serves those families, so they enter the existence set without a new lease.
+            if (this.liveNames.add(name) && LEASE_TRACE) {
+                System.out.println("[Facet] FACET_LEASE_KEPT name=" + name + " kind=" + kind
+                        + " lease=" + leaseGeneration(name));
+            }
+        } else {
+            addName(name);
+        }
         if (kind != null && kind != NameKind.UNKNOWN) {
             this.nameKinds.put(name, kind);
         } else {
