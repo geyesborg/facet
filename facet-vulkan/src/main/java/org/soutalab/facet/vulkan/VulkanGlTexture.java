@@ -674,7 +674,7 @@ public final class VulkanGlTexture {
      * The layout fact this wrapper shares with every other wrapper of the same foreign image.
      * <p>
      * Only meaningful while {@link #ownsImage} is false; an owned mirror keeps its per-level bookkeeping in
-     * {@link #levelLayouts} instead. The fact lives in {@link #FOREIGN_STATES}, keyed by the {@code VkImage} handle,
+     * {@link #levelLayouts} instead. The fact lives in {@code VulkanForeignLayoutLedger.FOREIGN_STATES}, keyed by the {@code VkImage} handle,
      * so a published image and a second wrapper built for it (an adopted target, a second GL name) can never hold two
      * different beliefs about the layout their barrier will declare as {@code oldLayout} (audit N05).
      */
