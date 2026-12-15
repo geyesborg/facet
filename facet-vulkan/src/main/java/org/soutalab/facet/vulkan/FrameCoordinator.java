@@ -1338,6 +1338,13 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                     int drained = VulkanRetireQueue.flushFor(this.context.device().address());
                     if (drained > 0) {
                         this.submissionStatistics.addRetiredFlushes(drained);
+                        // #1626 instrument (site F1): name the flush and the currencies it
+                        // gated on, so a leg log can prove whether a standalone deferred
+                        // batch was still pending when the retirements executed.
+                        System.out.println("[Facet] FACET_RETIRE_FLUSH site=F1 drained=" + drained
+                                + " submitSeq=" + this.scheduler.submitSequence()
+                                + " completedSeq=" + this.scheduler.completedSubmitSequence()
+                                + " pendingBatched=" + this.context.facet$pendingBatchedSubmitCount());
                     }
                 }
                 // The confirmed submissions' timestamps are readable now; the availability bit keeps whatever is still
@@ -4324,6 +4331,11 @@ public void setLastFrameReachedQueue(boolean reached) {
             int drained = VulkanRetireQueue.flushFor(this.context.device().address());
             if (drained > 0) {
                 this.submissionStatistics.addRetiredFlushes(drained);
+                // #1626 instrument (site F2): see the F1 note in the frame-begin drain.
+                System.out.println("[Facet] FACET_RETIRE_FLUSH site=F2 drained=" + drained
+                        + " submitSeq=" + this.scheduler.submitSequence()
+                        + " completedSeq=" + this.scheduler.completedSubmitSequence()
+                        + " pendingBatched=" + this.context.facet$pendingBatchedSubmitCount());
             }
         }
     }

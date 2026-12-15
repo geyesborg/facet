@@ -3396,6 +3396,13 @@ public final class VulkanContext {
         return !this.pendingBatchedSubmits.isEmpty();
     }
 
+    /** {@return how many deferred batches are queued but not yet submitted} (#1626 instrument:
+     * the retire-queue frame-path flushes log this so a leg can prove whether a standalone
+     * deferred batch was still outside the frame scheduler's currency at flush time). */
+    public int facet$pendingBatchedSubmitCount() {
+        return this.pendingBatchedSubmits.size();
+    }
+
     /**
      * Registers the post-flush checkpoint hook (see {@link #postBatchFlushHook}).
      * Called once, by the terrain backend's constructor; a later registration

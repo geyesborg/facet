@@ -425,6 +425,12 @@ public final class SlabAllocator {
             if (pending.timelineValue <= completedTimelineValue) {
                 iterator.remove();
                 this.oversizedSlabs.remove(pending.record);
+                // #1626 instrument: name the collection that frees a dedicated slab, with both
+                // currency values at the moment of the free, so a leg log can prove which
+                // collection site unmapped a still-sampled allocation's memory.
+                System.out.println("[Facet] FACET_SLAB_FREE site=collectCompleted slab="
+                        + pending.record.slabIndex + " size=" + pending.record.size
+                        + " keyed=" + pending.timelineValue + " completed=" + completedTimelineValue);
                 freeSlab(pending.record);
             }
         }
@@ -707,6 +713,12 @@ public final class SlabAllocator {
     }
 
     private void freeSlab(SlabRecord record) {
+        if (record.oversized) {
+            // #1626 instrument: a dedicated (oversized) slab free is a vkFreeMemory, i.e. a VA
+            // unmap; pooled slabs are kept for reuse and never reach here outside teardown.
+            System.out.println("[Facet] FACET_SLAB_FREE site=freeSlab slab=" + record.slabIndex
+                    + " size=" + record.size + " oversized=true");
+        }
         VkDevice device = this.context.device();
         if (device == null) {
             record.mapped = 0L;
