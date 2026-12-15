@@ -388,8 +388,11 @@ public final class VulkanDisplayListCensus {
      * are not the cost this gate exists to avoid, and a census that sleeps through the run that exhibits the defect
      * is how the 2026-11-29 photo leg ended with proof of capture and no proof of replay.
      */
+    private static final boolean DISPLAY_LIST_CENSUS_FLAG =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.displayListCensus");
+
     static boolean enabled() {
-        return org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.displayListCensus") || PeriodicLog.enabled();
+        return DISPLAY_LIST_CENSUS_FLAG || PeriodicLog.enabled();
     }
 
     public static void replay(int list) {

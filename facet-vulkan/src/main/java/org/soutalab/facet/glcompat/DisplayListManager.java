@@ -1259,6 +1259,11 @@ public final class DisplayListManager {
         return Math.max(0, Math.min(255, Math.round(component * 255.0f)));
     }
 
+    /** Returns true if {@code glCallList(list)} will record or replay any commands. */
+    public static boolean hasExecutableWork(int list) {
+        return currentRecorder != null || getDisplayList(list) != null;
+    }
+
     public static void glCallList(int list) {
         if (currentRecorder != null) {
             recordCallList(list);

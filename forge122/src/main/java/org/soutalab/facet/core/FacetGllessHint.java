@@ -1652,6 +1652,11 @@ public final class FacetGllessHint {
         // and a replay's draws upload those stacks. Without the excursion this
         // route alone read whatever the stacks happened to hold - in the real
         // run, identity (glprobe seat C).
+        // Wave 17: skip Lane-3 register sync when no list is being recorded and the target list
+        // has no compiled commands (e.g. vanilla sky/empty lists), avoiding 1 wasted excursion/frame.
+        if (!org.soutalab.facet.glcompat.DisplayListManager.hasExecutableWork(list)) {
+            return;
+        }
         org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
         try {
             org.soutalab.facet.glcompat.DisplayListManager.glCallList(list);
@@ -3156,6 +3161,12 @@ public final class FacetGllessHint {
      * {@code glTexCoord2f}; any other unit is counted rather than written into that one pair.
      */
     public static void glLegacyMultiTexCoord2f(int unit, float u, float v) {
+        // Wave 17: units 0 and 1 only update current texcoord / lightmap attributes without touching
+        // GL raster or lighting state registers, so they do not need a Lane-3 register sync round-trip.
+        if (unit == 0x84C0 || unit == 0x84C1) {
+            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glMultiTexCoord2f(unit, u, v);
+            return;
+        }
         org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
         try {
             org.soutalab.facet.glcompat.GLSMCurrentAttribs.glMultiTexCoord2f(unit, u, v);

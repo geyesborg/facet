@@ -811,6 +811,31 @@ final class PresentSwapchain {
         }
     }
 
+    private static volatile boolean displayProcessMessagesResolved;
+    private static java.lang.invoke.MethodHandle displayProcessMessagesHandle;
+
+    private static void facet$invokeDisplayProcessMessages() {
+        java.lang.invoke.MethodHandle handle = displayProcessMessagesHandle;
+        if (!displayProcessMessagesResolved) {
+            try {
+                Class<?> display = Class.forName("org.lwjgl.opengl.Display");
+                java.lang.reflect.Method m = display.getMethod("processMessages");
+                handle = java.lang.invoke.MethodHandles.publicLookup().unreflect(m);
+                displayProcessMessagesHandle = handle;
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+                handle = null;
+            }
+            displayProcessMessagesResolved = true;
+        }
+        if (handle != null) {
+            try {
+                handle.invokeExact();
+            } catch (Throwable ignored) {
+                // A pump that fails must not stop the frame from being presented.
+            }
+        }
+    }
+
     private boolean facet$presentFrameImpl() {
         org.soutalab.facet.vulkan.FacetSdlEventTrace.installOnce();
         funnel.facet$noteFrameBoundary("present");
@@ -828,14 +853,7 @@ final class PresentSwapchain {
             // before the swapchain's own dispatch runs. The fault measured on Wayland happens inside SDL's dispatch
             // reached from SDL itself, and it disappears when the present is skipped, so the experiment is whether
             // having nothing pending for SDL while the WSI works removes it.
-            try {
-                // Reflective: this module does not compile against LWJGL's GLFW-era Display, and Cleanroom's window
-                // bridge answers it on the SDL line.
-                Class<?> display = Class.forName("org.lwjgl.opengl.Display");
-                display.getMethod("processMessages").invoke(null);
-            } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
-                // A pump that fails must not stop the frame from being presented.
-            }
+            facet$invokeDisplayProcessMessages();
         }
         long presentStart = System.nanoTime();
         try {

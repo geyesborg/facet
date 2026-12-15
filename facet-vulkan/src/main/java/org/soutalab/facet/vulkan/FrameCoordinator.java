@@ -4231,11 +4231,16 @@ public void setLastFrameReachedQueue(boolean reached) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             LongBuffer fences = stack.mallocLong(1);
             // A batched slot on a device without a timeline waits on its batch's fence, resolved from the
-            // token it holds; a slot that submitted directly waits on its own fence.
-            fences.put(0, deferredToken != 0
-                    ? this.context.facet$fenceForDeferredToken(deferredToken) : this.slotFences[slot]);
+            // token it holds; a slot that submitted directly waits on its own fence. If a deferred token was
+            // already reclaimed (e.g. by a concurrent poll), its fence resolves to VK_NULL_HANDLE (0L) and
+            // the submission is already complete — never pass 0L to vkWaitForFences.
+            long fenceHandle = deferredToken != 0
+                    ? this.context.facet$fenceForDeferredToken(deferredToken) : this.slotFences[slot];
+            fences.put(0, fenceHandle);
             long started = System.nanoTime();
-            int result = vkWaitForFences(this.context.device(), fences, true, IDLE_TIMEOUT_NANOS);
+            int result = fenceHandle == 0L
+                    ? org.lwjgl.vulkan.VK10.VK_SUCCESS
+                    : vkWaitForFences(this.context.device(), fences, true, IDLE_TIMEOUT_NANOS);
             this.facet$recordFrameWait(started);
             if (FENCE_WAIT_FAULT) {
                 // A wait that times out after the submission was accepted: the command buffer may still be in flight, so
