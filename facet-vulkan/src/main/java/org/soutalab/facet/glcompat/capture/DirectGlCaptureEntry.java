@@ -1189,7 +1189,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     GLSMBlend.glBlendEquation((int) c[1]);
                     NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
                 } else if ((int) c[0] > 0) {
-                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
+                    GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
                 }
                 return 0L;
             case SEM_BLEND_EQUATION_SEPARATE_I:
@@ -1197,7 +1197,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     GLSMBlend.glBlendEquationSeparate((int) c[1], (int) c[2]);
                     NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
                 } else if ((int) c[0] > 0) {
-                    DirectGlExecutor.EXECUTOR.blendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
+                    GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
                 }
                 return 0L;
             case SEM_BLEND_COLOR:
