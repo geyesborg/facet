@@ -1,5 +1,8 @@
 package org.soutalab.facet.vulkan;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+
 /**
  * GLSM stage 3, GAP-ST-1: the single owner of the guest's capability enable/disable record.
  * <p>
@@ -27,8 +30,8 @@ public final class GlsmEnableState {
     // recorded after it. Without the separate default, glDisablei(cap, 0) after a scalar
     // enable would silently turn every other index off too.
     private final boolean[] indexedDefault = new boolean[FLAT_MAP_SIZE];
-    private final java.util.Map<Integer, java.util.Set<Integer>> indexedEnabled = new java.util.HashMap<>();
-    private final java.util.Map<Integer, java.util.Set<Integer>> indexedDisabled = new java.util.HashMap<>();
+    private final Int2ObjectOpenHashMap<IntOpenHashSet> indexedEnabled = new Int2ObjectOpenHashMap<>();
+    private final Int2ObjectOpenHashMap<IntOpenHashSet> indexedDisabled = new Int2ObjectOpenHashMap<>();
     private long version;
 
     private GlsmEnableState() {
@@ -50,19 +53,27 @@ public final class GlsmEnableState {
             this.version++;
         }
         // With no exception recorded for any capability (the usual case: glEnablei is
-        // rare) there is nothing to drop, so skip the two boxed-key probes: capability
-        // enums lie outside the Integer cache, so each probe could allocate its key.
+        // rare) there is nothing to drop, so skip probing the two maps.
         if (this.indexedEnabled.isEmpty() && this.indexedDisabled.isEmpty()) return;
-        java.util.Set<Integer> on = this.indexedEnabled.remove(capability);
-        java.util.Set<Integer> off = this.indexedDisabled.remove(capability);
+        IntOpenHashSet on = this.indexedEnabled.remove(capability);
+        IntOpenHashSet off = this.indexedDisabled.remove(capability);
         if ((on != null && !on.isEmpty()) || (off != null && !off.isEmpty())) this.version++;
+    }
+
+    private static IntOpenHashSet getOrCreateSet(Int2ObjectOpenHashMap<IntOpenHashSet> map, int capability) {
+        IntOpenHashSet set = map.get(capability);
+        if (set == null) {
+            set = new IntOpenHashSet();
+            map.put(capability, set);
+        }
+        return set;
     }
 
     /** Records one indexed enable/disable; index 0 also moves the scalar (index-0) seat. */
     public void setIndexed(int capability, int index, boolean enabled) {
         if (capability < 0 || capability >= FLAT_MAP_SIZE || index < 0) return;
-        java.util.Set<Integer> on = this.indexedEnabled.computeIfAbsent(capability, k -> new java.util.HashSet<>());
-        java.util.Set<Integer> off = this.indexedDisabled.computeIfAbsent(capability, k -> new java.util.HashSet<>());
+        IntOpenHashSet on = getOrCreateSet(this.indexedEnabled, capability);
+        IntOpenHashSet off = getOrCreateSet(this.indexedDisabled, capability);
         boolean changed = enabled ? (on.add(index) | off.remove(index)) : (off.add(index) | on.remove(index));
         if (changed) this.version++;
         this.capabilityObserved[capability] = true;
@@ -79,9 +90,9 @@ public final class GlsmEnableState {
     public boolean enabledIndexed(int capability, int index) {
         if (capability < 0 || capability >= FLAT_MAP_SIZE || index < 0) return false;
         if (index == 0) return enabled(capability);
-        java.util.Set<Integer> on = this.indexedEnabled.get(capability);
+        IntOpenHashSet on = this.indexedEnabled.get(capability);
         if (on != null && on.contains(index)) return true;
-        java.util.Set<Integer> off = this.indexedDisabled.get(capability);
+        IntOpenHashSet off = this.indexedDisabled.get(capability);
         if (off != null && off.contains(index)) return false;
         return this.indexedDefault[capability];
     }
