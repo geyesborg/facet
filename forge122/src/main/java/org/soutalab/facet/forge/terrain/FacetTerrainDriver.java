@@ -374,9 +374,9 @@ public final class FacetTerrainDriver {
      * {@code main} ({@link #renderBlockEntities}), {@code setTile} (the RenderGlobal
      * mixin seat's {@code setTileEntities} loop, home of Fairy Lights'
      * {@code FenceFastenerRepresentative}) or {@code shadow} (the shadow supply
-     * sweep's re-drive). Accumulated only while the pass split timings are on (the
-     * leg harness switch), so a normal frame pays one boolean check. Cumulative for
-     * the life of the driver; printed as FACET_BE_CENSUS lines, whose {@code flTotalMs}
+     * sweep's re-drive). Accumulated only while the census gate is on (the pass split
+     * timings, or the facet.debug.beClassCensus probe), so a normal frame pays
+     * one boolean check. Cumulative for the life of the driver; printed as FACET_BE_CENSUS lines, whose {@code flTotalMs}
      * field is the single Fairy Lights total: every seat and pass summed over the
      * {@code BlockEntityFastener} and {@code FenceFastenerRepresentative} classes.
      */
@@ -386,6 +386,22 @@ public final class FacetTerrainDriver {
     private long beCensusSetTileDriven;
     private long beCensusShadowDriven;
     private int beCensusSincePrint;
+    /**
+     * Probe gate for the #1735 per-TE-class census (probe
+     * {@code facet.debug.beClassCensus}, default off): lets a discriminating
+     * leg enable the census alone, without the pass-split timings (whose
+     * brackets and reporting carry their own overhead and change the frame
+     * being measured). Latched at class load like the other probes; while
+     * off, every census seat pays one boolean check.
+     */
+    private static final boolean BE_CLASS_CENSUS_PROBE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.beClassCensus");
+
+    /** The #1735 census is on when the pass-split timings are on or the probe gate is set. */
+    private static boolean beCensusEnabled() {
+        return BE_CLASS_CENSUS_PROBE
+                || org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled();
+    }
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
@@ -3617,7 +3633,7 @@ public final class FacetTerrainDriver {
      * boolean check per drive while the census is off.
      */
     public void renderSetTileBlockEntityTimed(TileEntity te, float partialTicks, int pass) {
-        if (!org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
+        if (!beCensusEnabled()) {
             TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
             return;
         }
@@ -3743,7 +3759,7 @@ public final class FacetTerrainDriver {
         if (pass == 0) {
             staticBeBakeCensus.reset();
         }
-        boolean beCensusOn = org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled();
+        boolean beCensusOn = beCensusEnabled();
         if (beCensusOn) {
             org.soutalab.facet.vulkan.FramePassTimings.begin("bePreDraw");
         }
@@ -3940,7 +3956,7 @@ public final class FacetTerrainDriver {
             Iterable<TileEntity> extraCandidates,
             org.soutalab.facet.vulkan.pack.Lane2CaptureSession session) {
         boolean[] batchOpen = {false};
-        boolean censusOn = org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled();
+        boolean censusOn = beCensusEnabled();
         ShadowSweepOutcome outcome = sweepShadowSupply(shadowCamera, pass, extraCandidates,
                 session, te -> {
                     if (!batchOpen[0]) {
