@@ -184,6 +184,49 @@ final class Prodwave25DrawAllocContractTest {
         assertEquals(Map.of(0, "vec4"), rebuilt);
     }
 
+    // -- executed: the generic-column merge memoised on (list, compiled) identity --
+
+    @Test
+    void genericColumnsCacheServesTheSameInstanceAndRecomputesOnKeyChange() throws Exception {
+        Method method = DirectGlDrawAssembler.class.getDeclaredMethod("withGenericColumns",
+                java.util.List.class, DirectGlRecords.Program.class);
+        method.setAccessible(true);
+        DirectGlDrawAssembler assembler = new DirectGlDrawAssembler(new DirectGlRuntime());
+
+        DirectGlRecords.Program program = new DirectGlRecords.Program();
+        java.util.List<Object> attribs = new java.util.ArrayList<>();
+        assertSame(attribs, method.invoke(assembler, attribs, program),
+                "a program with nothing compiled returns the input list unchanged");
+
+        program.compiled = compiledWith(
+                new ModGlslTranslator.Attribute("in_pos", "vec3", 0),
+                new ModGlslTranslator.Attribute("in_uv", "vec2", 1));
+        Object first = method.invoke(assembler, attribs, program);
+        assertEquals(2, ((java.util.List<?>) first).size(),
+                "both unfed declared inputs gain a generic column");
+        assertNotSame(attribs, first, "the generic shape builds a merged list");
+
+        assembler.genericAttribs[0][0] = 0.25f;
+        assertSame(first, method.invoke(assembler, attribs, program),
+                "generic values are read live at repack, so mutating them keeps the cached list");
+
+        java.util.List<Object> otherAttribs = new java.util.ArrayList<>();
+        Object rebuilt = method.invoke(assembler, otherAttribs, program);
+        assertNotSame(first, rebuilt, "a different resolved list identity recomputes");
+        assertEquals(first, rebuilt, "the recomputed merge has the same contents");
+
+        program.compiled = compiledWith(new ModGlslTranslator.Attribute("in_pos", "vec4", 0));
+        Object relinked = method.invoke(assembler, otherAttribs, program);
+        assertNotSame(rebuilt, relinked, "a relink replaces the compiled instance and recomputes");
+        assertEquals(1, ((java.util.List<?>) relinked).size());
+
+        program.compiled = compiledWith(new ModGlslTranslator.Attribute("in_m", "mat4", 0));
+        assertSame(otherAttribs, method.invoke(assembler, otherAttribs, program),
+                "a shape with nothing to merge returns the input list itself");
+        assertSame(otherAttribs, method.invoke(assembler, otherAttribs, program),
+                "the no-merge answer is memoised too");
+    }
+
     private static DirectGlShaderCompiler.CompiledProgram compiledWith(ModGlslTranslator.Attribute... attributes) {
         return new DirectGlShaderCompiler.CompiledProgram(null, List.of(attributes), List.of(), 0, List.of(), 0,
                 List.of(), null, false);
