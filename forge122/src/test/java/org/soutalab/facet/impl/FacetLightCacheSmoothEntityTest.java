@@ -24,10 +24,13 @@ class FacetLightCacheSmoothEntityTest {
 
     @Test
     void fractionalContributionIsLevelMinusDistance() {
-        // Level 10, 2.1 blocks away: 7.9, not the floored 7.
+        // Level 10, 2.1 blocks away: 7.9, not the floored 7. The delta cannot be tighter
+        // than float precision: the source coordinates are float32, so 2.6F is stored as
+        // 2.5999999046325684 and the exact contribution is 7.900000095367432, already
+        // 9.54E-8 away from 7.9 before any arithmetic happens.
         double contribution = FacetLightCache.fractionalDynamicLevel(0.5, 0.5, 0.5,
                 new float[]{0.5F, 0.5F, 2.6F, 10.0F}, 1);
-        assertEquals(7.9, contribution, 1.0E-9);
+        assertEquals(7.9, contribution, 1.0E-6);
     }
 
     @Test
