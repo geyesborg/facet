@@ -21058,6 +21058,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         + " lightmapFull=" + (this.lightmapTexture != null && this.lightmapTexture.hasFullContent())
                         + " groupTexFull=" + this.groupTextureFull());
             }
+            if (FontGlyphProbe.armed() && this.fontGroupPathProbeLogged < 400
+                    && this.currentGroupFormatId == 2) {
+                // Issue #1724 discrimination probe: the splash's two passes close as format-2 groups through
+                // different routes - the shadow pass as a direct submission, the foreground as a coalesced
+                // FontBatch run installed by facet$submitFontRun - and static reading cannot settle which
+                // route a given group took at runtime, nor whether its vertices were pre-transform baked.
+                // One line per group records exactly that attribution beside the group's stored model-view
+                // and the live mirror at close, so a framedump leg armed with the font glyph probe can pair
+                // each pass with its matrix across a pulse cycle. Bounded and off unless the probe is armed.
+                this.fontGroupPathProbeLogged++;
+                System.out.println("[Facet] FACET_FONT_GROUP_PATH fromFontRun=" + this.fontRunSubmitting
+                        + " preTransformed=" + this.currentGroupPreTransformed
+                        + " vertices=" + groupVertices
+                        + " mvScale=(" + round3(this.currentGroupModelView[0]) + ","
+                        + round3(this.currentGroupModelView[1]) + "," + round3(this.currentGroupModelView[4])
+                        + "," + round3(this.currentGroupModelView[5]) + ")"
+                        + " mvT=(" + round3(this.currentGroupModelView[12]) + ","
+                        + round3(this.currentGroupModelView[13]) + ")"
+                        + " liveScale=(" + round3(this.glModelView[0]) + "," + round3(this.glModelView[5]) + ")");
+            }
             // The panorama's six faces, in full and in order, because their *union* is the contract: vanilla's
             // drawPanorama rotates one base matrix by 90/180/-90 degrees about y (k=1..3) and by +/-90 about x
             // (k=4..5) inside a push/pop per face, and the camera sits inside the cube, so the six panels tile the
@@ -23184,6 +23204,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** How many immediate groups have printed their raw and stored projections. */
     int formatProbeLogged;
+
+    /** How many format-2 groups the #1724 font group path probe has printed. */
+    int fontGroupPathProbeLogged;
 
     /** How many particle batches have printed their light coordinates. */
     int lightCoordLogged;
