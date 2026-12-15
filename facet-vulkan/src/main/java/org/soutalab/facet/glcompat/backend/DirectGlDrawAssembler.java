@@ -1584,9 +1584,8 @@ final class DirectGlDrawAssembler {
         for (int i = 0; i < count; i++) {
             int target = i < program.samplerTargets.length && program.samplerTargets[i] != 0
                     ? program.samplerTargets[i] : GL_TEXTURE_2D;
-            Integer name = this.shell.resourceStore.boundTextures.get(
-                    DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
-            names[i] = name == null ? 0 : name;
+            names[i] = this.shell.resourceStore.boundTextures.getOrDefault(
+                    DirectGlStateTracker.textureKey(program.samplerUnits[i], target), 0);
         }
         return names;
     }
@@ -1904,9 +1903,9 @@ final class DirectGlDrawAssembler {
         StringBuilder sb = new StringBuilder();
         sb.append("vao=").append(this.boundVertexArray);
         sb.append(" prog=").append(this.shell.programStore.currentProgram);
-        Integer bind0 = this.shell.resourceStore.boundTextures.get(
-                DirectGlStateTracker.textureKey(0, GL_TEXTURE_2D));
-        sb.append(" bind0=").append(bind0 == null ? -1 : bind0.intValue());
+        long bind0Key = DirectGlStateTracker.textureKey(0, GL_TEXTURE_2D);
+        sb.append(" bind0=").append(this.shell.resourceStore.boundTextures.containsKey(bind0Key)
+                ? this.shell.resourceStore.boundTextures.get(bind0Key) : -1);
         ResolvedAttrib uv = null;
         for (ResolvedAttrib attrib : attribs) {
             if (attrib.index() == 2) {

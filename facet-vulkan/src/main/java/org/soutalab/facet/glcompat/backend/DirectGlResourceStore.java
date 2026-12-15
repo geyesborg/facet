@@ -64,7 +64,7 @@ final class DirectGlResourceStore {
     final Int2ObjectOpenHashMap<DirectGlRecords.Sampler> samplers = new Int2ObjectOpenHashMap<>();
     final Int2ObjectOpenHashMap<DirectGlRecords.Renderbuffer> renderbuffers = new Int2ObjectOpenHashMap<>();
     int activeTextureUnit;
-    final Long2ObjectOpenHashMap<Integer> boundTextures = new Long2ObjectOpenHashMap<>(); // (unit, target) -> texture id
+    final Long2IntOpenHashMap boundTextures = new Long2IntOpenHashMap(); // (unit, target) -> texture id; absent == 0 (unbound)
     final Int2IntOpenHashMap boundSamplers = new Int2IntOpenHashMap(); // unit -> sampler id
     final Int2IntOpenHashMap boundBuffers = new Int2IntOpenHashMap(); // target -> buffer id
     final Long2IntOpenHashMap boundIndexedBuffers = new Long2IntOpenHashMap(); // (target, index) -> buffer id
@@ -135,7 +135,7 @@ final class DirectGlResourceStore {
         if (rec != null && rec.sinkCreated && this.shell.sink() != null) {
             this.shell.sink().textureOps().destroyTexture(rec.sinkId);
         }
-        this.boundTextures.values().removeIf(id -> id == texture);
+        this.boundTextures.long2IntEntrySet().removeIf(entry -> entry.getIntValue() == texture);
         // GL detaches a deleted texture from every framebuffer it is attached to.
         // Leaving the attachment in place kept a realized sink framebuffer holding
         // the destroyed texture's image and view - a use-after-destroy on the next
@@ -149,7 +149,7 @@ final class DirectGlResourceStore {
     }
 
     public void bindTexture(int target, int texture) {
-        this.boundTextures.put(DirectGlStateTracker.textureKey(this.activeTextureUnit, target), Integer.valueOf(texture));
+        this.boundTextures.put(DirectGlStateTracker.textureKey(this.activeTextureUnit, target), texture);
         if (texture != 0) {
             // GL creates the texture object at its first bind: a name the capture
             // adopted (SEM_GEN) without passing through genTextures gets its record
@@ -169,7 +169,7 @@ final class DirectGlResourceStore {
         // instead of being filed - and lost - under GL_TEXTURE_2D.
         DirectGlRecords.Texture rec = texture == 0 ? null : this.textures.get(texture);
         int target = rec != null && rec.target != 0 ? rec.target : GL_TEXTURE_2D;
-        this.boundTextures.put(DirectGlStateTracker.textureKey(unit, target), Integer.valueOf(texture));
+        this.boundTextures.put(DirectGlStateTracker.textureKey(unit, target), texture);
     }
 
     public void activeTexture(int texture) {
@@ -177,8 +177,8 @@ final class DirectGlResourceStore {
     }
 
     private DirectGlRecords.Texture boundTexture(int target) {
-        Integer id = this.boundTextures.get(DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
-        return id == null || id == 0 ? null : this.textures.get(id.intValue());
+        int id = this.boundTextures.getOrDefault(DirectGlStateTracker.textureKey(this.activeTextureUnit, target), 0);
+        return id == 0 ? null : this.textures.get(id);
     }
 
     /**
@@ -1171,9 +1171,8 @@ final class DirectGlResourceStore {
     }
 
     private int boundTextureId(int target) {
-        Integer id = this.boundTextures.get(
-                DirectGlStateTracker.textureKey(this.activeTextureUnit, target));
-        return id == null ? 0 : id;
+        return this.boundTextures.getOrDefault(
+                DirectGlStateTracker.textureKey(this.activeTextureUnit, target), 0);
     }
 
     /**

@@ -203,7 +203,7 @@ public final class DirectGlStateTracker {
             int name = bindings.texture2d(unit);
             long unitKey = DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D);
             if (name != 0) {
-                this.shell.resourceStore.boundTextures.put(unitKey, Integer.valueOf(name));
+                this.shell.resourceStore.boundTextures.put(unitKey, name);
             } else {
                 this.shell.resourceStore.boundTextures.remove(unitKey);
             }
@@ -211,7 +211,7 @@ public final class DirectGlStateTracker {
         int bound = register.boundTextureId();
         long boundKey = DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D);
         if (bound != 0) {
-            this.shell.resourceStore.boundTextures.put(boundKey, Integer.valueOf(bound));
+            this.shell.resourceStore.boundTextures.put(boundKey, bound);
         } else {
             // The seed is exact, not additive: Lane 2's truth here is "nothing bound", so a
             // leftover from an earlier excursion must not survive in the map - syncToRegister
@@ -531,8 +531,7 @@ public final class DirectGlStateTracker {
         // or the Lane 2 boundary gate reads a program the guest never bound and refuses
         // every batch (the self-sustaining refusal cascade of the Colored Lux hunt).
         register.setActiveProgramId(this.shell.programStore.guestProgram);
-        Integer bound = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D));
-        register.setBoundTextureId(bound == null ? 0 : bound);
+        register.setBoundTextureId(this.shell.resourceStore.boundTextures.getOrDefault(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D), 0));
         float[] matrix = this.excursionModelView;
         GLSMMatrices.getModelViewMatrix().get(matrix);
         register.setCurrentMatrix(matrix);
@@ -1222,9 +1221,8 @@ public final class DirectGlStateTracker {
 
     /** The texture bound to {@code target} on the active unit, from the resource store's binding record. */
     private int textureBinding(int target) {
-        Integer id = this.shell.resourceStore.boundTextures.get(
-                textureKey(this.shell.resourceStore.activeTextureUnit, target));
-        return id == null ? 0 : id.intValue();
+        return this.shell.resourceStore.boundTextures.getOrDefault(
+                textureKey(this.shell.resourceStore.activeTextureUnit, target), 0);
     }
 
     public void getInteger(int pname, IntBuffer params) {

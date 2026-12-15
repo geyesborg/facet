@@ -98,8 +98,10 @@ class Prodwave26DrawAllocContractTest {
         assertTrue(assembler.contains("int[] guestNames = program.samplerUnits.length > 0"
                 + " ? samplerGuestNames(program) : null;"));
         assertTrue(assembler.contains("resolveSamplerTextures(program, guestNames)"));
-        assertEquals(2, occurrences(assembler, "boundTextures.get("),
-                "the shared samplerGuestNames lookup plus one unrelated seat; the feedback loop's own lookup is gone");
+        assertEquals(1, occurrences(assembler, "boundTextures.getOrDefault("),
+                "the shared samplerGuestNames lookup reads the primitive binding ledger");
+        assertEquals(1, occurrences(assembler, "boundTextures.get("),
+                "only the cold describeDrawUv diagnostic still distinguishes absent from bound-0, via containsKey");
     }
 
     @Test
