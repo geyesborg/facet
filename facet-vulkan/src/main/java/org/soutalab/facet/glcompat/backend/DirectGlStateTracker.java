@@ -12,8 +12,6 @@ import java.nio.ShortBuffer;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
-import java.util.HashMap;
-import java.util.Map;
 import org.joml.Matrix4f;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
@@ -104,12 +102,12 @@ public final class DirectGlStateTracker {
     // (with the indexed GL_BLEND exceptions) into the sink's per-attachment blend form,
     // so a mod blending its MRT attachments differently reaches the pipeline instead of
     // being silently dropped the way blendFuncSeparatei used to drop every buf != 0.
-    final Map<Integer, int[]> blendFuncPerBuffer = new HashMap<>();
+    final Int2ObjectOpenHashMap<int[]> blendFuncPerBuffer = new Int2ObjectOpenHashMap<>();
     // Same record for the per-buffer blend equations (glBlendEquationi family).
-    final Map<Integer, int[]> blendEquationPerBuffer = new HashMap<>();
+    final Int2ObjectOpenHashMap<int[]> blendEquationPerBuffer = new Int2ObjectOpenHashMap<>();
     // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
     // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
-    final Map<Integer, Integer> colorMaskPerBuffer = new HashMap<>();
+    final Int2IntOpenHashMap colorMaskPerBuffer = new Int2IntOpenHashMap();
     final int[] viewport = {0, 0, 0, 0};
     final int[] scissor = {0, 0, 0, 0};
     final double[] depthRange = {0.0, 1.0};
@@ -987,11 +985,10 @@ public final class DirectGlStateTracker {
     /** {@return the RGBA write bits for one draw buffer} - buffer 0's live mask, a
      * recorded per-buffer mask, or buffer 0's where none was recorded. */
     int colorMaskForBuffer(int buf) {
-        if (buf > 0) {
-            Integer recorded = this.colorMaskPerBuffer.get(buf);
-            if (recorded != null) {
-                return recorded;
-            }
+        if (buf > 0 && this.colorMaskPerBuffer.containsKey(buf)) {
+            // A recorded mask of 0 (all channels off) is a real record, told apart
+            // from "nothing recorded" by the key's presence, not the value.
+            return this.colorMaskPerBuffer.get(buf);
         }
         int mask = 0;
         for (int i = 0; i < 4; i++) {
