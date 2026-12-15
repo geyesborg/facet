@@ -1118,6 +1118,10 @@ final class PresentSwapchain {
                         org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE,
                         GllessFrameTarget.COLOR_RENDER_LAYOUT);
                 funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                if (funnel.swapchain.lastPresentSubmitDone()) {
+                    VulkanGlTexture.noteExternalConfirmedForeignLayout(
+                            funnel.frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                }
             }
             long presentImageNanos = System.nanoTime() - presentImageStartedNanos;
             this.swapPointImageNanos += presentImageNanos;
@@ -1990,6 +1994,11 @@ final class PresentSwapchain {
                 if (depthKey != 0L) {
                     entryValue.ensureHandBackLayout(frame.commandBuffer, facet$publishedHandBackLayout(true, true,
                             GllessFrameTarget.DEPTH_RENDER_LAYOUT));
+                } else if (publishedImageHandleValue != 0L && publishedImageHandleValue == frameColorImage) {
+                    entryValue.ensureHandBackLayout(frame.commandBuffer, GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                    if (funnel.frameTarget != null) {
+                        funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                    }
                 } else {
                     entryValue.ensureGeneralLayout(frame.commandBuffer);
                 }
@@ -2004,6 +2013,10 @@ final class PresentSwapchain {
                 }
             } else {
                 entryValue.ensureSampledLayout(frame.commandBuffer);
+                if (publishedImageHandleValue != 0L && publishedImageHandleValue == frameColorImage
+                        && funnel.frameTarget != null) {
+                    funnel.frameTarget.noteColorImageLayout(entryValue.samplingLayout());
+                }
             }
             // The pair's own record of the image's layout follows the wrapper's barrier, but only for the names that
             // stand for the pair image on the hand-back side: on the sampling side (!general), pairImageName already
