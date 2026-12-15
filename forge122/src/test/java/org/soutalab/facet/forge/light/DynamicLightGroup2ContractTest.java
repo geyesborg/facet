@@ -31,6 +31,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import javax.annotation.Nullable;
+import java.lang.reflect.Field;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -111,6 +112,34 @@ class DynamicLightGroup2ContractTest {
     @BeforeAll
     static void bootstrap() {
         Bootstrap.register();
+    }
+
+    /**
+     * Writes {@code stack} into the frame's displayed-item data entry, identified by the
+     * entry whose current value is an {@link ItemStack} (the frame's other entry is its
+     * rotation, an Integer), without going through the world-touching notification path.
+     */
+    @SuppressWarnings("unchecked")
+    private static void setDisplayedItem(EntityItemFrame frame, ItemStack stack) {
+        for (Field field : EntityItemFrame.class.getDeclaredFields()) {
+            if (!net.minecraft.network.datasync.DataParameter.class.isAssignableFrom(field.getType())) {
+                continue;
+            }
+            field.setAccessible(true);
+            net.minecraft.network.datasync.DataParameter<?> parameter;
+            try {
+                parameter = (net.minecraft.network.datasync.DataParameter<?>) field.get(null);
+            } catch (IllegalAccessException e) {
+                throw new AssertionError("cannot read EntityItemFrame data parameters", e);
+            }
+            if (frame.getDataManager().get(parameter) instanceof ItemStack) {
+                frame.getDataManager().set(
+                        (net.minecraft.network.datasync.DataParameter<ItemStack>) parameter,
+                        stack.copy());
+                return;
+            }
+        }
+        throw new AssertionError("EntityItemFrame has no ItemStack data parameter");
     }
 
     @Test
@@ -206,9 +235,10 @@ class DynamicLightGroup2ContractTest {
         EntityItemFrame frame = new EntityItemFrame(null, new BlockPos(0, 0, 0), EnumFacing.NORTH);
         assertEquals(0, MinecraftDynamicLightService.lightLevel(frame),
                 "an empty item frame gives no light");
-        // The no-update variant: setDisplayedItem's change notification touches the
-        // frame's world, which this world-less frame does not have.
-        frame.setDisplayedItemWithUpdate(new ItemStack(Blocks.GLOWSTONE), false);
+        // setDisplayedItem's change notification touches the frame's world, which this
+        // world-less frame does not have, so the displayed stack is arranged directly in
+        // the data manager entry getDisplayedItem() reads.
+        setDisplayedItem(frame, new ItemStack(Blocks.GLOWSTONE));
         assertEquals(15, MinecraftDynamicLightService.lightLevel(frame),
                 "an item frame displaying a glowing block shines at that block's light");
     }
