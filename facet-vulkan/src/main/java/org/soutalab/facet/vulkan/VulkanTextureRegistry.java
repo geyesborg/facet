@@ -2186,14 +2186,12 @@ public final class VulkanTextureRegistry {
         try {
             Entry entry = this.entries.get((int) (glTextureId));
             VulkanGlTexture texture = entry != null ? entry.texture : null;
+            boolean newlyCreated = false;
             if (texture == null) {
                 boolean wrapS = wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S);
                 boolean wrapT = wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T);
                 texture = VulkanGlTexture.create(this.context, width, height, nearestFilter, wrapS, wrapT);
-                entry = facet$installEntry(glTextureId, width, height, texture);
-                this.mutations++;
-        facet$dropMemoFor(glTextureId);
-                this.mirrorCount++;
+                newlyCreated = true;
             }
             if (ANNOUNCE_EXTENT_LOGS < 32) {
                 ANNOUNCE_EXTENT_LOGS++;
@@ -2204,7 +2202,25 @@ public final class VulkanTextureRegistry {
             // The R-125 write journal arms before this door's fill, as at every fill door
             // (see fillFromCapture): an announced whole image is an establishment supply.
             AtlasWriteJournal.watch(texture, glTextureId);
-            if (texture.uploadFromNamedImage(glTextureId, width, height, rgba)) {
+            boolean uploaded;
+            try {
+                uploaded = texture.uploadFromNamedImage(glTextureId, width, height, rgba);
+            } catch (RuntimeException | LinkageError uploadErr) {
+                if (newlyCreated) {
+                    try { texture.delete(); } catch (RuntimeException | LinkageError ignored) {}
+                }
+                throw uploadErr;
+            }
+            if (newlyCreated) {
+                // Wave 18: publish into entries only after uploadFromNamedImage has enqueued and flushed the
+                // UNDEFINED -> SHADER_READ_ONLY_OPTIMAL transition, so FullFrameRenderThread cannot sample an
+                // UNDEFINED image (fixes BSL frame-13 VUID-vkCmdDraw-None-09600).
+                entry = facet$installEntry(glTextureId, width, height, texture);
+                this.mutations++;
+                facet$dropMemoFor(glTextureId);
+                this.mirrorCount++;
+            }
+            if (uploaded) {
                 // Counted only when the pixels were transferred, and the metadata follows the image: a full upload may resize
                 // the Vulkan image, and a stale entry size then makes every later patch bounds check wrong (audit A07).
                 this.imageUploads++;

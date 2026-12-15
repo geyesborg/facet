@@ -1072,6 +1072,7 @@ public final class FrameBudgetTimings {
      * recent present anchors: earlier unpaired presents are inside the same outside interval.
      */
     private static void loopBoundary(long now) {
+        FrameTailTimings.ThreadCpuSnapshot reusedSnapshot = null;
         if (loopLastPresentNanos != 0L) {
             long outside = outsideSpan(now, loopLastPresentNanos);
             if (outside >= 0L) {
@@ -1084,6 +1085,7 @@ public final class FrameBudgetTimings {
                         outsideEventsPending, outsideDisplayPending);
                 FrameTailTimings.ThreadCpuSnapshot cpuEnd = outsideCpuStart == null ? null
                         : FrameTailTimings.snapshotAllThreadCpu();
+                reusedSnapshot = cpuEnd;
                 long[] threadCpu = FrameTailTimings.diffThreadCpu(outsideCpuStart, cpuEnd,
                         outsideCpuClientId);
                 loopOutsideClientCpuRing[slot] = threadCpu[0];
@@ -1104,7 +1106,9 @@ public final class FrameBudgetTimings {
         // snapshot here, so the present that closes it can diff exactly the
         // boundary-to-present interval (q-facet-v040-1730, the loopTail twin of
         // the outside split above). Armed-only, for the same reason.
-        tailCpuStart = FrameTailTimings.armed() ? FrameTailTimings.snapshotAllThreadCpu() : null;
+        // Wave 18: reuse the snapshot just taken to close the outside interval (20 lines above).
+        tailCpuStart = FrameTailTimings.armed()
+                ? (reusedSnapshot != null ? reusedSnapshot : FrameTailTimings.snapshotAllThreadCpu()) : null;
         tailCpuClientId = Thread.currentThread().threadId();
         // The stage split's opening checkpoint rides the same boundary and the
         // same arming (q-facet-v040-1735): the client thread's own CPU clock,
@@ -1140,6 +1144,7 @@ public final class FrameBudgetTimings {
      * belongs to a frame the boundary never saw.
      */
     private static void loopPresent(long now) {
+        FrameTailTimings.ThreadCpuSnapshot reusedSnapshot = null;
         if (loopBoundaryNanos != 0L) {
             long tail = tailSpan(now, loopBoundaryNanos);
             if (tail >= 0L) {
@@ -1147,6 +1152,7 @@ public final class FrameBudgetTimings {
                 loopTailRing[slot] = tail;
                 FrameTailTimings.ThreadCpuSnapshot cpuEnd = tailCpuStart == null ? null
                         : FrameTailTimings.snapshotAllThreadCpu();
+                reusedSnapshot = cpuEnd;
                 long[] threadCpu = FrameTailTimings.diffThreadCpu(tailCpuStart, cpuEnd,
                         tailCpuClientId);
                 loopTailClientCpuRing[slot] = threadCpu[0];
@@ -1207,7 +1213,8 @@ public final class FrameBudgetTimings {
         // snapshot here, at its first nanosecond, so the boundary that closes it can
         // diff exactly the interval (q-facet-v040-1727). Armed-only: the walk over
         // every thread is a diagnostic price, never a shipping one.
-        outsideCpuStart = FrameTailTimings.armed() ? FrameTailTimings.snapshotAllThreadCpu() : null;
+        outsideCpuStart = FrameTailTimings.armed()
+                ? (reusedSnapshot != null ? reusedSnapshot : FrameTailTimings.snapshotAllThreadCpu()) : null;
         outsideCpuClientId = Thread.currentThread().threadId();
     }
 

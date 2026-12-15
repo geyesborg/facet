@@ -289,7 +289,7 @@ public final class FacetLightCache {
 
     public static int combinedLightFunnel(World world, BlockPos pos, int lightValue,
             java.util.function.IntSupplier vanillaBody) {
-        org.soutalab.facet.vulkan.FramePassTimings.begin("lightCache");
+        org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("lightCache");
         try {
             funnelCalls++;
             if (funnelPeriodicPrintDue(funnelCalls, FUNNEL_PERIODIC_PRINT_INTERVAL)) {
@@ -359,7 +359,7 @@ public final class FacetLightCache {
             }
             return raised;
         } finally {
-            org.soutalab.facet.vulkan.FramePassTimings.end("lightCache");
+            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("lightCache");
         }
     }
 

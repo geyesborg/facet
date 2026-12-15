@@ -1111,7 +1111,12 @@ public final class FramePassTimings {
     }
 
     private static void noteWorldSectionBegin(String pass) {
-        if (pass == null) {
+        if (pass == null || pass.isEmpty()) {
+            return;
+        }
+        char first = pass.charAt(0);
+        if (first != 's' && first != 'e' && first != 'p' && first != 'c'
+                && first != 'h' && first != 'w' && first != 'b') {
             return;
         }
         switch (pass) {
@@ -1136,7 +1141,12 @@ public final class FramePassTimings {
     }
 
     private static void noteWorldSectionEnd(String pass) {
-        if (pass == null) {
+        if (pass == null || pass.isEmpty()) {
+            return;
+        }
+        char first = pass.charAt(0);
+        if (first != 's' && first != 'e' && first != 'p' && first != 'c'
+                && first != 'h' && first != 'w' && first != 'b') {
             return;
         }
         switch (pass) {

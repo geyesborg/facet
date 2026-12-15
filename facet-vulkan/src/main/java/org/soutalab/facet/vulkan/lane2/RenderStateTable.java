@@ -1236,6 +1236,9 @@ public final class RenderStateTable {
 
     /** {@code GlStateManager.rotate}: angle in degrees around the (unnormalised) axis. */
     public void rotate(float angleDegrees, float x, float y, float z) {
+        if (angleDegrees == 0.0f) {
+            return;
+        }
         float[] stack = activeStack();
         int top = (activeDepth() - 1) * MATRIX_FLOATS;
         rotateTopInPlace(stack, top, angleDegrees, x, y, z);

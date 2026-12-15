@@ -569,6 +569,28 @@ public final class FrameTailTimings {
      * instrument is armed - the walk is the price the type-A question pays per present,
      * never a shipping cost.
      */
+    private static final java.util.concurrent.ConcurrentHashMap<Long, String> THREAD_NAME_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>(64);
+
+    private static String cachedThreadName(long threadId) {
+        String name = THREAD_NAME_CACHE.get(threadId);
+        if (name != null) {
+            return name;
+        }
+        java.lang.management.ThreadInfo info = THREAD_BEAN.getThreadInfo(threadId);
+        if (info == null) {
+            return null;
+        }
+        name = info.getThreadName();
+        if (name != null) {
+            if (THREAD_NAME_CACHE.size() > 512) {
+                THREAD_NAME_CACHE.clear();
+            }
+            THREAD_NAME_CACHE.putIfAbsent(threadId, name);
+        }
+        return name;
+    }
+
     static ThreadCpuSnapshot snapshotAllThreadCpu() {
         if (!THREAD_BEAN.isThreadCpuTimeSupported()) {
             return null;
@@ -577,9 +599,9 @@ public final class FrameTailTimings {
         long[] cpu = new long[ids.length];
         String[] names = new String[ids.length];
         for (int i = 0; i < ids.length; i++) {
-            cpu[i] = THREAD_BEAN.getThreadCpuTime(ids[i]);
-            java.lang.management.ThreadInfo info = THREAD_BEAN.getThreadInfo(ids[i]);
-            names[i] = info == null ? null : info.getThreadName();
+            long id = ids[i];
+            cpu[i] = THREAD_BEAN.getThreadCpuTime(id);
+            names[i] = cachedThreadName(id);
         }
         return new ThreadCpuSnapshot(ids, cpu, names);
     }
@@ -601,12 +623,9 @@ public final class FrameTailTimings {
         if (start == null || end == null) {
             return unmeasured;
         }
-        java.util.Map<Long, Long> startCpu = new java.util.HashMap<>();
-        for (int i = 0; i < start.ids.length; i++) {
-            if (start.cpuNanos[i] >= 0L) {
-                startCpu.put(start.ids[i], start.cpuNanos[i]);
-            }
-        }
+        long[] startIds = start.ids;
+        long[] startNanos = start.cpuNanos;
+        int startLen = startIds.length;
         long client = -1L;
         long server = -1L;
         long others = 0L;
@@ -614,12 +633,23 @@ public final class FrameTailTimings {
         long topIndex = -1L;
         boolean anyOther = false;
         for (int i = 0; i < end.ids.length; i++) {
-            if (end.cpuNanos[i] < 0L) {
+            long endCpu = end.cpuNanos[i];
+            if (endCpu < 0L) {
                 continue;
             }
-            Long before = startCpu.get(end.ids[i]);
-            long delta = before == null ? end.cpuNanos[i]
-                    : Math.max(0L, end.cpuNanos[i] - before.longValue());
+            long id = end.ids[i];
+            long before = -1L;
+            if (i < startLen && startIds[i] == id) {
+                before = startNanos[i];
+            } else {
+                for (int j = 0; j < startLen; j++) {
+                    if (startIds[j] == id) {
+                        before = startNanos[j];
+                        break;
+                    }
+                }
+            }
+            long delta = before < 0L ? endCpu : Math.max(0L, endCpu - before);
             if (end.ids[i] == clientThreadId) {
                 client = delta;
             } else if (isServerThreadName(end.names[i])) {

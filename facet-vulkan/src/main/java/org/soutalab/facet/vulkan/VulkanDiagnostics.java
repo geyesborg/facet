@@ -65,6 +65,12 @@ public final class VulkanDiagnostics {
 
     /** {@return whether the repeating diagnostic lines should be written this run}. */
     public static boolean enabled() {
+        // Wave 18: when no override differs from ENABLED (the steady-state path), both branches
+        // return ENABLED without touching System.getProperty or HarnessConfig.enabled().
+        Boolean override = enabledOverride;
+        if (override == null || override.booleanValue() == ENABLED) {
+            return ENABLED;
+        }
         // The launch seats keep the last word while either is in play: a harness run
         // (whose validation state feeds ENABLED) or a launch line that named the
         // property must not be cancelled by the settings bridge pushing the config's
@@ -72,8 +78,7 @@ public final class VulkanDiagnostics {
         if (System.getProperty(PROPERTY) != null || HarnessConfig.enabled()) {
             return ENABLED;
         }
-        Boolean override = enabledOverride;
-        return override != null ? override.booleanValue() : ENABLED;
+        return override.booleanValue();
     }
 
     /**

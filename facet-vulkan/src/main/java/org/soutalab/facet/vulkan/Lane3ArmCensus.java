@@ -132,7 +132,13 @@ public final class Lane3ArmCensus {
         }
     }
 
+    private static long lastFrameId = Long.MIN_VALUE;
+    private static FrameRec lastFrameRec;
+
     private static FrameRec rec(long frameId) {
+        if (frameId == lastFrameId && lastFrameRec != null) {
+            return lastFrameRec;
+        }
         FrameRec rec = FRAMES.get(frameId);
         if (rec == null) {
             rec = new FrameRec(frameId);
@@ -144,6 +150,8 @@ public final class Lane3ArmCensus {
                 foldClosed(eldest);
             }
         }
+        lastFrameId = frameId;
+        lastFrameRec = rec;
         return rec;
     }
 
@@ -381,6 +389,8 @@ public final class Lane3ArmCensus {
     /** Test-only reset: the census is process-wide, so a test starts clean. */
     static void resetForTest() {
         FRAMES.clear();
+        lastFrameId = Long.MIN_VALUE;
+        lastFrameRec = null;
         draws = 0;
         ndcKnownDraws = 0;
         ndcUnknownDraws = 0;
