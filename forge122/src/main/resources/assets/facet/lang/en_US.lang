@@ -108,6 +108,21 @@ facet.options.records_ring_slot.tooltip=Size of one slot region in the immediate
 
 facet.options.dynamic_lights.name=Dynamic Lights
 facet.options.dynamic_lights.tooltip=Enables Facet's built-in GPU dynamic lighting for held torches, glowing items, and burning entities. Enabled by default.
+facet.options.dynamic_lights_own_hand.name=Dynamic Lights: Own Hand
+facet.options.dynamic_lights_own_hand.tooltip=Your own held items count as dynamic light sources.
+facet.options.dynamic_lights_other_players.name=Dynamic Lights: Other Players
+facet.options.dynamic_lights_other_players.tooltip=Other players' held items count as dynamic light sources.
+facet.options.dynamic_lights_dropped_items.name=Dynamic Lights: Dropped Items
+facet.options.dynamic_lights_dropped_items.tooltip=Dropped glowing items count as dynamic light sources.
+facet.options.dynamic_lights_mobs.name=Dynamic Lights: Mobs
+facet.options.dynamic_lights_mobs.tooltip=Mobs' held items and ignited creepers count as dynamic light sources.
+facet.options.dynamic_lights_burning.name=Dynamic Lights: Burning Entities
+facet.options.dynamic_lights_burning.tooltip=Burning entities count as dynamic light sources.
+facet.options.colored_lights_mode.name=Coloured Lights
+facet.options.colored_lights_mode.tooltip=How coloured lights (Colored Lux) join the terrain lighting. Added adds their colour on top with a squared falloff. Tinted follows the torch rule: level minus distance, brightest wins, and only the colour comes from the source. Off drops them.
+facet.options.colored_lights_mode.off=Off
+facet.options.colored_lights_mode.tinted=Tinted
+facet.options.colored_lights_mode.added=Added
 
 facet.options.leaf_culling_mode.name=Leaf Culling
 facet.options.leaf_culling_mode.tooltip=Culls leaf faces hidden inside a canopy and renders fully surrounded leaves as opaque, reducing dense foliage geometry. Solid requires all six sides to be blocked; Solid (Aggressive) requires the four horizontal sides; Hollow removes faces looking into two or more consecutive leaves; None disables leaf culling.\n\nChanging this rebuilds all chunks.

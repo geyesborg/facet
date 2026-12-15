@@ -357,6 +357,56 @@ public final class FacetVideoSettingsPages {
                         v -> facetOpts.lighting.enableDynamicLights = v
                 ),
                 new ToggleOption(
+                        "facet.options.dynamic_lights_own_hand.name",
+                        "facet.options.dynamic_lights_own_hand.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        () -> facetOpts.lighting.dynamicLightOwnHand,
+                        v -> facetOpts.lighting.dynamicLightOwnHand = v
+                ),
+                new ToggleOption(
+                        "facet.options.dynamic_lights_other_players.name",
+                        "facet.options.dynamic_lights_other_players.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        () -> facetOpts.lighting.dynamicLightOtherPlayers,
+                        v -> facetOpts.lighting.dynamicLightOtherPlayers = v
+                ),
+                new ToggleOption(
+                        "facet.options.dynamic_lights_dropped_items.name",
+                        "facet.options.dynamic_lights_dropped_items.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        () -> facetOpts.lighting.dynamicLightDroppedItems,
+                        v -> facetOpts.lighting.dynamicLightDroppedItems = v
+                ),
+                new ToggleOption(
+                        "facet.options.dynamic_lights_mobs.name",
+                        "facet.options.dynamic_lights_mobs.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        () -> facetOpts.lighting.dynamicLightMobs,
+                        v -> facetOpts.lighting.dynamicLightMobs = v
+                ),
+                new ToggleOption(
+                        "facet.options.dynamic_lights_burning.name",
+                        "facet.options.dynamic_lights_burning.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        () -> facetOpts.lighting.dynamicLightBurning,
+                        v -> facetOpts.lighting.dynamicLightBurning = v
+                ),
+                new CycleOption<>(
+                        "facet.options.colored_lights_mode.name",
+                        "facet.options.colored_lights_mode.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        Arrays.asList(FacetConfig.ColoredLightsMode.values()),
+                        m -> I18n.format(m.translationKey()),
+                        () -> facetOpts.lighting.coloredLightsMode,
+                        v -> facetOpts.lighting.coloredLightsMode = v
+                ),
+                new ToggleOption(
                         "options.entityShadows",
                         "facet.options.entity_shadows.tooltip",
                         ConfigTarget.VANILLA,

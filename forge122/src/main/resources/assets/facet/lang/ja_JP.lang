@@ -108,6 +108,21 @@ facet.options.records_ring_slot.tooltip=即時描画レコードリングの1ス
 
 facet.options.dynamic_lights.name=ダイナミックライト
 facet.options.dynamic_lights.tooltip=手持ちの松明、光るアイテム、燃えているエンティティに対する、Facet 内蔵の GPU ダイナミックライティングを有効にします。デフォルトで有効です。
+facet.options.dynamic_lights_own_hand.name=ダイナミックライト: 自分の手
+facet.options.dynamic_lights_own_hand.tooltip=自分が手に持ったアイテムをダイナミックライトの光源として数えます。
+facet.options.dynamic_lights_other_players.name=ダイナミックライト: 他のプレイヤー
+facet.options.dynamic_lights_other_players.tooltip=他のプレイヤーが手に持ったアイテムをダイナミックライトの光源として数えます。
+facet.options.dynamic_lights_dropped_items.name=ダイナミックライト: ドロップアイテム
+facet.options.dynamic_lights_dropped_items.tooltip=落ちている光るアイテムをダイナミックライトの光源として数えます。
+facet.options.dynamic_lights_mobs.name=ダイナミックライト: モブ
+facet.options.dynamic_lights_mobs.tooltip=モブが手に持ったアイテムと、着火したクリーパーをダイナミックライトの光源として数えます。
+facet.options.dynamic_lights_burning.name=ダイナミックライト: 燃えているエンティティ
+facet.options.dynamic_lights_burning.tooltip=燃えているエンティティをダイナミックライトの光源として数えます。
+facet.options.colored_lights_mode.name=カラーライト
+facet.options.colored_lights_mode.tooltip=カラーライト（Colored Lux）が地形のライティングへ加わる方法です。追加は色を二乗減衰で加算します。色付けは松明のルール（レベル引く距離、最も明るいものが勝つ）に従い、色だけを光源から取ります。オフは除外します。
+facet.options.colored_lights_mode.off=オフ
+facet.options.colored_lights_mode.tinted=色付け
+facet.options.colored_lights_mode.added=追加
 
 facet.options.leaf_culling_mode.name=葉ブロックカリング
 facet.options.leaf_culling_mode.tooltip=樹冠の内側に隠れた葉の面をカリングし、四方を囲まれた葉を不透明として描画することで、密な葉の形状を削減します。ソリッドは6面すべてが塞がれていることを要求し、ソリッド（積極的）は水平4面を要求します。ホロウは2つ以上の連続した葉に面する面を取り除き、なしは葉カリングを無効にします。\n\n変更するとすべてのチャンクが再構築されます。

@@ -4,9 +4,11 @@ import net.minecraft.block.Block;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityList;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.item.EntityItem;
 import net.minecraft.entity.monster.EntityCreeper;
+import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
 import net.minecraft.item.Item;
@@ -148,6 +150,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             return 0;
         }
         float partialTicks = minecraft.getRenderPartialTicks();
+        DynamicLightPolicy policy = currentPolicy();
         // Issue #1752, group 1: the reach follows the render distance, capped at what the
         // light grid covers; the accumulator applies the same volume test and fades levels
         // out at its edge.
@@ -170,7 +173,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             if (!DynamicLightService.withinGatherRange(dx, dy, dz, radius)) {
                 continue;
             }
-            int level = lightLevel(entity);
+            int level = lightLevel(entity, policy, minecraft.player);
             if (level <= 0) {
                 continue;
             }
@@ -192,31 +195,113 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
         return count;
     }
 
+    // The group-3 policy cache: the gather runs every frame, and re-parsing the
+    // modpack override lists per frame would tax the frame for a config file's
+    // sake. The cache key is the toggle set plus the two lists themselves
+    // (List.equals is content equality), so a settings edit rebuilds the policy
+    // on the next gather and nothing else does. Gather-thread only, like the
+    // rest of this service's state.
+    private DynamicLightPolicy cachedPolicy;
+    private int cachedPolicyKey;
+
+    private DynamicLightPolicy currentPolicy() {
+        org.soutalab.facet.forge.ui.FacetConfig.LightingSettings lighting =
+                org.soutalab.facet.FacetMod.options().lighting;
+        int key = java.util.Objects.hash(lighting.dynamicLightOwnHand, lighting.dynamicLightOtherPlayers,
+                lighting.dynamicLightDroppedItems, lighting.dynamicLightMobs, lighting.dynamicLightBurning,
+                lighting.dynamicLightItemOverrides, lighting.dynamicLightEntityOverrides);
+        if (this.cachedPolicy == null || key != this.cachedPolicyKey) {
+            this.cachedPolicy = DynamicLightPolicy.of(lighting.dynamicLightOwnHand,
+                    lighting.dynamicLightOtherPlayers, lighting.dynamicLightDroppedItems,
+                    lighting.dynamicLightMobs, lighting.dynamicLightBurning,
+                    lighting.dynamicLightItemOverrides, lighting.dynamicLightEntityOverrides);
+            this.cachedPolicyKey = key;
+        }
+        return this.cachedPolicy;
+    }
+
+    /** The group-3 category an entity's sources belong to. */
+    static DynamicLightPolicy.Category categoryOf(Entity entity, Entity localPlayer) {
+        if (entity instanceof EntityItem) {
+            return DynamicLightPolicy.Category.DROPPED_ITEMS;
+        }
+        if (localPlayer != null && entity == localPlayer) {
+            return DynamicLightPolicy.Category.OWN_HAND;
+        }
+        if (entity instanceof EntityPlayer) {
+            return DynamicLightPolicy.Category.OTHER_PLAYERS;
+        }
+        return DynamicLightPolicy.Category.MOBS;
+    }
+
     /** {@return the light level a single entity contributes as a source, or 0 when it is not one}. */
     static int lightLevel(Entity entity) {
-        if (entity.isBurning()) {
+        return lightLevel(entity, DynamicLightPolicy.allEnabled(), null);
+    }
+
+    /**
+     * The group-3 form of {@link #lightLevel(Entity)}: a burning entity is a
+     * source only while the burning category is on (it may still glow through
+     * another rule when it is off), a modpack entity override wins over the
+     * built-in rules for its entity, and every remaining rule is gated by the
+     * entity's category toggle.
+     */
+    static int lightLevel(Entity entity, DynamicLightPolicy policy, Entity localPlayer) {
+        if (entity.isBurning() && policy.isEnabled(DynamicLightPolicy.Category.BURNING)) {
             return 15;
+        }
+        DynamicLightPolicy.Category category = categoryOf(entity, localPlayer);
+        int override = policy.entityOverride(entityKey(entity));
+        if (override >= 0) {
+            return policy.isEnabled(category) ? override : 0;
+        }
+        if (!policy.isEnabled(category)) {
+            return 0;
         }
         if (entity instanceof EntityCreeper && ((EntityCreeper) entity).hasIgnited()) {
             return 10;
         }
         if (entity instanceof EntityItem) {
-            return stackLight(((EntityItem) entity).getItem());
+            return stackLight(((EntityItem) entity).getItem(), policy);
         }
         if (entity instanceof EntityLivingBase) {
             EntityLivingBase living = (EntityLivingBase) entity;
-            return Math.max(stackLight(living.getHeldItemMainhand()),
-                    stackLight(living.getHeldItemOffhand()));
+            return Math.max(stackLight(living.getHeldItemMainhand(), policy),
+                    stackLight(living.getHeldItemOffhand(), policy));
         }
         return 0;
     }
 
+    /** The registry name an entity override names, or its class name when it has none. */
+    static String entityKey(Entity entity) {
+        net.minecraft.util.ResourceLocation key = EntityList.getKey(entity);
+        if (key == null) {
+            return entity.getClass().getSimpleName();
+        }
+        return key.toString();
+    }
+
     /** {@return the light level of a held or dropped stack, from its block where it has one}. */
     public static int stackLight(ItemStack stack) {
+        return stackLight(stack, DynamicLightPolicy.allEnabled());
+    }
+
+    /**
+     * The group-3 form of {@link #stackLight(ItemStack)}: a modpack item
+     * override (meta-specific first, then item-wide) wins over the built-in
+     * rules, so a pack can both add glowing items and suppress built-in ones.
+     */
+    public static int stackLight(ItemStack stack, DynamicLightPolicy policy) {
         if (stack == null || stack.isEmpty()) {
             return 0;
         }
         Item item = stack.getItem();
+        if (item.getRegistryName() != null) {
+            int override = policy.itemOverride(item.getRegistryName().toString(), stack.getMetadata());
+            if (override >= 0) {
+                return override;
+            }
+        }
         if (item == Items.LAVA_BUCKET) {
             return 15;
         }
