@@ -390,6 +390,12 @@ final class BackendDiagnostics {
                 + " worldEndHiZNullBuilds=" + frame.worldEndHiZNullBuilds
                 + " worldEndHiZInlineBuilds=" + frame.worldEndHiZInlineBuilds
                 + " worldEndHiZAsyncBuilds=" + frame.worldEndHiZAsyncBuilds
+                + " worldEndHiZSilent=builtAlready:" + frame.worldEndHiZSilentBuiltAlready
+                        + ",packExecutor:" + frame.worldEndHiZSilentPackExecutor
+                        + ",packWindow:" + frame.worldEndHiZSilentPackWindow
+                        + ",exclusiveCapture:" + frame.worldEndHiZSilentExclusiveCapture
+                + " preHandHiZReplayDrops=" + frame.preHandHiZReplayDrops
+                + " worldEndHiZClientCallsDuringDeferred=" + frame.worldEndHiZClientCallsDuringDeferred
                 + " preHandHiZCalls=" + frame.preHandHiZCalls
                 + " deferredDepthClearsDropped=" + funnel.deferredDepthClearsDroppedAtFrameBegin
                         + "/" + funnel.deferredDepthClearsDroppedBeforeLane1
