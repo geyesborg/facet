@@ -1,6 +1,8 @@
 package org.soutalab.facet.glcompat.backend;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.vulkan.VK10;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.GL_POLYGON_OFFSET_FILL;
@@ -81,5 +83,39 @@ class DirectGlExtendedStateContractTest {
         assertEquals(0.0f, disabled.polygonOffsetUnits());
         assertNotEquals(enabled.hash(), disabled.hash());
         assertEquals(enabled, sink.extendedStates.get(2));
+    }
+
+    /**
+     * glStencilOp(GL_INVERT, ...) - a mod's stencil parity/outline pass - must reach the
+     * sink's pipeline as VK_STENCIL_OP_INVERT on both faces, through the production
+     * tracker setter and push. GL_INVERT is GL11.GL_INVERT (0x150A), the token the
+     * tracker's own logicOpVk maps to VK_LOGIC_OP_INVERT; before the fix the stencil
+     * table keyed INVERT on 0x1E04 (no GL token), so GL_INVERT fell to the default
+     * VK_STENCIL_OP_KEEP and the stencil buffer was silently left unchanged.
+     */
+    @Test
+    void stencilInvertReachesTheSinkAsVulkanInvert() {
+        var runtime = new DirectGlRuntime();
+        var sink = new DirectGlExecutorTest.FakeSink();
+        runtime.setSink(sink);
+        var tracker = runtime.stateTracker;
+        tracker.stencilOp(GL11.GL_KEEP, GL11.GL_INVERT, GL11.GL_INVERT);
+        tracker.pushExtendedState();
+        tracker.stencilOpSeparate(GL11.GL_BACK, GL11.GL_INVERT, GL11.GL_KEEP, GL11.GL_REPLACE);
+        tracker.pushExtendedState();
+
+        var both = sink.extendedStates.get(0);
+        assertEquals(VK10.VK_STENCIL_OP_KEEP, both.stencilFail());
+        assertEquals(VK10.VK_STENCIL_OP_INVERT, both.stencilDepthFail());
+        assertEquals(VK10.VK_STENCIL_OP_INVERT, both.stencilPass());
+        assertEquals(VK10.VK_STENCIL_OP_KEEP, both.backStencilFail());
+        assertEquals(VK10.VK_STENCIL_OP_INVERT, both.backStencilDepthFail());
+        assertEquals(VK10.VK_STENCIL_OP_INVERT, both.backStencilPass());
+
+        var backOnly = sink.extendedStates.get(1);
+        assertEquals(VK10.VK_STENCIL_OP_INVERT, backOnly.stencilPass());
+        assertEquals(VK10.VK_STENCIL_OP_INVERT, backOnly.backStencilFail());
+        assertEquals(VK10.VK_STENCIL_OP_KEEP, backOnly.backStencilDepthFail());
+        assertEquals(VK10.VK_STENCIL_OP_REPLACE, backOnly.backStencilPass());
     }
 }
