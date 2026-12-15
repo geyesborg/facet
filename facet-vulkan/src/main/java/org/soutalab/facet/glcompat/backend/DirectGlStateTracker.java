@@ -682,13 +682,16 @@ public final class DirectGlStateTracker {
      * answer with, so the pipeline and the readback cannot disagree.
      */
     java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> perAttachmentBlend() {
+        // pushExtendedState asks this on every direct-GL draw, so the uniform
+        // answer must not allocate: the stream pipelines this used to build
+        // (two per draw, even over the empty exception sets) cost ~416 bytes
+        // per draw in a 100k-call allocation probe. The empty-map fast path
+        // covers the uniform case; the plain scan covers recorded exceptions.
         boolean deviates = !this.blendFuncPerBuffer.isEmpty()
                 || !this.blendEquationPerBuffer.isEmpty()
                 || !this.colorMaskPerBuffer.isEmpty()
-                || this.enabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
-                        .anyMatch(index -> index > 0)
-                || this.disabledCapsIndexed.getOrDefault(GL_BLEND, java.util.Set.of()).stream()
-                        .anyMatch(index -> index > 0);
+                || hasBlendExceptionAboveBufferZero(this.enabledCapsIndexed)
+                || hasBlendExceptionAboveBufferZero(this.disabledCapsIndexed);
         if (!deviates) {
             return java.util.List.of();
         }
@@ -705,6 +708,23 @@ public final class DirectGlStateTracker {
                     colorMaskForBuffer(buf)));
         }
         return attachments;
+    }
+
+    private static boolean hasBlendExceptionAboveBufferZero(
+            Map<Integer, Set<Integer>> exceptions) {
+        if (exceptions.isEmpty()) {
+            return false;
+        }
+        Set<Integer> blend = exceptions.get(GL_BLEND);
+        if (blend == null) {
+            return false;
+        }
+        for (int index : blend) {
+            if (index > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // GL -> Vulkan enum translations.
