@@ -66,8 +66,18 @@ final class DirectGlRecords {
         int sinkMipLevels;
         /** The level count a glTexStorage call declared; 0 when storage was never used. */
         int storageLevels;
-        final Map<Integer, Integer> intParams = new HashMap<>();
-        final Map<Integer, Float> floatParams = new HashMap<>();
+        /**
+         * The recorded texture parameters, keyed by pname. Primitive maps: pnames
+         * are GL enums far outside the Integer cache and values are plain int/float,
+         * so boxed entries allocated per parameter set and per sampler-state read.
+         * Absent pnames answer 0 / 0f, the maps' default return values; the seats
+         * that must tell absent from a recorded 0 (the sampler cross-ledger
+         * fallback, the max-level forward) ask {@code containsKey} instead.
+         */
+        final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap intParams =
+                new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+        final it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap floatParams =
+                new it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap();
     }
 
     static final class Buffer {
@@ -134,8 +144,11 @@ final class DirectGlRecords {
     }
 
     static final class Sampler {
-        final Map<Integer, Integer> intParams = new HashMap<>();
-        final Map<Integer, Float> floatParams = new HashMap<>();
+        /** Same primitive parameter ledgers as {@link Texture}'s; see its note. */
+        final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap intParams =
+                new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+        final it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap floatParams =
+                new it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap();
         // GL_TEXTURE_BORDER_COLOR is the one four-component sampler pname; the
         // float and integer spellings keep separate ledgers, as GL does.
         float[] borderColor;

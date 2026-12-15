@@ -1431,9 +1431,9 @@ final class DirectGlResourceStore {
         if (rec == null || !rec.sinkCreated || this.shell.sink() == null) {
             return;
         }
-        Integer maxLevel = rec.intParams.get(GL_TEXTURE_MAX_LEVEL);
-        if (maxLevel != null) {
-            this.shell.sink().textureOps().setTextureMaxLevel(rec.sinkId, maxLevel);
+        if (rec.intParams.containsKey(GL_TEXTURE_MAX_LEVEL)) {
+            this.shell.sink().textureOps().setTextureMaxLevel(rec.sinkId,
+                    rec.intParams.get(GL_TEXTURE_MAX_LEVEL));
         }
     }
 
@@ -1663,19 +1663,15 @@ final class DirectGlResourceStore {
     public int getSamplerParameteri(int sampler, int pname) {
         DirectGlRecords.Sampler rec = this.samplers.get(sampler);
         if (rec == null) return 0;
-        Integer v = rec.intParams.get(pname);
-        if (v != null) return v;
-        Float f = rec.floatParams.get(pname);
-        return f == null ? 0 : Math.round(f);
+        if (rec.intParams.containsKey(pname)) return rec.intParams.get(pname);
+        return rec.floatParams.containsKey(pname) ? Math.round(rec.floatParams.get(pname)) : 0;
     }
 
     public float getSamplerParameterf(int sampler, int pname) {
         DirectGlRecords.Sampler rec = this.samplers.get(sampler);
         if (rec == null) return 0f;
-        Float f = rec.floatParams.get(pname);
-        if (f != null) return f;
-        Integer v = rec.intParams.get(pname);
-        return v == null ? 0f : v.floatValue();
+        if (rec.floatParams.containsKey(pname)) return rec.floatParams.get(pname);
+        return rec.intParams.containsKey(pname) ? rec.intParams.get(pname) : 0f;
     }
 
     public int[] getSamplerBorderColorI(int sampler) {
