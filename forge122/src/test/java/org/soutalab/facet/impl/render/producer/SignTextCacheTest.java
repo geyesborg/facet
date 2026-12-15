@@ -126,6 +126,54 @@ class SignTextCacheTest {
         assertNotEquals(base, new SignTextCache.SplitKey(component, 40, font, true, true));
     }
 
+    @Test
+    void cachedSplitHitsAllocateNoKeyAndStoredKeysStayDistinct() throws ReflectiveOperationException {
+        // The sign renderer asks split() once per line of every visible sign, every frame, and almost every ask
+        // is a hit. A fresh SplitKey per ask (at least 24 bytes) taxed that path for an answer already cached.
+        java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
+                "per-thread allocation accounting needs the com.sun.management bean");
+        com.sun.management.ThreadMXBean accounting = (com.sun.management.ThreadMXBean) threads;
+        org.junit.jupiter.api.Assumptions.assumeTrue(accounting.isThreadAllocatedMemorySupported()
+                && accounting.isThreadAllocatedMemoryEnabled(), "per-thread allocation accounting is off");
+        // The one-shot hit/miss report line builds a string; mark it as already printed so the window below
+        // measures the lookups alone, from their first (interpreted) calls on.
+        java.lang.reflect.Field reported = SignTextCache.class.getDeclaredField("reported");
+        reported.setAccessible(true);
+        reported.setBoolean(null, true);
+
+        FontRenderer font = fixedWidthFont(6);
+        ITextComponent first = new TextComponentString("aaaa bbbb cccc dddd");
+        ITextComponent second = new TextComponentString("eeee ffff");
+        // Two misses in a row: the second lookup re-sets the reusable probe, so a probe that had been stored as
+        // the first entry's key would now read as the second's inputs and the first split would be lost.
+        List<ITextComponent> firstLines = SignTextCache.split(first, 25, font, true, true);
+        List<ITextComponent> secondLines = SignTextCache.split(second, 25, font, true, true);
+        assertSame(firstLines, SignTextCache.split(first, 25, font, true, true));
+        assertSame(secondLines, SignTextCache.split(second, 25, font, true, true));
+        assertNotSame(firstLines, secondLines);
+
+        long thread = Thread.currentThread().threadId();
+        int asks = 100_000;
+        int wrong = 0;
+        long before = accounting.getThreadAllocatedBytes(thread);
+        for (int i = 0; i < asks; i++) {
+            if (SignTextCache.split(first, 25, font, true, true) != firstLines) {
+                wrong++;
+            }
+            if (SignTextCache.split(second, 25, font, true, true) != secondLines) {
+                wrong++;
+            }
+        }
+        long allocated = accounting.getThreadAllocatedBytes(thread) - before;
+
+        assertEquals(0, wrong, "every ask must be answered with the cached split of its own inputs");
+        // A key per ask costs at least 24 bytes (4.8 MB here; even the asks made before the JIT could
+        // scalar-replace it are well over the bound). The bound only leaves room for the accounting calls.
+        assertTrue(allocated < 32 * 1024, "the cached lookups allocated " + allocated + " bytes over "
+                + (2 * asks) + " asks");
+    }
+
     private static List<String> lineTexts(List<ITextComponent> lines) {
         List<String> texts = new ArrayList<>();
         for (ITextComponent line : lines) {

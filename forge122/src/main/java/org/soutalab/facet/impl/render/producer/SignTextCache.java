@@ -34,6 +34,13 @@ public final class SignTextCache {
     private static final int LIMIT = 4096;
     private static final Map<SplitKey, List<ITextComponent>> SPLIT = new java.util.LinkedHashMap<>();
     private static final Map<ITextComponent, String> FORMATTED = new IdentityHashMap<>();
+    /**
+     * Reusable lookup probe for {@link #split}: re-set to the call's inputs before the map lookup, so a hit
+     * allocates no key at all (the sign renderer asks once per line of every visible sign, every frame). It is
+     * never stored in {@link #SPLIT} - an insertion stores its own fresh {@link SplitKey}. Render thread only,
+     * like the rest of this class; the same pattern as {@code RenderItemMixin}'s item-mesh probe.
+     */
+    private static final SplitKey PROBE = new SplitKey(null, 0, null, false, false);
     private static long hits;
     private static long misses;
     private static boolean reported;
@@ -47,15 +54,14 @@ public final class SignTextCache {
         if (component == null) {
             return GuiUtilRenderComponents.splitText(component, width, font, trimSpace, forceTextColor);
         }
-        SplitKey key = new SplitKey(component, width, font, trimSpace, forceTextColor);
-        List<ITextComponent> lines = SPLIT.get(key);
+        List<ITextComponent> lines = SPLIT.get(PROBE.set(component, width, font, trimSpace, forceTextColor));
         if (lines == null) {
             misses++;
             lines = GuiUtilRenderComponents.splitText(component, width, font, trimSpace, forceTextColor);
             if (SPLIT.size() >= LIMIT) {
                 evictEldestQuarter(SPLIT);
             }
-            SPLIT.put(key, lines);
+            SPLIT.put(new SplitKey(component, width, font, trimSpace, forceTextColor), lines);
         } else {
             hits++;
         }
@@ -103,11 +109,13 @@ public final class SignTextCache {
      * Package-private so the contract test can pin the key's coverage directly.
      */
     static final class SplitKey {
-        private final ITextComponent component;
-        private final int width;
-        private final FontRenderer font;
-        private final boolean trimSpace;
-        private final boolean forceTextColor;
+        // Non-final only so the single reusable PROBE can be re-set per lookup; keys actually stored in
+        // SPLIT are never mutated after insertion.
+        private ITextComponent component;
+        private int width;
+        private FontRenderer font;
+        private boolean trimSpace;
+        private boolean forceTextColor;
 
         SplitKey(ITextComponent component, int width, FontRenderer font, boolean trimSpace, boolean forceTextColor) {
             this.component = component;
@@ -115,6 +123,17 @@ public final class SignTextCache {
             this.font = font;
             this.trimSpace = trimSpace;
             this.forceTextColor = forceTextColor;
+        }
+
+        /** Re-sets the reusable probe to one lookup's inputs; never called on a stored key. */
+        SplitKey set(ITextComponent component, int width, FontRenderer font, boolean trimSpace,
+                boolean forceTextColor) {
+            this.component = component;
+            this.width = width;
+            this.font = font;
+            this.trimSpace = trimSpace;
+            this.forceTextColor = forceTextColor;
+            return this;
         }
 
         @Override
