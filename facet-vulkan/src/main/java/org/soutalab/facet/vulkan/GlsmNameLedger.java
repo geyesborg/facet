@@ -2,10 +2,10 @@ package org.soutalab.facet.vulkan;
 
 import org.soutalab.facet.core.DebugProps;
 
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Map;
-import java.util.Set;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
 /**
  * GLSM stage 3, GAP-ST-10 (covers census S-2 and S-22): the live-name ledger.
@@ -60,9 +60,12 @@ public final class GlsmNameLedger {
 
     public static GlsmNameLedger current() { return CURRENT; }
 
-    private final Set<Integer> liveNames = new HashSet<Integer>();
-    private final Map<Integer, NameKind> nameKinds = new HashMap<Integer, NameKind>();
-    private final Set<Long> liveSync = new HashSet<Long>();
+    // Primitive ledgers: every key is a GL name (minted past the Integer cache
+    // within a session) or a 64-bit sync id, so the boxed sets paid a boxing on
+    // every gen/delete/glIs* dispatch for no semantic gain.
+    private final IntOpenHashSet liveNames = new IntOpenHashSet();
+    private final Int2ObjectOpenHashMap<NameKind> nameKinds = new Int2ObjectOpenHashMap<NameKind>();
+    private final LongOpenHashSet liveSync = new LongOpenHashSet();
     /**
      * The lease generation of each name: how many times the name has passed from not-live to
      * live. A GL name is a lease, not an identity - the same integer comes back for a different
@@ -82,8 +85,8 @@ public final class GlsmNameLedger {
      * handing back a name no gen seat issued) must not size the array, so those few ride a map.
      */
     private static final int LEASE_ARRAY_LIMIT = 1 << 20;
-    private final Map<Integer, Integer> leaseGenerationsOverflow = new HashMap<Integer, Integer>();
-    private final Set<Integer> nullAllocatedNames = new HashSet<Integer>();
+    private final Int2IntOpenHashMap leaseGenerationsOverflow = new Int2IntOpenHashMap();
+    private final IntOpenHashSet nullAllocatedNames = new IntOpenHashSet();
     private long nextSync = 1L;
 
     private GlsmNameLedger() {
@@ -105,8 +108,8 @@ public final class GlsmNameLedger {
             return 0;
         }
         if (name >= LEASE_ARRAY_LIMIT) {
-            Integer generation = this.leaseGenerationsOverflow.get(Integer.valueOf(name));
-            return generation == null ? 0 : generation.intValue();
+            // Absent reads as 0, which is exactly the primitive map's default.
+            return this.leaseGenerationsOverflow.get(name);
         }
         if (name >= this.leaseGenerations.length) {
             return 0;
@@ -119,9 +122,7 @@ public final class GlsmNameLedger {
             return;
         }
         if (name >= LEASE_ARRAY_LIMIT) {
-            Integer generation = this.leaseGenerationsOverflow.get(Integer.valueOf(name));
-            this.leaseGenerationsOverflow.put(Integer.valueOf(name),
-                    Integer.valueOf(generation == null ? 1 : generation.intValue() + 1));
+            this.leaseGenerationsOverflow.put(name, this.leaseGenerationsOverflow.get(name) + 1);
             return;
         }
         if (name >= this.leaseGenerations.length) {
