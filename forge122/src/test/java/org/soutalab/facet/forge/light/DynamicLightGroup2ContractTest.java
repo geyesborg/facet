@@ -1,0 +1,191 @@
+package org.soutalab.facet.forge.light;
+
+import net.minecraft.entity.item.EntityFireworkRocket;
+import net.minecraft.entity.item.EntityItemFrame;
+import net.minecraft.entity.item.EntityTNTPrimed;
+import net.minecraft.entity.item.EntityXPOrb;
+import net.minecraft.entity.monster.EntityBlaze;
+import net.minecraft.entity.monster.EntityMagmaCube;
+import net.minecraft.entity.monster.EntityZombie;
+import net.minecraft.entity.projectile.EntitySpectralArrow;
+import net.minecraft.init.Blocks;
+import net.minecraft.init.Bootstrap;
+import net.minecraft.init.Items;
+import net.minecraft.inventory.EntityEquipmentSlot;
+import net.minecraft.item.Item;
+import net.minecraft.item.ItemStack;
+import net.minecraft.util.EnumFacing;
+import net.minecraft.util.math.BlockPos;
+import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.IFluidContainerItem;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Issue #1752 group 2 contract: the widened dynamic-light source list. These tests execute
+ * the production {@link MinecraftDynamicLightService#stackLight} and
+ * {@link MinecraftDynamicLightService#lightLevel} against real vanilla stacks and entities
+ * (constructed world-less; the level rules only read data-manager state and stack contents),
+ * and judge by the returned levels.
+ */
+class DynamicLightGroup2ContractTest {
+
+    /** A non-bucket fluid container carrying a fixed fluid, standing in for a modded tank/bucket. */
+    private static final class TestFluidContainer extends Item implements IFluidContainerItem {
+        private final FluidStack contained;
+
+        TestFluidContainer(FluidStack contained) {
+            this.contained = contained;
+        }
+
+        @Override
+        public FluidStack getFluid(ItemStack container) {
+            return contained == null ? null : contained.copy();
+        }
+
+        @Override
+        public int getCapacity(ItemStack container) {
+            return 1000;
+        }
+
+        @Override
+        public boolean canFillFluidType(ItemStack container, FluidStack fluid) {
+            return false;
+        }
+
+        @Override
+        public boolean canDrainFluidType(ItemStack container, FluidStack fluid) {
+            return false;
+        }
+
+        @Override
+        public FluidStack drain(ItemStack container, int maxDrain, boolean doDrain) {
+            return null;
+        }
+
+        @Override
+        public int fill(ItemStack container, FluidStack resource, boolean doFill) {
+            return 0;
+        }
+    }
+
+    @BeforeAll
+    static void bootstrap() {
+        Bootstrap.register();
+    }
+
+    @Test
+    void namedGlowingItemsShine() {
+        assertEquals(15, MinecraftDynamicLightService.stackLight(new ItemStack(Items.LAVA_BUCKET)));
+        assertEquals(10, MinecraftDynamicLightService.stackLight(new ItemStack(Items.BLAZE_ROD)));
+        assertEquals(15, MinecraftDynamicLightService.stackLight(new ItemStack(Items.NETHER_STAR)));
+        assertEquals(8, MinecraftDynamicLightService.stackLight(new ItemStack(Items.GLOWSTONE_DUST)));
+        assertEquals(8, MinecraftDynamicLightService.stackLight(new ItemStack(Items.BLAZE_POWDER)));
+        assertEquals(8, MinecraftDynamicLightService.stackLight(new ItemStack(Items.MAGMA_CREAM)));
+        assertEquals(0, MinecraftDynamicLightService.stackLight(new ItemStack(Items.STICK)));
+        assertEquals(0, MinecraftDynamicLightService.stackLight(ItemStack.EMPTY));
+    }
+
+    @Test
+    void blockItemsUseTheirMetadataState() {
+        // Wool's metadata tells colours apart but every colour shares the block's (zero)
+        // light; the point of the contract is that the state is resolved through the
+        // stack's metadata rather than the default state, which the sea lantern / lamp
+        // pair below pins from the other side: a glowing block keeps its light at any meta.
+        ItemStack lantern = new ItemStack(Blocks.SEA_LANTERN, 1, 3);
+        assertEquals(15, MinecraftDynamicLightService.stackLight(lantern),
+                "a block item resolves its light through its metadata state");
+        assertEquals(Blocks.SEA_LANTERN.getStateFromMeta(3),
+                MinecraftDynamicLightService.blockStateFor(lantern, Blocks.SEA_LANTERN));
+        ItemStack wool = new ItemStack(Blocks.WOOL, 1, 14);
+        assertEquals(Blocks.WOOL.getStateFromMeta(14),
+                MinecraftDynamicLightService.blockStateFor(wool, Blocks.WOOL),
+                "metadata variants resolve to their own state, not the default state");
+        assertTrue(MinecraftDynamicLightService.blockStateFor(wool, Blocks.WOOL)
+                        != Blocks.WOOL.getDefaultState(),
+                "the metadata state of a coloured variant differs from the default state");
+    }
+
+    @Test
+    void fluidContainersShineAtTheFluidsLuminosity() {
+        Fluid hot = new Fluid("facet_test_hot", new net.minecraft.util.ResourceLocation("minecraft", "water"),
+                new net.minecraft.util.ResourceLocation("minecraft", "water")).setLuminosity(13);
+        ItemStack tank = new ItemStack(new TestFluidContainer(new FluidStack(hot, 1000)));
+        assertEquals(13, MinecraftDynamicLightService.stackLight(tank),
+                "a stack holding a luminous fluid shines at the fluid's luminosity");
+        assertEquals(0, MinecraftDynamicLightService.stackLight(new ItemStack(Items.WATER_BUCKET)),
+                "a bucket of a non-luminous fluid gives no light");
+        assertEquals(0, MinecraftDynamicLightService.stackLight(new ItemStack(Items.MILK_BUCKET)),
+                "a milk bucket contains no Forge fluid and gives no light");
+    }
+
+    @Test
+    void pureLevelRulesAreBounded() {
+        assertEquals(0, MinecraftDynamicLightService.swellingCreeperLight(0.0F));
+        assertEquals(15, MinecraftDynamicLightService.swellingCreeperLight(1.0F));
+        assertEquals(15, MinecraftDynamicLightService.swellingCreeperLight(2.0F),
+                "flash intensity is clamped to the 0..15 light range");
+        assertTrue(MinecraftDynamicLightService.swellingCreeperLight(0.5F) >= 1,
+                "a swelling creeper mid-flash gives some light");
+
+        assertEquals(0, MinecraftDynamicLightService.primedTntLight(-1));
+        assertEquals(8, MinecraftDynamicLightService.primedTntLight(80),
+                "a freshly primed TNT glows from its burning fuse");
+        boolean flashes = MinecraftDynamicLightService.primedTntLight(8) == 15
+                || MinecraftDynamicLightService.primedTntLight(6) == 15;
+        assertTrue(flashes, "primed TNT flashes up to 15 in its last ticks");
+
+        assertEquals(3, MinecraftDynamicLightService.magmaCubeLight(1));
+        assertEquals(6, MinecraftDynamicLightService.magmaCubeLight(2));
+        assertEquals(12, MinecraftDynamicLightService.magmaCubeLight(4));
+        assertEquals(15, MinecraftDynamicLightService.magmaCubeLight(100),
+                "magma cube light is capped at 15");
+    }
+
+    @Test
+    void intrinsicEntitySourcesShine() {
+        assertEquals(15, MinecraftDynamicLightService.lightLevel(new EntityBlaze(null)),
+                "a blaze is a level-15 source");
+        assertEquals(8, MinecraftDynamicLightService.lightLevel(new EntityTNTPrimed(null)),
+                "freshly primed TNT (fuse 80) glows at its fuse level");
+        assertEquals(6, MinecraftDynamicLightService.lightLevel(new EntityXPOrb(null, 0, 0, 0, 5)),
+                "an XP orb is a level-6 source");
+        assertEquals(12, MinecraftDynamicLightService.lightLevel(new EntityFireworkRocket(null)),
+                "a firework rocket in flight is a level-12 source");
+        assertEquals(10, MinecraftDynamicLightService.lightLevel(new EntitySpectralArrow(null)),
+                "a spectral arrow is a level-10 source");
+        assertEquals(3, MinecraftDynamicLightService.lightLevel(new EntityMagmaCube(null)),
+                "a size-1 magma cube is a level-3 source");
+    }
+
+    @Test
+    void itemFrameShinesAtItsDisplayedStack() {
+        EntityItemFrame frame = new EntityItemFrame(null, new BlockPos(0, 0, 0), EnumFacing.NORTH);
+        assertEquals(0, MinecraftDynamicLightService.lightLevel(frame),
+                "an empty item frame gives no light");
+        frame.setDisplayedItem(new ItemStack(Blocks.GLOWSTONE));
+        assertEquals(15, MinecraftDynamicLightService.lightLevel(frame),
+                "an item frame displaying a glowing block shines at that block's light");
+    }
+
+    @Test
+    void headWornGlowingBlockShines() {
+        EntityZombie zombie = new EntityZombie(null);
+        assertEquals(0, MinecraftDynamicLightService.lightLevel(zombie),
+                "an empty-handed, bare-headed living entity gives no light");
+        zombie.setItemStackToSlot(EntityEquipmentSlot.HEAD, new ItemStack(Blocks.LIT_PUMPKIN));
+        assertEquals(15, MinecraftDynamicLightService.lightLevel(zombie),
+                "a glowing block worn on the head counts like a held stack");
+    }
+
+    @Test
+    void baublesAbsentMeansNoBaublesLight() {
+        EntityZombie zombie = new EntityZombie(null);
+        assertEquals(0, BaublesDynamicLightCompat.baublesLight(zombie),
+                "without the Baubles mod installed the reflective lookup answers 0");
+    }
+}
