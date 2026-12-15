@@ -9,6 +9,7 @@ import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import java.util.HashMap;
@@ -124,7 +125,7 @@ public final class DirectGlStateTracker {
     private boolean scissorSet;
     float pointSize = 1.0f;
     int logicOp = 0x1503; // GL_COPY
-    final Map<Integer, Integer> pixelStore = new HashMap<>();
+    final Int2IntOpenHashMap pixelStore = new Int2IntOpenHashMap();
     private DirectGlVulkanSink.ExtendedFixedState lastPushedExtendedState;
 
     DirectGlStateTracker(DirectGlRuntime shell) {
@@ -1209,9 +1210,8 @@ public final class DirectGlStateTracker {
         switch (pname) {
             case 0x0CF0, 0x0CF1, 0x0CF2, 0x0CF3, 0x0CF4, 0x0CF5, 0x806D, 0x806E,
                  0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0D04, 0x0D05, 0x806B, 0x806C:
-                Integer recorded = this.pixelStore.get(pname);
-                if (recorded != null) {
-                    return recorded;
+                if (this.pixelStore.containsKey(pname)) {
+                    return Integer.valueOf(this.pixelStore.get(pname));
                 }
                 return Integer.valueOf(pname == 0x0CF5 || pname == 0x0D05 ? 4 : 0);
             default:
