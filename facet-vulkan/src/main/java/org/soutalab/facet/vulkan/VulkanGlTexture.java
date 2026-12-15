@@ -396,21 +396,13 @@ public final class VulkanGlTexture {
     private long writeSerial;
 
     /**
-     * Levels a patch left unwritten because the producer supplied no data for them, counted only where the producer's
-     * own chain ended - see {@link #mirrorLevelSummary()}.
-     */
-    private static long patchLevelsBeyondProducerChain;
-    private static long patchLevelsWritten;
-    private static final long[] PATCH_LEVEL_HISTOGRAM = new long[12];
-
-    /**
      * The {@code maxLod} a mirror's sampler is created with when nothing better is known.
      * <p>
      * Measured law, five configurations against the same GL reference: 1.0 gives 0.21-0.28% and the full chain's
      * highest level (8 or 9) gives 8.77-8.82%, so this is the conservative default for a mirror whose levels above 1
      * were generated here rather than written by the game (see {@link #samplerMaxLod}).
      */
-    private static final int SAMPLER_MAX_LOD_DEFAULT = 1;
+    static final int SAMPLER_MAX_LOD_DEFAULT = 1;
 
     /** {@code GL_TEXTURE_MAX_LEVEL}: the deepest level the GL texture has, which the stub records. */
     private static final int GL_TEXTURE_MAX_LEVEL = 0x813D;
@@ -492,9 +484,6 @@ public final class VulkanGlTexture {
                 + " anisotropyEnabled=" + SAMPLER_ANISOTROPY_ENABLED.get()
                 + " anisotropyUnsupported=" + SamplerAnisotropy.wantedButUnsupported();
     }
-    /** The highest reach any sampler in this process was created with, so the census reports what was built. */
-    private static int samplerReachObserved = SAMPLER_MAX_LOD_DEFAULT;
-
     private static final int BYTES_PER_PIXEL = 4;
 
     /**
@@ -1248,17 +1237,6 @@ public final class VulkanGlTexture {
      *                                  by {@link #capturedUploadSummary})
      */
 
-    /** Full-image uploads from GL: how often, how many bytes, how long, and which GL textures they came from. */
-    private static long fullUploads;
-    private static long fullUploadBytes;
-    private static long fullUploadNanos;
-    /**
-     * Calls that got past the serial check and then found the captured bytes identical to what the image already
-     * holds, so no copy was recorded. Counted apart from {@link #fullUploads} because the two answer different
-     * questions: the call count is what the accept path pays for the check, and this is how much of that check was
-     * spent proving there was nothing to do.
-     */
-    private static long fullUploadSkips;
     /**
      * Final-form Step 3 probe: when on, the light map's upload is gated on the capture store's filed
      * content hash before the level is read (see {@link #lastLightmapFiledHash}). Off (the default) the
@@ -1266,63 +1244,19 @@ public final class VulkanGlTexture {
      */
     private static final boolean DIRTY_LIGHTMAP_GATE =
             true;
-    /** Upload calls the filed-hash gate answered without reading the level. */
-    private static long lightmapGateSkips;
-    /**
-     * Backlog applications skipped because the filed content hash matched the hash of what the image already
-     * holds, so neither the queue drain nor the patch copies were paid. Counted apart from
-     * {@link #fullUploadSkips}: that one is the whole-record path's skip, this is the atlas backlog's - the
-     * F3+T re-stitch is the population, and the two numbers answer for different code.
-     */
-    private static long backlogUploadSkips;
-    /**
-     * Where a full upload's wall time goes, so the 3.85 ms a call the census reports can be attributed.
-     * <p>
-     * The three parts are the only ones that can plausibly own it and they have different owners: {@code read} is the
-     * stub's captured level (a copy out of the stub's own buffer), {@code hash} is this class's content digest, and
-     * {@code copy} is the staging write plus the recorded copy and mip chain. The digest was a byte-at-a-time FNV loop
-     * over the whole level - 1.05 million dependent multiplies for a 512x512 - and the census's {@code skips=0} says it
-     * has never once paid for itself on the measured scene, so the split is what decides whether it stays.
-     */
-    private static long fullUploadReadNanos;
-    private static long fullUploadHashNanos;
-    private static long fullUploadCopyNanos;
     /**
      * The bytes the current call actually committed to the image, so the census can report them.
      * <p>
-     * {@link #fullUploadBytes} was declared and read but never assigned, so every census line this project has printed
+     * The upload history's byte total was declared and read but never assigned, so every census line this project has printed
      * said {@code bytes=0} - and a conclusion was drawn from it ("the supply part is not uploads, they return at the
      * serial check"). The count and the millis on the same line contradict that: 113 calls at 3.85 ms each is 435 ms of
      * real work. Set in {@link #commitFullUpload} and consumed by the caller's finally, so a call that returns early or
      * throws contributes nothing.
      */
     private long committedUploadBytes;
-    // Int-keyed: this is written once per full upload and read by the census summary. Writes already happen under the
-    // class lock, so the maps need no concurrency of their own.
-    private static final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap fullUploadsByGlId =
-            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
-    private static final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap fullUploadBytesByGlId =
-            new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
-
-    /**
-     * GL-less fills, split so a run can tell a mirror that was filled from the upload the game itself made apart from
-     * one that was left empty because the stub had captured nothing.
-     * <p>
-     * Kept apart from {@link #fullUploads} on purpose: that one counts calls, and a call that ends in the miss below
-     * still lands there, so it cannot answer "were the pixels in the image real". These two can.
-     */
-    private static long capturedUploads;
-    private static long capturedUploadBytes;
-    private static long capturedUploadMisses;
     /** Whether a descriptor read of a null view/sampler handle is reported; see {@link #logZeroHandle}. */
     private static final boolean HANDLE_LOG = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.handleLog");
     private static int zeroHandleLogs;
-
-    /** The GL names each capture diagnostic has already named, so a per-frame light map cannot flood the log. */
-    private static final java.util.Set<Integer> capturedUploadIdsLogged = new java.util.HashSet<Integer>();
-    private static final java.util.Set<Integer> capturedUploadMissIdsLogged = new java.util.HashSet<Integer>();
-    /** How many distinct GL names each capture diagnostic prints before it stays quiet. */
-    private static final int CAPTURE_LOG_IDS = 8;
 
     /**
      * {@return a one-line summary of the full GL uploads, so the cost of mirroring can be read next to the frames}.
@@ -1331,34 +1265,7 @@ public final class VulkanGlTexture {
      * the wall time together say whether the mirror path is CPU-bound on copies or waiting on the GPU.
      */
     public static String fullUploadSummary() {
-        StringBuilder text = new StringBuilder();
-        text.append("count=").append(fullUploads)
-                .append(" bytes=").append(fullUploadBytes)
-                .append(" millis=").append(fullUploadNanos / 1000000L)
-                .append(" skips=").append(fullUploadSkips)
-                .append(" lightmapGateSkips=").append(lightmapGateSkips)
-                .append(" backlogSkips=").append(backlogUploadSkips)
-                .append(" parts[read=").append(fullUploadReadNanos / 1000000L)
-                .append(" hash=").append(fullUploadHashNanos / 1000000L)
-                .append(" copy=").append(fullUploadCopyNanos / 1000000L).append(']')
-                .append(" byGlId=[");
-        // Largest first and bounded: the question is which textures dominate, and a run with a hundred mirrored
-        // names would otherwise put a hundred entries on a line printed every 120 frames.
-        java.util.List<it.unimi.dsi.fastutil.ints.Int2IntMap.Entry> rows =
-                new java.util.ArrayList<it.unimi.dsi.fastutil.ints.Int2IntMap.Entry>(
-                        fullUploadsByGlId.int2IntEntrySet());
-        rows.sort((a, b) -> Integer.compare(b.getIntValue(), a.getIntValue()));
-        boolean first = true;
-        for (int i = 0; i < rows.size() && i < 8; i++) {
-            it.unimi.dsi.fastutil.ints.Int2IntMap.Entry entry = rows.get(i);
-            if (!first) {
-                text.append(' ');
-            }
-            first = false;
-            text.append(entry.getIntKey()).append(':').append(entry.getIntValue())
-                    .append('/').append(fullUploadBytesByGlId.get(entry.getIntKey()));
-        }
-        return text.append(']').toString();
+        return VulkanUploadHistory.fullUploadSummary();
     }
 
     /**
@@ -1371,52 +1278,7 @@ public final class VulkanGlTexture {
      * not see the game's upload, which is the one thing to check before looking at the frame.
      */
     public static String capturedUploadSummary() {
-        synchronized (VulkanGlTexture.class) {
-            return "filled=" + capturedUploads + " bytes=" + capturedUploadBytes
-                    + " skippedNoCapture=" + capturedUploadMisses;
-        }
-    }
-
-    /**
-     * Counts one image that was given the pixels the game uploaded, and names the first few GL textures they came from.
-     * <p>
-     * Called after the copy, not when the capture was read: a byte count recorded before the transfer would claim
-     * content a failed transfer never delivered, which is the mistake audit A07 records for the pixel hash.
-     */
-    private static void recordCapturedFill(int glTextureId, GlLevel level) {
-        long bytes = (long) level.width * (long) level.height * BYTES_PER_PIXEL;
-        synchronized (VulkanGlTexture.class) {
-            capturedUploads++;
-            capturedUploadBytes += bytes;
-            if (capturedUploadIdsLogged.size() < CAPTURE_LOG_IDS
-                    && capturedUploadIdsLogged.add(Integer.valueOf(glTextureId))) {
-                System.out.println("[Facet] FACET_CAPTURED_UPLOAD glTexture=" + glTextureId + " size="
-                        + level.width + "x" + level.height + " bytes=" + bytes + " filled=" + capturedUploads
-                        + " (from the game's own upload; no readback and no GL context)");
-            }
-        }
-    }
-
-    /**
-     * Counts and describes one GL-less upload that could not be filled, and returns the exception that carries the
-     * reason to the caller's existing failure field.
-     * <p>
-     * The exception is the mechanism on purpose: every caller of {@link #uploadFromGlTexture} already catches it and
-     * records it, and it is also what keeps "fully initialized" from being marked afterwards - the descriptor decision
-     * then refuses the mirror instead of sampling an image with no content.
-     */
-    private static IllegalStateException captureMiss(int glTextureId, int level, String reason) {
-        synchronized (VulkanGlTexture.class) {
-            capturedUploadMisses++;
-            if (capturedUploadMissIdsLogged.size() < CAPTURE_LOG_IDS
-                    && capturedUploadMissIdsLogged.add(Integer.valueOf(glTextureId))
-                    && !VulkanTextureRegistry.captureStore().textureLevelAllocatedWithoutPixels(glTextureId, level)) {
-                System.out.println("[Facet] FACET_CAPTURE_MISS glTexture=" + glTextureId + " level=" + level
-                        + " misses=" + capturedUploadMisses + " reason=" + reason);
-            }
-        }
-        return new IllegalStateException("GL-less mirror of GL texture " + glTextureId + " level " + level + ": "
-                + reason + "; the mirror is left without content rather than filled with uninitialized memory");
+        return VulkanUploadHistory.capturedUploadSummary();
     }
 
     /**
@@ -1492,9 +1354,7 @@ public final class VulkanGlTexture {
             if (filedHash != Long.MIN_VALUE && filedHash == this.lastLightmapFiledHash
                     && this.fullContentArrived) {
                 this.lastUploadSerial = uploadSerial;
-                synchronized (VulkanGlTexture.class) {
-                    lightmapGateSkips++;
-                }
+                VulkanUploadHistory.noteLightmapGateSkip();
                 return true;
             }
         }
@@ -1513,9 +1373,7 @@ public final class VulkanGlTexture {
         } else {
             long readStart = System.nanoTime();
             level = readGlLevel0(glTextureId, glTextureTarget); // throws the honest capture-miss when there is none
-            synchronized (VulkanGlTexture.class) {
-                fullUploadReadNanos += System.nanoTime() - readStart;
-            }
+            VulkanUploadHistory.noteFullUploadReadNanos(readStart);
         }
         try {
             // A captured record may be a patch into a level the stub sized but could not hold at full extent
@@ -1552,9 +1410,7 @@ public final class VulkanGlTexture {
                                 uploadSerial);
                     }
                     applyCapturedMipLevels(glTextureId, extentW, extentH);
-                    synchronized (VulkanGlTexture.class) {
-                        backlogUploadSkips++;
-                    }
+                    VulkanUploadHistory.noteBacklogUploadSkip();
                     this.backlogLevelSerial = Long.MIN_VALUE;
                     return true;
                 }
@@ -1671,14 +1527,16 @@ public final class VulkanGlTexture {
                 applyCapturedMipLevels(glTextureId, extentW, extentH);
                 this.lastUploadSerial = uploadSerial;
                 if (level != null && !level.owned) {
-                    recordCapturedFill(glTextureId, level);
+                    VulkanUploadHistory.recordCapturedFill(glTextureId,
+                        (long) level.width * (long) level.height * BYTES_PER_PIXEL, level.width, level.height);
                 }
                 return true;
             }
             if (level == null) {
                 // Backlog patches exist for a level whose extent the stub never recorded: without the extent the
                 // image cannot be sized, so this is the same honest miss as an absent capture.
-                throw captureMiss(glTextureId, 0, "backlog patches exist but the level's extent was never recorded");
+                throw VulkanUploadHistory.captureMiss(glTextureId, 0,
+                        "backlog patches exist but the level's extent was never recorded");
             }
             long hashStart = System.nanoTime();
             // The same eight-bytes-a-step digest the announcement path already uses. This path kept the byte-at-a-time
@@ -1686,9 +1544,7 @@ public final class VulkanGlTexture {
             // 1.05 million dependent multiplies, and the census's skips=0 says the digest has never skipped anything on
             // the measured scene, so its whole cost was being paid to prove there was nothing to skip.
             long hash = hashUploadSlice(level.pixels, level.width * level.height * BYTES_PER_PIXEL);
-            synchronized (VulkanGlTexture.class) {
-                fullUploadHashNanos += System.nanoTime() - hashStart;
-            }
+            VulkanUploadHistory.noteFullUploadHashNanos(hashStart);
             if (this.lastPixelHashValid && hash == lastPixelHash && level.width == width && level.height == height) {
                 // The content is identical to what is already on the device: skip the copy, the command buffer and
                 // the queue drain it would otherwise cost. The light map in particular is re-read every frame but
@@ -1701,9 +1557,7 @@ public final class VulkanGlTexture {
                     // the light map gate may answer from this fold next frame.
                     this.lastLightmapFiledHash = this.pendingLightmapFiledHash;
                 }
-                synchronized (VulkanGlTexture.class) {
-                    fullUploadSkips++;
-                }
+                VulkanUploadHistory.noteFullUploadSkip();
                 return true;
             }
             dumpForDebugging(glTextureId, level);
@@ -1725,9 +1579,7 @@ public final class VulkanGlTexture {
             invalidateUploadCache();
             long copyStart = System.nanoTime();
             copyToImage(level.pixels, level.width, level.height, 0);
-            synchronized (VulkanGlTexture.class) {
-                fullUploadCopyNanos += System.nanoTime() - copyStart;
-            }
+            VulkanUploadHistory.noteFullUploadCopyNanos(copyStart);
             // The whole-image copy regenerated levels 1..N by blitting level 0 (recordMipChain), which is not what
             // OpenGL holds: the game's own per-level surfaces are in the stub whenever the producer uploaded them, and
             // they are the ones the reference samples. Applying them here is what keeps a whole-image refresh from
@@ -1755,7 +1607,8 @@ public final class VulkanGlTexture {
             if (!level.owned) {
                 // A captured upload is the one source whose arrival is worth counting separately: it says the mirror
                 // holds the pixels the game uploaded rather than bytes nothing ever wrote.
-                recordCapturedFill(glTextureId, level);
+                VulkanUploadHistory.recordCapturedFill(glTextureId,
+                        (long) level.width * (long) level.height * BYTES_PER_PIXEL, level.width, level.height);
             }
         } finally {
             // Only a buffer this class allocated may be freed: a captured upload belongs to the stub, and freeing it
@@ -1775,14 +1628,7 @@ public final class VulkanGlTexture {
             // so its second entry for a name was already wrong even before the total was found to be dead.
             long facet$bytes = this.committedUploadBytes;
             this.committedUploadBytes = 0L;
-            synchronized (VulkanGlTexture.class) {
-                fullUploads++;
-                fullUploadNanos += facet$elapsed;
-                fullUploadBytes += facet$bytes;
-                fullUploadsByGlId.put(facet$uploadGlId, fullUploadsByGlId.get(facet$uploadGlId) + 1);
-                fullUploadBytesByGlId.put(facet$uploadGlId,
-                        fullUploadBytesByGlId.get(facet$uploadGlId) + facet$bytes);
-            }
+            VulkanUploadHistory.noteCompletedFullUpload(facet$elapsed, facet$bytes, facet$uploadGlId);
         }
         return true;
     }
@@ -1928,7 +1774,7 @@ public final class VulkanGlTexture {
         }
         if (x < 0 || y < 0 || x + pixelWidth > width || y + pixelHeight > height) {
             // Sticky, like uploadFromImage: a patch over a poisoned mirror is poisoned as well.
-            refusePatch("region " + pixelWidth + "x" + pixelHeight + " at " + x + "," + y + " outside the mirror "
+            VulkanUploadHistory.refusePatch("region " + pixelWidth + "x" + pixelHeight + " at " + x + "," + y + " outside the mirror "
                     + width + "x" + height);
             return false;
         }
@@ -1948,7 +1794,7 @@ public final class VulkanGlTexture {
             producerDepth++;
         }
         if (producerDepth == 0) {
-            refusePatch("no usable mip level: level 0 is " + (levels[0] == null ? "absent" : "present")
+            VulkanUploadHistory.refusePatch("no usable mip level: level 0 is " + (levels[0] == null ? "absent" : "present")
                     + " and the region is " + pixelWidth + "x" + pixelHeight + " at " + x + "," + y);
             return false;
         }
@@ -1969,7 +1815,7 @@ public final class VulkanGlTexture {
             int levelX = x >> level;
             int levelY = y >> level;
             if (levelX + patchWidth > levelWidth || levelY + patchHeight > levelHeight) {
-                refusePatch("level " + level + " region " + patchWidth + "x" + patchHeight + " at " + levelX + ","
+                VulkanUploadHistory.refusePatch("level " + level + " region " + patchWidth + "x" + patchHeight + " at " + levelX + ","
                         + levelY + " outside the mirror level " + levelWidth + "x" + levelHeight);
                 return false;
             }
@@ -2389,32 +2235,9 @@ public final class VulkanGlTexture {
             this.levelZeroWriteSerial = serial;
             this.deepestOwnLevel = Math.max(this.deepestOwnLevel, depth - 1);
         }
-        synchronized (VulkanGlTexture.class) {
-            for (int level = 0; level < depth; level++) {
-                if (level < PATCH_LEVEL_HISTOGRAM.length) {
-                    PATCH_LEVEL_HISTOGRAM[level]++;
-                }
-            }
-            patchLevelsWritten += depth;
-            // Levels inside the producer's chain that this write did not reach, plus levels the producer supplied
-            // that this image has no room for. Both are levels the producer believes it patched and the image did not.
-            patchLevelsBeyondProducerChain += Math.max(0, producerDepth - depth) + beyondMirror;
-            if (depth <= this.samplerMaxLod) {
-                // The sampler can read a level this patch did not write. For a producer that supplies its own chain
-                // this cannot happen; it is the case N07 names, and it is counted rather than inferred.
-                patchReachUnwritten++;
-            }
-            if (beyondMirror > 0 && patchBeyondMirrorLogs < 4) {
-                patchBeyondMirrorLogs++;
-                System.out.println("[Facet] FACET_MIRROR_PATCH_BEYOND_MIRROR image=0x"
-                        + Long.toHexString(this.image) + " supplied=" + (depth + beyondMirror) + " mirrorLevels="
-                        + mirrorLevels + " (the producer patched " + beyondMirror + " level(s) this image does not"
-                        + " have; they were not written) logs=" + patchBeyondMirrorLogs);
-            }
-        }
+        VulkanUploadHistory.notePatchWrite(depth, producerDepth, mirrorLevels, beyondMirror,
+                this.samplerMaxLod, this.image);
     }
-
-    private static int patchBeyondMirrorLogs;
 
     /** The backlog serial this image has already written into itself; see {@link #uploadFromGlTexture}. */
     private long lastAppliedPatchSerial;
@@ -2546,43 +2369,8 @@ public final class VulkanGlTexture {
      * for a sprite inside the atlas they are other sprites' regions.
      */
     public static String mirrorLevelSummary() {
-        synchronized (VulkanGlTexture.class) {
-            StringBuilder text = new StringBuilder("levels=[");
-            for (int level = 0; level < PATCH_LEVEL_HISTOGRAM.length; level++) {
-                if (PATCH_LEVEL_HISTOGRAM[level] > 0) {
-                    text.append(level).append(':').append(PATCH_LEVEL_HISTOGRAM[level]).append(' ');
-                }
-            }
-            return text.append("] written=").append(patchLevelsWritten)
-                    .append(" beyondProducerChain=").append(patchLevelsBeyondProducerChain)
-                    .append(" samplerReach=").append(samplerReachObserved)
-                    .append(" reachUnwritten=").append(patchReachUnwritten)
-                    .append(" refusals=").append(patchRefusals).toString();
-        }
+        return VulkanUploadHistory.mirrorLevelSummary();
     }
-
-    /**
-     * Patches that left a level inside the sampler's reach unwritten.
-     * <p>
-     * Zero is the N07 guarantee: the sampler blends level 0 with level 1, so a producer that patched level 0 and not
-     * level 1 would leave the frame reading last frame's blur. Counted per patch rather than derived, so it cannot be
-     * hidden by another patch of the same texture having supplied more levels.
-     */
-    private static long patchReachUnwritten;
-
-    /** Counts a patch refused before any copy, and prints the reason once so a run says why the mirror did not move. */
-    private static void refusePatch(String reason) {
-        synchronized (VulkanGlTexture.class) {
-            patchRefusals++;
-            if (patchRefusalReasons.size() < 8 && patchRefusalReasons.add(reason)) {
-                System.out.println("[Facet] FACET_MIRROR_PATCH_REFUSED " + reason
-                        + " refusals=" + patchRefusals);
-            }
-        }
-    }
-
-    private static long patchRefusals;
-    private static final java.util.Set<String> patchRefusalReasons = new java.util.HashSet<String>();
 
     /**
      * Validates a pixel buffer against the extent a caller declares for it, and refuses with the reason when the
@@ -3659,9 +3447,7 @@ public final class VulkanGlTexture {
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreateSampler(device, create, null, handle), "vkCreateSampler(mirrored texture)");
             long createdSampler = handle.get(0);
-            if (this.samplerMaxLod > samplerReachObserved) {
-                samplerReachObserved = this.samplerMaxLod;
-            }
+            VulkanUploadHistory.noteSamplerReach(this.samplerMaxLod);
             if (SAMPLER_DIAGNOSTICS) {
                 // What was actually handed to the driver, rather than what a configuration is called. The clamp's value is
                 // the variable every mip measurement has disagreed about, and this is the only place that knows it.
@@ -5747,27 +5533,27 @@ public final class VulkanGlTexture {
         ByteBuffer captured = VulkanTextureRegistry.captureStore().textureUploadRgba8(glTextureId, level,
                 capturedSize);
         if (captured == null) {
-            throw captureMiss(glTextureId, level, "the stub captured no upload for this texture level");
+            throw VulkanUploadHistory.captureMiss(glTextureId, level, "the stub captured no upload for this texture level");
         }
         if (!VulkanTextureRegistry.captureStore().textureLevelHasGamePixels(glTextureId, level)) {
             // A surface exists but the game never wrote a pixel into it: the zero fill an allocation with a NULL data
             // pointer leaves. There is nothing to read, which is the same condition as a missing capture - and copying
             // the zeros would put them into a mirror that then samples as transparent content.
-            throw captureMiss(glTextureId, level, "the level was allocated with no data and no upload ever wrote pixels"
+            throw VulkanUploadHistory.captureMiss(glTextureId, level, "the level was allocated with no data and no upload ever wrote pixels"
                     + " into it, so the stub holds an extent but no game bytes");
         }
         int capturedWidth = capturedSize[0];
         int capturedHeight = capturedSize[1];
         if (capturedWidth <= 0 || capturedHeight <= 0) {
-            throw captureMiss(glTextureId, level, "the captured upload reports size " + capturedWidth + "x"
+            throw VulkanUploadHistory.captureMiss(glTextureId, level, "the captured upload reports size " + capturedWidth + "x"
                     + capturedHeight);
         }
         long bytes = (long) capturedWidth * (long) capturedHeight * BYTES_PER_PIXEL;
         if (bytes > Integer.MAX_VALUE) {
-            throw captureMiss(glTextureId, level, "the captured upload is too large to mirror (" + bytes + " bytes)");
+            throw VulkanUploadHistory.captureMiss(glTextureId, level, "the captured upload is too large to mirror (" + bytes + " bytes)");
         }
         if (!captured.isDirect()) {
-            throw captureMiss(glTextureId, level, "the captured upload is not a direct buffer, so its bytes have no"
+            throw VulkanUploadHistory.captureMiss(glTextureId, level, "the captured upload is not a direct buffer, so its bytes have no"
                     + " address to copy from");
         }
         if (captured.position() != 0) {
@@ -5775,11 +5561,11 @@ public final class VulkanGlTexture {
             // MemoryUtil.memAddress returns the address of the position - so a buffer that does not start at 0 would be
             // hashed from one byte and uploaded from another. Refused rather than repaired: an upload whose bytes are
             // not the ones the game handed over is exactly the class of silent wrongness this path exists to remove.
-            throw captureMiss(glTextureId, level, "the captured upload starts at position " + captured.position()
+            throw VulkanUploadHistory.captureMiss(glTextureId, level, "the captured upload starts at position " + captured.position()
                     + ", expected 0");
         }
         if (captured.limit() < (int) bytes) {
-            throw captureMiss(glTextureId, level, "the captured upload holds " + captured.limit()
+            throw VulkanUploadHistory.captureMiss(glTextureId, level, "the captured upload holds " + captured.limit()
                     + " readable bytes, expected " + bytes + " for " + capturedWidth + "x" + capturedHeight);
         }
         return new GlLevel(captured, capturedWidth, capturedHeight, false);
