@@ -1405,6 +1405,35 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return fresh;
     }
 
+    /**
+     * The vanilla fast path's own matrix caches: the last projection and model view a taken
+     * batch's snapshot holds. Distinct from the replay's and the close path's caches for the
+     * reason {@link #lastReplayProjection} gives. Read-only once handed out.
+     */
+    float[] lastFastPathProjection;
+
+    float[] lastFastPathModelView;
+
+    /** The model view a pre-transformed fast-path snapshot carries; never written after this initializer. */
+    static final float[] FAST_PATH_IDENTITY = {
+            1.0f, 0.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 1.0f, 0.0f,
+            0.0f, 0.0f, 0.0f, 1.0f};
+
+    /**
+     * {@return {@code last} when it holds exactly {@code source}'s values (bitwise, as
+     * {@link java.util.Arrays#equals(float[], float[])} compares), else a fresh copy of
+     * {@code source}}. Never returns {@code source} itself, so the caller's live matrix stays
+     * free to move after the capture.
+     */
+    static float[] facet$reuseOrCopy(float[] last, float[] source) {
+        if (last != null && java.util.Arrays.equals(last, source)) {
+            return last;
+        }
+        return source.clone();
+    }
+
 
     /** The target domain's counters (refactoring plan R2). */
     final TargetStatistics targetStatistics = new TargetStatistics();
@@ -12256,21 +12285,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         boolean preTransformed = facet$allowPreTransform(false, false,
                 facet$preTransformable(formatId, state));
-        float[] projection = this.glProjection.clone();
+        // The snapshot's matrices are read-only after capture (the executor copies
+        // them into the group's own arrays), so a batch whose matrices equal the
+        // previous taken batch's keeps that batch's arrays instead of cloning two
+        // fresh float[16]s per offer - the projection is constant through a pass and
+        // GUI batches mostly share one model view. Same rule as facet$shareScissor.
+        float[] projection = facet$reuseOrCopy(this.lastFastPathProjection, this.glProjection);
+        this.lastFastPathProjection = projection;
+        float[] liveModelView = facet$reuseOrCopy(this.lastFastPathModelView, this.glModelView);
+        this.lastFastPathModelView = liveModelView;
         float[] modelView;
         float[] bakeModelView = null;
         if (preTransformed) {
             // The group path stores identity for a pre-transformed group and bakes
             // the live model view into the vertices on append; the snapshot keeps
             // both halves of that arrangement.
-            modelView = new float[16];
-            modelView[0] = 1.0f;
-            modelView[5] = 1.0f;
-            modelView[10] = 1.0f;
-            modelView[15] = 1.0f;
-            bakeModelView = this.glModelView.clone();
+            modelView = FAST_PATH_IDENTITY;
+            bakeModelView = liveModelView;
         } else {
-            modelView = this.glModelView.clone();
+            modelView = liveModelView;
         }
         float[] color = null;
         if (VulkanImmediateFormats.usesCurrentColor(formatId)) {
