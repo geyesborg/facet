@@ -112,7 +112,7 @@ class SampledTexelCaptureWiringTest {
     }
 
     private static String withoutCaptureWrites(String source) {
-        return source.replaceFirst("(?s)layout\\(std430,.*?};\\n", "")
+        return source.replaceFirst("(?s)layout\\(std430, set = 0, binding = \\d+\\) buffer SampledTexelEntries.*?};\\n", "")
                 .replaceFirst("(?s)    \\{\\n        ivec2 px =.*?\\n    }\\n", "");
     }
 

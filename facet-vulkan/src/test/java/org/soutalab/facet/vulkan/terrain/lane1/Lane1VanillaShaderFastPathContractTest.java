@@ -59,8 +59,8 @@ class Lane1VanillaShaderFastPathContractTest {
         assertTrue(ModShaderCompiler.available(),
                 "shaderc must be available in test runtime: " + ModShaderCompiler.unavailableReason());
         for (String vertex : new String[]{Lane1Shaders.AXIS_VERTEX, Lane1Shaders.GENERAL_VERTEX}) {
-            assertTrue(vertex.contains("if (pc.lightCount <= 0) return vec3(0.0);"),
-                    "evaluateLights must early-out on uniform pc.lightCount <= 0");
+            assertTrue(vertex.contains("if (pc.lightCount <= 0) return 0ul;"),
+                    "the light mask lookups must early-out on uniform pc.lightCount <= 0");
             assertFalse(vertex.contains("d.generalOffset / 84u"),
                     "must not perform 64-bit integer division by 84");
             assertFalse(vertex.contains("d.axisOffset / 16u"),

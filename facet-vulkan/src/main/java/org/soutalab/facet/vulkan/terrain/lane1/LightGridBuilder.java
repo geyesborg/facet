@@ -19,7 +19,9 @@ import java.util.List;
  * to the grid centre when over-subscribed.
  * <p>
  * UBO light record (32 B): camera-relative position xyz + radius, colour rgb + intensity
- * (the position is stored relative to the build centre; see {@link #build}). Pure CPU code
+ * (the position is stored relative to the build centre; see {@link #build}). A negative red
+ * channel marks a Minecraft light source, which the shader applies as a block-light level
+ * (radius = level) rather than as a colour. Pure CPU code
  * over caller-owned segments; unit-testable without a device. The ranking workspace is a
  * per-thread scratch, so concurrent builds on different threads never share it.
  */

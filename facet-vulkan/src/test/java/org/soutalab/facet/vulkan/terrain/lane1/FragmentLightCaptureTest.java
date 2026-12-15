@@ -22,7 +22,7 @@ class FragmentLightCaptureTest {
             assertTrue(v.contains("binding = " + FragmentLightCapture.CAPTURE_BINDING), "binding");
             assertTrue(v.contains("packUnorm4x8(fragColor)"), "fragColor recorded");
             assertTrue(v.contains("fragmentLightEntries[px.y * 2048 + px.x]"), "fragcoord key");
-            assertTrue(v.contains("vec3 rgb = texel.rgb * fragColor.rgb;"), "production multiply kept");
+            assertTrue(v.contains("vec3 rgb = texel.rgb * shaded;"), "production multiply kept");
         }
         assertFalse(Lane1Shaders.TERRAIN_FRAGMENT.contains("fragmentLightEntries"));
         assertFalse(Lane1Shaders.GENERAL_FRAGMENT.contains("fragmentLightEntries"));

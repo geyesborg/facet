@@ -999,8 +999,11 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Shared draw push layout and LightGrid sampling for the built-in terrain vertex stages. */
-    private static final String DRAW_LIGHTING = """
+    /**
+     * The light grid, light map table and draw push block, shared by the built-in terrain vertex
+     * stages and the fragment stages that light merged faces.
+     */
+    private static final String LIGHT_GRID = """
             struct LightRecord {
                 vec3 position;
                 float radius;
@@ -1035,6 +1038,98 @@ public final class Lane1Shaders {
                 vec3 c11 = lightLut[r1 + i1.x].rgb;
                 return mix(mix(c00, c10, frac.x), mix(c01, c11, frac.x), frac.y);
             }
+            layout(push_constant) uniform DrawPush {
+                mat4 viewProj;
+                ivec4 cameraSection;
+                ivec4 gridOriginSection;
+                int lightCount;
+                float pushPad1;
+                int textureCellCount;
+                int pushPad2;
+                vec4 cameraFrac;
+            } pc;
+            // The cluster mask of one grid cell: the lights that reach it, one bit each.
+            uint64_t lightMaskAt(ivec3 cell) {
+                if (any(lessThan(cell, ivec3(0))) || cell.x >= 16 || cell.y >= 8 || cell.z >= 16) return 0ul;
+                return masks[(cell.y * 16 + cell.z) * 16 + cell.x];
+            }
+            uint64_t vertexLightMask(ivec3 section, vec3 local) {
+                if (pc.lightCount <= 0) return 0ul;
+                return lightMaskAt((section - pc.gridOriginSection.xyz) + ivec3(floor(local * 0.0625)));
+            }
+            // The mask of the cell holding a camera-relative point. A cell's mask names every light
+            // that reaches any point of the closed cell, so a point on a shared face may take either.
+            uint64_t pointLightMask(vec3 relativePos) {
+                if (pc.lightCount <= 0) return 0ul;
+                ivec3 cell = pc.cameraSection.xyz + ivec3(floor((relativePos + pc.cameraFrac.xyz) * 0.0625))
+                        - pc.gridOriginSection.xyz;
+                return lightMaskAt(cell);
+            }
+            // V2-5 dynamic lights at one point. A record with a negative red channel is a
+            // Minecraft light source (a held torch, a burning mob, a dropped glowstone): like a
+            // placed torch it raises the block-light level to its level minus the distance, the
+            // brightest source winning, so it never adds to light already there and takes the
+            // game's own torch colour from the light map. Any other record (a mod's coloured
+            // light) adds its colour with a squared falloff.
+            vec3 evaluateLights(uint64_t mask, vec3 relativePos, inout float blockLevel) {
+                vec3 sum = vec3(0.0);
+                while (mask != 0ul) {
+                    int bit = int(findLSB(mask));
+                    mask &= mask - 1ul;
+                    LightRecord light = lights[bit];
+                    if (light.radius <= 0.0) continue;
+                    float distance = length(light.position - relativePos);
+                    if (light.color.r < 0.0) {
+                        blockLevel = max(blockLevel, light.radius - distance);
+                        continue;
+                    }
+                    float attenuation = clamp(1.0 - distance / light.radius, 0.0, 1.0);
+                    sum += light.color * (light.intensity * attenuation * attenuation);
+                }
+                return sum;
+            }
+            // The light-map colour for corner light sums (block, sky; each a sum of four 0..15
+            // samples), with the dynamic lights of the mask folded in.
+            vec3 terrainLight(vec2 sums, uint64_t mask, vec3 relativePos) {
+                if (mask == 0ul) return sampleLightMap(sums);
+                float blockLevel = sums.x * 0.25;
+                vec3 colored = evaluateLights(mask, relativePos, blockLevel);
+                sums.x = min(blockLevel, 15.0) * 4.0;
+                return sampleLightMap(sums) + colored;
+            }
+            """;
+
+    /**
+     * The fragment side of a merged face's dynamic light: the camera-relative point under a
+     * fragment, rebuilt from the face's record words, section and face-local UV by undoing the
+     * vertex stage's UV assignment. A merged face spans up to 16 blocks, so a light between its
+     * corners must be evaluated here; the vertex stage hands such a face over only while a light
+     * reaches its section.
+     */
+    private static final String MERGED_LIGHT_GLSL = """
+            vec3 facet_mergedRelative(uint word0, uint word1, ivec3 section, vec2 localUv) {
+                uint axis = (word0 >> 18u) & 3u;
+                bool negativeFacing = ((word0 >> 20u) & 1u) != 0u;
+                vec2 extent = vec2(float((word1 & 15u) + 1u), float(((word1 >> 6u) & 15u) + 1u));
+                vec2 w = localUv / extent;
+                // facet_orientUv swaps first, then flips: undo the flips, then the swap.
+                uint orientation = facet_unitOrientation(word0, word1);
+                if ((orientation & 1u) != 0u) w.x = 1.0 - w.x;
+                if ((orientation & 2u) != 0u) w.y = 1.0 - w.y;
+                if ((orientation & 4u) != 0u) w = w.yx;
+                bool flipU = (axis == 0u && !negativeFacing) || (axis == 2u && negativeFacing);
+                bool flipV = (axis != 1u) || negativeFacing;
+                vec2 c = vec2(flipU ? 1.0 - w.x : w.x, flipV ? 1.0 - w.y : w.y) * extent;
+                vec3 local = vec3(float(word0 & 63u), float((word0 >> 6u) & 63u), float((word0 >> 12u) & 63u));
+                if (axis == 0u) { local.z += c.x; local.y += c.y; }
+                else if (axis == 1u) { local.x += c.x; local.z += c.y; }
+                else { local.x += c.x; local.y += c.y; }
+                return relativeSectionOrigin(section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
+            }
+            """;
+
+    /** Shared draw push layout and LightGrid sampling for the built-in terrain vertex stages. */
+    private static final String DRAW_LIGHTING = LIGHT_GRID + """
             layout(set = 0, binding = 8) uniform FogBlock {
                 vec4 fogColor;
                 int fogShape;
@@ -1048,33 +1143,6 @@ public final class Lane1Shaders {
                 vec2 atlasCells;
                 vec2 invAtlasCells;
             } fog;
-            layout(push_constant) uniform DrawPush {
-                mat4 viewProj;
-                ivec4 cameraSection;
-                ivec4 gridOriginSection;
-                int lightCount;
-                float pushPad1;
-                int textureCellCount;
-                int pushPad2;
-                vec4 cameraFrac;
-            } pc;
-            vec3 evaluateLights(ivec3 section, vec3 local, vec3 relativePos) {
-                if (pc.lightCount <= 0) return vec3(0.0);
-                ivec3 cell = (section - pc.gridOriginSection.xyz) + ivec3(floor(local * 0.0625));
-                if (any(lessThan(cell, ivec3(0))) || cell.x >= 16 || cell.y >= 8 || cell.z >= 16) return vec3(0.0);
-                uint64_t mask = masks[(cell.y * 16 + cell.z) * 16 + cell.x];
-                vec3 sum = vec3(0.0);
-                while (mask != 0ul) {
-                    int bit = int(findLSB(mask));
-                    mask &= mask - 1ul;
-                    LightRecord light = lights[bit];
-                    if (light.radius <= 0.0) continue;
-                    float distance = length(light.position - relativePos);
-                    float attenuation = clamp(1.0 - distance / light.radius, 0.0, 1.0);
-                    sum += light.color * (light.intensity * attenuation * attenuation);
-                }
-                return sum;
-            }
             float evaluateFogFactor(vec3 relative) {
                 if (fog.fogMode == 0) return 0.0;
                 float dist = (fog.fogShape == 1)
@@ -1106,6 +1174,8 @@ public final class Lane1Shaders {
             // face's tiling and random variants from them, so no vertex pays for either.
             layout(location = 3) flat out uvec2 fragFaceWords;
             layout(location = 6) flat out ivec3 fragSection;
+            // The corner light sums when the fragment stage lights this face, else -1.
+            layout(location = 7) out vec2 fragLightSums;
             // Indexed 4-vertex form: the shared 6-index pattern fixes the (slot1,slot2)
             // diagonal, so the AO diagonal choice below is an equal-winding corner rotation
             // instead of a second corner list.
@@ -1202,7 +1272,14 @@ public final class Lane1Shaders {
                 vec2 lightSums = vec2(float((field >> 6u) & 63u), float(field & 63u));
                 // V2-5: evaluate lightmap + cluster dynamic lights per vertex (folded into fragColor.rgb)
                 // and compute fog distance per vertex to cut per-fragment varying/texture/sqrt cost.
-                fragColor.rgb *= (sampleLightMap(lightSums) + evaluateLights(d.section, local, relative));
+                // A merged face spans up to 16 blocks: lit only at its corners, a light between
+                // them would be lost, so while a light reaches its section the fragment stage
+                // lights it (fragColor then carries the unlit colour).
+                uint64_t lightMask = vertexLightMask(d.section, local);
+                bool fragmentLit = (extentU > 1u || extentV > 1u) && pc.lightCount > 0
+                        && lightMaskAt(d.section - pc.gridOriginSection.xyz) != 0ul;
+                fragLightSums = fragmentLit ? lightSums : vec2(-1.0);
+                if (!fragmentLit) fragColor.rgb *= terrainLight(lightSums, lightMask, relative);
                 fragFogFactor = evaluateFogFactor(relative);
             }
             """;
@@ -1228,6 +1305,10 @@ public final class Lane1Shaders {
             layout(location = 2) out float fragFogFactor;
             layout(location = 3) flat out vec4 fragSpriteRect;
             layout(location = 4) flat out float fragTiled;
+            // The corner light sums when the fragment stage lights this quad, else -1, and the
+            // camera-relative position it lights at.
+            layout(location = 5) out vec2 fragLightSums;
+            layout(location = 6) out vec3 fragRelative;
             uint aoScore(uint f) {
                 return ((f >> 12u) << 7u) + ((f >> 6u) & 63u) + (f & 63u);
             }
@@ -1305,13 +1386,22 @@ public final class Lane1Shaders {
                 float alpha = shadeAlpha.y;
                 fragColor = vec4(tint * aoFactor * shade, alpha);
                 vec2 lightSums = vec2(float((gfield >> 6u) & 63u), float(gfield & 63u));
-                fragColor.rgb *= (sampleLightMap(lightSums) + evaluateLights(d.section, local, relative));
+                // A tiled quad (merged flat water) spans up to 16 blocks: as on the axis stream,
+                // the fragment stage lights it while a light reaches its section.
+                uint64_t lightMask = vertexLightMask(d.section, local);
+                bool fragmentLit = fragTiled > 0.5 && pc.lightCount > 0
+                        && lightMaskAt(d.section - pc.gridOriginSection.xyz) != 0ul;
+                fragLightSums = fragmentLit ? lightSums : vec2(-1.0);
+                fragRelative = relative;
+                if (!fragmentLit) fragColor.rgb *= terrainLight(lightSums, lightMask, relative);
                 fragFogFactor = evaluateFogFactor(relative);
             }
             """;
 
     /** The shared terrain fragment stage for the built-in (pack-OFF) programs. */
-    public static final String TERRAIN_FRAGMENT = "#version 450\n" + FaceVariants.GLSL + FaceVariants.MERGED_GLSL + """
+    public static final String TERRAIN_FRAGMENT = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + LIGHT_GRID + FaceVariants.GLSL + FaceVariants.MERGED_GLSL + MERGED_LIGHT_GLSL + """
             layout(set = 0, binding = 6) uniform sampler2D atlas;
             layout(set = 0, binding = 7) uniform sampler2D lightMap;
             layout(set = 0, binding = 8) uniform FogBlock {
@@ -1331,6 +1421,7 @@ public final class Lane1Shaders {
             layout(location = 3) flat in uvec2 fragFaceWords;
             layout(location = 6) flat in ivec3 fragSection;
             layout(location = 5) in vec2 fragLocalUv;
+            layout(location = 7) in vec2 fragLightSums;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in float fragFogFactor;
             layout(location = 0) out vec4 outColor;
@@ -1363,7 +1454,12 @@ public final class Lane1Shaders {
                     texel = texture(atlas, uv);
                 }
                 if (texel.a < fog.alphaCutoff) discard;
-                vec3 rgb = texel.rgb * fragColor.rgb;
+                vec3 shaded = fragColor.rgb;
+                if (fragLightSums.x >= 0.0) {
+                    vec3 relative = facet_mergedRelative(fragFaceWords.x, fragFaceWords.y, fragSection, fragLocalUv);
+                    shaded *= terrainLight(fragLightSums, pointLightMask(relative), relative);
+                }
+                vec3 rgb = texel.rgb * shaded;
                 rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
                 outColor = vec4(rgb, texel.a * fragColor.a);
             }
@@ -1391,7 +1487,9 @@ public final class Lane1Shaders {
      * never a wrong-cell texel. Edge sampling matches the general stream's
      * composed-UV form (UV 1.0 at the far edge is the sprite's own boundary).
      */
-    public static final String TERRAIN_FRAGMENT_CUTOUT = "#version 450\n" + FaceVariants.GLSL + FaceVariants.MERGED_GLSL + """
+    public static final String TERRAIN_FRAGMENT_CUTOUT = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + LIGHT_GRID + FaceVariants.GLSL + FaceVariants.MERGED_GLSL + MERGED_LIGHT_GLSL + """
             layout(set = 0, binding = 6) uniform sampler2D atlas;
             layout(set = 0, binding = 7) uniform sampler2D lightMap;
             layout(set = 0, binding = 8) uniform FogBlock {
@@ -1411,6 +1509,7 @@ public final class Lane1Shaders {
             layout(location = 3) flat in uvec2 fragFaceWords;
             layout(location = 6) flat in ivec3 fragSection;
             layout(location = 5) in vec2 fragLocalUv;
+            layout(location = 7) in vec2 fragLightSums;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in float fragFogFactor;
             layout(location = 0) out vec4 outColor;
@@ -1446,7 +1545,12 @@ public final class Lane1Shaders {
                     texel = texture(atlas, uv);
                 }
                 if (texel.a < fog.alphaCutoff) discard;
-                vec3 rgb = texel.rgb * fragColor.rgb;
+                vec3 shaded = fragColor.rgb;
+                if (fragLightSums.x >= 0.0) {
+                    vec3 relative = facet_mergedRelative(fragFaceWords.x, fragFaceWords.y, fragSection, fragLocalUv);
+                    shaded *= terrainLight(fragLightSums, pointLightMask(relative), relative);
+                }
+                vec3 rgb = texel.rgb * shaded;
                 rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
                 outColor = vec4(rgb, texel.a * fragColor.a);
             }
@@ -1459,7 +1563,9 @@ public final class Lane1Shaders {
      * fract() tiling - a general quad is one face with its own UVs, partial rectangles
      * included (UV ruling 5.4-3, the end-to-end sampling wiring).
      */
-    public static final String GENERAL_FRAGMENT = "#version 450\n" + """
+    public static final String GENERAL_FRAGMENT = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + LIGHT_GRID + """
             layout(set = 0, binding = 6) uniform sampler2D atlas;
             layout(set = 0, binding = 7) uniform sampler2D lightMap;
             layout(set = 0, binding = 8) uniform FogBlock {
@@ -1480,6 +1586,8 @@ public final class Lane1Shaders {
             layout(location = 2) in float fragFogFactor;
             layout(location = 3) flat in vec4 fragSpriteRect;
             layout(location = 4) flat in float fragTiled;
+            layout(location = 5) in vec2 fragLightSums;
+            layout(location = 6) in vec3 fragRelative;
             layout(location = 0) out vec4 outColor;
             void main() {
                 vec4 texel;
@@ -1492,7 +1600,11 @@ public final class Lane1Shaders {
                     texel = texture(atlas, fragAtlasUv);
                 }
                 if (texel.a < fog.alphaCutoff) discard;
-                vec3 rgb = texel.rgb * fragColor.rgb;
+                vec3 shaded = fragColor.rgb;
+                if (fragLightSums.x >= 0.0) {
+                    shaded *= terrainLight(fragLightSums, pointLightMask(fragRelative), fragRelative);
+                }
+                vec3 rgb = texel.rgb * shaded;
                 rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
                 outColor = vec4(rgb, texel.a * fragColor.a);
             }
@@ -1548,7 +1660,7 @@ public final class Lane1Shaders {
                 };
                 void main() {
                 """.formatted(FragmentLightCapture.CAPTURE_BINDING).stripTrailing())
-                .replace("vec3 rgb = texel.rgb * fragColor.rgb;", """
+                .replace("vec3 rgb = texel.rgb * shaded;", """
                             {
                                 ivec2 px = ivec2(gl_FragCoord.xy);
                                 if (px.x >= 0 && px.y >= 0 && px.x < 2048 && px.y < 2048) {
@@ -1558,7 +1670,7 @@ public final class Lane1Shaders {
                                             %du, 1u);
                                 }
                             }
-                            vec3 rgb = texel.rgb * fragColor.rgb;
+                            vec3 rgb = texel.rgb * shaded;
                         """.formatted(stream).stripTrailing());
     }
 
@@ -1575,16 +1687,16 @@ public final class Lane1Shaders {
                 };
                 void main() {
                 """.formatted(VertexLightCapture.CAPTURE_BINDING).stripTrailing())
-                .replace("fragColor.rgb *= (sampleLightMap(lightSums) + evaluateLights(d.section, local, relative));",
+                .replace("if (!fragmentLit) fragColor.rgb *= terrainLight(lightSums, lightMask, relative);",
                         """
                         vec2 lightUv = lightSums / 64.0 + vec2(1.0 / 32.0);
-                                vec3 sampledLight = sampleLightMap(lightSums);
+                                vec3 sampledLight = terrainLight(lightSums, lightMask, relative);
                                 vertexLightEntries[uint(gl_VertexIndex) & %du] = uvec4(
                                         uint(clamp(lightUv.x, 0.0, 1.0) * 65535.0) | (uint(clamp(lightUv.y, 0.0, 1.0) * 65535.0) << 16u),
                                         packUnorm4x8(vec4(sampledLight, 1.0)),
                                         uint(gl_VertexIndex),
                                         %du);
-                                fragColor.rgb *= (sampledLight + evaluateLights(d.section, local, relative));
+                                if (!fragmentLit) fragColor.rgb *= sampledLight;
                         """.formatted(VertexLightCapture.CAPACITY - 1, stream).stripTrailing());
     }
 
