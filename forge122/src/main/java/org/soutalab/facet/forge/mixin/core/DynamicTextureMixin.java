@@ -50,6 +50,18 @@ public class DynamicTextureMixin {
                     }
                 }
             }
+            if (facet$pixels != null) {
+                // Map atlas wiring (issue #429): if this texture is a
+                // registered map texture, its pixels also land in the atlas
+                // tile of its slot. Unregistered and non-tile announcements
+                // return -1 inside the wiring and change nothing.
+                int[] facet$announced = (int[]) facet$pixels.get(this);
+                if (facet$announced != null) {
+                    org.soutalab.facet.core.frame.MapAtlasWiring.shared().onMapPixels(
+                            ((DynamicTexture) (Object) this).getGlTextureId(),
+                            facet$announced, this.width, this.height);
+                }
+            }
             if (facet$pixels != null && backend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter vulkan) {
                 // Use the object's id AND stored dimensions. The old two-argument overload made a direct
                 // GL45C.glGetTextureLevelParameteri call, which can terminate the JVM before a fixture exists
