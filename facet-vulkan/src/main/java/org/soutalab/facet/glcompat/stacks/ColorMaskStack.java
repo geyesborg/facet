@@ -19,6 +19,7 @@ public final class ColorMaskStack extends ColorMask implements CowStateStack<Col
     private final CowDepths cow = new CowDepths(StateSet.R_COLOR_MASK);
 
      private VanillaStateLayer<ColorMask> vanillaLayer;
+    private boolean maskUnknown;
 
     public ColorMaskStack(int id) {
         cow.id = id;
@@ -49,6 +50,20 @@ public final class ColorMaskStack extends ColorMask implements CowStateStack<Col
         if (!VanillaStateLayer.restore(vanillaLayer, saved)) {
             set(saved);
         }
+    }
+
+    /** Marks the cached mask stale after an indexed write beyond buffer 0, so the next
+     * unindexed glColorMask reaches the executor and broadcasts over every draw buffer. */
+    public void setMaskUnknownState() {
+        maskUnknown = true;
+    }
+
+    public void clearMaskUnknownState() {
+        maskUnknown = false;
+    }
+
+    public boolean isMaskUnknown() {
+        return maskUnknown;
     }
 
     public ColorMask readEffective(ColorMask out) {
