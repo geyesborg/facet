@@ -125,6 +125,66 @@ class FacetParticleSpawnBudgetTest {
     }
 
     @Test
+    void theThrottleGateFollowsEveryReconfiguration() {
+        FacetParticleSpawnBudget budget = new FacetParticleSpawnBudget();
+        assertFalse(budget.isThrottlingAnything(), "a fresh budget is the vanilla path");
+
+        Map<Integer, Double> clampedToVanilla = new LinkedHashMap<>();
+        clampedToVanilla.put(5, 4.0);
+        clampedToVanilla.put(6, Double.NaN);
+        clampedToVanilla.put(7, null);
+        budget.configure(1.0, clampedToVanilla);
+        assertFalse(budget.isThrottlingAnything(), "overrides clamped (or NaN-mapped) to 1.0 throttle nothing");
+        assertEquals(List.of(), budget.throttledTypes());
+
+        budget.configure(1.0, Map.of(5, 0.5));
+        assertTrue(budget.isThrottlingAnything(), "one override below 1.0 wakes the gate");
+
+        budget.configure(0.75, null);
+        assertTrue(budget.isThrottlingAnything(), "a default below 1.0 wakes the gate with no overrides");
+
+        budget.configure(1.0, Map.of());
+        assertFalse(budget.isThrottlingAnything(), "back to vanilla, the gate sleeps again");
+
+        budget.resetCounters();
+        assertFalse(budget.isThrottlingAnything(), "a counter reset is not a configuration change");
+        budget.configure(0.0, Map.of());
+        budget.resetCounters();
+        assertTrue(budget.isThrottlingAnything(), "a counter reset keeps a throttling configuration");
+    }
+
+    @Test
+    void theThrottleGateAllocatesNothingPerSpawnRequest() {
+        // The spawn seat (ParticleSpawnThrottleMixin) asks the gate on every spawn request, throttle off or on.
+        java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
+                "per-thread allocation accounting needs the com.sun.management bean");
+        com.sun.management.ThreadMXBean accounting = (com.sun.management.ThreadMXBean) threads;
+        org.junit.jupiter.api.Assumptions.assumeTrue(accounting.isThreadAllocatedMemorySupported()
+                && accounting.isThreadAllocatedMemoryEnabled(), "per-thread allocation accounting is off");
+
+        FacetParticleSpawnBudget budget = new FacetParticleSpawnBudget();
+        budget.configure(1.0, Map.of(9, 1.0));
+        long thread = Thread.currentThread().threadId();
+        int requests = 100_000;
+        boolean any = false;
+        for (int i = 0; i < requests; i++) {
+            any |= budget.isThrottlingAnything();
+        }
+        long before = accounting.getThreadAllocatedBytes(thread);
+        for (int i = 0; i < requests; i++) {
+            any |= budget.isThrottlingAnything();
+        }
+        long allocated = accounting.getThreadAllocatedBytes(thread) - before;
+
+        assertFalse(any);
+        // A per-call list would cost at least 16 bytes per request (1.6 MB here); the bound only leaves
+        // room for the accounting calls themselves.
+        assertTrue(allocated < 64 * 1024, "the gate allocated " + allocated + " bytes over " + requests
+                + " requests");
+    }
+
+    @Test
     void resetCountersDropsTheWindowButKeepsTheRate() {
         FacetParticleSpawnBudget budget = new FacetParticleSpawnBudget();
         budget.configure(0.0, Map.of());
