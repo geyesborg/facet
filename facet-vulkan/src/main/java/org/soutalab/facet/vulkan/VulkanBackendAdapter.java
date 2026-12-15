@@ -1413,7 +1413,15 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     public boolean facet$drawModelList(int listId, int boundTextureId) {
-        return this.funnel.modelReplay.facet$drawModelList(listId, boundTextureId);
+        // #1735 flSplit path A: timed only while a Fastener drive window is open
+        // (the terrain driver opens one only with the pass-split timings on).
+        if (!org.soutalab.facet.core.FlSplitCensus.windowOpen()) {
+            return this.funnel.modelReplay.facet$drawModelList(listId, boundTextureId);
+        }
+        long start = System.nanoTime();
+        boolean drawn = this.funnel.modelReplay.facet$drawModelList(listId, boundTextureId);
+        org.soutalab.facet.core.FlSplitCensus.noteCallList(System.nanoTime() - start);
+        return drawn;
     }
 
 
@@ -2704,7 +2712,14 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     @Override
     public boolean submitImmediateBatch(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                         int vertexCount, int drawMode) {
-        return this.funnel.submitImmediateBatch(vertexFormat, vertexStride, formatId, vertexAddress, vertexCount, drawMode);
+        // #1735 flSplit path B: timed only while a Fastener drive window is open.
+        if (!org.soutalab.facet.core.FlSplitCensus.windowOpen()) {
+            return this.funnel.submitImmediateBatch(vertexFormat, vertexStride, formatId, vertexAddress, vertexCount, drawMode);
+        }
+        long start = System.nanoTime();
+        boolean drawn = this.funnel.submitImmediateBatch(vertexFormat, vertexStride, formatId, vertexAddress, vertexCount, drawMode);
+        org.soutalab.facet.core.FlSplitCensus.noteImmediateVerts(vertexCount, System.nanoTime() - start);
+        return drawn;
     }
 
     @Override
