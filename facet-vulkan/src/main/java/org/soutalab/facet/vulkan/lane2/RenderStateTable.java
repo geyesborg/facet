@@ -49,6 +49,13 @@ import org.soutalab.facet.vulkan.NativeTextureBindings;
  */
 public final class RenderStateTable {
 
+    private static final float[] IDENTITY_16 = new float[] {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
+
     // GL constants, as ABI values: like the mirror, this class takes no LWJGL dependency
     // for a dozen stable numbers.
     public static final int GL_ZERO = 0;
@@ -1675,9 +1682,7 @@ public final class RenderStateTable {
     // -- matrix helpers -------------------------------------------------------------------------------------------
 
     private static void writeIdentity(float[] stack, int offset) {
-        for (int i = 0; i < MATRIX_FLOATS; i++) {
-            stack[offset + i] = (i % 5 == 0) ? 1.0f : 0.0f;
-        }
+        System.arraycopy(IDENTITY_16, 0, stack, offset, MATRIX_FLOATS);
     }
 
     /** Column-major {@code a * b} into {@code out}: the composite that applies {@code b} first, then {@code a}. */

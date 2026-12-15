@@ -76,12 +76,18 @@ public final class CemRenderRuntime {
         return CemLayerPropagation.propagate(mainModel, layerModel, adapter);
     }
 
-    public static synchronized void apply(ModelBase model, EntityLivingBase entity,
+    public static void apply(ModelBase model, EntityLivingBase entity,
             float limbSwing, float limbSwingAmount, float ageInTicks,
             float netHeadYaw, float headPitch, float scaleFactor) {
-        if (model == null || entity == null) {
+        if (!FacetCem.hasPrograms() || model == null || entity == null) {
             return;
         }
+        applyLocked(model, entity, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch, scaleFactor);
+    }
+
+    private static synchronized void applyLocked(ModelBase model, EntityLivingBase entity,
+            float limbSwing, float limbSwingAmount, float ageInTicks,
+            float netHeadYaw, float headPitch, float scaleFactor) {
         String modelName = CemAdapterRegistry.modelNameForEntity(entity);
         if (modelName == null) {
             return;

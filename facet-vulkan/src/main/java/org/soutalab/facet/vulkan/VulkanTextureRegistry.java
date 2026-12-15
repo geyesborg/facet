@@ -131,6 +131,7 @@ public final class VulkanTextureRegistry {
     private static final int MEMO_SLOTS = 256;
     private final int[] memoTextureIds = facet$emptyMemoIds();
     private final VulkanGlTexture[] memoTextures = new VulkanGlTexture[MEMO_SLOTS];
+    private final Entry[] memoEntries = new Entry[MEMO_SLOTS];
     /**
      * Memo hits and misses, so a leg can say whether the table is sized for the frame's live population instead of a
      * reader inferring it from {@code parts[registry]}. A miss is not a lookup: it is the whole {@link #get(int, boolean)}
@@ -173,6 +174,7 @@ public final class VulkanTextureRegistry {
         this.memoDrops++;
         java.util.Arrays.fill(this.memoTextureIds, Integer.MIN_VALUE);
         java.util.Arrays.fill(this.memoTextures, null);
+        if (this.memoEntries != null) java.util.Arrays.fill(this.memoEntries, null);
         java.util.Arrays.fill(this.memoAnnouncedGenerations, 0);
         java.util.Arrays.fill(this.memoLeaseGenerations, 0);
     }
@@ -188,6 +190,12 @@ public final class VulkanTextureRegistry {
         this.memoForgets++;
         facet$dropMemoEntry(this.memoTextureIds, this.memoTextures, this.memoAnnouncedGenerations,
                 this.memoLeaseGenerations, glTextureId);
+        if (this.memoEntries != null) {
+            int dropSlot = glTextureId & (MEMO_SLOTS - 1);
+            if (this.memoTextureIds[dropSlot] == Integer.MIN_VALUE) {
+                this.memoEntries[dropSlot] = null;
+            }
+        }
     }
 
     /**
@@ -1405,7 +1413,7 @@ public final class VulkanTextureRegistry {
             remembered.confirmSamplerStateFromRecord(glTextureId);
             // The confirmation above may have rebuilt the sampler in place; the bindless slot does
             // not hear about that, so it is refreshed against the mirror's current key here.
-            facet$bindlessRefresh(glTextureId, this.entries.get((int) glTextureId));
+            facet$bindlessRefresh(glTextureId, this.memoEntries[slot]);
             this.memoHits++;
             traceSamplingResolve("get-memo", glTextureId, remembered);
             return remembered;
@@ -1414,6 +1422,7 @@ public final class VulkanTextureRegistry {
         VulkanGlTexture texture = get(glTextureId, true);
         this.memoTextureIds[slot] = glTextureId;
         this.memoTextures[slot] = texture;
+        this.memoEntries[slot] = this.entries.get((int) glTextureId);
         this.memoAnnouncedGenerations[slot] = announcedGenerationOfInt(glTextureId);
         this.memoLeaseGenerations[slot] = GlsmNameLedger.current().leaseGeneration(glTextureId);
         return texture;

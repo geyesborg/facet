@@ -45,6 +45,7 @@ final class DirectGlDrawAssembler {
     private int nextVertexArray = 1;
     final Int2ObjectOpenHashMap<DirectGlRecords.VertexArray> vertexArrays = new Int2ObjectOpenHashMap<>();
     int boundVertexArray;
+    private DirectGlRecords.VertexArray boundVertexArrayRecord;
     // The current generic (non-array) vertex attribute values, one per location.
     // GL's initial value is (0, 0, 0, 1) and the shorter vertexAttrib*f forms fill
     // the components they do not name from it, so the rows start at that value and
@@ -219,6 +220,7 @@ final class DirectGlDrawAssembler {
         DirectGlRecords.VertexArray removed = this.vertexArrays.remove(array);
         if (this.boundVertexArray == array) {
             this.boundVertexArray = 0;
+            this.boundVertexArrayRecord = null;
         }
         if (removed != null) {
             // A dying array releases its buffer references: a buffer the guest
@@ -270,9 +272,12 @@ final class DirectGlDrawAssembler {
 
     public void bindVertexArray(int array) {
         this.boundVertexArray = array;
-        if (array != 0 && !this.vertexArrays.containsKey(array)) {
-            this.vertexArrays.put(array, new DirectGlRecords.VertexArray());
+        DirectGlRecords.VertexArray record = this.vertexArrays.get(array);
+        if (record == null) {
+            record = new DirectGlRecords.VertexArray();
+            this.vertexArrays.put(array, record);
         }
+        this.boundVertexArrayRecord = record;
         // The element binding is VAO state, and the array record is its single
         // ledger: the incoming array's own recorded binding becomes the live one.
         // The store's target map mirrors the CURRENT array's binding (bindBuffer
@@ -293,8 +298,17 @@ final class DirectGlDrawAssembler {
     }
 
     DirectGlRecords.VertexArray currentVertexArray() {
-        return this.vertexArrays.computeIfAbsent(this.boundVertexArray,
-                key -> new DirectGlRecords.VertexArray());
+        DirectGlRecords.VertexArray record = this.boundVertexArrayRecord;
+        if (record != null) {
+            return record;
+        }
+        record = this.vertexArrays.get(this.boundVertexArray);
+        if (record == null) {
+            record = new DirectGlRecords.VertexArray();
+            this.vertexArrays.put(this.boundVertexArray, record);
+        }
+        this.boundVertexArrayRecord = record;
+        return record;
     }
 
     private DirectGlRecords.Attrib attrib(int index) {

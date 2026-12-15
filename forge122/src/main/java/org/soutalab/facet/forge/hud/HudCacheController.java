@@ -209,7 +209,7 @@ public final class HudCacheController {
             case FPS_GRAPH:
                 return true;
             default:
-                return userExclusions != null && userExclusions.contains(type.name());
+                return userExclusions != null && !userExclusions.isEmpty() && userExclusions.contains(type.name());
         }
     }
 
@@ -227,7 +227,7 @@ public final class HudCacheController {
 
     /** Post(ALL) is Cached by default; only an explicit POST_ALL / ALL exclusion makes it Live. */
     static boolean isPostAllCached(Set<String> userExclusions) {
-        return userExclusions == null
+        return userExclusions == null || userExclusions.isEmpty()
                 || (!userExclusions.contains("POST_ALL") && !userExclusions.contains("ALL"));
     }
 

@@ -344,7 +344,7 @@ public final class TextureCaptureStore {
         for (int level = 0; level <= mipmapLevels; level++) {
             int levelWidth = width >> level;
             int levelHeight = height >> level;
-            this.texLevels.put(context.putTexLevelKey(name, level), new int[] { levelWidth, levelHeight, GL_RGBA });
+            putTexLevel(name, level, context.putTexLevelKey(name, level), new int[] { levelWidth, levelHeight, GL_RGBA });
             this.undefinedLevel(context, name, level, levelWidth, levelHeight, 1);
         }
     }
@@ -378,6 +378,7 @@ public final class TextureCaptureStore {
         this.evictedCaptures = 0L;
         this.evictedCaptureBytes = 0L;
         this.texLevels.clear();
+        java.util.Arrays.fill(this.level0Dims, null);
         this.targetFormatRequests.clear();
         this.suppliedSerials.clear();
         this.texPatchBacklog.clear();
@@ -405,12 +406,29 @@ public final class TextureCaptureStore {
      * -target. The entrance's {@code recordExtent} files here and the level answers read here; the store
      * owns the record since the seat B inversion.
      */
+    private static final int LEVEL0_CACHE_SIZE = 4096;
+    private final int[][] level0Dims = new int[LEVEL0_CACHE_SIZE][];
+
     private final it.unimi.dsi.fastutil.longs.Long2ObjectMap<int[]> texLevels =
             new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
 
     /** The recorded image extents, keyed like every store here. */
     public it.unimi.dsi.fastutil.longs.Long2ObjectMap<int[]> texLevels() {
         return this.texLevels;
+    }
+
+    int[] putTexLevel(int name, int level, long key, int[] dims) {
+        if (level == 0 && name >= 0 && name < LEVEL0_CACHE_SIZE) {
+            this.level0Dims[name] = dims;
+        }
+        return this.texLevels.put(key, dims);
+    }
+
+    void removeTexLevel(int name, int level, long key) {
+        if (level == 0 && name >= 0 && name < LEVEL0_CACHE_SIZE) {
+            this.level0Dims[name] = null;
+        }
+        this.texLevels.remove(key);
     }
 
     /** Distinct internal formats the format distribution tracks; past the cap a format is not recorded. */
@@ -499,7 +517,9 @@ public final class TextureCaptureStore {
      * {@code out[1]} the height. One hash for the pair the accept path asks for on every offer.
      */
     public boolean textureLevelExtent(int name, int level, int[] out) {
-        int[] dims = this.texLevels.get(texLevelKey(name, level));
+        int[] dims = (level == 0 && name >= 0 && name < LEVEL0_CACHE_SIZE)
+                ? this.level0Dims[name]
+                : this.texLevels.get(texLevelKey(name, level));
         if (dims == null) {
             return false;
         }
@@ -516,7 +536,9 @@ public final class TextureCaptureStore {
         if (glTextureName == 0) {
             return null;
         }
-        int[] level = this.texLevels.get(texLevelKey(glTextureName, 0));
+        int[] level = (glTextureName > 0 && glTextureName < LEVEL0_CACHE_SIZE)
+                ? this.level0Dims[glTextureName]
+                : this.texLevels.get(texLevelKey(glTextureName, 0));
         if (level == null) {
             return null;
         }

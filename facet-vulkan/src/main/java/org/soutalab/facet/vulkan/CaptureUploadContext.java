@@ -280,7 +280,7 @@ public final class CaptureUploadContext implements TextureUploadContext {
 
     /** The extent record for a texture already named, as the DSA storage forms carry it. */
     public void recordExtentForName(int name, int level, int internal, int width, int height) {
-        int[] previous = store().texLevels().put(putTexLevelKey(name, level), new int[] { width, height, internal });
+        int[] previous = store().putTexLevel(name, level, putTexLevelKey(name, level), new int[] { width, height, internal });
         if (TARGET_FORMAT_CENSUS && level == 0 && internal != 0 && !isDepthInternalFormat(internal)) {
             store().noteTargetFormatRequest(internal);
         }
@@ -377,7 +377,7 @@ public final class CaptureUploadContext implements TextureUploadContext {
         }
         if (!store().texLevels().isEmpty()) {
             for (int level = 0; level <= maxLevel; level++) {
-                store().texLevels().remove(texLevelKey(name, level));
+                store().removeTexLevel(name, level, texLevelKey(name, level));
             }
         }
         store().forgetCaptures(name, maxLevel);
