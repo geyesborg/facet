@@ -4913,43 +4913,25 @@ public final class VulkanContext {
         this.deviceUuid = null;
     }
 
-    /**
-     * The pipeline caches of every live device, keyed by device address.
-     * <p>
-     * Every pipeline used to be created with no cache: each first use of a state combination compiled from scratch, in
-     * every session, on the frame that needed it. The cache is seeded from {@code facet/pipeline-cache.bin} under the
-     * game directory and written back when the device is destroyed; the driver validates the header (vendor, device,
-     * cache UUID) and ignores data from another device or driver version, so a stale file costs nothing.
-     * <p>
-     * A pipeline cache is a child object of the device that created it, so the registry is keyed by device: this used
-     * to be a single static slot holding the most recently created context's cache, and the static pipeline creation
-     * below paired it with whatever device the caller passed. With two contexts alive (the window backend beside a
-     * world backend, or a second terrain backend, which gets its own device) one device's pipelines were created
-     * through the other device's cache - a validation violation and undefined behaviour (BH10-06). Entries are
-     * registered at creation and removed on every teardown path, so a destroyed or device-lost context's cache is
-     * never served again, not even to a successor device that reuses the address.
-     */
-    private static final java.util.Map<Long, Long> PIPELINE_CACHES_BY_DEVICE =
-            new java.util.concurrent.ConcurrentHashMap<Long, Long>();
-
+    // The per-device pipeline cache registry lives in VulkanPipelineCache (#449 split); these delegate so
+    // existing callers and PipelineCacheRegistryTest keep the VulkanContext surface.
     static void registerPipelineCache(long deviceAddress, long cacheHandle) {
-        PIPELINE_CACHES_BY_DEVICE.put(deviceAddress, cacheHandle);
+        VulkanPipelineCache.register(deviceAddress, cacheHandle);
     }
 
     /** The pipeline cache created on {@code deviceAddress}, or {@code VK_NULL_HANDLE} if it has none. */
     static long pipelineCacheFor(long deviceAddress) {
-        Long cache = PIPELINE_CACHES_BY_DEVICE.get(deviceAddress);
-        return cache != null ? cache.longValue() : VK_NULL_HANDLE;
+        return VulkanPipelineCache.cacheFor(deviceAddress);
     }
 
     /** Removes the entry for {@code deviceAddress} if it still names {@code cacheHandle}. */
     static void unregisterPipelineCache(long deviceAddress, long cacheHandle) {
-        PIPELINE_CACHES_BY_DEVICE.remove(deviceAddress, cacheHandle);
+        VulkanPipelineCache.unregister(deviceAddress, cacheHandle);
     }
 
     /** Removes whatever entry {@code deviceAddress} has; for teardown paths that must not serve the device again. */
     static void dropPipelineCache(long deviceAddress) {
-        PIPELINE_CACHES_BY_DEVICE.remove(deviceAddress);
+        VulkanPipelineCache.drop(deviceAddress);
     }
 
     /**
@@ -5234,92 +5216,15 @@ public final class VulkanContext {
     private static long pipelineCreations;
     private static long pipelineCreationNanos;
     private static long pipelineCreationWorstNanos;
-    private long pipelineCache = VK_NULL_HANDLE;
-
-    private static final java.nio.file.Path PIPELINE_CACHE_FILE = resolvePipelineCacheFile();
-
-    private static java.nio.file.Path resolvePipelineCacheFile() {
-        String configured = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pipelineCacheFile");
-        return configured != null ? java.nio.file.Paths.get(configured)
-                : java.nio.file.Paths.get(System.getProperty("user.dir"), "facet", "pipeline-cache.bin");
-    }
-
-    private static java.nio.file.Path pipelineCacheFile() {
-        return PIPELINE_CACHE_FILE;
-    }
+    private final VulkanPipelineCache pipelineCacheStore = new VulkanPipelineCache();
 
     private void createPipelineCache() {
-        if (PIPELINE_CACHE_DISABLED) {
-            return;
-        }
-        byte[] seed = null;
-        try {
-            java.nio.file.Path file = pipelineCacheFile();
-            if (java.nio.file.Files.isRegularFile(file)) {
-                seed = java.nio.file.Files.readAllBytes(file);
-            }
-        } catch (java.io.IOException | RuntimeException error) {
-            System.out.println("[Facet] FACET_PIPELINE_CACHE unreadable, starting empty: " + error);
-        }
-        java.nio.ByteBuffer initial = seed == null || seed.length == 0 ? null : MemoryUtil.memAlloc(seed.length);
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            if (initial != null) {
-                initial.put(seed).flip();
-            }
-            org.lwjgl.vulkan.VkPipelineCacheCreateInfo info = org.lwjgl.vulkan.VkPipelineCacheCreateInfo.calloc(stack)
-                    .sType$Default().pInitialData(initial);
-            LongBuffer handle = stack.mallocLong(1);
-            int result = org.lwjgl.vulkan.VK10.vkCreatePipelineCache(this.device, info, null, handle);
-            if (result != VK_SUCCESS && initial != null) {
-                // A rejected seed is not a reason to have no cache at all.
-                info.pInitialData(null);
-                result = org.lwjgl.vulkan.VK10.vkCreatePipelineCache(this.device, info, null, handle);
-            }
-            if (result == VK_SUCCESS) {
-                this.pipelineCache = handle.get(0);
-                registerPipelineCache(this.device.address(), this.pipelineCache);
-                System.out.println("[Facet] FACET_PIPELINE_CACHE created seedBytes=" + (seed == null ? 0 : seed.length));
-            }
-        } finally {
-            if (initial != null) {
-                MemoryUtil.memFree(initial);
-            }
-        }
+        this.pipelineCacheStore.create(this.device, PIPELINE_CACHE_DISABLED);
     }
 
     /** Writes the cache back (atomically) and destroys it; called before the device is destroyed. */
     private void savePipelineCache() {
-        if (this.pipelineCache == VK_NULL_HANDLE) {
-            return;
-        }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.PointerBuffer size = stack.mallocPointer(1);
-            if (org.lwjgl.vulkan.VK10.vkGetPipelineCacheData(this.device, this.pipelineCache, size, null) == VK_SUCCESS
-                    && size.get(0) > 0) {
-                java.nio.ByteBuffer data = MemoryUtil.memAlloc((int) size.get(0));
-                try {
-                    if (org.lwjgl.vulkan.VK10.vkGetPipelineCacheData(this.device, this.pipelineCache, size, data)
-                            == VK_SUCCESS) {
-                        byte[] bytes = new byte[(int) size.get(0)];
-                        data.get(bytes);
-                        java.nio.file.Path file = pipelineCacheFile();
-                        java.nio.file.Files.createDirectories(file.getParent());
-                        java.nio.file.Path temporary = file.resolveSibling(file.getFileName() + ".tmp");
-                        java.nio.file.Files.write(temporary, bytes);
-                        java.nio.file.Files.move(temporary, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-                    }
-                } finally {
-                    MemoryUtil.memFree(data);
-                }
-            }
-        } catch (java.io.IOException | RuntimeException error) {
-            System.out.println("[Facet] FACET_PIPELINE_CACHE not saved: " + error);
-        } finally {
-            org.lwjgl.vulkan.VK10.vkDestroyPipelineCache(this.device, this.pipelineCache, null);
-            unregisterPipelineCache(this.device.address(), this.pipelineCache);
-            this.pipelineCache = VK_NULL_HANDLE;
-        }
+        this.pipelineCacheStore.saveAndDestroy(this.device);
     }
 
     private void initialize(String applicationName, GlDeviceIdentity openGl) {
