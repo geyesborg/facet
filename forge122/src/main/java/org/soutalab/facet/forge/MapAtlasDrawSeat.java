@@ -19,7 +19,7 @@ import java.util.List;
  * means, for every tile the wiring's {@link MapAtlasDrawConsumer} still
  * reports due, binding the atlas texture and issuing one sub-image upload
  * of the tile's pixels at its slot origin — the same
- * {@code TextureUtil.uploadTextureSubImage} path vanilla sprite animation
+ * {@code TextureUtil.uploadTextureMipmap} path vanilla sprite animation
  * uses, so the renderer's texture hooks see the upload exactly like an
  * animated sprite frame. A tile is marked uploaded only after its upload
  * call returned, so a failure leaves it due for the next plan instead of
@@ -80,7 +80,7 @@ public final class MapAtlasDrawSeat {
         }
         GlStateManager.bindTexture(textureId);
         for (MapAtlasUploadScheduler.TileUpload upload : due) {
-            TextureUtil.uploadTextureSubImage(new int[][]{upload.pixels()},
+            TextureUtil.uploadTextureMipmap(new int[][]{upload.pixels()},
                     MapAtlas.TILE_PIXELS, MapAtlas.TILE_PIXELS,
                     upload.pixelX(), upload.pixelY(), false, false);
             consumer.markUploaded(upload);
