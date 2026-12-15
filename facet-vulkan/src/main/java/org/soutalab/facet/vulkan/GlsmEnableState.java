@@ -49,6 +49,10 @@ public final class GlsmEnableState {
             this.indexedDefault[capability] = enabled;
             this.version++;
         }
+        // With no exception recorded for any capability (the usual case: glEnablei is
+        // rare) there is nothing to drop, so skip the two boxed-key probes: capability
+        // enums lie outside the Integer cache, so each probe could allocate its key.
+        if (this.indexedEnabled.isEmpty() && this.indexedDisabled.isEmpty()) return;
         java.util.Set<Integer> on = this.indexedEnabled.remove(capability);
         java.util.Set<Integer> off = this.indexedDisabled.remove(capability);
         if ((on != null && !on.isEmpty()) || (off != null && !off.isEmpty())) this.version++;
