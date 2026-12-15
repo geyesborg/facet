@@ -229,6 +229,7 @@ public final class PatchGroups {
               "core.AbstractTextureIdentityMixin",
               "core.TextureManagerIdentityMixin",
               "core.TextureManagerMapAtlasMixin",
+              "core.MapItemRendererMapAtlasMixin",
               "core.RenderItemMixin",
               "features.mipmaps.TextureAtlasSpriteMixin",
               "features.mipmaps.TextureUtilMixin",
