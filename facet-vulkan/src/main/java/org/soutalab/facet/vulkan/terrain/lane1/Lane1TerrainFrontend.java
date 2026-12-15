@@ -369,11 +369,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             (7L * MAX_AXIS_RUNS_PER_SECTION + 5L) * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long SHADOW_CULL_COMMAND_BYTES =
             (2L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
-    // 13 counters: the main cull's draw counters live at 0-5 and 7-12 (6 is
-    // its surviving-section census); the shadow cull uses the first 8 only
+    // 15 counters: the main cull's draw counters live at 0-5 and 7-12 (6 is
+    // its surviving-section census), 13/14 are the #1748 S1 cluster census
+    // (clusters tested / culled); the shadow cull uses the first 8 only
     // (there 7 is its emitted-quad census). Both counter buffers share this
     // size; the shadow shader simply never touches the tail.
-    private static final long COUNTER_BYTES = 13L * Integer.BYTES;
+    private static final long COUNTER_BYTES = 15L * Integer.BYTES;
+    /**
+     * Probe gate for the #1748 S1 cluster census ({@code facet.debug.clusterCullCensus},
+     * default off): while on, the cull counter buffers stay host-mapped so
+     * {@link #drainCompletedClusterCullCounters} can read counters 13/14 at
+     * frame-slot reuse, and the census line prints from {@link ClusterCullCensus}.
+     */
+    private static final boolean CLUSTER_CULL_CENSUS_PROBE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.clusterCullCensus");
     private static final long HIZ_PARAMS_BYTES = 112L;
     private static final long SECTION_BITS_BYTES = (MAX_SECTIONS / 32L) * Integer.BYTES;
     private static final int MAX_HIZ_LEVELS = 31;
@@ -776,6 +785,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private long lastAtlasKey;
     /** Whether a cull dispatch has ever been recorded into the frame slot (GPU readback gate). */
     private final boolean[] cullRecorded = new boolean[FRAME_SLOTS];
+    /** Whether the slot's latest cull dispatch already fed the #1748 cluster census. */
+    private final boolean[] clusterCullDrained = new boolean[FRAME_SLOTS];
     /** Whether the slot's cull-command readback has captured at least once. */
     private final boolean[] cullCaptured = new boolean[FRAME_SLOTS];
     /** The store generation the slot's cull-command readback last captured. */
@@ -3132,6 +3143,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             boxCullCounts[slot] = 0;
         }
         drainCompletedShadowCullCounters(slot);
+        drainCompletedClusterCullCounters(slot);
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         syncRegionRecords(slot);
@@ -3318,6 +3330,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             }
             cullRecorded[slot] = true;
+            clusterCullDrained[slot] = false;
             staticCullGate.recordDispatch(slot, store.generation(), descCount,
                     cameraSection, frustum, twoStage, hiZActive);
 
@@ -3640,6 +3653,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             boxCullCounts[slot] = 0;
         }
         drainCompletedShadowCullCounters(slot);
+        drainCompletedClusterCullCounters(slot);
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         ensureShadowCullResources(slot);
@@ -3803,6 +3817,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             totalMainCullGroups += lastMainCullGroups;
             VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             cullRecorded[slot] = true;
+            clusterCullDrained[slot] = false;
 
             if (boxCount > 0) {
                 if (boxCullImages[slot] != source) {
@@ -3925,6 +3940,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         long emittedQuads = Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 7L * Integer.BYTES));
         ShadowVertexCensus.noteGpuShadowCullSample(
                 shadowCullSubmittedSections[slot], survivingSections, drawCommands, emittedQuads);
+    }
+
+    /**
+     * #1748 S1 census drain: reads the completed main cull dispatch's cluster
+     * counters (13 = tested, 14 = culled) for {@code slot} into
+     * {@link ClusterCullCensus}. Runs at frame-slot reuse, after the scheduler
+     * waited on the slot's fence, so the host-mapped counters hold completed
+     * results (the probe keeps the buffers host-mapped; see
+     * {@link #CLUSTER_CULL_CENSUS_PROBE}). No-op while the probe is off.
+     */
+    private void drainCompletedClusterCullCounters(int slot) {
+        if (!CLUSTER_CULL_CENSUS_PROBE || clusterCullDrained[slot]
+                || !cullRecorded[slot] || cullCounters[slot] == null
+                || !cullCounters[slot].isHostMapped()) {
+            return;
+        }
+        clusterCullDrained[slot] = true;
+        MemorySegment counters = mapped(cullCounters[slot], COUNTER_BYTES);
+        long tested = Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 13L * Integer.BYTES));
+        long culled = Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 14L * Integer.BYTES));
+        ClusterCullCensus.note(tested, culled);
     }
 
     /**
@@ -4508,7 +4544,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         int storageTransfer = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         boolean deviceLocalCull = shouldUseDeviceLocalBuffer(context.memoryProfile(),
-                org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections());
+                org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections()
+                        || CLUSTER_CULL_CENSUS_PROBE);
         if (cullCommands[slot] == null) {
             cullCommands[slot] = new GpuOrHostBuffer(context, CULL_COMMAND_BYTES, indirectStorage, deviceLocalCull);
         }
