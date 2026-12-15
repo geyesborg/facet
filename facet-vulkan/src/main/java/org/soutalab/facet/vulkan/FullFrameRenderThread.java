@@ -115,6 +115,8 @@ final class FullFrameRenderThread {
     private final boolean[] slotOwnedByWorker = new boolean[FrameSubmissionScheduler.FRAME_SLOTS];
     private Thread worker;
     private boolean workerBusy;
+    private boolean workerWaiting;
+    private int producerWaiters;
     private volatile boolean closed;
     private volatile Throwable lastError;
 
@@ -142,11 +144,14 @@ final class FullFrameRenderThread {
                 this.slotBackpressureWaits++;
                 waited = true;
             }
+            this.producerWaiters++;
             try {
                 this.wait(5L);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 return;
+            } finally {
+                this.producerWaiters--;
             }
         }
     }
@@ -166,37 +171,48 @@ final class FullFrameRenderThread {
                 this.slotBackpressureWaits++;
                 waited = true;
             }
+            this.producerWaiters++;
             try {
                 this.wait(5L);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;
+            } finally {
+                this.producerWaiters--;
             }
         }
         if (packet.slot >= 0 && packet.slot < this.slotOwnedByWorker.length) {
             while (!this.closed && this.slotOwnedByWorker[packet.slot]) {
+                this.producerWaiters++;
                 try {
                     this.wait(5L);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
                     break;
+                } finally {
+                    this.producerWaiters--;
                 }
             }
             this.slotOwnedByWorker[packet.slot] = true;
         }
         this.queue.addLast(packet);
         this.packetsSubmitted++;
-        this.notifyAll();
+        if (this.workerWaiting) {
+            this.notifyAll();
+        }
     }
 
     synchronized void awaitIdle() {
         this.awaitIdleCalls++;
         while (!this.queue.isEmpty() || this.workerBusy) {
+            this.producerWaiters++;
             try {
                 this.wait(5L);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;
+            } finally {
+                this.producerWaiters--;
             }
         }
         Throwable error = this.lastError;
@@ -267,16 +283,38 @@ final class FullFrameRenderThread {
     }
 
     private void runLoop() {
+        DeferredFramePacket finished = null;
+        long finishedElapsed = 0L;
+        Throwable finishedError = null;
         while (true) {
             DeferredFramePacket packet;
             synchronized (this) {
+                if (finished != null) {
+                    if (finished.slot >= 0 && finished.slot < this.slotOwnedByWorker.length) {
+                        this.slotOwnedByWorker[finished.slot] = false;
+                    }
+                    this.workerBusy = false;
+                    this.packetsExecuted++;
+                    this.workerBusyNanos += finishedElapsed;
+                    if (finishedError != null && this.lastError == null) {
+                        this.lastError = finishedError;
+                    }
+                    if (this.producerWaiters > 0) {
+                        this.notifyAll();
+                    }
+                    finished = null;
+                    finishedError = null;
+                }
                 while (this.queue.isEmpty() && !this.closed) {
+                    this.workerWaiting = true;
                     try {
                         this.wait();
                     } catch (InterruptedException interrupted) {
                         if (this.closed) {
                             return;
                         }
+                    } finally {
+                        this.workerWaiting = false;
                     }
                 }
                 if (this.queue.isEmpty() && this.closed) {
@@ -292,19 +330,9 @@ final class FullFrameRenderThread {
             } catch (Throwable t) {
                 caught = t;
             } finally {
-                long elapsed = System.nanoTime() - started;
-                synchronized (this) {
-                    if (packet.slot >= 0 && packet.slot < this.slotOwnedByWorker.length) {
-                        this.slotOwnedByWorker[packet.slot] = false;
-                    }
-                    this.workerBusy = false;
-                    this.packetsExecuted++;
-                    this.workerBusyNanos += elapsed;
-                    if (caught != null && this.lastError == null) {
-                        this.lastError = caught;
-                    }
-                    this.notifyAll();
-                }
+                finished = packet;
+                finishedElapsed = System.nanoTime() - started;
+                finishedError = caught;
             }
         }
     }

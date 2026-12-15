@@ -218,11 +218,13 @@ public final class FacetDebugFlags {
     private FacetDebugFlags() {
     }
 
-    /** Looks up a single probe token inside {@code -Dfacet.debug.probes}, or returns {@code null}. */
-    static String lookupProbeToken(String rawList, String key) {
-        if (rawList == null || rawList.isEmpty() || key == null || key.isEmpty()) {
-            return null;
-        }
+    private record ParsedProbeMap(String raw, java.util.Map<String, String> tokens) {
+    }
+
+    private static volatile ParsedProbeMap cachedProbeMap;
+
+    private static ParsedProbeMap parseProbeMap(String rawList) {
+        java.util.HashMap<String, String> map = new java.util.HashMap<>();
         int start = 0;
         int len = rawList.length();
         while (start <= len) {
@@ -232,11 +234,12 @@ public final class FacetDebugFlags {
             if (!entry.isEmpty()) {
                 int eq = entry.indexOf('=');
                 if (eq < 0) {
-                    if (entry.equals(key)) {
-                        return "true";
+                    map.putIfAbsent(entry, "true");
+                } else {
+                    String k = entry.substring(0, eq).trim();
+                    if (!k.isEmpty()) {
+                        map.putIfAbsent(k, entry.substring(eq + 1).trim());
                     }
-                } else if (entry.substring(0, eq).trim().equals(key)) {
-                    return entry.substring(eq + 1).trim();
                 }
             }
             if (comma < 0) {
@@ -244,7 +247,20 @@ public final class FacetDebugFlags {
             }
             start = comma + 1;
         }
-        return null;
+        return new ParsedProbeMap(rawList, map);
+    }
+
+    /** Looks up a single probe token inside {@code -Dfacet.debug.probes}, or returns {@code null}. */
+    static String lookupProbeToken(String rawList, String key) {
+        if (rawList == null || rawList.isEmpty() || key == null || key.isEmpty()) {
+            return null;
+        }
+        ParsedProbeMap snap = cachedProbeMap;
+        if (snap == null || !rawList.equals(snap.raw)) {
+            snap = parseProbeMap(rawList);
+            cachedProbeMap = snap;
+        }
+        return snap.tokens.get(key);
     }
 
     public static String probeString(String key) {

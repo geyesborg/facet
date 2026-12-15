@@ -341,6 +341,21 @@ public class MinecraftMixin {
      * {@code -Dfacet.vulkan.displaySync=true} the game's own sync is restored by the redirect above and this
      * hook stands down, so the two never pace the same frame.
      */
+    private static final boolean SKIP_GAME_LOOP_YIELD =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skipGameLoopYield", true);
+
+    /**
+     * Wave 17: vanilla calls {@code Thread.yield()} unconditionally after {@code updateDisplay()} in
+     * {@code runGameLoop}, burning ~30 us/frame (~8% client CPU) in {@code sched_yield()} at high FPS.
+     */
+    @org.spongepowered.asm.mixin.injection.Redirect(method = {"runGameLoop", "func_71411_J"},
+            at = @At(value = "INVOKE", target = "Ljava/lang/Thread;yield()V"), require = 0)
+    private void facet$skipGameLoopYield() {
+        if (!SKIP_GAME_LOOP_YIELD) {
+            Thread.yield();
+        }
+    }
+
     @Inject(method = {"runGameLoop", "func_71411_J"},
             at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;func_175601_h()V",
                     shift = At.Shift.AFTER), require = 0)

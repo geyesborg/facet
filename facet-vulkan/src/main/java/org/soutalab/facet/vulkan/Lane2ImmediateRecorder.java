@@ -4955,12 +4955,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // have a run to submit. With neither a pending run nor glyphs held by the capture, the flush would run its
         // pre-flush hook (which finds nothing), find nothing pending and return - so the answer is known without
         // asking. Measured before this: fontFlushCalls 3,961.8/frame against fontRunsStarted 9.0.
-        if (!this.fontBatch.facet$hasWork()) {
+        if (!this.fontBatch.facet$hasPendingWork()) {
             return;
         }
-        if (this.fontBatch.facet$hasPendingWork()) {
-            facet$flushPendingFontBatch("state-change");
-        }
+        facet$flushPendingFontBatch("state-change");
     }
 
     public void setBlendEnabled(boolean enabled) {
@@ -5808,6 +5806,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (texture != null) {
             // The patch batch's submission: one submit per tick, and the only Vulkan call the animation pass makes
             // that can block. `anim` holds the whole pass, so this name says whether the submit is the pass's cost.
+            // Wave 17: drain FullFrameRenderThread before texture.endPatchBatch() records/submits
+            // on VulkanContext from the client thread (only 20x/s on ticks, preventing VkCommandPool/pendingBatch races).
+            if (this.frame != null) {
+                this.frame.flushDeferredFrameAndAwaitIdle("anim-upload");
+            }
             FramePassTimings.begin("animBatchEnd");
             try {
                 texture.endPatchBatch();

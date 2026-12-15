@@ -3919,11 +3919,6 @@ public final class VulkanContext {
      */
     public int facet$pollDeferredSubmits(long knownCompletedTimelineValue) {
         synchronized (this) {
-            return facet$pollDeferredSubmitsLocked(knownCompletedTimelineValue);
-        }
-    }
-
-    private int facet$pollDeferredSubmitsLocked(long knownCompletedTimelineValue) {
         if (this.deviceLost) {
             throw facet$lostDevice("pollDeferredSubmits after previous loss");
         }
@@ -3957,6 +3952,9 @@ public final class VulkanContext {
                 reclaimed++;
                 continue;
             }
+            if (head.fence == 0L) {
+                break;
+            }
             int status = vkGetFenceStatus(this.device, head.fence);
             if (status == org.lwjgl.vulkan.VK10.VK_NOT_READY) {
                 break;
@@ -3981,6 +3979,7 @@ public final class VulkanContext {
             facet$flushTextureUploads();
         }
         return reclaimed;
+            }
     }
 
     /**

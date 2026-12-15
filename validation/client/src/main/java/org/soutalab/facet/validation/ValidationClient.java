@@ -10027,12 +10027,42 @@ public final class ValidationClient {
         return facet$backendCall(facet$vulkanBackend(), method, types, arguments);
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.lang.reflect.Method> FACET_BACKEND_METHOD_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, java.lang.reflect.Method>();
+    private static final java.lang.reflect.Method FACET_BACKEND_METHOD_MISSING;
+    static {
+        try {
+            FACET_BACKEND_METHOD_MISSING = Object.class.getMethod("hashCode");
+        } catch (NoSuchMethodException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
     private static Object facet$backendCall(Object backend, String method, Class<?>[] types, Object... arguments) {
         if (backend == null) {
             return null;
         }
         try {
-            return backend.getClass().getMethod(method, types).invoke(backend, arguments);
+            java.lang.reflect.Method m;
+            if (types == null || types.length == 0) {
+                Class<?> cls = backend.getClass();
+                String key = cls.getName() + "#" + method;
+                m = FACET_BACKEND_METHOD_CACHE.get(key);
+                if (m == null) {
+                    try {
+                        m = cls.getMethod(method);
+                    } catch (NoSuchMethodException ignored) {
+                        m = FACET_BACKEND_METHOD_MISSING;
+                    }
+                    FACET_BACKEND_METHOD_CACHE.putIfAbsent(key, m);
+                }
+                if (m == FACET_BACKEND_METHOD_MISSING) {
+                    return null;
+                }
+            } else {
+                m = backend.getClass().getMethod(method, types);
+            }
+            return m.invoke(backend, arguments);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
             return null;
         }
