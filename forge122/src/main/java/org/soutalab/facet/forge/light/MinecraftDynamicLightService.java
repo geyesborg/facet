@@ -279,13 +279,21 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
      */
     static int lightLevel(Entity entity, DynamicLightPolicy policy, Entity localPlayer,
                           float partialTicks) {
+        DynamicLightPolicy.Category category = categoryOf(entity, localPlayer);
+        int override = policy.entityOverride(entityKey(entity));
+        if (override == 0) {
+            // A level-0 override suppresses the entity as a source entirely,
+            // burning included: it is the modpack's explicit "never glow".
+            return 0;
+        }
+        if (override > 0 && policy.isEnabled(category)) {
+            return override;
+        }
         if (entity.isBurning() && policy.isEnabled(DynamicLightPolicy.Category.BURNING)) {
             return 15;
         }
-        DynamicLightPolicy.Category category = categoryOf(entity, localPlayer);
-        int override = policy.entityOverride(entityKey(entity));
-        if (override >= 0) {
-            return policy.isEnabled(category) ? override : 0;
+        if (override > 0) {
+            return 0;
         }
         if (!policy.isEnabled(category)) {
             return 0;
