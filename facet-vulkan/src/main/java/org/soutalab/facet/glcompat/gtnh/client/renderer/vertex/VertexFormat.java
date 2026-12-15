@@ -163,19 +163,22 @@ public class VertexFormat {
 
     public final long writeToBuffer0(long pointer, DirectTessellator tessellator, float x, float y, float z) {
         // The position triple goes first; the remaining elements follow it.
-        final float[] position = { x, y, z };
-        for (int component = 0; component < position.length; component++) {
-            memPutFloat(pointer + component * 4L, position[component]);
-        }
+        // Runs once per glVertex call, so the triple is written field by field.
+        memPutFloat(pointer, x);
+        memPutFloat(pointer + 4L, y);
+        memPutFloat(pointer + 8L, z);
         return writeRemainingAttributes(pointer + 12, tessellator);
     }
 
-    /** Attributes after position (element 0): the tessellator paths handle position separately. */
+    /**
+     * Attributes after position (element 0): the tessellator paths handle position separately.
+     * Indexed like {@link #writeVertices}: this runs once per vertex, so no sub-list view or iterator.
+     */
     private long writeRemainingAttributes(long pointer, DirectTessellator tessellator) {
         final List<VertexFormatElement> list = this.getElements();
         long cursor = pointer;
-        for (VertexFormatElement element : list.subList(1, list.size())) {
-            cursor += element.writer.writeAttribute(cursor, tessellator);
+        for (int i = 1; i < list.size(); i++) {
+            cursor += list.get(i).writer.writeAttribute(cursor, tessellator);
         }
         return cursor;
     }
@@ -187,8 +190,8 @@ public class VertexFormat {
     public final long readFromBuffer0(long pointer, DirectTessellator tessellator) {
         final List<VertexFormatElement> list = this.getElements();
         long cursor = pointer;
-        for (VertexFormatElement element : list.subList(1, list.size())) {
-            cursor += element.writer.readAttribute(cursor, tessellator);
+        for (int i = 1; i < list.size(); i++) {
+            cursor += list.get(i).writer.readAttribute(cursor, tessellator);
         }
         return cursor;
     }
