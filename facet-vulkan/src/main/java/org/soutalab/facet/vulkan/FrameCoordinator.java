@@ -897,7 +897,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * is ended here; the next direct draw resumes it.
      */
     VkCommandBuffer facet$openFrameCommandBuffer() {
-        if (!this.frameBufferOpen || this.gpuStalled || this.commandState == null
+        if (!this.frameBufferOpen || Thread.currentThread() != this.frameBufferOwnerThread
+                || this.gpuStalled || this.commandState == null
                 || !this.commandState.recording() || this.commandState.inRenderPass()) {
             return null;
         }
@@ -1409,7 +1410,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // why the tester's black screen came back after that fix with the same VUID (objects bound to an open
             // command buffer destroyed under it). Set here, at the one place the frame's unified buffer begins; the
             // coordinator clears it at submit and on every fallback path.
-            this.frameBufferOpen = true;
+            this.frameBufferOwnerThread = Thread.currentThread();
+        this.frameBufferOpen = true;
             if (VulkanContext.UNIFIED_TRANSFER_PRELUDE) {
                 // Final-form Step 3 (Transfer Prelude): copies still pending from before this frame - the
                 // previous frame's tail production and anything filed between frames - are recorded at the
@@ -1571,6 +1573,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.funnel.passAreaHeight = this.funnel.targetHeight;
         // Open the unified frame buffer for this frame: recordings coalesce into it unconditionally - no
         // target carries a semaphore contract any more (Stage 2 submit unification).
+        this.frameBufferOwnerThread = Thread.currentThread();
         this.frameBufferOpen = true;
         // The frame's slot is final here (the slot wait and the ring slot reset are both above): the batch
         // wiring takes it for its staging adapter and opens the frame's first capture segment (S5-2).
@@ -1689,6 +1692,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 // Falling back to a direct submit mid-frame: the partially recorded frame buffer is ended above and
                 // armed by its own slot fence like any ordinary submission, so the flag's story ends here.
                 this.frameBufferOpen = (false);
+            this.frameBufferOwnerThread = null;
             }
             // Direct present path: when the frame renders into a borrowed swapchain image, the first
             // submission that touches it waits on the borrow's acquire semaphore - the presentation
@@ -1763,6 +1767,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.mainCoalescedPassOpen = false;
             this.commandState.reset();
             this.frameBufferOpen = (false);
+            this.frameBufferOwnerThread = null;
             // The discarded recording never reaches the queue, so a W2-16 deferred release owed on it dies
             // with it (the rollback form); recording it into a buffer that is about to be reset would be a
             // barrier for draws that will never exist.
@@ -1868,6 +1873,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // The re-entry the head clear guarded against is the defensive second call from the present path,
             // which arrives after this call returns and still finds the flag false (Q12-3).
             this.frameBufferOpen = (false);
+            this.frameBufferOwnerThread = null;
             if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
                 this.failImmediateSubmits--;
                 throw new IllegalStateException("injected immediate submit failure before queue ownership");
@@ -3530,6 +3536,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * Cleared at the frame's boundary submit and at every mid-frame reset path.
      */
     boolean frameBufferOpen;
+    volatile Thread frameBufferOwnerThread;
 
     /**
      * Whether the window being recorded moved the frame image into its attachment layout.
@@ -3665,10 +3672,42 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
         int slot = this.nextProducerSlot;
         this.fullFrameRenderThread.awaitSlotAvailable(slot);
+        if (this.scheduler.isPending(slot)) {
+            long deferredToken = this.slotDeferredTokens[slot];
+            if (deferredToken != 0L) {
+                org.soutalab.facet.vulkan.hal.FrameTimeline timeline = this.context.frameTimeline();
+                if (timeline != null) {
+                    long timelineValue = this.context.facet$timelineValueForDeferredToken(deferredToken);
+                    if (timelineValue == 0L) {
+                        this.context.facet$flushBatchedSubmits();
+                        timelineValue = this.context.facet$timelineValueForDeferredToken(deferredToken);
+                    }
+                    if (timelineValue > 0L && timeline.completedValue() < timelineValue) {
+                        timeline.awaitValue(timelineValue, IDLE_TIMEOUT_NANOS);
+                    }
+                } else {
+                    this.fullFrameRenderThread.awaitIdle();
+                }
+            }
+        }
         this.deferredProducerSlot = slot;
         this.activeDeferredPacket = new FullFrameRenderThread.DeferredFramePacket(
                 this.frameId, slot, this::executeDeferredPacket);
         this.deferredFrameActive = true;
+    }
+
+    void submitAsyncTexturePatchBatch(VulkanGlTexture texture, VulkanGlTexture.DeferredPatchBatch batch) {
+        if (texture == null || batch == null || batch.count <= 0) {
+            return;
+        }
+        FullFrameRenderThread.DeferredFramePacket packet =
+                new FullFrameRenderThread.DeferredFramePacket(-1L, -1, this::executeDeferredPacket);
+        FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_TEXTURE_PATCH_BATCH_END);
+        op.patchTexture = texture;
+        op.patchBatch = batch;
+        packet.addOp(op);
+        texture.noteAsyncPatchBatchQueued();
+        this.fullFrameRenderThread.submit(packet);
     }
 
     void flushDeferredFrameAndAwaitIdle(String reason) {
@@ -3696,7 +3735,7 @@ public void setLastFrameReachedQueue(boolean reached) {
     void executeDeferredPacket(FullFrameRenderThread.DeferredFramePacket packet) {
         this.workerRecordingFrameId = packet.frameId;
         try {
-            if (this.presentSwapchain != null && !this.frameBufferOpen) {
+            if (packet.slot >= 0 && this.presentSwapchain != null && !this.frameBufferOpen) {
                 this.presentSwapchain.facet$ensureBorrowedFrameImage();
             }
             FullFrameRenderThread.Op hoistedCullOp = null;
@@ -3756,6 +3795,20 @@ public void setLastFrameReachedQueue(boolean reached) {
                         if (this.frameBufferOpen) {
                             this.owner.facet$finishFrameBuffer();
                             this.presentSwapchain.facet$presentDeferredFrameOnWorker(packet.frameId);
+                        }
+                    }
+                    case FullFrameRenderThread.OP_TEXTURE_PATCH_BATCH_END -> {
+                        try {
+                            if (op.patchTexture != null && op.patchBatch != null) {
+                                op.patchTexture.submitDetachedPatchBatch(op.patchBatch);
+                            }
+                        } finally {
+                            if (op.patchTexture != null) {
+                                op.patchTexture.noteAsyncPatchBatchFinished();
+                            }
+                        }
+                        if (this.fullFrameRenderThread != null) {
+                            this.fullFrameRenderThread.animPacketsExecuted++;
                         }
                     }
                     default -> {
@@ -4219,6 +4272,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.noteStalled();
                     // The abandon-path flag clear, as on the fence path below (bughunt LANE-05 #3).
                     this.frameBufferOpen = false;
+                    this.frameBufferOwnerThread = null;
                     this.funnel.frameTarget.abandonFrame("frame slot timeline timed out");
                     // The stalled frame's pack seat closes with it (D7 seat ruling:
                     // endNativeFrame on every exit path, GPU stall included).
@@ -4233,6 +4287,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.reports.record("waitForSlot(" + slot + "): vkWaitSemaphores returned " + result);
                     this.noteStalled();
                     this.frameBufferOpen = false;
+                    this.frameBufferOwnerThread = null;
                     this.funnel.frameTarget.abandonFrame("frame slot timeline wait failed: " + result);
                     // The failed frame's pack seat closes with it (D7 seat ruling, as on the
                     // timeout branch above: endNativeFrame on every exit path - BH1-3, this
@@ -4338,6 +4393,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 // flag behind its owner's back and the next beginCommands took the new-begin path into a
                 // "nested begin" failure (bughunt LANE-05 #3).
                 this.frameBufferOpen = false;
+                this.frameBufferOwnerThread = null;
                 this.funnel.frameTarget.abandonFrame("frame slot fence timed out");
                 // The stalled frame's pack seat closes with it (D7 seat ruling:
                 // endNativeFrame on every exit path, GPU stall included).
@@ -4353,6 +4409,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 this.noteStalled();
                 // The abandon-path flag clear, as in the timeout branch above (bughunt LANE-05 #3).
                 this.frameBufferOpen = false;
+                this.frameBufferOwnerThread = null;
                 this.funnel.frameTarget.abandonFrame("frame slot fence failed: " + result);
                 // The failed frame's pack seat closes with it (D7 seat ruling, as on the
                 // timeout branch above: endNativeFrame on every exit path - BH1-3, this

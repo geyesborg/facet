@@ -1219,7 +1219,13 @@ final class CopyReadSide {
             // Direct present path: the frame's swapchain borrow is established here, on the render path,
             // so it exists before the frame's first pass records against the target (a no-op while a
             // borrow is live or a recording is open).
-            present.facet$ensureBorrowedFrameImage();
+            // Wave 20: when FullFrameRenderThread is active, calling ensureBorrowedFrameImage() from the
+            // Client thread between frames (before beginDeferredFrameIfEligible) forces an awaitIdle
+            // stall on every frame; both executeDeferredPacket() (worker) and beginFrame() (sync)
+            // already call ensureBorrowedFrameImage() right before opening the frame recording.
+            if (frame.fullFrameRenderThread == null || frame.fullFrameRenderThread.isCurrentThreadWorker()) {
+                present.facet$ensureBorrowedFrameImage();
+            }
             return true;
         }
         if (funnel.frameTarget != null && funnel.facet$recordingOpen()) {

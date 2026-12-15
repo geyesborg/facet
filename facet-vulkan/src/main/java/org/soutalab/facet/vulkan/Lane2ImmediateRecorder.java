@@ -5664,11 +5664,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /** {@return whether a queued batch for this target samples the published outline image}. */
+    private boolean isReplayWorker() {
+        return this.replayExplicitGroups != null
+                && this.frame != null
+                && this.frame.fullFrameRenderThread != null
+                && this.frame.fullFrameRenderThread.isCurrentThreadWorker();
+    }
+
     boolean facet$queuedForTargetUsesPublished(long target) {
         if (this.presentSwapchain.publishedChainOutput == null || this.presentSwapchain.publishedChainTexture == 0) {
             return false;
         }
-        for (ImmediateGroup group : this.immediateGroups) {
+        java.util.List<ImmediateGroup> list = isReplayWorker() ? this.replayExplicitGroups : this.immediateGroups;
+        for (int i = 0, n = list.size(); i < n; i++) {
+            ImmediateGroup group = list.get(i);
             if (group.target == target && group.texture == this.presentSwapchain.publishedChainTexture) {
                 return true;
             }
@@ -5802,6 +5811,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.animationBatchGlId = glTextureId;
         this.animationBatchPending = true;
         VulkanGlTexture texture = this.textureRegistry.existing(glTextureId);
+        if (texture != null && texture.hasPendingAsyncPatchBatch() && this.frame != null) {
+            this.frame.flushDeferredFrameAndAwaitIdle("anim-async-overlap");
+        }
         if (texture != null && texture.beginPatchBatch()) {
             this.animationBatchTexture = texture;
         }
@@ -5813,10 +5825,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.animationBatchGlId = 0;
         this.animationBatchPending = false;
         if (texture != null) {
-            // The patch batch's submission: one submit per tick, and the only Vulkan call the animation pass makes
-            // that can block. `anim` holds the whole pass, so this name says whether the submit is the pass's cost.
-            // Wave 17: drain FullFrameRenderThread before texture.endPatchBatch() records/submits
-            // on VulkanContext from the client thread (only 20x/s on ticks, preventing VkCommandPool/pendingBatch races).
+            // Wave 20: when FullFrameRenderThread is enabled and the batch is purely deferred
+            // (no VkCommandBuffer opened on Client thread), detach the tiny region snapshot and
+            // hand recording/submission to FullFrameRenderThread. Eliminates the 20Hz client-thread
+            // awaitIdle stall while preserving strict FIFO queue ordering before the next frame.
+            if (this.frame != null && FullFrameRenderThread.ENABLED
+                    && this.frame.fullFrameRenderThread != null
+                    && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()) {
+                VulkanGlTexture.DeferredPatchBatch detached = texture.tryDetachDeferredPatchBatch();
+                if (detached != null) {
+                    if (detached.count > 0) {
+                        this.frame.submitAsyncTexturePatchBatch(texture, detached);
+                    }
+                    return;
+                }
+            }
+            // Fallback when a command buffer was already opened on Client thread or async render is off.
             if (this.frame != null) {
                 this.frame.flushDeferredFrameAndAwaitIdle("anim-upload");
             }
@@ -5898,6 +5922,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         FramePassTimings.begin("animMirror");
         try {
             this.dynamicTexturePixelCache.remove(target);
+            if (this.frame != null && this.animationBatchTexture != null && target == this.animationBatchGlId) {
+                long estBytes = (long) width * (long) height * 6L;
+                if (this.animationBatchTexture.hasPendingAsyncPatchBatch()
+                        || this.animationBatchTexture.wouldStagingWrap(estBytes)) {
+                    this.frame.flushDeferredFrameAndAwaitIdle("anim-staging-wrap");
+                }
+            }
             announced = this.textureRegistry.announceFullPixels(target, data, width, height, x, y);
             if (announced) {
                 if (this.animationBatchPending && this.animationBatchTexture == null
@@ -11239,12 +11270,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // #1121: Snapshot the world depth into the vanilla Hi-Z pyramid here, before
         // setupOverlayRendering() clears depth and before HUD/GuiIngameMenu draw into
-        // the frame target.
+        // the frame target. On deferred frames, recordPreHandWorldHiZ() already queued
+        // OP_PRE_HAND_HIZ on FullFrameRenderThread; calling recordWorldPassHiZBuild()
+        // directly on the Client thread would race the worker's commandState and trigger
+        // a mid-frame sync-closeMainPass bailout, so only the counter is bumped there.
         if (this.frame != null) {
             if (this.frame.deferredFrameActive) {
                 this.frame.worldEndHiZClientCallsDuringDeferred++;
+            } else {
+                this.frame.facet$recordWorldPassHiZBuild();
             }
-            this.frame.facet$recordWorldPassHiZBuild();
         }
     }
 
@@ -16465,6 +16500,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.currentGroupUsed && this.currentGroupTexture == texture) {
             return true;
         }
+        if (this.frame != null && this.frame.fullFrameRenderThread != null
+                && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                && !this.frame.fullFrameRenderThread.isIdle()) {
+            return true;
+        }
         if (facet$listSamplesTexture(this.immediateGroups, texture)
                 || facet$listSamplesTexture(this.frame.retiredImmediateGroups, texture)
                 || facet$listSamplesTexture(this.keptImmediateGroups, texture)) {
@@ -19922,6 +19962,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     int countGroupsForTarget(long targetIdentity) {
+        if (isReplayWorker()) {
+            java.util.List<ImmediateGroup> list = this.replayExplicitGroups;
+            int count = 0;
+            for (int i = 0, n = list.size(); i < n; i++) {
+                ImmediateGroup group = list.get(i);
+                if (group.target == targetIdentity && !group.mesh.isEmpty()) {
+                    count++;
+                }
+            }
+            return count;
+        }
         if (this.immediateGroups.isEmpty()) {
             return 0;
         }
@@ -19929,7 +19980,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return this.cachedCountValue;
         }
         int count = 0;
-        for (ImmediateGroup group : this.immediateGroups) {
+        for (int i = 0, n = this.immediateGroups.size(); i < n; i++) {
+            ImmediateGroup group = this.immediateGroups.get(i);
             if (group.target == targetIdentity && !group.mesh.isEmpty()) {
                 count++;
             }
@@ -24775,6 +24827,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         } else {
             this.modelInstances.draw(this.frame.commandBuffer, run, this.pendingModelTextureSet,
                     this.context.multiDrawIndirectEnabled(), this.pendingModelProjection, this.pendingModelFog);
+            // Model-instance pipelines bake static cullMode and depth-stencil state (no dynamic
+            // CULL_MODE / DEPTH_TEST_ENABLE / DEPTH_WRITE_ENABLE / DEPTH_COMPARE_OP), which per
+            // Vulkan spec invalidates those dynamic states for subsequent dynamic-state pipelines
+            // (VUID-vkCmdDrawIndexed-None-07840 / 07843).
+            this.passCullMode = -1;
+            this.passDepthTest = -1;
+            this.passDepthWrite = -1;
+            this.passDepthCompareOp = -1;
         }
         this.modelBindValid = true;
         this.modelBoundPipeline = run.pipeline.handle;
@@ -27976,9 +28036,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // IMMEDIATE_FLUSH_INDICES, so the bound the threshold exists for was dead. The recompute at the end
                 // of the flush already excludes model runs for the same reason; this is the other half of that rule.
                 // Flight A1's exempt retained groups stand in the same never-counted position, by their stamp.
-                this.pendingImmediateIndices = facet$pendingIndicesAfterDraw(
-                        this.pendingImmediateIndices, group.modelRun != null || group.indexFlushExempt,
-                        mesh.indexCount());
+                if (this.replayExplicitGroups == null) {
+                    this.pendingImmediateIndices = facet$pendingIndicesAfterDraw(
+                            this.pendingImmediateIndices, group.modelRun != null || group.indexFlushExempt,
+                            mesh.indexCount());
+                }
                 this.frame.recordedImmediateGroups.add(group); // until submit success; not freed here
                 if (org.soutalab.facet.vulkan.GpuPassTimingReport.enabled()) {
                     // Format, texture, index count and blend: enough to name which draw a large delta belongs to.
@@ -28051,24 +28113,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // per-target count has to see that the drawn groups left the queue.
             if (this.replayExplicitGroups == null) {
                 facet$retainQueuedImmediateGroups(this.keptImmediateGroups);
+                // The window counter is what is still queued, recomputed here rather than kept by per-group decrements:
+                // groups retired without drawing (stale target, stale world, self-composite) never decremented it, so it
+                // drifted upward, and the per-group model replays - decremented at draw but never counted at accept - had
+                // been hiding the drift. With model replays drawn as instance runs the drift reached the flush threshold
+                // and the window was flushed on almost every offer (leg prof-modelinst-1: 138 windows a frame, not 5).
+                // The counting predicate is the same split the accept addition and the draw subtraction apply, so the
+                // never-counted families (model runs, and flight A1's exempt retained groups) stay out here too.
+                int stillQueued = 0;
+                for (int i = 0; i < groups.size(); i++) {
+                    ImmediateGroup kept = groups.get(i);
+                    if (facet$countsTowardPendingIndices(kept)) {
+                        stillQueued += kept.mesh.indexCount();
+                    }
+                }
+                this.pendingImmediateIndices = stillQueued;
             } else {
                 this.keptImmediateGroups.clear();
             }
-            // The window counter is what is still queued, recomputed here rather than kept by per-group decrements:
-            // groups retired without drawing (stale target, stale world, self-composite) never decremented it, so it
-            // drifted upward, and the per-group model replays - decremented at draw but never counted at accept - had
-            // been hiding the drift. With model replays drawn as instance runs the drift reached the flush threshold
-            // and the window was flushed on almost every offer (leg prof-modelinst-1: 138 windows a frame, not 5).
-            // The counting predicate is the same split the accept addition and the draw subtraction apply, so the
-            // never-counted families (model runs, and flight A1's exempt retained groups) stay out here too.
-            int stillQueued = 0;
-            for (int i = 0; i < groups.size(); i++) {
-                ImmediateGroup kept = groups.get(i);
-                if (facet$countsTowardPendingIndices(kept)) {
-                    stillQueued += kept.mesh.indexCount();
-                }
-            }
-            this.pendingImmediateIndices = stillQueued;
             // Back to the pass's own rectangle: the groups above may have narrowed it, and whatever is drawn after this
             // flush - terrain, another pass, the final blit - expects the target's viewport, not the last GUI batch's.
             if (this.groupViewportNarrowed) {

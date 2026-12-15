@@ -95,25 +95,27 @@ public final class LinearRingAllocator {
      * @throws IllegalStateException    when slices of this allocator are still handed out
      */
     public void reserveHead(long bytes) {
-        if (bytes < 0L || bytes >= this.capacity) {
-            throw new IllegalArgumentException("reserved head must leave room in the slot, was " + bytes
-                    + " of " + this.capacity);
+        synchronized (this) {
+            if (bytes < 0L || bytes >= this.capacity) {
+                throw new IllegalArgumentException("reserved head must leave room in the slot, was " + bytes
+                        + " of " + this.capacity);
+            }
+            if (this.cursor != this.floor || this.holds > 0 || this.resetDeferred) {
+                throw new IllegalStateException("a head can only be reserved while nothing is handed out"
+                        + " (used " + used() + ", holds " + this.holds + ", resetDeferred " + this.resetDeferred + ")");
+            }
+            this.floor = bytes;
+            this.cursor = bytes;
         }
-        if (this.cursor != this.floor || this.holds > 0 || this.resetDeferred) {
-            throw new IllegalStateException("a head can only be reserved while nothing is handed out"
-                    + " (used " + used() + ", holds " + this.holds + ", resetDeferred " + this.resetDeferred + ")");
-        }
-        this.floor = bytes;
-        this.cursor = bytes;
     }
 
     /** {@return how many consumers currently hold slices of this slot}. */
-    public int holds() {
+    public synchronized int holds() {
         return this.holds;
     }
 
     /** {@return whether a confirmed reset is waiting for the last hold to be released}. */
-    public boolean resetDeferred() {
+    public synchronized boolean resetDeferred() {
         return this.resetDeferred;
     }
 
@@ -130,7 +132,7 @@ public final class LinearRingAllocator {
      * @param alignment any positive alignment, a power of two or not
      * @return the slice's offset from the slot's base, or {@code -1} when the slice does not fit in what remains
      */
-    public long alloc(long size, long alignment) {
+    public synchronized long alloc(long size, long alignment) {
         if (size <= 0L) {
             throw new IllegalArgumentException("ring allocation size must be positive, was " + size);
         }
@@ -158,7 +160,7 @@ public final class LinearRingAllocator {
      * Records one more consumer holding slices of this slot. While the count is positive a {@link #reset()} is
      * deferred instead of applied, so the held slices are never overwritten by a later frame's bump.
      */
-    public void hold() {
+    public synchronized void hold() {
         this.holds++;
     }
 
@@ -169,7 +171,7 @@ public final class LinearRingAllocator {
      *
      * @throws IllegalStateException when there is no hold to give back
      */
-    public void release() {
+    public synchronized void release() {
         if (this.holds <= 0) {
             throw new IllegalStateException("ring hold released without a matching hold");
         }
@@ -187,7 +189,7 @@ public final class LinearRingAllocator {
      *
      * @return whether the cursor was zeroed by this call ({@code false} when the reset was deferred to a release)
      */
-    public boolean reset() {
+    public synchronized boolean reset() {
         if (this.holds > 0) {
             this.resetDeferred = true;
             return false;

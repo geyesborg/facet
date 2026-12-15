@@ -1202,6 +1202,12 @@ public final class VulkanGlTexture {
     private long stagingCapacity;
     /** The end of the last staging slice handed out; see {@link #reserveStagingSlice(long)}. */
     private long stagingCursor;
+    /** Active half (0 or 1) of the staging ring once grown to at least targetRingMin (Wave 20). */
+    private int stagingHalf;
+    /** Per-half last deferred upload token so wrapping half A only awaits half B from ~seconds ago. */
+    private final long[] stagingHalfTokens = new long[2];
+    /** Number of detached async patch batches currently queued/recording on FullFrameRenderThread. */
+    private volatile int pendingAsyncPatchBatches;
     private boolean stagingCoherent;
     /**
      * The token of this texture's most recent deferred upload submission - the serial of the batch that carried
@@ -1212,7 +1218,7 @@ public final class VulkanGlTexture {
      * used to cost is gone. (R-56: the token replaced the batch fence the field held before; on a timeline
      * device that batch has no fence.)
      */
-    private long outstandingUploadToken = VK_NULL_HANDLE;
+    private volatile long outstandingUploadToken = VK_NULL_HANDLE;
 
     private boolean deleted;
 
@@ -5648,15 +5654,46 @@ public final class VulkanGlTexture {
      */
     private long reserveStagingSlice(long required) {
         long aligned = (stagingCursor + 15L) & ~15L;
-        if (stagingBuffer != 0L && aligned + required <= stagingCapacity) {
+        long targetRingMin = this.patchBatching ? STAGING_RING_BATCH_MIN_BYTES : STAGING_RING_MIN_BYTES;
+        if (stagingBuffer != 0L && stagingCapacity >= targetRingMin) {
+            long halfCap = (stagingCapacity >>> 1) & ~15L;
+            long halfEnd = this.stagingHalf == 0 ? halfCap : stagingCapacity;
+            if (aligned + required <= halfEnd) {
+                stagingCursor = aligned + required;
+                return aligned;
+            }
+            if (required <= halfCap) {
+                // Wave 20: 2-half staging ring wrap. Submit the active half, stamp its token,
+                // flip to the other half, and await ONLY that other half's older token (already
+                // completed seconds ago -> 0 us non-blocking poll instead of stalling on the
+                // brand-new submission).
+                awaitPendingAsyncPatchBatches();
+                submitPatchBatch();
+                long currentToken = this.outstandingUploadToken;
+                if (currentToken != VK_NULL_HANDLE) {
+                    this.stagingHalfTokens[this.stagingHalf] = currentToken;
+                }
+                this.stagingHalf ^= 1;
+                long otherToken = this.stagingHalfTokens[this.stagingHalf];
+                this.stagingHalfTokens[this.stagingHalf] = VK_NULL_HANDLE;
+                if (otherToken != VK_NULL_HANDLE) {
+                    context.facet$awaitDeferredSubmit(otherToken,
+                            "texture staging half-ring wrap gl=" + glTextureName()
+                                    + " serial=" + this.instanceSerial + " token=" + otherToken);
+                }
+                long newStart = this.stagingHalf == 0 ? 0L : halfCap;
+                stagingCursor = newStart + required;
+                return newStart;
+            }
+        } else if (stagingBuffer != 0L && aligned + required <= stagingCapacity) {
             stagingCursor = aligned + required;
             return aligned;
         }
         // The ring is about to wait, wrap or be replaced: an open patch batch still reads the slices handed out so far,
         // so it goes to the queue first and its fence is the one the wait covers.
+        awaitPendingAsyncPatchBatches();
         submitPatchBatch();
         long capacity = Math.max(required, stagingCapacity);
-        long targetRingMin = this.patchBatching ? STAGING_RING_BATCH_MIN_BYTES : STAGING_RING_MIN_BYTES;
         if (stagingBuffer != 0L && capacity < targetRingMin) {
             capacity = Math.max(required, Math.min(targetRingMin, stagingCapacity * 2L));
         }
@@ -6001,19 +6038,202 @@ public final class VulkanGlTexture {
         }
     }
 
+    /** Snapshot of deferred atlas patch regions handed off to FullFrameRenderThread (Wave 20). */
+    static final class DeferredPatchBatch {
+        final int count;
+        final int depth;
+        final int half;
+        final int[] rects;
+        final long[] offsets;
+
+        DeferredPatchBatch(int count, int depth, int half, int[] rects, long[] offsets) {
+            this.count = count;
+            this.depth = depth;
+            this.half = half;
+            this.rects = rects;
+            this.offsets = offsets;
+        }
+    }
+
+    /** Returns true if reserving {@code requiredBytes} would wrap or grow the staging buffer. */
+    boolean wouldStagingWrap(long requiredBytes) {
+        if (this.stagingBuffer == 0L) {
+            return true;
+        }
+        long aligned = (this.stagingCursor + 15L) & ~15L;
+        long targetRingMin = this.patchBatching ? STAGING_RING_BATCH_MIN_BYTES : STAGING_RING_MIN_BYTES;
+        if (this.stagingCapacity >= targetRingMin) {
+            long halfCap = (this.stagingCapacity >>> 1) & ~15L;
+            long halfEnd = this.stagingHalf == 0 ? halfCap : this.stagingCapacity;
+            return aligned + requiredBytes > halfEnd;
+        }
+        return aligned + requiredBytes > this.stagingCapacity;
+    }
+
+    boolean hasPendingAsyncPatchBatch() {
+        return this.pendingAsyncPatchBatches > 0;
+    }
+
+    void noteAsyncPatchBatchQueued() {
+        this.pendingAsyncPatchBatches++;
+    }
+
+    void noteAsyncPatchBatchFinished() {
+        this.pendingAsyncPatchBatches = Math.max(0, this.pendingAsyncPatchBatches - 1);
+    }
+
+    private void awaitPendingAsyncPatchBatches() {
+        while (this.pendingAsyncPatchBatches > 0) {
+            Thread.onSpinWait();
+        }
+    }
+
+    /**
+     * Detaches a purely-deferred patch batch (no open VkCommandBuffer yet) so FullFrameRenderThread
+     * can record and submit it without stalling the Client thread on {@code awaitIdle}.
+     * Returns a batch with {@code count == 0} when the tick had no sprite updates to submit, or
+     * {@code null} when a command buffer was already opened on the Client thread (caller falls back
+     * to synchronous {@link #endPatchBatch()}).
+     */
+    DeferredPatchBatch tryDetachDeferredPatchBatch() {
+        if (this.patchBatch != null) {
+            return null;
+        }
+        int count = this.deferredCount;
+        int depth = this.deferredDepth;
+        this.deferredCount = 0;
+        this.deferredDepth = 0;
+        this.regionDeferring = false;
+        this.patchBatching = false;
+        if (count == 0) {
+            return new DeferredPatchBatch(0, 0, this.stagingHalf, null, null);
+        }
+        int[] rectsCopy = java.util.Arrays.copyOf(this.deferredRects, count * 5);
+        long[] offsetsCopy = java.util.Arrays.copyOf(this.deferredOffsets, count);
+        return new DeferredPatchBatch(count, depth, this.stagingHalf, rectsCopy, offsetsCopy);
+    }
+
+    /** Records and submits a detached patch batch on FullFrameRenderThread. */
+    void submitDetachedPatchBatch(DeferredPatchBatch batch) {
+        if (batch == null || batch.count <= 0 || this.deleted || this.image == VK_NULL_HANDLE
+                || this.stagingBuffer == VK_NULL_HANDLE) {
+            return;
+        }
+        VkCommandBuffer commandBuffer = context.beginCommands();
+        facet$trace("submitDetachedPatchBatch count=" + batch.count + " depth=" + batch.depth, commandBuffer);
+        boolean recorded = false;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            int depth = batch.depth;
+            int count = batch.count;
+            int[] rects = batch.rects;
+            long[] offsets = batch.offsets;
+            VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+            barrier.get(0).sType$Default()
+                    .srcAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT
+                            | VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                    .image(image);
+            barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, depth, 0, 1);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(commandBuffer, SAMPLING_STAGES | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+            if (this.deferredLevelCounts.length < depth) {
+                this.deferredLevelCounts = new int[depth];
+            }
+            int[] levelCounts = this.deferredLevelCounts;
+            for (int level = 0; level < depth; level++) {
+                levelCounts[level] = 0;
+            }
+            int maxRegions = 0;
+            for (int i = 0; i < count; i++) {
+                int lvl = rects[i * 5];
+                if (lvl >= 0 && lvl < depth) {
+                    int next = ++levelCounts[lvl];
+                    if (next > maxRegions) {
+                        maxRegions = next;
+                    }
+                }
+            }
+            if (maxRegions > 0) {
+                VkBufferImageCopy.Buffer copies = this.deferredCopyScratch;
+                if (copies == null || copies.capacity() < maxRegions) {
+                    VkBufferImageCopy.Buffer fresh = VkBufferImageCopy.calloc(maxRegions);
+                    if (copies != null) {
+                        copies.free();
+                    }
+                    copies = fresh;
+                    this.deferredCopyScratch = copies;
+                }
+                for (int level = 0; level < depth; level++) {
+                    int regions = levelCounts[level];
+                    if (regions == 0) {
+                        continue;
+                    }
+                    copies.clear();
+                    copies.limit(regions);
+                    int k = 0;
+                    for (int i = 0; i < count; i++) {
+                        int r = i * 5;
+                        if (rects[r] != level) {
+                            continue;
+                        }
+                        VkBufferImageCopy copy = copies.get(k++);
+                        copy.bufferOffset(offsets[i]).bufferRowLength(0).bufferImageHeight(0);
+                        copy.imageSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(level)
+                                .baseArrayLayer(0).layerCount(1);
+                        copy.imageOffset().set(rects[r + 1], rects[r + 2], 0);
+                        copy.imageExtent().set(rects[r + 3], rects[r + 4], 1);
+                    }
+                    vkCmdCopyBufferToImage(commandBuffer, stagingBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            copies);
+                }
+            }
+            barrier.get(0).srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                    .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, SAMPLING_STAGES, 0, null, null,
+                    barrier);
+            recorded = true;
+        } finally {
+            if (!recorded) {
+                context.facet$abandonCommands(commandBuffer);
+            }
+        }
+        long token = context.facet$submitDeferred(commandBuffer, 0L);
+        this.outstandingUploadToken = token;
+        if (batch.half == 0 || batch.half == 1) {
+            this.stagingHalfTokens[batch.half] = token;
+        }
+    }
+
     /** Awaits this texture's own last deferred upload, when there is one still unconfirmed. */
     private void awaitOutstandingUpload() {
-        if (this.outstandingUploadToken != VK_NULL_HANDLE) {
-            long token = this.outstandingUploadToken;
-            this.outstandingUploadToken = VK_NULL_HANDLE;
+        awaitPendingAsyncPatchBatches();
+        long maxToken = this.outstandingUploadToken;
+        this.outstandingUploadToken = VK_NULL_HANDLE;
+        for (int h = 0; h < 2; h++) {
+            long ht = this.stagingHalfTokens[h];
+            this.stagingHalfTokens[h] = VK_NULL_HANDLE;
+            if (ht > maxToken) {
+                maxToken = ht;
+            }
+        }
+        this.stagingHalf = 0;
+        if (maxToken != VK_NULL_HANDLE) {
             // The reason names the owner (item 414, hole 6): it is the only text the wait's failure paths print,
             // and the measured detection #2 - a staging-reuse wait reporting DEVICE_LOST - left no record of
             // which texture's upload, or which batch token, it had been waiting on. The GL name is this mirror's
             // last upload's (-1 before any fill, which is itself the answer for a fresh mirror); item 529's
             // instance serial names the mirror even then, which is the case both reported losses actually hit.
-            context.facet$awaitDeferredSubmit(token,
+            context.facet$awaitDeferredSubmit(maxToken,
                     "texture staging reuse gl=" + glTextureName() + " serial=" + this.instanceSerial
-                            + " token=" + token);
+                            + " token=" + maxToken);
         }
     }
 

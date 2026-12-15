@@ -1230,23 +1230,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // (The store's own range releases can keep the bare timeline: their
         // reuse writes are GPU copies, ordered by the queue itself.)
         ChunkRetirement retirement = new ChunkRetirement(stagingPool, staged.chunk());
-        context.facet$registerStagedRetirement(retirement);
         int outcome;
         try {
             outcome = store.uploadStagedCapped(x, y, z, staged, timeline, MAX_SECTIONS);
         } catch (RuntimeException failure) {
             // The store refused by contract (IllegalStateException) or failed
             // midway; copies may already be recorded against the chunk, so the
-            // conservative disposition stands: the registration retires it under
-            // the carrying submission, never for immediate reuse.
+            // conservative disposition stands: register retirement after any
+            // recorded copies so a concurrent flush can never stamp it early.
+            context.facet$registerStagedRetirement(retirement);
             staged.markConsumed();
             throw failure;
         }
         staged.markConsumed();
-        if (outcome != TerrainSectionStore.UPLOAD_OK) {
-            // A refusal recorded no copy that reads the chunk: cancel the
-            // registration and hand the chunk straight back.
-            context.facet$cancelStagedRetirement(retirement);
+        if (outcome == TerrainSectionStore.UPLOAD_OK) {
+            context.facet$registerStagedRetirement(retirement);
+        } else {
+            // A refusal recorded no copy that reads the chunk: hand it straight back.
             stagingPool.releaseUnused(staged.chunk());
             if (outcome == TerrainSectionStore.UPLOAD_REFUSED_CAP) {
                 refusedUploads.incrementAndGet();

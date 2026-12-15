@@ -4482,7 +4482,7 @@ public final class VulkanContext {
      * <p>
      * Render thread only.
      */
-    public void uploadFromBuffer(VulkanBuffer target, long destinationOffset, long sourceBuffer,
+    public synchronized void uploadFromBuffer(VulkanBuffer target, long destinationOffset, long sourceBuffer,
             long sourceOffset, long length, int kind) {
         if (target == null) {
             throw new IllegalArgumentException("target must not be null");
@@ -6259,7 +6259,7 @@ public final class VulkanContext {
      * actually needs, and its timeline value is that completion stated on the counter. (Before R-56 this
      * resolved a fence handle; the token migration re-points it at the batch serial the submit returned.)
      */
-    public long facet$timelineValueForDeferredToken(long token) {
+    public synchronized long facet$timelineValueForDeferredToken(long token) {
         if (this.frameTimeline == null || token == VK_NULL_HANDLE) {
             return 0L;
         }
@@ -8285,9 +8285,19 @@ public final class VulkanContext {
      * flush that consumes the pending batch stamps it. Registering the same instance
      * twice is a no-op. Render thread only, like the recordings it precedes.
      */
-    public void facet$registerStagedRetirement(StagedRetirement retirement) {
+    public synchronized void facet$registerStagedRetirement(StagedRetirement retirement) {
         if (retirement == null) {
             throw new IllegalArgumentException("retirement must not be null");
+        }
+        if (this.pendingUploads.isEmpty()) {
+            long stamp = currentSubmitSequence() + 1L;
+            try {
+                retirement.retireAt(stamp);
+                this.stagedRetirementsStamped++;
+            } catch (RuntimeException | LinkageError failure) {
+                this.stagedRetirementFailures++;
+            }
+            return;
         }
         for (int i = 0, n = this.pendingStagedRetirements.size(); i < n; i++) {
             if (this.pendingStagedRetirements.get(i) == retirement) {
@@ -8303,7 +8313,7 @@ public final class VulkanContext {
      *
      * @return whether the registration was still pending
      */
-    public boolean facet$cancelStagedRetirement(StagedRetirement retirement) {
+    public synchronized boolean facet$cancelStagedRetirement(StagedRetirement retirement) {
         for (int i = 0, n = this.pendingStagedRetirements.size(); i < n; i++) {
             if (this.pendingStagedRetirements.get(i) == retirement) {
                 this.pendingStagedRetirements.remove(i);
