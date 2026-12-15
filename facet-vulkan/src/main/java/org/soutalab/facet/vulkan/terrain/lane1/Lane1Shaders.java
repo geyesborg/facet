@@ -1095,22 +1095,44 @@ public final class Lane1Shaders {
             // Minecraft light source (a held torch, a burning mob, a dropped glowstone): like a
             // placed torch it raises the block-light level to its level minus the distance, the
             // brightest source winning, so it never adds to light already there and takes the
-            // game's own torch colour from the light map. Any other record (a mod's coloured
-            // light) adds its colour with a squared falloff.
+            // game's own torch colour from the light map. A record whose red channel is below
+            // -1.5 is a tinted coloured source (issue #1752, group 4): its brightness follows
+            // the same torch rule - its radius is its level, level minus distance, the
+            // brightest tinted source winning - and only its colour comes from the source,
+            // recovered as (-red - 2, green, blue) and normalised so the level alone sets
+            // the brightness; it never adds on top of other tinted sources or daylight the
+            // way the added mapping does. Any other record (a mod's coloured light in Added
+            // mode) adds its colour with a squared falloff.
             vec3 evaluateLights(uint64_t mask, vec3 relativePos, inout float blockLevel) {
                 vec3 sum = vec3(0.0);
+                float tintedLevel = 0.0;
+                vec3 tintedColor = vec3(0.0);
                 while (mask != 0ul) {
                     int bit = int(findLSB(mask));
                     mask &= mask - 1ul;
                     LightRecord light = lights[bit];
                     if (light.radius <= 0.0) continue;
                     float distance = length(light.position - relativePos);
+                    if (light.color.r < -1.5) {
+                        float candidate = light.radius - distance;
+                        if (candidate > tintedLevel) {
+                            tintedLevel = candidate;
+                            tintedColor = vec3(-light.color.r - 2.0, light.color.g, light.color.b);
+                        }
+                        continue;
+                    }
                     if (light.color.r < 0.0) {
                         blockLevel = max(blockLevel, light.radius - distance);
                         continue;
                     }
                     float attenuation = clamp(1.0 - distance / light.radius, 0.0, 1.0);
                     sum += light.color * (light.intensity * attenuation * attenuation);
+                }
+                if (tintedLevel > 0.0) {
+                    float peak = max(tintedColor.r, max(tintedColor.g, tintedColor.b));
+                    if (peak > 0.0) {
+                        sum += (tintedColor / peak) * (tintedLevel / 15.0);
+                    }
                 }
                 return sum;
             }
