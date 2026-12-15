@@ -16,8 +16,8 @@ layout(location = 1) in float v_FogDistance;
 layout(location = 0) out vec4 fragColor;
 
 // The alpha test, at offset 112 of the push-constant block: Minecraft runs it through glAlphaFunc and cutout content
-// depends on the discard. A threshold of exactly 0 leaves every fragment in, which is what a batch drawn with the
-// test disabled gets.
+// depends on the discard. The comparison function arrives at offset 100 (see facetAlphaPass); 0 there means the test
+// is disabled.
 layout(push_constant) uniform PushConstants {
     mat4 u_ProjectionMatrix;
     // The model view is affine, so only its three rotation/translation columns are passed and the shader rebuilds the
@@ -59,9 +59,28 @@ float facetFogAmount(float distance) {
     return (1.0 - weight) * facet.u_FogColor.a;
 }
 
+/**
+ * BH-03: the GL alpha comparison, so the fragment stops implementing GEQUAL alone. The selector arrives in the spare
+ * {@code u_MvColumn2.y} at offset 100 as the raw GL enum, with 0 meaning "the test is disabled" - no GL enum is 0, so a
+ * reference of 0 stays distinguishable from a disabled test, which the old {@code alphaRef > 0.0} guard conflated.
+ */
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
     vec4 colour = v_Color;
-    if (facet.u_AlphaRef > 0.0 && colour.a < facet.u_AlphaRef) {
+    // A negative reference is the textured families' combine marker; no POSITION_COLOR group carries a combine, and the
+    // old guard never discarded on one, so a negative reference still skips the test here.
+    int alphaFunc = int(facet.u_MvColumn2.y + 0.5);
+    if (facet.u_AlphaRef >= 0.0 && alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, facet.u_AlphaRef)) {
         discard;
     }
     colour.rgb = mix(colour.rgb, facet.u_FogColor.rgb, facetFogAmount(v_FogDistance));
