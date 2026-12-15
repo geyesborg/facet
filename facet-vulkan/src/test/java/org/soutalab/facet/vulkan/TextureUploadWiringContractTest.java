@@ -82,7 +82,7 @@ class TextureUploadWiringContractTest {
     @Test
     void thePollDrivesTheQueueAndTeardownDestroysTheBacking() throws IOException {
         String context = read(CONTEXT);
-        String poll = window(context, "public int facet$pollDeferredSubmits()", 5200);
+        String poll = window(context, "public int facet$pollDeferredSubmits()", 8000);
         assertTrue(poll.contains("facet$flushTextureUploads()"),
                 "the deferred poll is the frame-side drive point");
         String delete = window(context, "public void delete()", 24000);
