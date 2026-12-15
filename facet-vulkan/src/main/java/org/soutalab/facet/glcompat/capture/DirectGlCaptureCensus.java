@@ -19,7 +19,7 @@ private static final java.util.Map<String, java.util.concurrent.atomic.AtomicLon
 private static final java.util.concurrent.atomic.AtomicLong UNKNOWN_SYMBOL_TOTAL =
         new java.util.concurrent.atomic.AtomicLong();
 
-private static void noteUnknownSymbol(String name) {
+public static void noteUnknownSymbol(String name) {
     UNKNOWN_SYMBOL_TOTAL.incrementAndGet();
     ModProfileCensus.noteBreach("unknown symbol " + name);
     java.util.concurrent.atomic.AtomicLong counter = UNKNOWN_SYMBOLS.get(name);
