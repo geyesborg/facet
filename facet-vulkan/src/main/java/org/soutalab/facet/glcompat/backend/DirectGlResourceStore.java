@@ -237,7 +237,7 @@ final class DirectGlResourceStore {
         if (group <= 0) {
             return src;
         }
-        Map<Integer, Integer> store = this.shell.stateTracker.pixelStore;
+        Int2IntOpenHashMap store = this.shell.stateTracker.pixelStore;
         int rowLength = store.getOrDefault(GL_UNPACK_ROW_LENGTH, 0);
         int skipRows = Math.max(0, store.getOrDefault(GL_UNPACK_SKIP_ROWS, 0));
         int skipPixels = Math.max(0, store.getOrDefault(GL_UNPACK_SKIP_PIXELS, 0));
@@ -282,7 +282,7 @@ final class DirectGlResourceStore {
         if (group <= 0) {
             return src;
         }
-        Map<Integer, Integer> store = this.shell.stateTracker.pixelStore;
+        Int2IntOpenHashMap store = this.shell.stateTracker.pixelStore;
         int rowLength = store.getOrDefault(GL_UNPACK_ROW_LENGTH, 0);
         int skipRows = Math.max(0, store.getOrDefault(GL_UNPACK_SKIP_ROWS, 0));
         int skipPixels = Math.max(0, store.getOrDefault(GL_UNPACK_SKIP_PIXELS, 0));
