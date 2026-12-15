@@ -9,11 +9,11 @@ import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
-import java.util.HashMap;
-import java.util.HashSet;
+import it.unimi.dsi.fastutil.ints.Int2IntMap;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import org.joml.Matrix4f;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
@@ -45,9 +45,13 @@ final class DirectGlFramebufferController {
     private final DirectGlRuntime shell;
 
     private int nextFramebuffer = 1;
-    final Map<Integer, DirectGlRecords.Framebuffer> framebuffers = new HashMap<>();
+    // Primitive maps, like the neighbouring resource stores: framebuffers.get(boundId)
+    // runs on every direct-GL draw submit (feedback check, then ensureSinkFramebuffer),
+    // and external ids are guest GL names far outside the Integer cache.
+    final Int2ObjectOpenHashMap<DirectGlRecords.Framebuffer> framebuffers = new Int2ObjectOpenHashMap<>();
     /** Realized sink ids for game/mod FBOs recorded in FramebufferAttachmentTable (#1560). */
-    private final Map<Integer, ExternalFramebufferRef> externalFramebuffers = new HashMap<>();
+    private final Int2ObjectOpenHashMap<ExternalFramebufferRef> externalFramebuffers =
+            new Int2ObjectOpenHashMap<>();
 
     private record ExternalFramebufferRef(long sinkId, long tableVersion, int width, int height) {
     }
@@ -289,10 +293,23 @@ final class DirectGlFramebufferController {
      * maps to it any more. The membership scan runs only on attachment mutations
      * (rare, guest-driven), never on the per-draw membership tests the set serves.
      */
-    private static void dropDetachedId(Set<Integer> attachedIds, Map<Integer, Integer> attachments, Integer id) {
-        if (id != null && !attachments.containsValue(id)) {
+    private static void dropDetachedId(IntOpenHashSet attachedIds, Int2IntOpenHashMap attachments, int id) {
+        if (id != 0 && !attachments.containsValue(id)) {
             attachedIds.remove(id);
         }
+    }
+
+    /** Removes every attachment point naming {@code id}; true when any point was removed. */
+    private static boolean removeAttachmentValue(Int2IntOpenHashMap attachments, int id) {
+        boolean removed = false;
+        var entries = attachments.int2IntEntrySet().iterator();
+        while (entries.hasNext()) {
+            if (entries.next().getIntValue() == id) {
+                entries.remove();
+                removed = true;
+            }
+        }
+        return removed;
     }
 
     private void attachTexture(int fboId, int attachment, int texture, int level) {
@@ -300,16 +317,16 @@ final class DirectGlFramebufferController {
         if (rec == null) {
             return;
         }
-        Integer replacedRenderbuffer = rec.renderbufferAttachments.remove(attachment);
+        int replacedRenderbuffer = rec.renderbufferAttachments.remove(attachment);
         dropDetachedId(rec.attachedRenderbufferIds, rec.renderbufferAttachments, replacedRenderbuffer);
-        Integer replacedTexture;
+        int replacedTexture;
         if (texture == 0) {
             replacedTexture = rec.textureAttachments.remove(attachment);
         } else {
             replacedTexture = rec.textureAttachments.put(attachment, texture);
             rec.attachedTextureIds.add(texture);
         }
-        if (replacedTexture != null && replacedTexture != texture) {
+        if (replacedTexture != 0 && replacedTexture != texture) {
             dropDetachedId(rec.attachedTextureIds, rec.textureAttachments, replacedTexture);
         }
         invalidateFramebuffer(rec);
@@ -320,16 +337,16 @@ final class DirectGlFramebufferController {
         if (rec == null) {
             return;
         }
-        Integer replacedTexture = rec.textureAttachments.remove(attachment);
+        int replacedTexture = rec.textureAttachments.remove(attachment);
         dropDetachedId(rec.attachedTextureIds, rec.textureAttachments, replacedTexture);
-        Integer replacedRenderbuffer;
+        int replacedRenderbuffer;
         if (renderbuffer == 0) {
             replacedRenderbuffer = rec.renderbufferAttachments.remove(attachment);
         } else {
             replacedRenderbuffer = rec.renderbufferAttachments.put(attachment, renderbuffer);
             rec.attachedRenderbufferIds.add(renderbuffer);
         }
-        if (replacedRenderbuffer != null && replacedRenderbuffer != renderbuffer) {
+        if (replacedRenderbuffer != 0 && replacedRenderbuffer != renderbuffer) {
             dropDetachedId(rec.attachedRenderbufferIds, rec.renderbufferAttachments, replacedRenderbuffer);
         }
         invalidateFramebuffer(rec);
@@ -364,7 +381,7 @@ final class DirectGlFramebufferController {
      */
     void detachTextureFromFramebuffers(int textureId) {
         for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
-            if (fbo.textureAttachments.values().removeIf(id -> id == textureId)) {
+            if (removeAttachmentValue(fbo.textureAttachments, textureId)) {
                 fbo.attachedTextureIds.remove(textureId);
                 invalidateFramebuffer(fbo);
             }
@@ -534,11 +551,11 @@ final class DirectGlFramebufferController {
         }
         // GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME (0x8CD1)
         if (pname == 0x8CD1) {
-            Integer texture = rec.textureAttachments.get(attachment);
-            if (texture != null) {
+            int texture = rec.textureAttachments.get(attachment);
+            if (texture != 0) {
                 return texture;
             }
-            return rec.renderbufferAttachments.getOrDefault(attachment, 0);
+            return rec.renderbufferAttachments.get(attachment);
         }
         return 0;
     }
@@ -717,7 +734,7 @@ final class DirectGlFramebufferController {
         DirectGlRecords.Renderbuffer rec = this.shell.resourceStore.renderbuffers.remove(renderbuffer);
         if (rec != null) {
             for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
-                if (fbo.renderbufferAttachments.values().removeIf(id -> id == renderbuffer)) {
+                if (removeAttachmentValue(fbo.renderbufferAttachments, renderbuffer)) {
                     fbo.attachedRenderbufferIds.remove(renderbuffer);
                     invalidateFramebuffer(fbo);
                 }
@@ -811,25 +828,25 @@ final class DirectGlFramebufferController {
         }
         long[] colorSinkIds = new long[highestPoint + 1];
         long depthSinkId = 0L;
-        for (Map.Entry<Integer, Integer> entry : rec.textureAttachments.entrySet()) {
-            long sinkId = sinkTextureId(entry.getValue());
-            if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
+        for (Int2IntMap.Entry entry : rec.textureAttachments.int2IntEntrySet()) {
+            long sinkId = sinkTextureId(entry.getIntValue());
+            if (entry.getIntKey() == GL_DEPTH_ATTACHMENT || entry.getIntKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
                 depthSinkId = sinkId;
-            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0
-                    && entry.getKey() < GL_COLOR_ATTACHMENT0 + 32) {
-                colorSinkIds[entry.getKey() - GL_COLOR_ATTACHMENT0] = sinkId;
+            } else if (entry.getIntKey() >= GL_COLOR_ATTACHMENT0
+                    && entry.getIntKey() < GL_COLOR_ATTACHMENT0 + 32) {
+                colorSinkIds[entry.getIntKey() - GL_COLOR_ATTACHMENT0] = sinkId;
             }
         }
-        for (Map.Entry<Integer, Integer> entry : rec.renderbufferAttachments.entrySet()) {
-            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(entry.getValue().intValue());
+        for (Int2IntMap.Entry entry : rec.renderbufferAttachments.int2IntEntrySet()) {
+            DirectGlRecords.Renderbuffer rb = this.shell.resourceStore.renderbuffers.get(entry.getIntValue());
             if (rb == null) {
                 continue;
             }
-            if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
+            if (entry.getIntKey() == GL_DEPTH_ATTACHMENT || entry.getIntKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
                 depthSinkId = sinkRenderbufferTextureId(rb);
-            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0
-                    && entry.getKey() < GL_COLOR_ATTACHMENT0 + 32) {
-                colorSinkIds[entry.getKey() - GL_COLOR_ATTACHMENT0] = sinkRenderbufferTextureId(rb);
+            } else if (entry.getIntKey() >= GL_COLOR_ATTACHMENT0
+                    && entry.getIntKey() < GL_COLOR_ATTACHMENT0 + 32) {
+                colorSinkIds[entry.getIntKey() - GL_COLOR_ATTACHMENT0] = sinkRenderbufferTextureId(rb);
             }
         }
         updateFramebufferExtent(rec);
