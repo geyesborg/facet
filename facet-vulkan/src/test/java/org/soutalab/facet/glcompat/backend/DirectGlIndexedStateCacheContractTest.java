@@ -8,6 +8,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.glcompat.GLSMBlend;
+import org.soutalab.facet.glcompat.GLSMQueries;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.capture.GlFn;
@@ -31,6 +33,16 @@ final class DirectGlIndexedStateCacheContractTest {
     private static final int MAX = 0x8008;
     private static final int GL_TRUE = 1;
     private static final int GL_FALSE = 0;
+    private static final int ZERO = 0;
+    private static final int ONE = 1;
+    private static final int SRC_ALPHA = 0x0302;
+    private static final int ONE_MINUS_SRC_ALPHA = 0x0303;
+    private static final int GL_BLEND_SRC_RGB = 0x80C9;
+    private static final int GL_BLEND_DST_RGB = 0x80C8;
+    private static final int GL_BLEND_SRC_ALPHA = 0x80CB;
+    private static final int GL_BLEND_DST_ALPHA = 0x80CA;
+    private static final int GL_BLEND_EQUATION = 0x8009;
+    private static final int GL_BLEND_EQUATION_ALPHA = 0x883D;
 
     @Test
     void unindexedColorMaskMatchingTheCacheStillBroadcastsOverIndexedBuffers() throws Exception {
@@ -83,6 +95,69 @@ final class DirectGlIndexedStateCacheContractTest {
         } finally {
             call("glBlendEquation", FUNC_ADD);
             // Direct broadcast so a failing run cannot leak a per-buffer record.
+            tracker().blendEquation(FUNC_ADD);
+            uninstallEntry();
+        }
+    }
+
+    @Test
+    void bufferZeroIndexedBlendFuncUpdatesTheQueryAndKeepsIndexedBuffers() throws Exception {
+        assertTrue(GLStateManager.isCachingEnabled(), "the GLSM cache must be live for this contract");
+        installEntry();
+        try {
+            call("glBlendFuncSeparate", SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+            call("glBlendFuncSeparatei", 2, ZERO, ONE, ZERO, ONE);
+            // Buffer 0 only: the query answers for buffer 0, buffer 2 keeps its factors,
+            // and unwritten buffer 1 stays on the previous factors.
+            call("glBlendFuncSeparatei", 0, ONE, ZERO, SRC_ALPHA, ONE_MINUS_SRC_ALPHA);
+            assertEquals(ONE, GLSMQueries.glGetInteger(GL_BLEND_SRC_RGB));
+            assertEquals(ZERO, GLSMQueries.glGetInteger(GL_BLEND_DST_RGB));
+            assertEquals(SRC_ALPHA, GLSMQueries.glGetInteger(GL_BLEND_SRC_ALPHA));
+            assertEquals(ONE_MINUS_SRC_ALPHA, GLSMQueries.glGetInteger(GL_BLEND_DST_ALPHA));
+            assertArrayEquals(new int[]{ZERO, ONE, ZERO, ONE}, tracker().blendFuncForBuffer(2),
+                    "glBlendFuncSeparatei(0, ...) must not broadcast over buffer 2");
+            assertArrayEquals(new int[]{SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO},
+                    tracker().blendFuncForBuffer(1));
+
+            // The GLSM route directly: same cache/query contract.
+            GLSMBlend.glBlendFuncSeparatei(0, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+            assertEquals(SRC_ALPHA, GLSMQueries.glGetInteger(GL_BLEND_SRC_RGB),
+                    "glGet must answer the buffer-0 indexed write, not the pre-write cache");
+
+            // Same factors as the cache: the unindexed form still broadcasts over buffer 2.
+            call("glBlendFuncSeparate", SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+            assertArrayEquals(new int[]{SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO},
+                    tracker().blendFuncForBuffer(2));
+        } finally {
+            call("glBlendFuncSeparate", SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+            tracker().blendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+            uninstallEntry();
+        }
+    }
+
+    @Test
+    void bufferZeroIndexedBlendEquationUpdatesTheQueryAndKeepsIndexedBuffers() throws Exception {
+        assertTrue(GLStateManager.isCachingEnabled(), "the GLSM cache must be live for this contract");
+        installEntry();
+        try {
+            call("glBlendEquationSeparate", FUNC_ADD, FUNC_ADD);
+            call("glBlendEquationSeparatei", 2, MAX, MAX);
+            call("glBlendEquationSeparatei", 0, FUNC_SUBTRACT, MAX);
+            assertEquals(FUNC_SUBTRACT, GLSMQueries.glGetInteger(GL_BLEND_EQUATION));
+            assertEquals(MAX, GLSMQueries.glGetInteger(GL_BLEND_EQUATION_ALPHA));
+            assertArrayEquals(new int[]{MAX, MAX}, tracker().blendEquationForBuffer(2),
+                    "glBlendEquationSeparatei(0, ...) must not broadcast over buffer 2");
+            assertArrayEquals(new int[]{FUNC_ADD, FUNC_ADD}, tracker().blendEquationForBuffer(1));
+
+            GLSMBlend.glBlendEquationSeparatei(0, FUNC_ADD, FUNC_ADD);
+            assertEquals(FUNC_ADD, GLSMQueries.glGetInteger(GL_BLEND_EQUATION),
+                    "glGet must answer the buffer-0 indexed write, not the pre-write cache");
+
+            // Same pair as the cache: the unindexed form still broadcasts over buffer 2.
+            call("glBlendEquationSeparate", FUNC_ADD, FUNC_ADD);
+            assertArrayEquals(new int[]{FUNC_ADD, FUNC_ADD}, tracker().blendEquationForBuffer(2));
+        } finally {
+            call("glBlendEquation", FUNC_ADD);
             tracker().blendEquation(FUNC_ADD);
             uninstallEntry();
         }

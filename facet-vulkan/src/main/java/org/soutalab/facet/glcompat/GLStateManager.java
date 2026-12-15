@@ -1137,6 +1137,13 @@ public class GLStateManager {
             emittedBlendSrcAlpha(layer, dstRgb, srcAlpha), emittedBlendDstAlpha(layer, dstRgb, dstAlpha));
     }
 
+    /** Indexed form of {@link #issueBlendFunc}: same emitted alpha factors, one buffer. */
+    static void issueBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        final boolean layer = GLSMBlend.isLayerBlending();
+        EXECUTOR.blendFuncSeparatei(buf, srcRgb, dstRgb,
+            emittedBlendSrcAlpha(layer, dstRgb, srcAlpha), emittedBlendDstAlpha(layer, dstRgb, dstAlpha));
+    }
+
     private static int emittedBlendSrcAlpha(boolean layer, int dstRgb, int srcAlpha) {
         if (layer && dstRgb == GL11.GL_ONE) return GL11.GL_ZERO;
         return layer || GLSMConfig.hudCacheOverride ? GL11.GL_ONE : srcAlpha;
