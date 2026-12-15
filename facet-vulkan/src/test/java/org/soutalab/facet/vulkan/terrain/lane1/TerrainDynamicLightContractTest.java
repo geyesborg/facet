@@ -27,7 +27,8 @@ class TerrainDynamicLightContractTest {
         for (String source : List.of(Lane1Shaders.AXIS_VERTEX, Lane1Shaders.GENERAL_VERTEX)) {
             assertFalse(source.contains("+ vec3(0.5)"),
                     "the asymmetric half-block sample offset is removed (CS-4)");
-            assertTrue(source.contains("evaluateLights(d.section, local, relative)"),
+            assertTrue(source.contains("vertexLightMask(d.section, local)")
+                            && source.contains("terrainLight(lightSums, lightMask, relative)"),
                     "the vertex stage evaluates the grid from its section, local and relative terms");
             assertTrue(source.contains("fragFogFactor = evaluateFogFactor(relative);"),
                     "the vertex stage evaluates fog over its camera-relative position");
@@ -49,8 +50,10 @@ class TerrainDynamicLightContractTest {
     void terrainFragmentsConsumeTheDynamicLightVaryingInBothCaptureModes() {
         for (String source : List.of(Lane1Shaders.TERRAIN_FRAGMENT, Lane1Shaders.GENERAL_FRAGMENT,
                 Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE, Lane1Shaders.GENERAL_FRAGMENT_CAPTURE)) {
-            assertTrue(source.contains("texel.rgb * fragColor.rgb"),
-                    "The fragment lighting equation consumes vertex-folded lightmap + dynamic light");
+            assertTrue(source.contains("vec3 shaded = fragColor.rgb;")
+                            && source.contains("texel.rgb * shaded"),
+                    "The fragment lighting equation consumes vertex-folded lightmap + dynamic light,"
+                            + " or lights a merged face itself");
             reflect(source, false);
         }
     }

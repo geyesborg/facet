@@ -72,9 +72,9 @@ class ProdWave21AllocContractTest {
     void frontendRoutesPerFrameSegmentsThroughMappedCache() throws IOException {
         String source = Files.readString(findRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java"));
-        assertTrue(source.contains("mapped(lightBuffer, LightGridBuilder.UBO_BYTES)"),
+        assertTrue(source.contains("mapped(lightBuffers[slot], LightGridBuilder.UBO_BYTES)"),
                 "light segment goes through the cached mapped() helper");
-        assertTrue(source.contains("mapped(maskBuffer, LightGridBuilder.CLUSTER_MASK_BYTES)"),
+        assertTrue(source.contains("mapped(maskBuffers[slot], LightGridBuilder.CLUSTER_MASK_BYTES)"),
                 "mask segment goes through the cached mapped() helper");
         assertTrue(source.contains("mapped(fogBuffers[kind], FOG_BYTES)"),
                 "fog segments go through the cached mapped() helper");

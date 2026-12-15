@@ -1132,11 +1132,15 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 if (level <= 0.0f) {
                     continue;
                 }
+                // A Minecraft light source raises the block-light level like a placed torch
+                // (level minus distance, the brightest wins) instead of adding a colour: the
+                // negative red marks the record for the shader, the radius is the level (the
+                // reach), and the intensity only ranks the lights when the grid is full.
                 float strength = level / 15.0f;
                 lightSlot = appendPrepareLight(lights, lightSlot,
                         cameraX + gathered[i * 4], cameraY + gathered[i * 4 + 1],
-                        cameraZ + gathered[i * 4 + 2], level + 2.0f,
-                        1.0f, 0.92f, 0.78f, strength * strength);
+                        cameraZ + gathered[i * 4 + 2], level,
+                        -1.0f, 0.0f, 0.0f, strength * strength);
             }
         }
         int fogMode = 0;

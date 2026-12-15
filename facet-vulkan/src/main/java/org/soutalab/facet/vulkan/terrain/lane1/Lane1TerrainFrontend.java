@@ -454,10 +454,26 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final int[] dirtySlotVisit = new int[MAX_SECTIONS];
     private int dirtySlotVisitToken;
     private int descCount;
-    private final VulkanHostBuffer lightBuffer;
-    private final VulkanHostBuffer maskBuffer;
-    /** True once {@link #lightBuffer} and {@link #maskBuffer} hold all zeros (avoids 18 KiB WC memset per empty frame). */
-    private boolean lightGridZeroed;
+    /**
+     * The light grid, one copy per frame slot: the CPU writes a frame's grid while the GPU may
+     * still be drawing the frames before it, so a single copy could be rewritten under a frame
+     * in flight. A slot's copy is written when the slot's first terrain program is bound, which
+     * is after the slot's previous frame has finished, like the slot's other per-frame buffers.
+     */
+    private final VulkanHostBuffer[] lightBuffers = new VulkanHostBuffer[FRAME_SLOTS];
+    private final VulkanHostBuffer[] maskBuffers = new VulkanHostBuffer[FRAME_SLOTS];
+    /** True once a slot's light and mask buffers hold all zeros (avoids 18 KiB WC memset per empty frame). */
+    private final boolean[] lightGridZeroed = new boolean[FRAME_SLOTS];
+    /** The prepare a slot's grid was last built for. */
+    private final long[] lightGridPrepare = new long[FRAME_SLOTS];
+    /** Counts prepares; the lights below are the latest prepare's. */
+    private long lightPrepareSeq;
+    /** The latest prepare's lights, copied so the caller may reuse its own records. */
+    private final List<LightGridBuilder.PointLight> preparedLights = new ArrayList<>();
+    private int preparedLightCount;
+    private double lightCenterX;
+    private double lightCenterY;
+    private double lightCenterZ;
     private final GpuOrHostBuffer textureCellBuffer;
     private final GpuOrHostBuffer textureRectBuffer;
     private static final int SORTED_INDEX_MAX_QUADS = 131_072;
@@ -860,10 +876,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             this.sortedIndexBuffers[slot] = new VulkanHostBuffer(context, SORTED_INDEX_BYTES,
                     VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         }
-        this.lightBuffer = new VulkanHostBuffer(context, LightGridBuilder.UBO_BYTES,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        this.maskBuffer = new VulkanHostBuffer(context, LightGridBuilder.CLUSTER_MASK_BYTES,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        for (int slot = 0; slot < FRAME_SLOTS; slot++) {
+            this.lightBuffers[slot] = new VulkanHostBuffer(context, LightGridBuilder.UBO_BYTES,
+                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            this.maskBuffers[slot] = new VulkanHostBuffer(context, LightGridBuilder.CLUSTER_MASK_BYTES,
+                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            this.lightGridPrepare[slot] = -1L;
+        }
         for (int kind = 0; kind < KIND_COUNT; kind++) {
             this.fogBuffers[kind] = new VulkanHostBuffer(context, FOG_BYTES,
                     VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
@@ -1562,20 +1581,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         occlusionManager.onFrameBegin(frameId, this.hiZ && canCull() && hiZValid && hasPrevView,
                 hiZGuarded, camX, camY, camZ);
         stageDescriptors();
-        LightGridBuilder.Result result;
-        if ((lights == null || lights.isEmpty()) && lightGridZeroed) {
-            result = LightGridBuilder.emptyResult(camX, camY, camZ);
-        } else {
-            MemorySegment lightSegment = mapped(lightBuffer, LightGridBuilder.UBO_BYTES);
-            MemorySegment maskSegment = mapped(maskBuffer, LightGridBuilder.CLUSTER_MASK_BYTES);
-            result = LightGridBuilder.build(lights == null ? List.of() : lights, camX, camY, camZ,
-                    lightSegment, maskSegment);
-            lightGridZeroed = (result.lightCount() == 0);
-        }
+        // The grid itself is written into the frame slot's own buffers when the slot's first
+        // terrain program is bound (ensureLightGrid); here the lights are only kept. The grid
+        // origin depends on the camera alone, so it is known now.
+        LightGridBuilder.Result result = LightGridBuilder.emptyResult(camX, camY, camZ);
+        keepPreparedLights(lights, camX, camY, camZ);
         this.gridOriginX = result.originX();
         this.gridOriginY = result.originY();
         this.gridOriginZ = result.originZ();
-        this.lightCount = result.lightCount();
+        this.lightCount = 0;
         // R-105 applied record: the tuple this prepare is about to write into every kind's
         // FogBlock, noted once on the shared fog owner so the terminal summary can show the
         // applied end of the fog chain beside the feed/latch census.
@@ -4853,9 +4867,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkCmdBindDescriptorSets(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS,
                         layout, 0, set, null);
                 ByteBuffer push = stack.malloc(PUSH_BYTES);
+                ensureLightGrid(slot);
                 writePushConstants(push);
+                // The fragment stages read the push block too, to light merged faces.
                 VK10.vkCmdPushConstants(commandBuffer, layout,
-                        VK10.VK_SHADER_STAGE_VERTEX_BIT, 0, push);
+                        VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0, push);
             }
             boundProgram = program;
         }
@@ -4865,6 +4881,51 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public synchronized SelectionMatrixDump.Terrain selectionMatrixSnapshot(SelectionMatrixDump.Viewport viewport) {
         return new SelectionMatrixDump.Terrain(viewProj, cameraSection.x(), cameraSection.y(), cameraSection.z(),
                 cameraSection.fracX(), cameraSection.fracY(), cameraSection.fracZ(), viewport);
+    }
+
+    private void keepPreparedLights(List<LightGridBuilder.PointLight> lights, double camX, double camY,
+                                    double camZ) {
+        int count = lights == null ? 0 : lights.size();
+        for (int i = 0; i < count; i++) {
+            LightGridBuilder.PointLight light = lights.get(i);
+            if (i < preparedLights.size()) {
+                preparedLights.get(i).set(light.x(), light.y(), light.z(), light.radius(),
+                        light.red(), light.green(), light.blue(), light.intensity());
+            } else {
+                preparedLights.add(new LightGridBuilder.PointLight(light.x(), light.y(), light.z(),
+                        light.radius(), light.red(), light.green(), light.blue(), light.intensity()));
+            }
+        }
+        while (preparedLights.size() > count) {
+            preparedLights.remove(preparedLights.size() - 1);
+        }
+        preparedLightCount = count;
+        lightCenterX = camX;
+        lightCenterY = camY;
+        lightCenterZ = camZ;
+        lightPrepareSeq++;
+    }
+
+    /**
+     * Writes the latest prepare's light grid into {@code slot}'s buffers, once per prepare, and
+     * publishes its light count for the push block. Called at a program bind, when the slot's
+     * previous frame has finished with the buffers.
+     */
+    private synchronized void ensureLightGrid(int slot) {
+        if (lightGridPrepare[slot] == lightPrepareSeq) {
+            return;
+        }
+        lightGridPrepare[slot] = lightPrepareSeq;
+        if (preparedLightCount == 0 && lightGridZeroed[slot]) {
+            this.lightCount = 0;
+            return;
+        }
+        MemorySegment lightSegment = mapped(lightBuffers[slot], LightGridBuilder.UBO_BYTES);
+        MemorySegment maskSegment = mapped(maskBuffers[slot], LightGridBuilder.CLUSTER_MASK_BYTES);
+        LightGridBuilder.Result result = LightGridBuilder.build(preparedLights, lightCenterX, lightCenterY,
+                lightCenterZ, lightSegment, maskSegment);
+        lightGridZeroed[slot] = (result.lightCount() == 0);
+        this.lightCount = result.lightCount();
     }
 
     private void writePushConstants(ByteBuffer push) {
@@ -4965,18 +5026,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         bindings.add(new DescriptorBindingPlan.Binding(1, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
         bindings.add(new DescriptorBindingPlan.Binding(2, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
         bindings.add(new DescriptorBindingPlan.Binding(3, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
-        bindings.add(new DescriptorBindingPlan.Binding(4, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
-        bindings.add(new DescriptorBindingPlan.Binding(5, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
-        bindings.add(new DescriptorBindingPlan.Binding(6, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER, fragment, 1));
+        // The light grid (4, 5) and the light-map table (11) are read by the fragment stages
+        // too, which light merged faces near a dynamic light.
         EnumSet<ShaderStage> vertexAndFragment = EnumSet.of(ShaderStage.VERTEX, ShaderStage.FRAGMENT);
+        bindings.add(new DescriptorBindingPlan.Binding(4, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertexAndFragment, 1));
+        bindings.add(new DescriptorBindingPlan.Binding(5, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertexAndFragment, 1));
+        bindings.add(new DescriptorBindingPlan.Binding(6, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER, fragment, 1));
         bindings.add(new DescriptorBindingPlan.Binding(7, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER, vertexAndFragment, 1));
         bindings.add(new DescriptorBindingPlan.Binding(8, DescriptorBindingPlan.Kind.UNIFORM_BUFFER, vertexAndFragment, 1));
         bindings.add(new DescriptorBindingPlan.Binding(9, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
-        // C3-LUT: read by the vertex stage alone (the two built-in vertex
-        // shaders); the fragment stages keep their binding-7 declarations but
-        // do not sample on the built-in path.
+        // C3-LUT: read by the two built-in vertex shaders, and by the fragment
+        // stages for merged faces near a dynamic light; the fragment stages keep
+        // their binding-7 declarations but do not sample it on the built-in path.
         bindings.add(new DescriptorBindingPlan.Binding(LIGHT_LUT_BINDING,
-                DescriptorBindingPlan.Kind.UNIFORM_BUFFER, vertex, 1));
+                DescriptorBindingPlan.Kind.UNIFORM_BUFFER, vertexAndFragment, 1));
         return new DescriptorBindingPlan(bindings);
     }
 
@@ -5345,7 +5408,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPushConstantRange.Buffer range = VkPushConstantRange.calloc(1, stack);
             range.get(0)
-                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT)
+                    .stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT | VK10.VK_SHADER_STAGE_FRAGMENT_BIT)
                     .offset(0)
                     .size(PUSH_BYTES);
             VkPipelineLayoutCreateInfo info = VkPipelineLayoutCreateInfo.calloc(stack)
@@ -5423,9 +5486,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         writes.add(bufferWrite(stack, set, 2, auxSpace.bufferHandle(), AUX_SLAB_BYTES));
                         writes.add(bufferWrite(stack, set, 3, textureCellBuffer.buffer(), TEXTURE_CELL_BYTES));
                         writes.add(bufferWrite(stack, set, 9, textureRectBuffer.buffer(), TEXTURE_RECT_BYTES));
-                        writes.add(bufferWrite(stack, set, 4, lightBuffer.buffer(),
+                        writes.add(bufferWrite(stack, set, 4, lightBuffers[slot].buffer(),
                                 LightGridBuilder.UBO_BYTES));
-                        writes.add(bufferWrite(stack, set, 5, maskBuffer.buffer(),
+                        writes.add(bufferWrite(stack, set, 5, maskBuffers[slot].buffer(),
                                 LightGridBuilder.CLUSTER_MASK_BYTES));
                         writes.add(uniformBufferWrite(stack, set, 8, fogBuffers[kind].buffer(), FOG_BYTES));
                         writes.add(uniformBufferWrite(stack, set, LIGHT_LUT_BINDING,
@@ -5836,8 +5899,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         axisIndices.delete();
         generalIndices.delete();
-        lightBuffer.delete();
-        maskBuffer.delete();
+        for (int slot = 0; slot < FRAME_SLOTS; slot++) {
+            lightBuffers[slot].delete();
+            maskBuffers[slot].delete();
+        }
         if (stagingPool != null) {
             // The frontend close runs after the device has drained (the backend
             // seat's teardown contract), so no retired chunk can still be read.
