@@ -1,5 +1,6 @@
 package org.soutalab.facet.glcompat.capture;
 
+import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.GL_DEPTH_WRITEMASK_CAP;
 import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.setCapability;
 import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.sharedEnabled;
 import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.vulkanBackend;
