@@ -627,6 +627,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return this.colorImage;
     }
 
+    /** {@return the owned colour view, regardless of any live present borrow}. */
+    public long facet$ownedColorView() {
+        checkAlive();
+        return this.colorView;
+    }
+
     /** {@return the borrowed swapchain image while a present borrow is live, or 0 when none is}. */
     public long facet$borrowedColorImage() {
         return hasLivePresentBorrow() ? this.presentBorrow.image() : 0L;
@@ -3531,9 +3537,177 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.context.endCommands(command, "initialize frame image before first sample");
     }
 
+    /**
+     * {@return whether a live present borrow can be materialized into the target's owned SAMPLED
+     * colour image on the active command buffer} (#1494): requires a live borrow whose swapchain
+     * supports {@code TRANSFER_SRC}, valid borrowed/owned handles, an open command buffer outside
+     * any dynamic rendering pass, and positive extent. Pure and static so contract tests pin the
+     * full decision table without a device.
+     */
+    static boolean facet$canMaterializeBorrowToOwned(boolean borrowLive, int swapchainUsage,
+            long borrowedImage, long ownedImage, long ownedView,
+            boolean commandRecording, boolean inRenderPass, int width, int height) {
+        return borrowLive
+                && (swapchainUsage & SwapchainCreateArguments.USAGE_TRANSFER_SRC) != 0
+                && borrowedImage != VK_NULL_HANDLE
+                && ownedImage != VK_NULL_HANDLE
+                && ownedView != VK_NULL_HANDLE
+                && commandRecording
+                && !inRenderPass
+                && width > 0 && height > 0;
+    }
+
+    /**
+     * {@return the Y-flipped source offsets {@code {x0, y0, x1, y1}} for materializing a display-order
+     * borrowed swapchain image into the GL-order owned colour image}: exact inverse of
+     * {@link VulkanSwapchain#presentBlitSourceOffsets}.
+     */
+    static int[] facet$borrowMaterializeSourceOffsets(int width, int height) {
+        return new int[] {0, height, width, 0};
+    }
+
+    /** {@return the destination offsets {@code {x0, y0, x1, y1}} for borrow-to-owned materialization}. */
+    static int[] facet$borrowMaterializeDestOffsets(int width, int height) {
+        return new int[] {0, 0, width, height};
+    }
+
+    /** Instance check delegating to {@link #facet$canMaterializeBorrowToOwned}. */
+    public boolean canMaterializeBorrowToOwned(boolean commandRecording, boolean inRenderPass) {
+        if (this.deleted) {
+            return false;
+        }
+        PresentEngine engine = this.context == null ? null : this.context.presentEngine();
+        int usage = engine == null ? 0 : engine.swapchainUsage();
+        long borrowed = hasLivePresentBorrow() ? this.presentBorrow.image() : VK_NULL_HANDLE;
+        return facet$canMaterializeBorrowToOwned(hasLivePresentBorrow(), usage, borrowed,
+                this.colorImage, this.colorView, commandRecording, inRenderPass, this.width, this.height);
+    }
+
+    /**
+     * Copies the live borrowed present image into this target's owned SAMPLED colour image on
+     * {@code command} with a vertical flip (display-order -> GL-order), leaving the borrowed image
+     * in its prior layout and the owned image in {@code VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+     * (#1494: avoids the 1-frame pure-black {@code borrow-live} publication refusal when a mod
+     * such as Blur samples main on the first frame pause opens).
+     *
+     * @return {@code true} if the owned colour image now holds the materialized frame content
+     */
+    public boolean materializeBorrowedColorToOwned(VkCommandBuffer command) {
+        checkAlive();
+        if (command == null || command.address() == 0L || !canMaterializeBorrowToOwned(true, false)) {
+            return false;
+        }
+        // Close any Lane 3 main dynamic rendering pass held on this buffer before emitting barriers/blit.
+        DirectGlFrameBridge.closeConverterRendering(command);
+        long borrowedImage = this.presentBorrow.image();
+        long ownedImage = this.colorImage;
+        long cmdAddr = command.address();
+        int recordedBorrowed = VulkanGlTexture.recordingLayoutOf(cmdAddr, borrowedImage);
+        int borrowedLayout = recordedBorrowed != VK_IMAGE_LAYOUT_UNDEFINED
+                ? recordedBorrowed : this.colorImageLayout;
+        int recordedOwned = VulkanGlTexture.recordingLayoutOf(cmdAddr, ownedImage);
+        int ownedLayout = recordedOwned != VK_IMAGE_LAYOUT_UNDEFINED
+                ? recordedOwned : this.ownedColorImageLayout;
+        int queueFamily = this.context.queueFamilyIndex();
+        try (MemoryStack stack = stackPush()) {
+            if (borrowedLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                VkImageMemoryBarrier.Buffer toDst = VkImageMemoryBarrier.calloc(1, stack);
+                toDst.get(0).sType$Default()
+                        .image(ownedImage)
+                        .oldLayout(ownedLayout).newLayout(DEPTH_TRANSFER_LAYOUT)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(ownedLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0
+                                : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                        | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT))
+                        .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+                toDst.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(command,
+                        ownedLayout == VK_IMAGE_LAYOUT_UNDEFINED
+                                ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, toDst);
+                VkClearColorValue opaqueBlack = VkClearColorValue.calloc(stack);
+                opaqueBlack.float32(3, 1.0f);
+                VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
+                        .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);
+                vkCmdClearColorImage(command, ownedImage, DEPTH_TRANSFER_LAYOUT, opaqueBlack, range);
+                VkImageMemoryBarrier.Buffer toSampled = VkImageMemoryBarrier.calloc(1, stack);
+                toSampled.get(0).sType$Default()
+                        .image(ownedImage)
+                        .oldLayout(DEPTH_TRANSFER_LAYOUT).newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
+                toSampled.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
+                        0, null, null, toSampled);
+            } else {
+                VkImageMemoryBarrier.Buffer pre = VkImageMemoryBarrier.calloc(2, stack);
+                pre.get(0).sType$Default()
+                        .image(borrowedImage)
+                        .oldLayout(borrowedLayout).newLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT);
+                pre.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                pre.get(1).sType$Default()
+                        .image(ownedImage)
+                        .oldLayout(ownedLayout).newLayout(DEPTH_TRANSFER_LAYOUT)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(ownedLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0
+                                : (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                        | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT))
+                        .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+                pre.get(1).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, pre);
+
+                int[] srcOff = facet$borrowMaterializeSourceOffsets(this.width, this.height);
+                int[] dstOff = facet$borrowMaterializeDestOffsets(this.width, this.height);
+                org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
+                region.get(0).srcSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                region.get(0).srcOffsets().get(0).set(srcOff[0], srcOff[1], 0);
+                region.get(0).srcOffsets().get(1).set(srcOff[2], srcOff[3], 1);
+                region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                region.get(0).dstOffsets().get(0).set(dstOff[0], dstOff[1], 0);
+                region.get(0).dstOffsets().get(1).set(dstOff[2], dstOff[3], 1);
+                vkCmdBlitImage(command, borrowedImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        ownedImage, DEPTH_TRANSFER_LAYOUT, region, VK_FILTER_NEAREST);
+
+                VkImageMemoryBarrier.Buffer post = VkImageMemoryBarrier.calloc(2, stack);
+                post.get(0).sType$Default()
+                        .image(borrowedImage)
+                        .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL).newLayout(borrowedLayout)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_READ_BIT)
+                        .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+                post.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                post.get(1).sType$Default()
+                        .image(ownedImage)
+                        .oldLayout(DEPTH_TRANSFER_LAYOUT).newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                        .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
+                post.get(1).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                BackendCallCounters.noteBarrier();
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
+                        0, null, null, post);
+            }
+        }
+        this.ownedColorImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VulkanGlTexture.noteExternalForeignLayout(command, ownedImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return true;
+    }
+
     public void clearChainPair(long identity, VkCommandBuffer command) {
         Pair pair = existingChainPair(identity);
         if (pair != null) {
+            DirectGlFrameBridge.closeConverterRendering(command);
             pair.clear(command);
         }
     }
@@ -3674,6 +3848,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
         if (pair == null || !pair.exists() || command == null || command.address() == 0L) {
             return false;
         }
+        // Close any Lane 3 main dynamic rendering pass held on this buffer: pair.clearWith records
+        // vkCmdPipelineBarrier + vkCmdClearColorImage/vkCmdClearDepthStencilImage (or MaskedClearDraw's
+        // own vkCmdBeginRendering), all of which are invalid inside an active dynamic rendering pass
+        // (#1494 Blur pause-phase VUID 09553/09554/09556/07891/01181/clear-renderpass).
+        DirectGlFrameBridge.closeConverterRendering(command);
         pair.clearWith(command, mask, rgba, depth, channelMask, facet$maskedClearDraw(), stencilValue);
         return true;
     }
@@ -3712,7 +3891,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     public String chainPairSelfTest(long identity, VkCommandBuffer command) {
         Pair pair = existingChainPair(identity);
-        return pair == null ? "no pair for identity" : pair.selfTest(command);
+        if (pair == null) {
+            return "no pair for identity";
+        }
+        DirectGlFrameBridge.closeConverterRendering(command);
+        return pair.selfTest(command);
     }
 
     /**

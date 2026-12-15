@@ -1677,7 +1677,8 @@ final class PresentSwapchain {
         // The frame colour image is the one published image whose resting layout is not GENERAL: it rests in
         // COLOR_RENDER_LAYOUT, so its wrapper must be born declaring that layout (q-facet-v040-0404). Every
         // other publication here is a pair or pair-adjacent image under the GENERAL contract.
-        boolean frameImage = funnel.frameTarget != null && image == funnel.frameTarget.colorImage();
+        boolean frameImage = funnel.frameTarget != null && (image == funnel.frameTarget.colorImage()
+                || (funnel.frameTarget instanceof GllessFrameTarget gft && image == gft.facet$ownedColorImage()));
         VulkanGlTexture published = seatOwner.facet$registry().publishExternalImage(glTextureName, image, view,
                 width, height, facet$publishedDeclaredLayout(frameImage));
         if (published == null) {

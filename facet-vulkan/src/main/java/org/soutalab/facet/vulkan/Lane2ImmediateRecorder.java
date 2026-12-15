@@ -10521,52 +10521,62 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 }
             }
         }
-        long image;
-        long view;
+        long image = 0L;
+        long view = 0L;
         if ("frame-image".equals(route)) {
-            // Main-colour sampling (blackness fix A): this route hands the frame's own colour image out
+            // Main-colour sampling (blackness fix A + #1494): this route hands the frame's own colour image out
             // as a sampler input, so note the demand on the latch the borrow decision reads. While the
-            // frame target holds a live present borrow, refuse this one publication instead of handing
-            // out the borrowed image: it was created without SAMPLED usage, so publishing it puts an
-            // unsampleable image into sampler descriptors (VUID-VkWriteDescriptorSet-descriptorType-00337)
-            // and the sampling chain composites undefined content over the world it sampled. The refusal
-            // is the borrow closure PostChainBridge applies to a main-reading chain over a live borrow,
-            // placed at the one entry both sampling paths share - prepareImmediateUncached and
-            // ModPrograms.facet$modSamplerTexture both resolve through here - and it lasts one frame:
-            // from the next frame the borrow is bypassed on the latch above and this route publishes the
-            // target's own SAMPLED image.
+            // frame target holds a live present borrow, materialize the borrowed image into the target's
+            // owned SAMPLED colour image (Y-flipped display-order -> GL-order) so this frame samples the
+            // real world instead of refusing and letting a multi-pass chain (such as Blur on pause open)
+            // composite a 1-frame pure-black intermediate over main. When materialization is unavailable
+            // (e.g. a swapchain without TRANSFER_SRC or a call while inside a render pass), fall back to
+            // the one-frame borrow closure; from the next frame the borrow is bypassed on the latch above.
             this.mainColorSampled = true;
+            boolean materializedBorrow = false;
             if (this.frameTarget instanceof GllessFrameTarget gllessTarget
                     && gllessTarget.hasLivePresentBorrow()) {
-                this.mainColorSampledBorrowClosedFrame = this.frame.frameId;
-                if (this.fboPublishRefusalLogs < 16) {
-                    this.fboPublishRefusalLogs++;
-                    System.out.println("[Facet] FACET_FBO_PUBLISH_REFUSED name=" + glTextureName
-                            + " reason=borrow-live identity=0x" + Long.toHexString(identity)
-                            + " (the frame samples its own colour over a borrowed present image;"
-                            + " publication refused for this frame, borrows bypass from the next)");
+                if (this.frame.commandBuffer != null
+                        && gllessTarget.canMaterializeBorrowToOwned(
+                                this.frame.commandState.recording(),
+                                this.frame.commandState.inRenderPass())
+                        && gllessTarget.materializeBorrowedColorToOwned(this.frame.commandBuffer)) {
+                    image = gllessTarget.facet$ownedColorImage();
+                    view = gllessTarget.facet$ownedColorView();
+                    materializedBorrow = true;
+                } else {
+                    this.mainColorSampledBorrowClosedFrame = this.frame.frameId;
+                    if (this.fboPublishRefusalLogs < 16) {
+                        this.fboPublishRefusalLogs++;
+                        System.out.println("[Facet] FACET_FBO_PUBLISH_REFUSED name=" + glTextureName
+                                + " reason=borrow-live identity=0x" + Long.toHexString(identity)
+                                + " (the frame samples its own colour over a borrowed present image;"
+                                + " publication refused for this frame, borrows bypass from the next)");
+                    }
+                    return false;
                 }
-                return false;
             }
-            if (this.frameTarget == null) {
-                if (this.fboPublishRefusalLogs < 16) {
-                    this.fboPublishRefusalLogs++;
-                    System.out.println("[Facet] FACET_FBO_PUBLISH_REFUSED name=" + glTextureName
-                            + " reason=frame-target-null identity=0x" + Long.toHexString(identity));
+            if (!materializedBorrow) {
+                if (this.frameTarget == null) {
+                    if (this.fboPublishRefusalLogs < 16) {
+                        this.fboPublishRefusalLogs++;
+                        System.out.println("[Facet] FACET_FBO_PUBLISH_REFUSED name=" + glTextureName
+                                + " reason=frame-target-null identity=0x" + Long.toHexString(identity));
+                    }
+                    return false;
                 }
-                return false;
+                if (this.frameTarget instanceof GllessFrameTarget gllessTarget) {
+                    // The owned image may never have been transitioned: while every frame borrowed it
+                    // sat in UNDEFINED, and the first publication back on it would hand a sampler an
+                    // image no submitted command buffer has moved out of its initial layout
+                    // (VUID-vkCmdDraw-None-09600). The bootstrap completes inside the call, before the
+                    // handles below are taken, and is a no-op in every settled state - the chain-pair
+                    // route's initializeChainPairForSampling is the same shape one branch down.
+                    gllessTarget.initializeFrameImageForSampling();
+                }
+                image = this.frameTarget.colorImage();
+                view = this.frameTarget.colorView();
             }
-            if (this.frameTarget instanceof GllessFrameTarget gllessTarget) {
-                // The owned image may never have been transitioned: while every frame borrowed it
-                // sat in UNDEFINED, and the first publication back on it would hand a sampler an
-                // image no submitted command buffer has moved out of its initial layout
-                // (VUID-vkCmdDraw-None-09600). The bootstrap completes inside the call, before the
-                // handles below are taken, and is a no-op in every settled state - the chain-pair
-                // route's initializeChainPairForSampling is the same shape one branch down.
-                gllessTarget.initializeFrameImageForSampling();
-            }
-            image = this.frameTarget.colorImage();
-            view = this.frameTarget.colorView();
         } else {
             GllessFrameTarget offTarget = offTargetTarget();
             if (offTarget == null) {
@@ -22603,6 +22613,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 boolean submitted = false;
                 try {
                     this.frame.beginFrame(false);
+                    // Close any Lane 3 main dynamic rendering pass held on this buffer before
+                    // recording image-level clear barriers/clears (#1494 Blur pause-phase VUIDs).
+                    DirectGlFrameBridge.closeConverterRendering(this.frame.commandBuffer);
                     // Outside a render pass by construction: vkCmdClearColorImage/vkCmdClearDepthStencilImage plus
                     // the pair's own acquire/clear-attachment barriers.
                     if (pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth,
