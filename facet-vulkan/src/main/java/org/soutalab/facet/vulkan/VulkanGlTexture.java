@@ -191,7 +191,7 @@ public final class VulkanGlTexture {
     /** GL names to dump; empty means every texture, which a per-frame light map would flood. */
     private static final String MIRROR_DUMP_IDS = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorDumpIds", "");
     /** Parsed once: it was split on every dumped upload because the property is a comma list. */
-    private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet MIRROR_DUMP_ID_SET = parseIds(MIRROR_DUMP_IDS);
+    private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet MIRROR_DUMP_ID_SET = VulkanGlTexturePoison.parseIds(MIRROR_DUMP_IDS);
     /** Dumps written so far, so a long run cannot fill the disk with the same 16x16 light map. */
     private static long mirrorDumpsWritten;
     /** Distinct images dumped; the dump runs inside the frame, so its cost has to stay out of the fixture's timing. */
@@ -205,62 +205,6 @@ public final class VulkanGlTexture {
      */
     private static final int MIRROR_DUMP_MAX_PIXELS = 300000;
 
-    /**
-     * GL names whose mirrored pixels are replaced by a flat colour, as {@code id=AARRGGBB,id=AARRGGBB}.
-     * <p>
-     * The one question the frame cannot otherwise answer: whether a draw samples <em>this</em> image. The content of the
-     * mirror is proven by the dump above, so if the terrain is still black while this image holds the atlas, either the
-     * descriptor names another image or the black comes from what multiplies the sample. Painting the mirror magenta and
-     * looking at the frame separates those two, which no amount of reading the code can.
-     */
-    private static final String MIRROR_POISON = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorPoison");
-
-    /**
-     * GL names whose mirror is filled with ONE flat colour, as {@code id=AARRGGBB,id=AARRGGBB}.
-     * <p>
-     * Not the same instrument as {@link #MIRROR_POISON}: that one is a per-texel checkerboard of the colour and its
-     * inverse, which is what detects a degenerate texture mapping but also lets the sample land on the inverse -
-     * and the inverse of white is black, so a light map poisoned that way can zero the whole shading term and hide the
-     * answer. This one writes the same colour over every texel of level 0 (the mip chain is blitted from it, so every
-     * level is flat too) and is sticky across every write path, which is what makes "does this draw sample that image"
-     * a question with only two possible answers.
-     */
-    private static final String MIRROR_POISON_FLAT = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorPoisonFlat");
-
-    /** {@return the one colour to fill this texture's mirror with, or 0 to write the real pixels}. */
-    private static int flatPoisonFor(int glTextureId) {
-        return FLAT_POISONS.get(glTextureId);
-    }
-
-    /** {@return the flat colour to write instead of this texture's pixels, or 0 to write the real ones}. */
-    private static int poisonFor(int glTextureId) {
-        return POISONS.get(glTextureId);
-    }
-
-    private static final it.unimi.dsi.fastutil.ints.Int2IntMap POISONS = parseColours(MIRROR_POISON);
-    private static final it.unimi.dsi.fastutil.ints.Int2IntMap FLAT_POISONS = parseColours(MIRROR_POISON_FLAT);
-
-    /** Parses {@code id=RRGGBB,id=...} once; this used to split the property on every upload. */
-    private static it.unimi.dsi.fastutil.ints.Int2IntMap parseColours(String spec) {
-        it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap colours = new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
-        if (spec == null || spec.isEmpty()) {
-            return colours;
-        }
-        for (String part : spec.split(",")) {
-            int equals = part.indexOf('=');
-            if (equals <= 0) {
-                continue;
-            }
-            try {
-                colours.put(Integer.parseInt(part.substring(0, equals).trim()),
-                        (int) Long.parseLong(part.substring(equals + 1).trim(), 16));
-            } catch (NumberFormatException ignored) {
-                // A malformed entry names no texture; the real pixels are written.
-            }
-        }
-        return colours;
-    }
-
     /** The flat colour the last upload of this object was told to write, or 0 for the real pixels. */
     private int poisonColour;
 
@@ -269,7 +213,7 @@ public final class VulkanGlTexture {
 
     /** GL names whose mirror is filled with an x/y coordinate ramp instead of their pixels; see copyToImage. */
     private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet encodeIds =
-            parseIds(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorEncode"));
+            VulkanGlTexturePoison.parseIds(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorEncode"));
     /** The GL name of this object's last upload, so the encoding rule can be applied to it. */
     private int encodeLabel = -1;
 
@@ -298,20 +242,6 @@ public final class VulkanGlTexture {
         this.encodeLabel = glTextureId;
     }
 
-    private static it.unimi.dsi.fastutil.ints.IntOpenHashSet parseIds(String spec) {
-        it.unimi.dsi.fastutil.ints.IntOpenHashSet ids = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
-        if (spec == null || spec.isEmpty()) {
-            return ids;
-        }
-        for (String part : spec.split(",")) {
-            try {
-                ids.add(Integer.parseInt(part.trim()));
-            } catch (NumberFormatException ignored) {
-                // A malformed entry names no texture.
-            }
-        }
-        return ids;
-    }
 
     /**
      * The recorded layout of each mip level.
@@ -1937,8 +1867,8 @@ public final class VulkanGlTexture {
         requireOwned("an upload from a GL texture");
         // Where the pixels come from: there is no context to read back, so they come from the upload the game itself
         // made, which the stub kept. readGlLevel0 answers with exactly that captured level.
-        this.poisonColour = poisonFor(glTextureId);
-        this.flatPoisonColour = flatPoisonFor(glTextureId);
+        this.poisonColour = VulkanGlTexturePoison.poisonFor(glTextureId);
+        this.flatPoisonColour = VulkanGlTexturePoison.flatPoisonFor(glTextureId);
         this.encodeLabel = glTextureId;
         // Every write the pixels came through was numbered, so "did the level change" answers in O(1): equal serial
         // means identical bytes, and the read of the captured surface plus the FNV pass over it - which is what this
@@ -3177,8 +3107,8 @@ public final class VulkanGlTexture {
         // The poisons are STICKY: they are set here and never cleared, so a later write through any path - the
         // announced image, the captured surface, a readback - cannot put the real pixels back and make a poisoned run
         // look like a run that never sampled this image. Measured at draw time is the only measurement that counts.
-        this.poisonColour = poisonFor(glTextureId);
-        this.flatPoisonColour = flatPoisonFor(glTextureId);
+        this.poisonColour = VulkanGlTexturePoison.poisonFor(glTextureId);
+        this.flatPoisonColour = VulkanGlTexturePoison.flatPoisonFor(glTextureId);
         this.encodeLabel = glTextureId;
         return uploadFromImage(pixelWidth, pixelHeight, rgba);
     }
