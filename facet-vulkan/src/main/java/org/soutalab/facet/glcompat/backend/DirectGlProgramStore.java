@@ -9,7 +9,7 @@ import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
-import java.util.HashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -55,8 +55,12 @@ final class DirectGlProgramStore {
      * retained-state stacks relies on monotonicity).
      */
     private int nextObject = 1;
-    final Map<Integer, DirectGlRecords.Shader> shaders = new HashMap<>();
-    final Map<Integer, DirectGlRecords.Program> programs = new HashMap<>();
+    // Primitive-keyed like the neighbouring resource stores (textures, buffers,
+    // vertex arrays): programs.get(currentProgram) runs on every direct-GL draw
+    // and on every uniform write, ids are monotonic and quickly pass the
+    // Integer cache, so the boxed form allocated a key per lookup.
+    final Int2ObjectOpenHashMap<DirectGlRecords.Shader> shaders = new Int2ObjectOpenHashMap<>();
+    final Int2ObjectOpenHashMap<DirectGlRecords.Program> programs = new Int2ObjectOpenHashMap<>();
     int currentProgram;
     /**
      * The program the guest itself last selected with {@code glUseProgram} (0 = the
