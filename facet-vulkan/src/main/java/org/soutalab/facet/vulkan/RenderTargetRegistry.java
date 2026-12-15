@@ -210,38 +210,42 @@ public final class RenderTargetRegistry {
         return this.mainIdentity;
     }
 
-    private static final ThreadLocal<Long> REPLAY_IDENTITY = new ThreadLocal<>();
-    private volatile boolean replayIdentityActive;
+    private static final class ReplayIdentitySlot {
+        boolean active;
+        long value;
+    }
 
-    /** Wave 15: pins {@link #currentIdentity()} / {@link #currentIsMain()} on the replay worker thread. */
+    // Latched once per replay thread (never cleared to null) so Client thread never suffers
+    // MESI cache-line invalidations from FullFrameRenderThread toggling replay state.
+    private volatile Thread replayIdentityThread;
+    private final ReplayIdentitySlot replayIdentitySlot = new ReplayIdentitySlot();
+
+    /** Wave 15/18: pins {@link #currentIdentity()} / {@link #currentIsMain()} on the replay worker thread. */
     void installReplayIdentity(long identity) {
-        REPLAY_IDENTITY.set(identity);
-        this.replayIdentityActive = true;
+        this.replayIdentitySlot.value = identity;
+        this.replayIdentitySlot.active = true;
+        Thread current = Thread.currentThread();
+        if (this.replayIdentityThread != current) {
+            this.replayIdentityThread = current;
+        }
     }
 
     void clearReplayIdentity() {
-        REPLAY_IDENTITY.remove();
-        this.replayIdentityActive = false;
+        this.replayIdentitySlot.active = false;
     }
 
     /** {@return the identity bound right now}. */
     public long currentIdentity() {
-        if (this.replayIdentityActive) {
-            Long override = REPLAY_IDENTITY.get();
-            if (override != null) {
-                return override;
-            }
+        if (Thread.currentThread() == this.replayIdentityThread && this.replayIdentitySlot.active) {
+            return this.replayIdentitySlot.value;
         }
         return this.currentIdentity;
     }
 
     /** {@return whether the current bind is the renderer's main target}. */
     public boolean currentIsMain() {
-        if (this.replayIdentityActive) {
-            Long override = REPLAY_IDENTITY.get();
-            if (override != null) {
-                return override == this.mainIdentity && this.mainIdentity != Long.MIN_VALUE;
-            }
+        if (Thread.currentThread() == this.replayIdentityThread && this.replayIdentitySlot.active) {
+            return this.replayIdentitySlot.value == this.mainIdentity && this.mainIdentity != Long.MIN_VALUE;
         }
         return this.currentIsMain;
     }

@@ -51,13 +51,18 @@ public final class GLSMVertexInput {
 
     // ---- cleanroom helpers (q-1347): substantive-core plumbing, own expression ----
 
+    private static volatile int lastWarnedUntrackedClientCap = Integer.MIN_VALUE;
+
     /** Shared enable/disable body for a conventional client array. */
     private static void setClientState(int cap, boolean enabled, String verb) {
         rejectExitCapture();
         final int conv = VAOManager.pnameToConventional(cap, ctx().clientActiveTextureUnit);
         if (conv < 0) {
-            warnOnce("client-state-" + cap, verb + "(0x{}) is not a client array GLSM tracks; ignoring",
-                Integer.toHexString(cap));
+            if (cap != lastWarnedUntrackedClientCap) {
+                lastWarnedUntrackedClientCap = cap;
+                warnOnce("client-state-" + cap, verb + "(0x{}) is not a client array GLSM tracks; ignoring",
+                    Integer.toHexString(cap));
+            }
             return;
         }
         ctx().vaos.applyConventionalEnabled(conv, enabled);

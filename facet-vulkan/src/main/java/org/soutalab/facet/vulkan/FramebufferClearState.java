@@ -12,12 +12,16 @@ package org.soutalab.facet.vulkan;
  */
 public final class FramebufferClearState {
     private static final FramebufferClearState CURRENT = new FramebufferClearState();
-    private static final ThreadLocal<FramebufferClearState> REPLAY_OVERRIDE = new ThreadLocal<>();
-    private static volatile boolean replayOverrideActive;
+    private static final class ReplayOverrideSlot {
+        FramebufferClearState snapshot;
+    }
+
+    private static volatile Thread replayThread;
+    private static final ReplayOverrideSlot REPLAY_SLOT = new ReplayOverrideSlot();
 
     public static FramebufferClearState current() {
-        if (replayOverrideActive) {
-            FramebufferClearState override = REPLAY_OVERRIDE.get();
+        if (Thread.currentThread() == replayThread) {
+            FramebufferClearState override = REPLAY_SLOT.snapshot;
             if (override != null) {
                 return override;
             }
@@ -25,17 +29,20 @@ public final class FramebufferClearState {
         return CURRENT;
     }
 
-    /** Installs a thread-local snapshot for worker-thread replay (Wave 15). */
+    /** Installs a worker-thread snapshot for replay (Wave 15/18, zero ThreadLocal on client thread). */
     static void installReplayOverride(FramebufferClearState snapshot) {
         if (snapshot != null) {
-            REPLAY_OVERRIDE.set(snapshot);
-            replayOverrideActive = true;
+            REPLAY_SLOT.snapshot = snapshot;
+            Thread current = Thread.currentThread();
+            if (replayThread != current) {
+                replayThread = current;
+            }
         }
     }
 
-    /** Clears the thread-local replay snapshot on the worker thread (Wave 15). */
+    /** Clears the replay snapshot on the worker thread (Wave 15/18). */
     static void clearReplayOverride() {
-        REPLAY_OVERRIDE.remove();
+        REPLAY_SLOT.snapshot = null;
     }
 
     /**

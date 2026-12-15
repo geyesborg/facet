@@ -28,8 +28,12 @@ public final class FramebufferAttachmentTable {
     private final Map<Integer, Integer> depthTextureByFbo = new HashMap<Integer, Integer>();
     private final Map<Integer, Integer> fboByDepthTexture = new HashMap<Integer, Integer>();
     private long version;
+    private final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap colorLookupCache =
+            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+    private long colorLookupCacheVersion = -1L;
 
     private FramebufferAttachmentTable() {
+        this.colorLookupCache.defaultReturnValue(-1);
     }
 
     public void attachColor(int framebuffer, int slot, int texture) {
@@ -150,25 +154,43 @@ public final class FramebufferAttachmentTable {
      */
     public int framebufferForColorTexture(int texture) {
         if (texture == 0) return 0;
-        Integer cached = this.fboByColorTexture.get(texture);
-        if (cached != null && this.attachesColor(cached.intValue(), texture)) return cached.intValue();
-        this.fboByColorTexture.remove(texture);
-        for (Map.Entry<Integer, Integer> entry : this.colorTextureByFbo.entrySet()) {
-            if (entry.getValue().intValue() == texture) {
-                this.fboByColorTexture.put(texture, entry.getKey());
-                return entry.getKey().intValue();
-            }
+        if (this.colorTextureByFbo.isEmpty() && this.colorSlotsByFbo.isEmpty()) return 0;
+        if (this.colorLookupCacheVersion == this.version) {
+            int hit = this.colorLookupCache.get(texture);
+            if (hit >= 0) return hit;
+        } else {
+            this.colorLookupCache.clear();
+            this.colorLookupCacheVersion = this.version;
         }
-        for (Map.Entry<Integer, int[]> entry : this.colorSlotsByFbo.entrySet()) {
-            int[] slots = entry.getValue();
-            for (int slot = 1; slot < slots.length; slot++) {
-                if (slots[slot] == texture) {
+        int result = 0;
+        Integer cached = this.fboByColorTexture.get(texture);
+        if (cached != null && this.attachesColor(cached.intValue(), texture)) {
+            result = cached.intValue();
+        } else {
+            if (cached != null) this.fboByColorTexture.remove(texture);
+            for (Map.Entry<Integer, Integer> entry : this.colorTextureByFbo.entrySet()) {
+                if (entry.getValue().intValue() == texture) {
                     this.fboByColorTexture.put(texture, entry.getKey());
-                    return entry.getKey().intValue();
+                    result = entry.getKey().intValue();
+                    break;
+                }
+            }
+            if (result == 0) {
+                outer:
+                for (Map.Entry<Integer, int[]> entry : this.colorSlotsByFbo.entrySet()) {
+                    int[] slots = entry.getValue();
+                    for (int slot = 1; slot < slots.length; slot++) {
+                        if (slots[slot] == texture) {
+                            this.fboByColorTexture.put(texture, entry.getKey());
+                            result = entry.getKey().intValue();
+                            break outer;
+                        }
+                    }
                 }
             }
         }
-        return 0;
+        this.colorLookupCache.put(texture, result);
+        return result;
     }
 
     /** The depth twin of {@link #framebufferForColorTexture(int)}. */

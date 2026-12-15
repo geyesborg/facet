@@ -12,6 +12,7 @@ import org.soutalab.facet.core.DebugProps;
  */
 public final class PeriodicLog {
     public static final boolean ENABLED = DebugProps.bool("facet.debug.periodicLogs");
+    private static final boolean PROPERTY_SET = System.getProperty("facet.debug.periodicLogs") != null;
 
     /**
      * The video settings screen's override, or null when unset: the property above stays
@@ -31,7 +32,7 @@ public final class PeriodicLog {
         // A launch line that named the property keeps the last word: the settings
         // bridge pushes the config's value (default off) at startup, and that push
         // must not silently cancel a -D a leg or a support launch set on purpose.
-        if (System.getProperty("facet.debug.periodicLogs") != null) {
+        if (PROPERTY_SET) {
             return ENABLED;
         }
         Boolean override = enabledOverride;

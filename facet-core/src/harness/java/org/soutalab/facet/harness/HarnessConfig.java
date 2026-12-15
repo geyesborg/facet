@@ -61,6 +61,8 @@ public final class HarnessConfig {
      * {@code facet.debug.*} switches (see the class javadoc) are read directly at their call sites.
      */
     private static final String MASTER_PROPERTY = "facet.validation";
+    private static final java.util.concurrent.ConcurrentHashMap<String, String[]> LEGACY_KEY_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private HarnessConfig() {
     }
@@ -80,11 +82,16 @@ public final class HarnessConfig {
         if (!enabled()) {
             return null;
         }
-        String value = System.getProperty("facet.vulkan." + key);
+        String[] pair = LEGACY_KEY_CACHE.get(key);
+        if (pair == null) {
+            pair = new String[] { "facet.vulkan." + key, "facet.validation." + key };
+            LEGACY_KEY_CACHE.putIfAbsent(key, pair);
+        }
+        String value = System.getProperty(pair[0]);
         if (value != null) {
             return value;
         }
-        return System.getProperty("facet.validation." + key);
+        return System.getProperty(pair[1]);
     }
 
     /** A key's configured value: the harness file first, then the legacy command-line spellings. */
