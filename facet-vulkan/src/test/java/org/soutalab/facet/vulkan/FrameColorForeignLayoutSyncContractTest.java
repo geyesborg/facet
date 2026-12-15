@@ -131,54 +131,51 @@ class FrameColorForeignLayoutSyncContractTest {
 
     @Test
     void deviceBoundColorTransitionSitesWireForeignLedgerSync() throws IOException {
-        String targetSource = Files.readString(findRepoFile(MAIN + "GllessFrameTarget.java"));
+        String targetSource = Files.readString(findRepoFile(MAIN + "GllessFrameTarget.java")).replace("\r\n", "\n");
 
         String acquire = methodSlice(targetSource,
-                "public void recordAcquireBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {", 2500);
+                "public void recordAcquireBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {", 3000);
         assertTrue(acquire.contains("noteColorImageLayout(commandBuffer, COLOR_RENDER_LAYOUT);"),
                 "recordAcquireBarriers must sync COLOR_RENDER_LAYOUT to the foreign ledger");
 
         String release = methodSlice(targetSource,
-                "public void recordReleaseBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {", 1500);
+                "public void recordReleaseBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {", 2000);
         assertTrue(release.contains("if (this.colorImageLayout == COLOR_RENDER_LAYOUT)"),
                 "recordReleaseBarriers must not clobber a non-render colorImageLayout");
         assertTrue(release.contains("noteColorImageLayout(commandBuffer, COLOR_RENDER_LAYOUT);"),
                 "recordReleaseBarriers must sync COLOR_RENDER_LAYOUT when already in render layout");
 
         String toTransfer = methodSlice(targetSource,
-                "private void recordGameClearsToTransfer(VkCommandBuffer command, boolean color, boolean depth) {", 2200);
+                "private void recordGameClearsToTransfer(VkCommandBuffer command, boolean color, boolean depth) {", 3000);
         assertTrue(toTransfer.contains("VulkanGlTexture.noteExternalForeignLayout(command, colorImage(), DEPTH_TRANSFER_LAYOUT);"),
                 "recordGameClearsToTransfer must note DEPTH_TRANSFER_LAYOUT for colorImage()");
 
         String clearToAttach = methodSlice(targetSource,
-                "private void recordClearToAttachment(VkCommandBuffer command, boolean color, boolean depth) {", 2200);
+                "private void recordClearToAttachment(VkCommandBuffer command, boolean color, boolean depth) {", 3000);
         assertTrue(clearToAttach.contains("VulkanGlTexture.noteExternalForeignLayout(command, colorImage(), COLOR_RENDER_LAYOUT);"),
                 "recordClearToAttachment must note COLOR_RENDER_LAYOUT for colorImage()");
 
         String bootstrap = methodSlice(targetSource,
-                "public void initializeFrameImageForSampling() {", 2500);
+                "public void initializeFrameImageForSampling() {", 3500);
         assertTrue(bootstrap.contains("noteColorImageLayout(command, DEPTH_TRANSFER_LAYOUT);"),
                 "initializeFrameImageForSampling must note DEPTH_TRANSFER_LAYOUT");
         assertTrue(bootstrap.contains("noteColorImageLayout(command, COLOR_RENDER_LAYOUT);"),
                 "initializeFrameImageForSampling must note COLOR_RENDER_LAYOUT");
 
-        String presentSource = Files.readString(findRepoFile(MAIN + "PresentSwapchain.java"));
+        String presentSource = Files.readString(findRepoFile(MAIN + "PresentSwapchain.java")).replace("\r\n", "\n");
         assertTrue(presentSource.contains("VulkanGlTexture.noteExternalConfirmedForeignLayout(\n"
-                        + "                            funnel.frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT);")
-                        || presentSource.replace("\r\n", "\n").contains(
-                        "VulkanGlTexture.noteExternalConfirmedForeignLayout(\n"
-                                + "                            funnel.frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT);"),
+                        + "                            funnel.frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT);"),
                 "composed present must update the confirmed foreign layout after presentImage submits");
 
         String walk = methodSlice(presentSource,
-                "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,", 6500);
+                "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,", 10000);
         assertTrue(walk.contains("funnel.frameTarget.noteColorImageLayout(entryValue.samplingLayout());"),
                 "sampling walk must report SHADER_READ_ONLY_OPTIMAL back to frameTarget");
         assertTrue(walk.contains("entryValue.ensureHandBackLayout(frame.commandBuffer, GllessFrameTarget.COLOR_RENDER_LAYOUT);"),
                 "attach hand-back walk must return frame colour image to COLOR_RENDER_LAYOUT, not GENERAL");
 
-        String coordSource = Files.readString(findRepoFile(MAIN + "FrameCoordinator.java"));
-        assertTrue(coordSource.replace("\r\n", "\n").contains(
+        String coordSource = Files.readString(findRepoFile(MAIN + "FrameCoordinator.java")).replace("\r\n", "\n");
+        assertTrue(coordSource.contains(
                 "gllessTarget.noteColorImageLayout(this.commandBuffer,\n"
                         + "                            org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);"),
                 "direct-present fold must sync PRESENT_SRC_KHR through the command-bearing overload");
