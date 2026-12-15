@@ -118,6 +118,13 @@ public final class FacetLightCache {
      */
     private static final float[] MIRROR_SOURCES = new float[DynamicLightService.MAX_LIGHTS * 4];
 
+    /**
+     * Scratch for the entity path's snapshot copy (issue #1752, group 5). Only ever touched
+     * inside {@link #entityBrightness}, which is gated to the client main thread on its cache
+     * path, exactly like the funnel's scratch.
+     */
+    private static final float[] ENTITY_SOURCES = new float[DynamicLightService.MAX_LIGHTS * 4];
+
     static {
         COMBINED.defaultReturnValue(ABSENT);
         BRIGHTNESS.defaultReturnValue(ABSENT);
@@ -404,6 +411,69 @@ public final class FacetLightCache {
     }
 
     /**
+     * The strongest dynamic contribution at an exact point, kept fractional (issue #1752,
+     * group 5): per source {@code level - distance}, the maximum over sources, or 0 when no
+     * source contributes. Unlike {@link #raiseCombinedLight} - whose packed combined format
+     * only carries integer levels, so its floor is honest there - the entity brightness path
+     * answers a float, so an entity standing between two light levels no longer brightens in
+     * whole-level steps as it moves.
+     */
+    static double fractionalDynamicLevel(double px, double py, double pz,
+            float[] sources, int count) {
+        double best = 0.0D;
+        for (int i = 0; i < count; i++) {
+            double level = sources[i * 4 + 3];
+            if (level <= best) {
+                continue;
+            }
+            double dx = sources[i * 4] - px;
+            double dy = sources[i * 4 + 1] - py;
+            double dz = sources[i * 4 + 2] - pz;
+            double contribution = level - Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (contribution > best) {
+                best = contribution;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Raises a vanilla entity brightness by the fractional dynamic level at the entity's exact
+     * position (issue #1752, group 5), kept pure so the rule is unit-testable: the vanilla
+     * brightness is a light-brightness-table entry for an integer level, so the level is
+     * recovered by inverting the (monotonic) table, raised to the fractional contribution when
+     * that is stronger, and mapped back through the table with linear interpolation between
+     * the neighbouring integer entries. The raise is a maximum - never an addition, never a
+     * lowering - and a position the sources do not reach keeps the vanilla answer untouched.
+     */
+    static float raiseEntityBrightnessFractional(float vanilla, float[] brightnessTable,
+            double px, double py, double pz, float[] sources, int count) {
+        if (count <= 0 || brightnessTable == null || brightnessTable.length < 16) {
+            return vanilla;
+        }
+        double contribution = fractionalDynamicLevel(px, py, pz, sources, count);
+        if (contribution <= 0.0D) {
+            return vanilla;
+        }
+        int level = 0;
+        for (int i = 0; i < 16; i++) {
+            if (brightnessTable[i] <= vanilla + 1.0E-6F) {
+                level = i;
+            }
+        }
+        double effective = Math.max(level, Math.min(contribution, 15.0D));
+        if (effective <= level) {
+            return vanilla;
+        }
+        int lo = (int) Math.floor(effective);
+        if (lo >= 15) {
+            return brightnessTable[15];
+        }
+        double frac = effective - lo;
+        return (float) (brightnessTable[lo] + frac * (brightnessTable[lo + 1] - brightnessTable[lo]));
+    }
+
+    /**
      * The funnel's gate, kept pure and free of Minecraft types so the rule itself is unit-testable:
      * the cache may answer exactly when it is enabled, the caller asked for no lightValue floor,
      * the world is a client world and the call runs on the client main thread (the maps are
@@ -431,18 +501,29 @@ public final class FacetLightCache {
             int x = MathHelper.floor(posX), y = MathHelper.floor(posYEye), z = MathHelper.floor(posZ);
             long key = pack(x, y, z);
             long cached = untag(BRIGHTNESS.getAndMoveToLast(key));
-            if (cached != ABSENT) {
-                return Float.intBitsToFloat((int) cached);
-            }
-            MISS_POS.setPos(x, 0, z);
             float value;
-            if (!world.isBlockLoaded(MISS_POS)) {
-                value = 0.0F;
+            if (cached != ABSENT) {
+                value = Float.intBitsToFloat((int) cached);
             } else {
-                MISS_POS.setY(y);
-                value = world.getLightBrightness(MISS_POS);
+                MISS_POS.setPos(x, 0, z);
+                if (!world.isBlockLoaded(MISS_POS)) {
+                    value = 0.0F;
+                } else {
+                    MISS_POS.setY(y);
+                    value = world.getLightBrightness(MISS_POS);
+                }
+                putBrightness(key, value);
             }
-            putBrightness(key, value);
+            // Issue #1752, group 5: the cached value is the vanilla (integer-level) answer;
+            // the dynamic raise is applied after the cache read, fractionally and at the
+            // entity's exact eye position, so it stays live as sources move and entities no
+            // longer brighten in whole-level steps.
+            int sources = MinecraftDynamicLightService.snapshotSources(world, ENTITY_SOURCES);
+            if (sources > 0) {
+                value = raiseEntityBrightnessFractional(value,
+                        world.provider.getLightBrightnessTable(), posX, posYEye, posZ,
+                        ENTITY_SOURCES, sources);
+            }
             return value;
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("lightCache");

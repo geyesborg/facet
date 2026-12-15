@@ -44,7 +44,7 @@ class DsPerfAppendsSeatPinTest {
                 "the prepare light list is a hoisted field");
         assertTrue(Modifier.isFinal(lights.getModifiers()),
                 "the prepare light list is allocated once, as a final field");
-        assertEquals(32, DynamicLightService.MAX_LIGHTS,
+        assertEquals(64, DynamicLightService.MAX_LIGHTS,
                 "the gathered array is sized 4 floats per light for every light");
     }
 

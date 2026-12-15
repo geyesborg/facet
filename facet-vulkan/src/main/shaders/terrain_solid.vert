@@ -33,9 +33,9 @@
 //                   offset 64 : vec4  u_ChunkFadeParams         x = fade duration ms, y = chunk age ms
 //     binding 1 : sampler2D u_LightTex   (light map, VERTEX stage only)
 //     binding 2 : sampler2D u_BlockTex   (block atlas, FRAGMENT stage only - not declared here)
-//     binding 3 : uniform block "FacetDynamicLights" (std140, 528 bytes) - item 326
-//                   offset  0 : vec4  u_DynamicLightInfo    x = live source count (0..32), yzw = camera position (world)
-//                   offset 16 : vec4  u_DynamicLights[32]   xyz = camera-relative position,
+//     binding 3 : uniform block "FacetDynamicLights" (std140, 1040 bytes) - item 326
+//                   offset  0 : vec4  u_DynamicLightInfo    x = live source count (0..64), yzw = camera position (world)
+//                   offset 16 : vec4  u_DynamicLights[64]   xyz = camera-relative position,
 //                                                         w = light level 0..15
 //     binding 5 : storage buffer "FacetRegionOffsets" (std430, VERTEX stage only) - one vec4
 //                 per region draw of the frame (xyz = region origin minus camera, w unused),
@@ -122,8 +122,8 @@ layout(set = 0, binding = 1) uniform sampler2D u_LightTex; // The light map text
 // zero the raise in main() adds nothing and the lightmap sample is the baked one, unchanged.
 // --------------------------------------------------------------------------------------------
 layout(std140, set = 0, binding = 3) uniform FacetDynamicLights {
-    vec4 u_DynamicLightInfo;  // offset  0: x = live source count (0..32), yzw = camera position (world), yzw = camera position (world)
-    vec4 u_DynamicLights[32]; // offset 16: xyz = camera-relative position, w = light level 0..15
+    vec4 u_DynamicLightInfo;  // offset  0: x = live source count (0..64), yzw = camera position (world), yzw = camera position (world)
+    vec4 u_DynamicLights[64]; // offset 16: xyz = camera-relative position, w = light level 0..15
 } dynLights;
 
 
@@ -259,7 +259,7 @@ float _dynamic_block_light(vec3 position) {
     // Both the sources and this vertex's position are camera-relative (see above), so the
     // position is used as-is; subtracting the header camera here would count it twice.
     vec3 relativePosition = position;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < 64; i++) {
         if (i >= count) {
             break;
         }

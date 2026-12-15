@@ -58,7 +58,7 @@ layout(set = 0, binding = 1) uniform sampler2D u_LightTex;
 
 layout(std140, set = 0, binding = 3) uniform FacetDynamicLights {
     vec4 u_DynamicLightInfo;
-    vec4 u_DynamicLights[32];
+    vec4 u_DynamicLights[64];
 } dynLights;
 
 layout(std430, set = 0, binding = 6) readonly buffer FacetSectionDescs {
@@ -124,7 +124,7 @@ float _dynamic_block_light(vec3 position) {
     float level = 0.0;
     int count = int(dynLights.u_DynamicLightInfo.x + 0.5);
     vec3 relativePosition = position;
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < 64; i++) {
         if (i >= count) {
             break;
         }
