@@ -171,88 +171,28 @@ JitPack builds the `forge122` subproject with JDK 25. Its Maven publication uses
 
 ## Performance
 
-Frame rates measured with Facet's own benchmark legs. Reference figures are pinned
-values measured once under the same conditions.
+Measured 2026-12-15 on an AMD Radeon RX 6400 (RADV NAVI24), validation layers
+off, `bench-overworld` at render distance 4; Facet is PR #1775. In vanilla,
+Facet beat Celeritas on p50 frame time in an interleaved A/B: 0.2831 ms
+against 0.2963 ms. With shader packs, Facet beat Demonica 0.9.1 on p50 in both
+packs — BSL v10.1.8 by 24.1% and ComplementaryReimagined r5.9.3 by 20.7%. BSL
+in flight ran at static-scene frame times; the large spike in the
+validation-on run of that scene was validation-layer overhead, absent with
+validation off.
 
-### AMD Radeon RX 6400 / Intel UHD Graphics 630 — 1280×720, measured 2026-12-10
-
-Latest results, from the `perf/2x-mega-push` optimization series (merged as PR #961).
-One machine (OptiPlex 3060) with both GPUs; generated world at render distance 12,
-in flight (the project's G4 benchmark form); validation layers and present readback
-off (speed form). Pack rows are median (p50) terrain GPU time — p50 is the typical
-frame — with the measured frame rate alongside. The project's target ("2x") is half
-the pinned reference frame time: Demonica (OpenGL) for the packs, measured once
-under the same conditions and pinned. Vanilla is frame-interval p50.
-
-| GPU | Scene | Facet | 2x target (half the pinned Demonica frame time) |
-| --- | --- | ---: | ---: |
-| RX 6400 | BSL v10.1.8 | 3.04 ms p50, 328.4 FPS | ≤ 3.085 ms |
-| RX 6400 | ComplementaryReimagined r5.9.3 | 4.4 ms p50, 226.1 FPS | ≤ 4.470 ms |
-| UHD 630 | BSL v10.1.8 | 22.5 ms p50, 44.5 FPS | ≤ 22.788 ms |
-| UHD 630 | ComplementaryReimagined r5.9.3 | 45.0 ms p50, 22.2 FPS | ≤ 47.637 ms |
-| RX 6400 | Vanilla | 0.5 ms interval p50, 1,830.5 FPS | ≤ 0.6 ms (see below) |
-
-All four shader-pack rows meet the 2x target on both GPUs. UHD 630 vanilla is
-not listed: it has no established measurement on the current build yet. The
-vanilla comparison against Celeritas has since been settled by a direct
-head-to-head measurement instead of the pinned line; see the next section.
-
-### AMD Radeon RX 6400 — head-to-head vs Celeritas, measured 2026-12-15
-
-Interleaved A/B on one machine (RX 6400, RADV NAVI24): Facet (PR #1775) and
-Celeritas measured alternately under identical conditions — validation layers
-off (speed form), `bench-overworld` scene at render distance 4, vanilla static.
-Figures are warm p50 frame time with the measured frame rate alongside. The
-conditions differ from the table above (render distance 4 here, 12 there), so
-the two sets of numbers are not directly comparable.
-
-| Run | Facet | Celeritas |
-| --- | ---: | ---: |
-| Pair 1 | 0.2654 ms, 3,769 FPS | 0.2876 ms, 3,477 FPS |
-| Pair 2 | 0.3007 ms, 3,325 FPS | 0.3050 ms, 3,279 FPS |
-| Average of both runs | 0.2831 ms, 3,533 FPS | 0.2963 ms, 3,375 FPS |
-
-Facet was ahead on p50 in both pairs. The frame-time tail is not there yet:
-warm p95 / p99 are still wider than Celeritas (pair 2: Facet 0.8485 / 1.3951 ms
-vs Celeritas 0.4449 / 0.9650 ms).
+### Vanilla — vs Celeritas
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmark-wave19-vanilla-dark.svg">
   <img alt="FPS of Facet (Wave 19) and Celeritas at p50, p95 and p99 in Vanilla Static on AMD RX 6400, 2-run averages" src="docs/img/benchmark-wave19-vanilla-light.svg">
 </picture>
 
-### AMD Radeon RX 6400 — shader packs vs Demonica, measured 2026-12-15
-
-Same machine and form as the head-to-head above (RX 6400, RADV NAVI24;
-validation layers off; `bench-overworld` at render distance 4), with shader
-packs on. Facet is Wave 19 (PR #1775). All three scenes completed with zero
-validation errors and zero frame loss. Warm sample counts: BSL static 1,108
-frames, BSL fly 1,211, Complementary static 834.
+### Shader packs — vs Demonica 0.9.1
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/benchmark-wave19-shaders-dark.svg">
   <img alt="FPS of Facet (Wave 19) and Demonica 0.9.1 at p50, p95 and p99 with BSL v10.1.8 and ComplementaryReimagined r5.9.3 on AMD RX 6400" src="docs/img/benchmark-wave19-shaders-light.svg">
 </picture>
-
-| Scene | | Facet | Demonica 0.9.1 |
-| --- | --- | ---: | ---: |
-| BSL v10.1.8, static | p50 | 3.3173 ms, 301 FPS | 4.3726 ms, 229 FPS |
-| | p95 | 5.7295 ms | 5.2405 ms |
-| | p99 | 7.9887 ms | 6.9950 ms |
-| BSL v10.1.8, fly 20 | p50 | 3.2599 ms, 307 FPS | — |
-| | p95 | 3.8840 ms | — |
-| | p99 | 4.5995 ms | — |
-| ComplementaryReimagined r5.9.3, static | p50 | 4.8058 ms, 208 FPS | 6.0595 ms, 165 FPS |
-| | p95 | 5.5557 ms | 6.5732 ms |
-| | p99 | 6.2176 ms | 6.9761 ms |
-
-On p50 Facet is ahead in both packs: BSL by 1.0553 ms (−24.1%) and
-Complementary by 1.2537 ms (−20.7%), and Complementary is also ahead at p95
-(−1.0175 ms) and p99 (−0.7585 ms). In this BSL static run the Facet tail
-(p95 5.7295 ms, p99 7.9887 ms) was wider than Demonica's (5.2405 / 6.9950 ms).
-BSL fly has no Demonica figure; at 3.2599 ms p50 it ran at static-scene frame
-times, and the 395 ms p99 spike seen in the validation-on run of the same
-scene was validation-layer overhead, absent with validation off.
 
 ## Why It's Fast
 
