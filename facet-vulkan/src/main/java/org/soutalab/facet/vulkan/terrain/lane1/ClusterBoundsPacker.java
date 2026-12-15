@@ -24,6 +24,9 @@ import java.lang.foreign.ValueLayout;
  */
 public final class ClusterBoundsPacker {
 
+    /** Step 4 (Cluster GPU Culling): opt-in 64-quad cluster AABB frustum/Hi-Z culling (default off to avoid RADV DEVICE_LOST). */
+    public static final boolean CLUSTER_CULL_ENABLED = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.enableClusterCull");
+
     public static final int CLUSTER_QUADS = 64;
     public static final int CLUSTER_SHIFT = 6;
     public static final long CLUSTER_ALIGNMENT_BYTES = (long) CLUSTER_QUADS * PackedAxisQuad.BYTE_SIZE;

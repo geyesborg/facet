@@ -91,6 +91,8 @@ class Lane1VanillaShaderFastPathContractTest {
                 "shaderc must be available in test runtime: " + ModShaderCompiler.unavailableReason());
         for (String vertex : new String[]{
                 Lane1Shaders.AXIS_VERTEX_NO_DYNLIGHT,
+                Lane1Shaders.AXIS_VERTEX_OPAQUE_NO_DYNLIGHT,
+                Lane1Shaders.AXIS_VERTEX_CUTOUT_NO_DYNLIGHT,
                 Lane1Shaders.GENERAL_VERTEX_NO_DYNLIGHT
         }) {
             assertFalse(vertex.contains("evaluateLights"), "no-dynlight vertex must omit evaluateLights");
@@ -112,6 +114,14 @@ class Lane1VanillaShaderFastPathContractTest {
         }
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT.contains("layout(early_fragment_tests) in;"));
         assertTrue(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT.contains("layout(early_fragment_tests) in;"));
+    }
+
+    @Test
+    void clusterCullDefaultsOffUnlessExplicitlyEnabled() {
+        if (!Boolean.getBoolean("facet.vulkan.enableClusterCull")) {
+            assertFalse(Lane1TerrainFrontend.CLUSTER_CULL_ENABLED,
+                    "Cluster GPU cull must default to false to prevent RADV DEVICE_LOST on dense SOLID axis slabs");
+        }
     }
 
     private static void assertValidSpirv(byte[] bytes) {
