@@ -3269,7 +3269,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     private int lastAttribMask;
     private int attribLightingRestores;
     private int attribLightingRestoresChanged;
-    private final java.util.Map<Integer, Long> attribMasks = new java.util.HashMap<>();
+    private final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap attribMasks = new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
     private static final int MAX_ATTRIB_MASKS = 64;
     private static final int[] ATTRIB_CAPABILITIES = {
             0x0BE2, 0x0B44, 0x0B71, 0x0BD0, 0x0B60, 0x0B50, 0x0BC0, 0x0C11, 0x8037, 0x0DE1, 0x0B57, 0x0B90, 0x0B41, 0x809D,
@@ -3296,11 +3296,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     private void noteAttribMask(int mask) {
-        Long previous = this.attribMasks.get(Integer.valueOf(mask));
-        if (previous != null) {
-            this.attribMasks.put(Integer.valueOf(mask), Long.valueOf(previous.longValue() + 1L));
+        // Stored counts are always >= 1, so the primitive map's absent default of 0
+        // distinguishes "not seen yet" exactly like the boxed map's null did.
+        long previous = this.attribMasks.get(mask);
+        if (previous != 0L) {
+            this.attribMasks.put(mask, previous + 1L);
         } else if (this.attribMasks.size() < MAX_ATTRIB_MASKS) {
-            this.attribMasks.put(Integer.valueOf(mask), Long.valueOf(1L));
+            this.attribMasks.put(mask, 1L);
         }
     }
 
