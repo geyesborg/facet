@@ -1,0 +1,98 @@
+package org.soutalab.facet.forge;
+
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.TextureUtil;
+import org.soutalab.facet.core.frame.MapAtlas;
+import org.soutalab.facet.core.frame.MapAtlasDrawConsumer;
+import org.soutalab.facet.core.frame.MapAtlasUploadScheduler;
+import org.soutalab.facet.core.frame.MapAtlasWiring;
+
+import java.util.List;
+
+/**
+ * Draw-side seat of the map atlas (issue #429 section 2, q-facet-v040-1945):
+ * the GL half that consumes the plan {@link MapAtlasUploadScheduler}
+ * publishes.
+ *
+ * <p>The seat owns one atlas-sized {@link DynamicTexture}. Executing a plan
+ * means, for every tile the wiring's {@link MapAtlasDrawConsumer} still
+ * reports due, binding the atlas texture and issuing one sub-image upload
+ * of the tile's pixels at its slot origin — the same
+ * {@code TextureUtil.uploadTextureSubImage} path vanilla sprite animation
+ * uses, so the renderer's texture hooks see the upload exactly like an
+ * animated sprite frame. A tile is marked uploaded only after its upload
+ * call returned, so a failure leaves it due for the next plan instead of
+ * silently dropping the update.
+ *
+ * <p>Fallback is structural: when no plan is due the seat does nothing, and
+ * {@link #atlasTextureId()} returns -1 until the atlas texture exists, so
+ * the caller keeps the vanilla per-map bind.
+ */
+public final class MapAtlasDrawSeat {
+
+    private static DynamicTexture atlasTexture;
+    private static int atlasEdge = -1;
+
+    private MapAtlasDrawSeat() {
+    }
+
+    /**
+     * The GL texture id of the shared atlas texture, creating it at the
+     * wiring's atlas size on first use, or -1 when creation failed.
+     */
+    public static synchronized int atlasTextureId() {
+        int edge = MapAtlasWiring.shared().atlas().atlasPixels();
+        if (atlasTexture != null && atlasEdge != edge) {
+            atlasTexture.deleteGlTexture();
+            atlasTexture = null;
+        }
+        if (atlasTexture == null) {
+            try {
+                atlasTexture = new DynamicTexture(edge, edge);
+                atlasEdge = edge;
+            } catch (Throwable failed) {
+                return -1;
+            }
+        }
+        return atlasTexture.getGlTextureId();
+    }
+
+    /**
+     * Executes the scheduler's current plan: uploads every due tile into
+     * the atlas texture. Called once per map draw; the consumer makes
+     * repeat calls within a frame upload nothing twice.
+     */
+    public static synchronized void executeCurrentPlan() {
+        MapAtlasWiring wiring = MapAtlasWiring.shared();
+        List<MapAtlasUploadScheduler.TileUpload> plan = wiring.scheduler().currentPlan();
+        if (plan.isEmpty()) {
+            return;
+        }
+        MapAtlasDrawConsumer consumer = wiring.drawConsumer();
+        List<MapAtlasUploadScheduler.TileUpload> due = consumer.uploadsDue(plan);
+        if (due.isEmpty()) {
+            return;
+        }
+        int textureId = atlasTextureId();
+        if (textureId < 0) {
+            return;
+        }
+        GlStateManager.bindTexture(textureId);
+        for (MapAtlasUploadScheduler.TileUpload upload : due) {
+            TextureUtil.uploadTextureSubImage(new int[][]{upload.pixels()},
+                    MapAtlas.TILE_PIXELS, MapAtlas.TILE_PIXELS,
+                    upload.pixelX(), upload.pixelY(), false, false);
+            consumer.markUploaded(upload);
+        }
+    }
+
+    /** Drops the atlas texture (resource reload): the next draw recreates it. */
+    public static synchronized void reset() {
+        if (atlasTexture != null) {
+            atlasTexture.deleteGlTexture();
+            atlasTexture = null;
+            atlasEdge = -1;
+        }
+    }
+}
