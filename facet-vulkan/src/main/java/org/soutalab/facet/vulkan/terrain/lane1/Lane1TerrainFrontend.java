@@ -5353,13 +5353,31 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
+    /**
+     * Whether the Wave 23 NO_DYNLIGHT program may be selected for this frame. The
+     * decision keys on the prepared light count, not {@code lightCount}:
+     * {@code prepareFrame} resets {@code lightCount} to 0 and the real count is only
+     * published inside {@code ensureLightGrid} during the bind, after the program has
+     * been chosen, so the frame's first bind would always select the no-dynamic-light
+     * program. {@code preparedLightCount} is set by {@code keepPreparedLights} in
+     * {@code prepareFrame}, before any bind. A frame whose prepared lights all fail to
+     * place in the grid takes the lit program with a published count of 0, which its
+     * shader early-outs handle correctly.
+     */
+    static boolean noDynLightSelected(int preparedLightCount, boolean captureArmed,
+                                      boolean programBuilt) {
+        return preparedLightCount <= 0 && !captureArmed && programBuilt;
+    }
+
     private TerrainStageProgram axisProgramFor(int kindOrdinal) {
-        return (this.lightCount <= 0 && !captureFamilyArmed() && axisNoLightPrograms[kindOrdinal] != null)
+        return noDynLightSelected(this.preparedLightCount, captureFamilyArmed(),
+                axisNoLightPrograms[kindOrdinal] != null)
                 ? axisNoLightPrograms[kindOrdinal] : axisPrograms[kindOrdinal];
     }
 
     private TerrainStageProgram generalProgramFor(int kindOrdinal) {
-        return (this.lightCount <= 0 && !captureFamilyArmed() && generalNoLightPrograms[kindOrdinal] != null)
+        return noDynLightSelected(this.preparedLightCount, captureFamilyArmed(),
+                generalNoLightPrograms[kindOrdinal] != null)
                 ? generalNoLightPrograms[kindOrdinal] : generalPrograms[kindOrdinal];
     }
 
