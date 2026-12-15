@@ -406,7 +406,11 @@ public final class SlabAllocator {
         } else if (allocation.pooled != null) {
             this.pool.freeDeferred(allocation.pooled, timelineValue);
         } else {
-            this.pendingOversized.add(new PendingOversizedRelease(allocation.record, timelineValue));
+            // #1626: a dedicated slab's free unmaps the VA, so its release is keyed on BOTH
+            // currencies - the timeline value the caller handed in and the frame scheduler's
+            // submit sequence current now. See VulkanContext.facet$dedicatedSlabFreeGatePassed.
+            long frameSequence = this.context == null ? 0L : this.context.facet$slabFrameReleaseSequence();
+            this.pendingOversized.add(new PendingOversizedRelease(allocation.record, timelineValue, frameSequence));
         }
     }
 
@@ -419,10 +423,16 @@ public final class SlabAllocator {
         requireLive();
         this.pool.collectCompleted(completedTimelineValue);
         this.fixedPool.collectCompleted(completedTimelineValue);
+        long completedFrameSequence = this.context == null ? Long.MAX_VALUE
+                : this.context.facet$slabFrameCompletedSequence();
         Iterator<PendingOversizedRelease> iterator = this.pendingOversized.iterator();
         while (iterator.hasNext()) {
             PendingOversizedRelease pending = iterator.next();
-            if (pending.timelineValue <= completedTimelineValue) {
+            // #1626 merged currency: the timeline half alone let a dedicated slab be freed while a
+            // fence-confirmed or timeline-less submission still sampled it (the VA unmap behind the
+            // font-atlas GPUVM fault). Both halves must pass before freeSlab may run.
+            if (VulkanContext.facet$dedicatedSlabFreeGatePassed(pending.timelineValue, completedTimelineValue,
+                    pending.frameSequence, completedFrameSequence)) {
                 iterator.remove();
                 this.oversizedSlabs.remove(pending.record);
                 // #1626 instrument: name the collection that frees a dedicated slab, with both
@@ -430,7 +440,8 @@ public final class SlabAllocator {
                 // collection site unmapped a still-sampled allocation's memory.
                 System.out.println("[Facet] FACET_SLAB_FREE site=collectCompleted slab="
                         + pending.record.slabIndex + " size=" + pending.record.size
-                        + " keyed=" + pending.timelineValue + " completed=" + completedTimelineValue);
+                        + " keyed=" + pending.timelineValue + " completed=" + completedTimelineValue
+                        + " frameKeyed=" + pending.frameSequence + " frameCompleted=" + completedFrameSequence);
                 freeSlab(pending.record);
             }
         }
@@ -775,14 +786,20 @@ public final class SlabAllocator {
         }
     }
 
-    /** One oversized allocation's deferred release: the slab to free and the timeline value that gates it. */
+    /**
+     * One oversized allocation's deferred release: the slab to free and the two currency values that
+     * gate it - the timeline value and the frame scheduler's submit sequence at release time (#1626
+     * merged currency; see {@code VulkanContext.facet$dedicatedSlabFreeGatePassed}).
+     */
     private static final class PendingOversizedRelease {
         final SlabRecord record;
         final long timelineValue;
+        final long frameSequence;
 
-        PendingOversizedRelease(SlabRecord record, long timelineValue) {
+        PendingOversizedRelease(SlabRecord record, long timelineValue, long frameSequence) {
             this.record = record;
             this.timelineValue = timelineValue;
+            this.frameSequence = frameSequence;
         }
     }
 

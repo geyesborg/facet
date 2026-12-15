@@ -8890,6 +8890,44 @@ public final class VulkanContext {
     }
 
     /**
+     * {@return the frame submission sequence a dedicated-slab release recorded now must be keyed on}:
+     * the frame scheduler's current submit sequence, installed through
+     * {@link #facet$setSequenceSources}. 0 when no scheduler is installed.
+     */
+    public long facet$slabFrameReleaseSequence() {
+        return currentSubmitSequence();
+    }
+
+    /**
+     * {@return the frame scheduler's GPU-confirmed submit sequence}: the second half of the merged
+     * completion currency for dedicated slab frees (see {@link #facet$dedicatedSlabFreeGatePassed}).
+     */
+    public long facet$slabFrameCompletedSequence() {
+        return currentCompletedSequence();
+    }
+
+    /**
+     * The merged-currency gate for freeing a dedicated (oversized) slab (#1626). A dedicated free is a
+     * {@code vkFreeMemory}: it unmaps the VA, so it may only run once <em>every</em> submission that could
+     * still sample the slab has completed. The timeline currency alone does not prove that: submissions
+     * that never allocate a timeline value (composed present, standalone deferred batches) and
+     * fence-confirmed direct frame slots can still be executing while the timeline counter has already
+     * been advanced past the release key by other submissions - the font-atlas Apply fault was a shader
+     * texture read of exactly such an unmapped VA. The frame half therefore mirrors the retired-slab
+     * drain's prefix rule ({@link #facet$drainEligibleSlabPrefix}): the frame sequence keyed at release
+     * time, and the submission after it (the recording that could name the texture), must both be
+     * confirmed, i.e. {@code keyedFrameSequence < completedFrameSequence}. Both halves must pass;
+     * either one alone is insufficient.
+     *
+     * @return true when a dedicated slab keyed on {@code keyedTimelineValue} and
+     *         {@code keyedFrameSequence} may be freed against the two completed values
+     */
+    public static boolean facet$dedicatedSlabFreeGatePassed(long keyedTimelineValue, long completedTimelineValue,
+            long keyedFrameSequence, long completedFrameSequence) {
+        return keyedTimelineValue <= completedTimelineValue && keyedFrameSequence < completedFrameSequence;
+    }
+
+    /**
      * Makes slab ranges whose deferred releases the completion currency has already passed reusable again,
      * by asking every pool to collect against {@link #facet$slabCompletedValue()}. Two drive points: the
      * retired buffer drain ({@link #facet$destroyRetiredBuffers()}) and the allocators' collect-on-allocate
