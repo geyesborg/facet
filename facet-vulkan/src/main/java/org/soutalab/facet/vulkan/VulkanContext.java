@@ -276,31 +276,12 @@ public final class VulkanContext {
     public static int queueWaitFailures;
     /** Device-wide waits at teardown that did not confirm idle, so quarantined resources were deliberately held. */
     public static int deviceIdleFailures;
-    /**
-     * Readback buffers whose submission was not confirmed complete.
-     * <p>
-     * A fence wait that times out (or cannot confirm completion) quarantines the command buffer, because the queue may
-     * still be reading the buffer it was copying into. The readback path's own buffer and memory are referenced by that
-     * recording too, so freeing them in a finally block - which audit #364 found - is a use-after-free on a live
-     * submission. They are held here and released at teardown instead, after the device-wide wait.
-     */
-    private final java.util.List<long[]> quarantinedReadbackBuffers =
-            new java.util.concurrent.CopyOnWriteArrayList<>();
-
-    /** How many readback buffers were quarantined rather than freed, for the verification line. */
-    private long readbackQuarantines;
+    /** Readback buffers whose submission was not confirmed complete (#449: held by {@link ReadbackQuarantine}). */
+    private final ReadbackQuarantine readbackQuarantine = new ReadbackQuarantine();
 
     /** Hands a readback buffer and its memory to the teardown list instead of freeing them. */
     public void quarantineReadbackBuffer(long buffer, long memory, String why) {
-        if (buffer == 0L && memory == 0L) {
-            return;
-        }
-        this.readbackQuarantines++;
-        this.quarantinedReadbackBuffers.add(new long[] {buffer, memory});
-        if (this.readbackQuarantines <= 4) {
-            System.out.println("[Facet] FACET_READBACK_QUARANTINED buffer=" + Long.toHexString(buffer)
-                    + " memory=" + Long.toHexString(memory) + " why=" + why);
-        }
+        this.readbackQuarantine.quarantine(buffer, memory, why);
     }
 
     /** Frees a readback allocation whose binding failed, where nothing can reference it because nothing was submitted. */
@@ -315,20 +296,7 @@ public final class VulkanContext {
 
     /** {@return how many readback buffers were quarantined instead of freed}. */
     public long readbackQuarantines() {
-        return this.readbackQuarantines;
-    }
-
-    /** Frees the quarantined readback buffers. Called at teardown, after the device-wide wait. */
-    private void releaseQuarantinedReadbackBuffers() {
-        for (long[] entry : this.quarantinedReadbackBuffers) {
-            if (entry[0] != 0L) {
-                vkDestroyBuffer(this.device, entry[0], null);
-            }
-            if (entry[1] != 0L) {
-                VulkanContext.freeMemory(this.device, entry[1]);
-            }
-        }
-        this.quarantinedReadbackBuffers.clear();
+        return this.readbackQuarantine.count();
     }
 
     /** Command buffers and fences whose submission timed out: never freed while the queue may still own them. */
@@ -4708,7 +4676,7 @@ public final class VulkanContext {
                 this.quarantinedFences.clear();
                 // Readback buffers quarantined with them (#364): the same device-wide wait is the point at which the
                 // queue is known to be finished with the copies that were writing into them.
-                releaseQuarantinedReadbackBuffers();
+                this.readbackQuarantine.releaseAll(this.device);
                 // The retire queue's share of this device, drained at the same point and for the same reason: the
                 // wait above confirmed this device is idle, and this is the last moment its queued destructions
                 // can legally run - after vkDestroyDevice below, an entry left queued would be executed by a
