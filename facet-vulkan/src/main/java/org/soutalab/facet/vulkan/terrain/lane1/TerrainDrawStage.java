@@ -1016,7 +1016,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // Read directly from the store's persistent stable slot table (zero array allocation).
             // When GPU indirect handled opaque passes, a translucent-only pass iterates ONLY the
             // compact translucentSlots list (~50-150 entries vs ~2,500) and skips opaque sorting.
-            TerrainSectionStore.SlotView view = store.slotView();
+            TerrainSectionStore.SlotView view = store.snapshotSlotView();
             int[] candidateSlots = translucentOnly ? view.translucentSlots : view.activeSlots;
             int candidateCount = translucentOnly ? view.translucentCount : view.activeCount;
             SectionDesc[] descriptors = view.descs;

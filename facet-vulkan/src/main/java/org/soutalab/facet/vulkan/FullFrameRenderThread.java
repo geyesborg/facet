@@ -56,6 +56,9 @@ final class FullFrameRenderThread {
         int targetHeight;
         int windowTrigger;
         boolean isPreflush;
+        boolean hudBackFace;
+        int hudBackFaceIndex;
+        boolean hudNeedsClear;
 
         // OP_LANE1_PREPARE_AND_CULL
         float[] projection;

@@ -1537,6 +1537,47 @@ public final class TerrainSectionStore {
         return v;
     }
 
+    private SlotView cachedImmutableSlotView;
+    private long cachedImmutableSlotViewKey = Long.MIN_VALUE;
+
+    /**
+     * Returns an immutable, thread-safe {@link SlotView} whose backing arrays never alias the
+     * store's live mutated tables. Cached across frames while {@code slotMutationSeq} and
+     * {@code generation} are unchanged (zero allocation on steady-state frames), and defensively
+     * cloned once per slot-table mutation so worker-thread terrain culling/recording cannot race
+     * with MC-thread chunk loads or unloads.
+     */
+    public synchronized SlotView snapshotSlotView() {
+        long key = slotMutationSeq ^ (generation * 0x9E3779B97F4A7C15L);
+        SlotView cached = cachedImmutableSlotView;
+        if (cached != null && cachedImmutableSlotViewKey == key) {
+            return cached;
+        }
+        int hw = slotHighWater;
+        int ac = activeCount;
+        int tc = translucentCount;
+        SlotView v = new SlotView();
+        v.generation = generation;
+        v.translucentGeneration = translucentGeneration;
+        v.descs = Arrays.copyOf(slotDescs, hw);
+        v.layers = Arrays.copyOf(slotLayers, hw);
+        v.axisFaceCounts = Arrays.copyOf(slotFaceCounts, hw);
+        v.translucentCentroids = Arrays.copyOf(slotCentroids, hw);
+        v.translucentCoplanar = Arrays.copyOf(slotCoplanar, hw);
+        v.sectionCoords = Arrays.copyOf(slotCoords, hw * 3);
+        v.activeSlots = Arrays.copyOf(activeSlots, ac);
+        v.activeCount = ac;
+        v.translucentSlots = Arrays.copyOf(translucentSlots, tc);
+        v.translucentCount = tc;
+        v.slotHighWater = hw;
+        v.regionLiveBlocks = LOGICAL_REGIONS ? regionSlots.liveBlockCount() : 0;
+        v.regionPooledBlocks = LOGICAL_REGIONS ? regionSlots.pooledBlockCount() : 0;
+        v.regionOverflowSections = LOGICAL_REGIONS ? regionSlots.overflowCount() : 0;
+        cachedImmutableSlotView = v;
+        cachedImmutableSlotViewKey = key;
+        return v;
+    }
+
     /**
      * Immutable slot-indexed snapshot of the live section store for worker-thread terrain
      * culling and draw emission (P-3). All top-level slot arrays are defensively copied under
