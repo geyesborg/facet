@@ -5,6 +5,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -102,6 +104,55 @@ class HudCacheRuntimeContractTest {
         assertTrue(line.contains("groupsDepth=2"), line);
         assertTrue(line.contains("groupsTarget=1"), line);
         assertTrue(line.contains("groupsOver=1"), line);
+    }
+
+    @Test
+    void perGroupClassCounterIsExactAndDoesNotAllocate() {
+        // The recorder calls noteGuiGroupClass once per gui group, every frame. The counts are
+        // cumulative, so they leave the Long.valueOf cache (-128..127) within a few frames; past that
+        // point a boxed counter allocates one Long per group. This drives every category far past
+        // 127 first, then measures.
+        HudGroupClass.Category[] categories = HudGroupClass.Category.values();
+        int warm = 20_000;
+        for (int i = 0; i < warm; i++) {
+            HudCacheRuntime.noteGuiGroupClass(categories[i % categories.length]);
+        }
+
+        ThreadMXBean mx = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long tid = Thread.currentThread().threadId();
+        int rounds = 100_000;
+        long before = mx.getThreadAllocatedBytes(tid);
+        for (int i = 0; i < rounds; i++) {
+            HudCacheRuntime.noteGuiGroupClass(categories[i % categories.length]);
+        }
+        long allocated = mx.getThreadAllocatedBytes(tid) - before;
+
+        // Exact state: every call is classified, each category got its round-robin share, and the
+        // cacheable total is the OVER + REPLACE shares.
+        int total = warm + rounds;
+        assertEquals(total, HudCacheRuntime.groupsClassified());
+        long cacheable = 0L;
+        for (int c = 0; c < categories.length; c++) {
+            long expected = warm / categories.length + (c < warm % categories.length ? 1 : 0)
+                    + rounds / categories.length + (c < rounds % categories.length ? 1 : 0);
+            assertEquals(expected, HudCacheRuntime.groupsInClass(categories[c]), categories[c].name());
+            if (categories[c].cacheable()) {
+                cacheable += expected;
+            }
+        }
+        assertEquals(cacheable, HudCacheRuntime.groupsCacheable());
+        assertTrue(HudCacheRuntime.hudCacheLine().contains(
+                " groupsOver=" + HudCacheRuntime.groupsInClass(HudGroupClass.Category.OVER) + " "));
+
+        // A null category is classified but lands in no class, and reads back as 0.
+        HudCacheRuntime.noteGuiGroupClass(null);
+        assertEquals(total + 1L, HudCacheRuntime.groupsClassified());
+        assertEquals(0L, HudCacheRuntime.groupsInClass(null));
+
+        // A boxed EnumMap merge allocates a 16-byte Long per call here (1.6 MB over the rounds);
+        // the bound leaves room for JIT/TLAB noise only.
+        assertTrue(allocated < 64 * 1024,
+                "noteGuiGroupClass allocated " + allocated + " bytes over " + rounds + " calls");
     }
 
     @Test
