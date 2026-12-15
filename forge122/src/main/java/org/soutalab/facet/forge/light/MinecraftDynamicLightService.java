@@ -1,19 +1,32 @@
 package org.soutalab.facet.forge.light;
 
 import net.minecraft.block.Block;
+import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityList;
 import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.entity.item.EntityEnderCrystal;
+import net.minecraft.entity.item.EntityFireworkRocket;
 import net.minecraft.entity.item.EntityItem;
+import net.minecraft.entity.item.EntityItemFrame;
+import net.minecraft.entity.item.EntityTNTPrimed;
+import net.minecraft.entity.item.EntityXPOrb;
+import net.minecraft.entity.monster.EntityBlaze;
 import net.minecraft.entity.monster.EntityCreeper;
+import net.minecraft.entity.monster.EntityMagmaCube;
 import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.entity.projectile.EntitySpectralArrow;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Items;
+import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.item.Item;
+import net.minecraft.item.ItemBlock;
 import net.minecraft.item.ItemStack;
 import net.minecraft.world.World;
+import net.minecraftforge.fluids.FluidStack;
+import net.minecraftforge.fluids.FluidUtil;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.vulkan.DynamicLightService;
 import org.soutalab.facet.impl.FacetLightCache;
@@ -28,8 +41,20 @@ import org.soutalab.facet.impl.FacetLightCache;
  *   <li>a dropped item is a source at its stack's light;</li>
  *   <li>a living entity is a source at the brighter of its two held stacks.</li>
  * </ul>
- * A stack's light is its block's own light value, so a modded glowing block works unlisted; the two
- * non-block items that glow in vanilla are named (lava bucket 15, blaze rod 10). Positions are
+ * Issue #1752 group 2 widens the source list: a swelling (not yet ignited) creeper glows in
+ * proportion to its flash intensity, primed TNT glows from its burning fuse and flashes in the
+ * last ticks, and blazes (15), magma cubes (3 per size step, capped at 15), end crystals (12),
+ * spectral arrows (10), firework rockets (12) and XP orbs (6) are intrinsic sources. An item
+ * frame is a source at its displayed stack's light, and a living entity also counts the stack
+ * worn on its head and any stacks in Baubles slots (read reflectively; Baubles is optional).
+ * <p>
+ * A stack's light is its block's own light value, so a modded glowing block works unlisted; for
+ * a block item the state comes from the stack's metadata ({@link Block#getStateFromMeta}), so
+ * metadata variants that glow differently (a lamp that is on, say) are told apart instead of
+ * collapsing onto the default state. The non-block items that glow in vanilla are named (lava
+ * bucket 15, blaze rod 10, nether star 15, glowstone dust / blaze powder / magma cream 8), and a
+ * stack holding a fluid - a bucket of a hot modded fluid, typically - shines at the fluid's own
+ * luminosity. Positions are
  * interpolated with the frame's render partial ticks and lifted to roughly the carrier's hands
  * (eye height &times; 0.75; a dropped item 0.2).
  * <p>
@@ -173,7 +198,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             if (!DynamicLightService.withinGatherRange(dx, dy, dz, radius)) {
                 continue;
             }
-            int level = lightLevel(entity, policy, minecraft.player);
+            int level = lightLevel(entity, policy, minecraft.player, partialTicks);
             if (level <= 0) {
                 continue;
             }
@@ -236,7 +261,12 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
 
     /** {@return the light level a single entity contributes as a source, or 0 when it is not one}. */
     static int lightLevel(Entity entity) {
-        return lightLevel(entity, DynamicLightPolicy.allEnabled(), null);
+        return lightLevel(entity, DynamicLightPolicy.allEnabled(), null, 0.0F);
+    }
+
+    /** The group-3 form of {@link #lightLevel(Entity)}, without render partial ticks. */
+    static int lightLevel(Entity entity, DynamicLightPolicy policy, Entity localPlayer) {
+        return lightLevel(entity, policy, localPlayer, 0.0F);
     }
 
     /**
@@ -244,9 +274,11 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
      * source only while the burning category is on (it may still glow through
      * another rule when it is off), a modpack entity override wins over the
      * built-in rules for its entity, and every remaining rule is gated by the
-     * entity's category toggle.
+     * entity's category toggle. The group-2 intrinsic and carried rules run
+     * inside the same gates, so a category or override decision covers them too.
      */
-    static int lightLevel(Entity entity, DynamicLightPolicy policy, Entity localPlayer) {
+    static int lightLevel(Entity entity, DynamicLightPolicy policy, Entity localPlayer,
+                          float partialTicks) {
         if (entity.isBurning() && policy.isEnabled(DynamicLightPolicy.Category.BURNING)) {
             return 15;
         }
@@ -258,18 +290,100 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
         if (!policy.isEnabled(category)) {
             return 0;
         }
-        if (entity instanceof EntityCreeper && ((EntityCreeper) entity).hasIgnited()) {
-            return 10;
+        int intrinsic = intrinsicLight(entity, partialTicks);
+        if (intrinsic > 0) {
+            return intrinsic;
+        }
+        if (entity instanceof EntityItemFrame) {
+            return stackLight(((EntityItemFrame) entity).getDisplayedItem(), policy);
         }
         if (entity instanceof EntityItem) {
             return stackLight(((EntityItem) entity).getItem(), policy);
         }
         if (entity instanceof EntityLivingBase) {
             EntityLivingBase living = (EntityLivingBase) entity;
-            return Math.max(stackLight(living.getHeldItemMainhand(), policy),
+            int level = Math.max(stackLight(living.getHeldItemMainhand(), policy),
                     stackLight(living.getHeldItemOffhand(), policy));
+            // A glowing block worn on the head (a jack o'lantern, a lit lamp) rides at eye
+            // height, and Baubles slots are worn too; both count like a held stack.
+            level = Math.max(level, stackLight(living.getItemStackFromSlot(EntityEquipmentSlot.HEAD), policy));
+            level = Math.max(level, BaublesDynamicLightCompat.baublesLight(living));
+            return level;
         }
         return 0;
+    }
+
+    /**
+     * {@return the light an entity gives off by its own nature, before anything it carries} -
+     * the group 2 additions of issue #1752. Levels follow the vanilla light of the closest
+     * related block or item where one exists.
+     */
+    static int intrinsicLight(Entity entity, float partialTicks) {
+        if (entity instanceof EntityCreeper) {
+            EntityCreeper creeper = (EntityCreeper) entity;
+            if (creeper.hasIgnited()) {
+                return 10;
+            }
+            // A creeper swelling up to explode flashes brighter and brighter; the light
+            // follows the same flash intensity the renderer uses for the white overlay.
+            if (creeper.getCreeperState() == 1) {
+                return swellingCreeperLight(creeper.getCreeperFlashIntensity(partialTicks));
+            }
+            return 0;
+        }
+        if (entity instanceof EntityTNTPrimed) {
+            return primedTntLight(((EntityTNTPrimed) entity).getFuse());
+        }
+        if (entity instanceof EntityBlaze) {
+            return 15;
+        }
+        if (entity instanceof EntityMagmaCube) {
+            return magmaCubeLight(((EntityMagmaCube) entity).getSlimeSize());
+        }
+        if (entity instanceof EntityEnderCrystal) {
+            return 12;
+        }
+        if (entity instanceof EntitySpectralArrow) {
+            return 10;
+        }
+        if (entity instanceof EntityFireworkRocket) {
+            return 12;
+        }
+        if (entity instanceof EntityXPOrb) {
+            return 6;
+        }
+        return 0;
+    }
+
+    /** {@return the light of a swelling creeper: its flash intensity scaled onto 1..15}. */
+    static int swellingCreeperLight(float flashIntensity) {
+        float clamped = Math.max(0.0F, Math.min(1.0F, flashIntensity));
+        if (clamped <= 0.0F) {
+            return 0;
+        }
+        return Math.max(1, Math.round(clamped * 15.0F));
+    }
+
+    /**
+     * {@return the light of primed TNT: the burning fuse gives 8, and in the last 10 ticks -
+     * where the renderer flashes the block white - it alternates up to 15 every two ticks}.
+     */
+    static int primedTntLight(int fuse) {
+        if (fuse < 0) {
+            return 0;
+        }
+        if (fuse > 10) {
+            return 8;
+        }
+        return (fuse / 2) % 2 == 0 ? 15 : 8;
+    }
+
+    /** {@return the light of a magma cube: 3 per size step (1, 2, 4 in vanilla), capped at 15}. */
+    static int magmaCubeLight(int size) {
+        if (size <= 0) {
+            return 0;
+        }
+        return Math.min(15, 3 * size);
     }
 
     /** The registry name an entity override names, or its class name when it has none. */
@@ -308,10 +422,54 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
         if (item == Items.BLAZE_ROD) {
             return 10;
         }
+        if (item == Items.NETHER_STAR) {
+            return 15;
+        }
+        if (item == Items.GLOWSTONE_DUST || item == Items.BLAZE_POWDER || item == Items.MAGMA_CREAM) {
+            return 8;
+        }
+        int fluid = fluidLight(stack);
+        if (fluid > 0) {
+            return fluid;
+        }
         Block block = Block.getBlockFromItem(item);
         if (block == null || block == Blocks.AIR) {
             return 0;
         }
-        return block.getDefaultState().getLightValue();
+        return blockStateFor(stack, block).getLightValue();
+    }
+
+    /**
+     * {@return the block state a stack stands for: the metadata state for a block item, so
+     * variants told apart by metadata keep their own light, and the default state otherwise}.
+     * A block whose metadata mapping throws falls back to its default state rather than
+     * taking the whole gather down with it.
+     */
+    static IBlockState blockStateFor(ItemStack stack, Block block) {
+        if (stack.getItem() instanceof ItemBlock) {
+            try {
+                return block.getStateFromMeta(stack.getMetadata());
+            } catch (RuntimeException ignored) {
+                return block.getDefaultState();
+            }
+        }
+        return block.getDefaultState();
+    }
+
+    /**
+     * {@return the luminosity of the fluid a stack contains, or 0 when it contains none} -
+     * a bucket of a hot modded fluid shines even though neither the bucket nor the fluid is a
+     * block this service could name.
+     */
+    static int fluidLight(ItemStack stack) {
+        try {
+            FluidStack fluid = FluidUtil.getFluidContained(stack);
+            if (fluid != null && fluid.getFluid() != null) {
+                return fluid.getFluid().getLuminosity(fluid);
+            }
+        } catch (RuntimeException ignored) {
+            // A container that refuses the query is not a light source.
+        }
+        return 0;
     }
 }
