@@ -120,7 +120,8 @@ public final class GLSMBlend {
             throw new UnsupportedOperationException(recordingMessage);
         }
         final boolean caching = isCachingEnabled();
-        if (bypassCache(caching) || ctx().blendState.getEquationRgb() != modeRGB || ctx().blendState.getEquationAlpha() != modeAlpha) {
+        if (bypassCache(caching) || ctx().blendState.isEquationUnknown()
+                || ctx().blendState.getEquationRgb() != modeRGB || ctx().blendState.getEquationAlpha() != modeAlpha) {
             // The batch records the blend factors per draw but not the equation, so changing it
             // has to drain what is already queued.
             beforeUncapturedStateChange();
@@ -128,6 +129,7 @@ public final class GLSMBlend {
                 mod(ctx().blendState);
                 ctx().blendState.setEquationRgb(modeRGB);
                 ctx().blendState.setEquationAlpha(modeAlpha);
+                ctx().blendState.clearEquationUnknownState();
             }
             if (separate) {
                 EXECUTOR.blendEquationSeparate(modeRGB, modeAlpha);
@@ -160,8 +162,15 @@ public final class GLSMBlend {
         }
         // Cache thread check - only update state on main thread, but always make GL call if needed
         final boolean caching = isCachingEnabled();
-        if (bypassCache(caching) || red != ctx().colorMask.red || green != ctx().colorMask.green || blue != ctx().colorMask.blue || alpha != ctx().colorMask.alpha) {
-            if (caching) mod(ctx().colorMask).setAll(red, green, blue, alpha);
+        // An indexed write beyond buffer 0 left the other buffers' masks outside the cache:
+        // the unindexed form must reach the executor to broadcast over them. A buffer-0-only
+        // write does not broadcast, so it neither needs nor consumes that invalidation.
+        final boolean broadcastOwed = !bufferZeroOnly && ctx().colorMask.isMaskUnknown();
+        if (bypassCache(caching) || broadcastOwed || red != ctx().colorMask.red || green != ctx().colorMask.green || blue != ctx().colorMask.blue || alpha != ctx().colorMask.alpha) {
+            if (caching) {
+                mod(ctx().colorMask).setAll(red, green, blue, alpha);
+                if (!bufferZeroOnly) ctx().colorMask.clearMaskUnknownState();
+            }
             if (bufferZeroOnly) {
                 EXECUTOR.colorMaski(0, red, green, blue, alpha);
             } else {
@@ -178,6 +187,7 @@ public final class GLSMBlend {
         } else {
             rejectExitCapture();
             EXECUTOR.colorMaski(index, red, green, blue, alpha);
+            ctx().colorMask.setMaskUnknownState();
         }
     }
 
@@ -265,6 +275,14 @@ public final class GLSMBlend {
         rejectExitCapture();
         EXECUTOR.blendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha);
         ctx().blendState.setFuncUnknownState();
+    }
+
+    /** Indexed blend equations: recorded per buffer by the executor; the cached (buffer 0)
+     * equations no longer describe every buffer, so the next unindexed set must broadcast. */
+    public static void glBlendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
+        rejectExitCapture();
+        EXECUTOR.blendEquationSeparatei(buf, modeRGB, modeAlpha);
+        ctx().blendState.setEquationUnknownState();
     }
 
     /**

@@ -18,6 +18,7 @@ public final class BlendStateStack extends BlendState implements CowStateStack<B
     protected final BlendState[] stack;
     private final CowDepths cow = new CowDepths(StateSet.R_BLEND);
     private boolean funcUnknown;
+    private boolean equationUnknown;
 
      private VanillaStateLayer<BlendState> vanillaLayer;
 
@@ -69,6 +70,20 @@ public final class BlendStateStack extends BlendState implements CowStateStack<B
 
     public boolean isFuncUnknown() {
         return funcUnknown;
+    }
+
+    /** Marks the cached equations stale after an indexed write the cache does not hold,
+     * so the next unindexed glBlendEquation(Separate) reaches the executor and broadcasts. */
+    public void setEquationUnknownState() {
+        equationUnknown = true;
+    }
+
+    public void clearEquationUnknownState() {
+        equationUnknown = false;
+    }
+
+    public boolean isEquationUnknown() {
+        return equationUnknown;
     }
 
     public BlendState readEffective(BlendState out) {
