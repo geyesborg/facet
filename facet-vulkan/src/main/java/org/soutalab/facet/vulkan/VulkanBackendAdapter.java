@@ -765,7 +765,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_TARGET);
             return;
         }
-        if (this.frameCoordinator.commandState.inRenderPass()
+        if (!this.frameCoordinator.deferredFrameActive
+                && this.frameCoordinator.commandState.inRenderPass()
                 && !this.frameCoordinator.mainCoalescedPassOpen) {
             this.lane1GuardPass++;
             org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
@@ -1263,6 +1264,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         frontend.collectCompleted(
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
         this.frameCoordinator.closeMainCoalescedPassIfOpen();
+        this.context.flushUploads();
         facet$recordLane1CullTimed(frontend);
     }
 

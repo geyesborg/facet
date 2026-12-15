@@ -127,16 +127,23 @@ final class VulkanModelInstances {
         final long commandBuffer;
         final long vertexBuffer;
         final long indexBuffer;
+        final long recordsSet;
         /** The GL names the run samples, so an upload of one of them can flush the window first. */
         int[] textures = new int[8];
         int textureCount;
 
         Run(Pipeline pipeline, int firstCommand, long commandBuffer, long vertexBuffer, long indexBuffer) {
+            this(pipeline, firstCommand, commandBuffer, vertexBuffer, indexBuffer, VK_NULL_HANDLE);
+        }
+
+        Run(Pipeline pipeline, int firstCommand, long commandBuffer, long vertexBuffer, long indexBuffer,
+                long recordsSet) {
             this.pipeline = pipeline;
             this.firstCommand = firstCommand;
             this.commandBuffer = commandBuffer;
             this.vertexBuffer = vertexBuffer;
             this.indexBuffer = indexBuffer;
+            this.recordsSet = recordsSet;
         }
 
         boolean usesTexture(int glTextureId) {
@@ -611,7 +618,7 @@ final class VulkanModelInstances {
     Run openRun(Pipeline pipeline) {
         this.runs++;
         return new Run(pipeline, this.segment * this.segmentRecords + this.used, this.commands.buffer(),
-                this.poolVertices.buffer(), this.poolIndices.buffer());
+                this.poolVertices.buffer(), this.poolIndices.buffer(), this.recordsSet);
     }
 
     /** {@return whether a run opened on the current pool may still be appended to}. */
@@ -739,7 +746,7 @@ final class VulkanModelInstances {
             // The full path always pushes; recording the block here lets the next cached run skip it when identical.
             constants.get(0, this.lastConstants, 0, ModelRunConstants.BYTES);
             this.lastConstantsValid = true;
-            this.drawSets.put(0, textureSet).put(1, this.recordsSet);
+            this.drawSets.put(0, textureSet).put(1, run.recordsSet);
             vkCmdBindDescriptorSets(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, this.pipelineLayout, 0,
                     this.drawSets, null);
             facet$bindVertexBuffer(commandBuffer, run.vertexBuffer);

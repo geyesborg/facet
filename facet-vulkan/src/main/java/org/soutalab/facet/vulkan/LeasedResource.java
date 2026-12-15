@@ -18,7 +18,7 @@ final class LeasedResource<T> implements AutoCloseable {
         this.destroy = Objects.requireNonNull(destroy);
     }
 
-    Lease<T> acquire() {
+    synchronized Lease<T> acquire() {
         if (this.ownerClosed) {
             throw new IllegalStateException("resource owner is closed");
         }
@@ -27,14 +27,14 @@ final class LeasedResource<T> implements AutoCloseable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         if (!this.ownerClosed) {
             this.ownerClosed = true;
             release();
         }
     }
 
-    private void release() {
+    private synchronized void release() {
         if (--this.references == 0) {
             this.destroy.accept(this.value);
         }

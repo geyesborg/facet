@@ -416,6 +416,7 @@ final class BackendDiagnostics {
                 + " packClosedLastCmdRecording=" + org.soutalab.facet.vulkan.pack.ShaderPackRuntime.packClosedLastCmdRecording()
                 + " frameArenaFallbackGroups=" + frame.submissionStatistics.frameArenaFallbackGroups()
                 + " frameSlots=" + frame.FRAME_SLOTS + " frameSlotReuseWaits=" + frame.scheduler.slotReuseWaits()
+                + " " + frame.fullFrameRenderThread.describe()
                 + " slotPolls=" + frame.scheduler.slotPolls() + " slotPollConfirms=" + frame.scheduler.slotPollConfirms()
                 + " slotWaitConfirms=" + frame.scheduler.slotWaitConfirms()
                 + " submitSequence=" + frame.scheduler.submitSequence()

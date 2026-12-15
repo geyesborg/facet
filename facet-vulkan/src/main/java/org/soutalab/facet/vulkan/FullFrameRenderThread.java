@@ -40,6 +40,7 @@ final class FullFrameRenderThread {
     static final int OP_PRE_HAND_HIZ = 4;
     static final int OP_HUD_COMPOSITE = 5;
     static final int OP_FINISH_AND_PRESENT = 6;
+    static final int OP_TEXTURE_PATCH_BATCH_END = 7;
 
     static final class Op {
         final int kind;
@@ -80,6 +81,10 @@ final class FullFrameRenderThread {
         // OP_HUD_COMPOSITE
         HudCacheTarget hudTarget;
         int hudFrontFace;
+
+        // OP_TEXTURE_PATCH_BATCH_END
+        VulkanGlTexture patchTexture;
+        VulkanGlTexture.DeferredPatchBatch patchBatch;
 
         Op(int kind) {
             this.kind = kind;
@@ -132,6 +137,7 @@ final class FullFrameRenderThread {
     long awaitIdleCalls;
     long slotBackpressureWaits;
     volatile long workerBusyNanos;
+    volatile long animPacketsExecuted;
 
     boolean isSlotOwnedByWorker(int slot) {
         if (slot < 0 || slot >= this.slotOwned.length()) {
@@ -180,10 +186,11 @@ final class FullFrameRenderThread {
             w = ensureWorkerStarted();
         }
         long t = this.tail;
-        if ((t - this.head) >= MAX_IN_FLIGHT) {
+        int limit = packet.slot < 0 ? (RING_SIZE - 1) : MAX_IN_FLIGHT;
+        if ((t - this.head) >= limit) {
             boolean waited = false;
             int spins = 0;
-            while (!this.closed && (t - this.head) >= MAX_IN_FLIGHT) {
+            while (!this.closed && (t - this.head) >= limit) {
                 if (!waited) {
                     this.slotBackpressureWaits++;
                     waited = true;
@@ -193,7 +200,7 @@ final class FullFrameRenderThread {
                     continue;
                 }
                 this.producerWaitingThread = Thread.currentThread();
-                if (!this.closed && (t - this.head) >= MAX_IN_FLIGHT) {
+                if (!this.closed && (t - this.head) >= limit) {
                     LockSupport.parkNanos(5_000_000L);
                 }
                 this.producerWaitingThread = null;
@@ -280,6 +287,7 @@ final class FullFrameRenderThread {
         return "fullFrameAsync[enabled=" + ENABLED
                 + " submitted=" + this.packetsSubmitted
                 + " executed=" + this.packetsExecuted
+                + " anim=" + this.animPacketsExecuted
                 + " bailouts=" + this.midFrameBailouts
                 + " awaitIdle=" + this.awaitIdleCalls
                 + " backpressure=" + this.slotBackpressureWaits
