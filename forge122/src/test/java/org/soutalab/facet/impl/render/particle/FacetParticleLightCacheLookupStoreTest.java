@@ -3,7 +3,6 @@ package org.soutalab.facet.impl.render.particle;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * Contract test for the lookup/store split: the particle render path computes brightness
@@ -15,7 +14,7 @@ class FacetParticleLightCacheLookupStoreTest {
     @Test
     void lookupMissThenStoreThenHit() {
         FacetParticleLightCache cache = new FacetParticleLightCache(4);
-        assertNull(cache.lookup(1, 64, -2));
+        assertEquals(FacetParticleLightCache.MISS, cache.lookup(1, 64, -2));
         assertEquals(0, cache.hits());
         assertEquals(1, cache.misses());
 
@@ -31,7 +30,7 @@ class FacetParticleLightCacheLookupStoreTest {
         FacetParticleLightCache cache = new FacetParticleLightCache(4);
         cache.store(1, 64, -2, 7);
         cache.setEnabled(false);
-        assertNull(cache.lookup(1, 64, -2));
+        assertEquals(FacetParticleLightCache.MISS, cache.lookup(1, 64, -2));
         cache.store(2, 64, -2, 9);
         assertEquals(0, cache.hits());
         assertEquals(0, cache.misses());
@@ -50,7 +49,7 @@ class FacetParticleLightCacheLookupStoreTest {
         cache.store(1, 64, 0, 33);
         // Both stores past the bound count as capped, as getOrCompute counted them before.
         assertEquals(2, cache.capped());
-        assertNull(cache.lookup(1, 64, 0));
+        assertEquals(FacetParticleLightCache.MISS, cache.lookup(1, 64, 0));
     }
 
     @Test

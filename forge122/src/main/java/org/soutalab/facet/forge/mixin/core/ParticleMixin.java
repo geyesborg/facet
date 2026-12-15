@@ -196,8 +196,8 @@ public abstract class ParticleMixin {
         int bx = MathHelper.floor(posX);
         int by = MathHelper.floor(posY);
         int bz = MathHelper.floor(posZ);
-        Integer cached = cache.lookup(bx, by, bz);
-        if (cached != null) {
+        int cached = cache.lookup(bx, by, bz);
+        if (cached != org.soutalab.facet.impl.render.particle.FacetParticleLightCache.MISS) {
             return cached;
         }
         int brightness = self.getBrightnessForRender(partialTicks);
