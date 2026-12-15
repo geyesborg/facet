@@ -14658,6 +14658,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         } else if (formatId == 5
                 || org.soutalab.facet.vulkan.FramePassTimings.particlesSectionActive()) {
             kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.PARTICLE;
+        } else if (org.soutalab.facet.vulkan.FramePassTimings.beaconBeamSectionActive()) {
+            // The beacon beam (issue #429): the dispatcher brackets a beacon
+            // tile entity's render with beaconBeam inside blockEntities, and
+            // the beam batches submitted inside it route to the pack's own
+            // gbuffers_beaconbeam program instead of gbuffers_block.
+            kind = org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.BEACON_BEAM;
         } else if (org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()) {
             // Ahead of the entities section: TESR rendering nests inside the
             // entity phase, and a batch submitted through the dispatcher is a

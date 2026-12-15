@@ -109,6 +109,21 @@ class Lane2CaptureLedgerTest {
     }
 
     @Test
+    void beaconBeamResolvesItsOwnProgramAndCastsNoShadow() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.BEACON_BEAM, true, true, 3, 24, 7, 0, false,
+                Lane2CaptureLedger.SkySubStage.NONE);
+        var inputs = ledger.inputs();
+        // Issue #429 (Neon ruling 2026-12-01): the beam routes to the pack's
+        // own gbuffers_beaconbeam instead of TESR's gbuffers_block, and it is
+        // excluded from the shadow window.
+        assertEquals("gbuffers_beaconbeam", inputs.get(0).programName());
+        assertEquals(Lane2CaptureLedger.Window.ENTITIES, inputs.get(0).window());
+        assertFalse(inputs.get(0).castsShadow());
+        assertEquals(0L, ledger.counters().shadowEligible());
+    }
+
+    @Test
     void waterAndTesrResolveTheirProgramsAndWindows() {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.WATER, true, true, 3, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);

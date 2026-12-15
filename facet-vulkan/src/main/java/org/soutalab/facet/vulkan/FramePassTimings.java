@@ -981,7 +981,7 @@ public final class FramePassTimings {
     // the GUI flag above: unconditional depth counters beside the timed brackets,
     // updated by pointer compare against the interned bracket names the mixins pass.
 
-    private static final int[] WORLD_SECTION_DEPTH = new int[10];
+    private static final int[] WORLD_SECTION_DEPTH = new int[11];
     private static final int SECTION_SKY = 0;
     private static final int SECTION_ENTITIES = 1;
     private static final int SECTION_PARTICLES = 2;
@@ -992,6 +992,7 @@ public final class FramePassTimings {
     private static final int SECTION_DESTROY_PROGRESS = 7;
     private static final int SECTION_WORLD_BORDER = 8;
     private static final int SECTION_RENDER_LAST = 9;
+    private static final int SECTION_BEACON_BEAM = 10;
 
     /** Whether the {@code sky} bracket is open right now (the renderSky seat). */
     public static boolean skySectionActive() {
@@ -1033,6 +1034,16 @@ public final class FramePassTimings {
      */
     public static boolean blockEntitiesSectionActive() {
         return WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0;
+    }
+
+    /**
+     * Whether the {@code beaconBeam} bracket is open right now: a beacon tile
+     * entity is being rendered through the dispatcher (issue #429). The Lane 2
+     * capture seat reads this ahead of the block-entities section so the beam
+     * batches classify as BEACON_BEAM instead of plain TESR.
+     */
+    public static boolean beaconBeamSectionActive() {
+        return WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM] > 0;
     }
 
     /**
@@ -1137,6 +1148,7 @@ public final class FramePassTimings {
             case 9 -> {
                 if (pass == "particles" || "particles".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
                 else if (pass == "skySunset" || "skySunset".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
+                else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]++;
             }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
@@ -1181,6 +1193,7 @@ public final class FramePassTimings {
             case 9 -> {
                 if (pass == "particles" || "particles".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
                 else if (pass == "skySunset" || "skySunset".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--; }
+                else if (pass == "beaconBeam" || "beaconBeam".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM] > 0) WORLD_SECTION_DEPTH[SECTION_BEACON_BEAM]--; }
             }
             case 12 -> {
                 if (pass == "particlesLit" || "particlesLit".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }

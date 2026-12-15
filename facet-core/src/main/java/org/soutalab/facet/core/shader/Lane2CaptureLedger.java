@@ -40,7 +40,7 @@ public final class Lane2CaptureLedger {
     /** What a captured input is, as the capture seat classified it. */
     public enum InputKind {
         SKY, ENTITY, BLOCK_ENTITY, PARTICLE, TESR, MODEL, HAND, CLOUD, WEATHER, WATER,
-        DESTROY, WORLD_BORDER, OTHER
+        DESTROY, WORLD_BORDER, BEACON_BEAM, OTHER
     }
 
     /**
@@ -122,7 +122,7 @@ public final class Lane2CaptureLedger {
             }
             return switch (kind) {
                 case SKY -> Window.SKY;
-                case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY -> Window.ENTITIES;
+                case ENTITY, BLOCK_ENTITY, TESR, MODEL, DESTROY, BEACON_BEAM -> Window.ENTITIES;
                 case PARTICLE, HAND, CLOUD, WEATHER, WATER, WORLD_BORDER -> Window.TRANSLUCENT_TAIL;
                 case OTHER -> Window.ENTITIES;
             };
@@ -156,6 +156,13 @@ public final class Lane2CaptureLedger {
                 case WATER -> "gbuffers_water";
                 case DESTROY -> "gbuffers_damagedblock";
                 case WORLD_BORDER -> "gbuffers_textured_lit";
+                // The beacon beam (issue #429, Neon ruling 2026-12-01): the beam
+                // is a TESR draw, but the pack gives it its own program - routing
+                // it through gbuffers_block was the gap the ruling names. The
+                // beam never casts a shadow (castsShadow stays false for this
+                // kind), and the pack's beacon.beam.depth directive is carried
+                // by ShaderProperties.beaconBeamDepth on the compiler side.
+                case BEACON_BEAM -> "gbuffers_beaconbeam";
                 case OTHER -> null;
             };
         }
