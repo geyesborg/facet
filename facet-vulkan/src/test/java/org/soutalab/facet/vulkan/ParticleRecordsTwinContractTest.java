@@ -146,12 +146,15 @@ class ParticleRecordsTwinContractTest {
     }
 
     @Test
-    @DisplayName("the alpha reference arrives per record and discards below itself")
+    @DisplayName("the alpha reference and function arrive per record and discard by that function")
     void alphaReferenceFromTheRecord() throws IOException {
         assertTrue(read(RECORDS_VERT).contains("v_AlphaRef = record.u_AlphaColour.x;"),
                 "the reference is read from the record's alpha slot");
-        assertTrue(read(RECORDS_FRAG).contains("if (v_AlphaRef > 0.0 && colour.a < v_AlphaRef) {"),
-                "the discard condition is the push variant's: a positive reference, a strict comparison");
+        assertTrue(read(RECORDS_VERT).contains("v_AlphaFunc = record.u_TexPad.y;"),
+                "the alpha-function selector is read from the record's u_TexPad.y (offset 100)");
+        assertTrue(read(RECORDS_FRAG).contains(
+                        "if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, v_AlphaRef)) {"),
+                "the discard evaluates the selector (0 = test disabled), not a hard-coded GEQUAL");
     }
 
     @Test

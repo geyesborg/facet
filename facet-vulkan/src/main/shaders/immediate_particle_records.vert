@@ -44,6 +44,7 @@ layout(location = 2) // Interpolated like the fixed pipeline's texture coordinat
 // Per record, not per draw: the alpha reference varies between the groups a segment merges, so it travels
 // with the record through a flat varying, as the textured records pair carries its own.
 layout(location = 3) flat out float v_AlphaRef;
+layout(location = 4) flat out float v_AlphaFunc;   // raw GL alpha-function enum from u_TexPad.y, 0 = test disabled
 
 void main() {
     DrawRecord record = records[gl_InstanceIndex];
@@ -56,5 +57,6 @@ void main() {
     v_Color = a_Color;
     v_Lightmap = (vec2(a_LightCoord) + 8.0) / 256.0;
     v_AlphaRef = record.u_AlphaColour.x;
+    v_AlphaFunc = record.u_TexPad.y;
     gl_Position = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
 }
