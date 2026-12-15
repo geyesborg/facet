@@ -84,6 +84,19 @@ public final class RegionArena implements SlabAllocator {
     private long[] pendingSizes = new long[8];
     private long[] pendingTimelines = new long[8];
     private int pendingCount;
+    /**
+     * Reusable scratch for {@link #allocateInPage}: the page indices whose pages
+     * were popped off a class stack and refused the request, restored to their
+     * stacks before the call returns. Grown geometrically, never shrunk, so the
+     * in-page allocation path - run once per slab range of every section upload
+     * (up to six ranges per upload in TerrainSectionStore) - allocates nothing
+     * per call once it has reached the working set's size. Reuse is safe under
+     * the ledger's thread confinement: allocateInPage never re-enters itself
+     * (tryPage / pushPage / restoreScratch / takeFreePage call no allocation),
+     * and the scratch contents are dead between calls (only the count local to
+     * each call indexes it).
+     */
+    private int[] allocateScratch = new int[8];
     private long usedBytes;
 
     public RegionArena(long capacityBytes) {
@@ -232,7 +245,7 @@ public final class RegionArena implements SlabAllocator {
     }
 
     private long allocateInPage(long sizeBytes, long alignment) {
-        int[] scratch = new int[8];
+        int[] scratch = allocateScratch;
         int scratchCount = 0;
         for (int c = classOf(sizeBytes); c < CLASS_COUNT; c++) {
             while (classHeads[c] > 0) {
@@ -250,6 +263,7 @@ public final class RegionArena implements SlabAllocator {
                 }
                 if (scratchCount == scratch.length) {
                     scratch = java.util.Arrays.copyOf(scratch, scratch.length * 2);
+                    allocateScratch = scratch;
                 }
                 scratch[scratchCount++] = pageIndex;
             }
