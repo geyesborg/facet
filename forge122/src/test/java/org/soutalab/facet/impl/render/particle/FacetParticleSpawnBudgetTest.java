@@ -185,6 +185,65 @@ class FacetParticleSpawnBudgetTest {
     }
 
     @Test
+    void perTypeAndSummaryStayOrderedById() {
+        FacetParticleSpawnBudget budget = new FacetParticleSpawnBudget();
+        budget.configure(0.5, Map.of(1000, 0.0));
+        budget.allow(1000);
+        budget.allow(47);
+        budget.allow(3);
+        budget.allow(47);
+
+        assertEquals(List.of(3, 47, 1000), List.copyOf(budget.perType().keySet()),
+                "diagnostics order by id even though the counters no longer live in a TreeMap");
+        String summary = budget.summary();
+        assertTrue(summary.indexOf("3:") < summary.indexOf("47:")
+                && summary.indexOf("47:") < summary.indexOf("1000:"), summary);
+        assertEquals(0.0, budget.rateFor(1000));
+        assertEquals(0.5, budget.rateFor(12345), "an unconfigured mod id takes the default rate");
+    }
+
+    @Test
+    void allowAllocatesNothingPerSpawnWhileThrottling() {
+        // The class contract is no allocation on the admit path; the boxed maps this replaced
+        // allocated ~24 bytes per request for a vanilla id and ~112 for a mod id above the
+        // Integer cache (probe, JDK 25). Both ids are exercised so neither boxing can return.
+        java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
+                "per-thread allocation accounting needs the com.sun.management bean");
+        com.sun.management.ThreadMXBean accounting = (com.sun.management.ThreadMXBean) threads;
+        org.junit.jupiter.api.Assumptions.assumeTrue(accounting.isThreadAllocatedMemorySupported()
+                && accounting.isThreadAllocatedMemoryEnabled(), "per-thread allocation accounting is off");
+
+        FacetParticleSpawnBudget budget = new FacetParticleSpawnBudget();
+        budget.configure(0.5, Map.of(1000, 0.25));
+        int requests = 100_000;
+        int admitted = 0;
+        for (int i = 0; i < requests; i++) {
+            if (budget.allow(7)) {
+                admitted++;
+            }
+            if (budget.allow(1000)) {
+                admitted++;
+            }
+        }
+        long thread = Thread.currentThread().threadId();
+        long before = accounting.getThreadAllocatedBytes(thread);
+        for (int i = 0; i < requests; i++) {
+            if (budget.allow(7)) {
+                admitted++;
+            }
+            if (budget.allow(1000)) {
+                admitted++;
+            }
+        }
+        long allocated = accounting.getThreadAllocatedBytes(thread) - before;
+
+        assertEquals(150_000, admitted, "0.5 admits half of 200k, 0.25 a quarter of 200k");
+        assertTrue(allocated < 64 * 1024, "allow allocated " + allocated + " bytes over "
+                + (2 * requests) + " throttled requests");
+    }
+
+    @Test
     void resetCountersDropsTheWindowButKeepsTheRate() {
         FacetParticleSpawnBudget budget = new FacetParticleSpawnBudget();
         budget.configure(0.0, Map.of());
