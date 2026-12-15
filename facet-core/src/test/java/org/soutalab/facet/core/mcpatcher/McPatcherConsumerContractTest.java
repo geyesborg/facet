@@ -104,6 +104,24 @@ class McPatcherConsumerContractTest {
     }
 
     @Test
+    void tileRefExpansionMirrorsTileRangeForNullAndHugeRanges() {
+        // TileRange (the grammar seat) treats <null>/null as skip slots and
+        // caps a numeric range's span at 65536, collapsing a wider range to
+        // one skip. TileRef is the consumer expansion of the same tokens, so
+        // it must agree slot for slot: <null> is not a sprite file, and a
+        // huge range must not expand without bound during pack scan.
+        List<TileRef> refs = TileRef.expand(
+                List.of("0", "<null>", "null", "0-200000", "1-3"),
+                "assets/minecraft/optifine/ctm/x", "assets/minecraft");
+        assertEquals(7, refs.size());
+        assertEquals(TileRef.Kind.SKIP, refs.get(1).kind(), "<null> keeps its slot as a skip");
+        assertEquals(TileRef.Kind.SKIP, refs.get(2).kind(), "null keeps its slot as a skip");
+        assertEquals(TileRef.Kind.SKIP, refs.get(3).kind(), "huge range collapses to one skip slot");
+        assertEquals("assets/minecraft/optifine/ctm/x/3.png", refs.get(6).path(),
+                "slots after the collapsed range stay aligned");
+    }
+
+    @Test
     void directoryAndZipSourcesScanTheSamePack() throws IOException {
         Map<String, byte[]> pack = samplePack();
         Path dir = Files.createTempDirectory("ctm-pack-dir");
