@@ -162,8 +162,10 @@ class F12ConnectionContractTest {
         Map<?, ?> samplers = (Map<?, ?>) field(resourceStore, "samplers");
         Object record = samplers.get(sampler);
         assertNotNull(record, "the sampler record exists");
-        Map<?, ?> intParams = (Map<?, ?>) field(record, "intParams");
-        Map<?, ?> floatParams = (Map<?, ?>) field(record, "floatParams");
+        it.unimi.dsi.fastutil.ints.Int2IntMap intParams =
+                (it.unimi.dsi.fastutil.ints.Int2IntMap) field(record, "intParams");
+        it.unimi.dsi.fastutil.ints.Int2FloatMap floatParams =
+                (it.unimi.dsi.fastutil.ints.Int2FloatMap) field(record, "floatParams");
         assertEquals(GL_LINEAR, intParams.get(GL_TEXTURE_MIN_FILTER),
                 "the integer form lands in the sampler record");
         assertEquals(4.0f, floatParams.get(GL_TEXTURE_MAX_ANISOTROPY),
