@@ -1,6 +1,6 @@
 package org.soutalab.facet.forge.mixin.core;
 
-import net.minecraft.client.renderer.texture.AbstractTexture;
+import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.util.ResourceLocation;
 import org.soutalab.facet.core.frame.MapAtlasWiring;
@@ -28,7 +28,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public class TextureManagerMapAtlasMixin {
 
     @Inject(method = {"getDynamicTextureLocation", "func_110578_a"}, at = @At("RETURN"), require = 0)
-    private void facet$registerMapTexture(String name, AbstractTexture texture,
+    private void facet$registerMapTexture(String name, DynamicTexture texture,
                                           CallbackInfoReturnable<ResourceLocation> info) {
         try {
             int mapId = parseMapId(name);
@@ -42,7 +42,7 @@ public class TextureManagerMapAtlasMixin {
     }
 
     /** The numeric id of a {@code map_<id>} dynamic texture name, or -1. */
-    static int parseMapId(String name) {
+    private static int parseMapId(String name) {
         if (name == null || !name.startsWith("map_")) {
             return -1;
         }
