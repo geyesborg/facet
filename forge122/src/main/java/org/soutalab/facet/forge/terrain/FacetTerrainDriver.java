@@ -3595,9 +3595,17 @@ public final class FacetTerrainDriver {
             TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
             return;
         }
+        boolean flWindow = isFairyLightsFastenerClass(te.getClass().getName());
+        if (flWindow) {
+            org.soutalab.facet.core.FlSplitCensus.beginWindow();
+        }
         long start = System.nanoTime();
         TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
-        noteBeCensus("main", pass, te, System.nanoTime() - start);
+        long elapsed = System.nanoTime() - start;
+        if (flWindow) {
+            org.soutalab.facet.core.FlSplitCensus.endWindow(elapsed);
+        }
+        noteBeCensus("main", pass, te, elapsed);
     }
 
     /**
@@ -3613,9 +3621,17 @@ public final class FacetTerrainDriver {
             TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
             return;
         }
+        boolean flWindow = isFairyLightsFastenerClass(te.getClass().getName());
+        if (flWindow) {
+            org.soutalab.facet.core.FlSplitCensus.beginWindow();
+        }
         long start = System.nanoTime();
         TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
-        noteBeCensus("setTile", pass, te, System.nanoTime() - start);
+        long elapsed = System.nanoTime() - start;
+        if (flWindow) {
+            org.soutalab.facet.core.FlSplitCensus.endWindow(elapsed);
+        }
+        noteBeCensus("setTile", pass, te, elapsed);
         beCensusSetTileDriven++;
     }
 
@@ -3625,9 +3641,17 @@ public final class FacetTerrainDriver {
             TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
             return;
         }
+        boolean flWindow = isFairyLightsFastenerClass(te.getClass().getName());
+        if (flWindow) {
+            org.soutalab.facet.core.FlSplitCensus.beginWindow();
+        }
         long start = System.nanoTime();
         TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
-        noteBeCensus("shadow", pass, te, System.nanoTime() - start);
+        long elapsed = System.nanoTime() - start;
+        if (flWindow) {
+            org.soutalab.facet.core.FlSplitCensus.endWindow(elapsed);
+        }
+        noteBeCensus("shadow", pass, te, elapsed);
         beCensusShadowDriven++;
     }
 
@@ -3675,6 +3699,12 @@ public final class FacetTerrainDriver {
                 .append(" renderTotalMs=").append(totalNanos / 1_000_000L)
                 .append(" flTotalMs=").append(flNanos / 1_000_000L)
                 .append(" flN=").append(flCount);
+        long[] flSplit = org.soutalab.facet.core.FlSplitCensus.totals();
+        line.append(" flSplit=callLists:").append(flSplit[1])
+                .append(",ms=").append(flSplit[2] / 1_000_000L)
+                .append(";immediateVerts:").append(flSplit[3])
+                .append(",ms=").append(flSplit[4] / 1_000_000L)
+                .append(";selfMs=").append(flSplit[5] / 1_000_000L);
         for (java.util.Map.Entry<String, long[]> e : seatTotals.entrySet()) {
             line.append(" seat_").append(e.getKey())
                     .append(":n=").append(e.getValue()[0])
