@@ -17,7 +17,9 @@ import java.util.TreeSet;
  * compatibility spelling), optional {@code weights.N} (defaulting to 1 per
  * skin), optional {@code biomes.N} (normalized to lowercase with whitespace
  * removed), and optional {@code heights.N} (inclusive single-value or
- * {@code min-max} ranges).</p>
+ * {@code min-max} ranges). A skin range spanning more than 65536 collapses
+ * to one {@link TileRange#SKIP} slot, mirroring {@link TileRange}, instead
+ * of expanding unboundedly during pack scan.</p>
  *
  * <p>When a rule list has zero entries, {@link RandomEntityResolver} falls
  * back to plain uniform selection across all enumerated variants.</p>
@@ -175,6 +177,14 @@ public final class MobRuleList {
             Integer start = parsePositiveInt(token.substring(0, dash));
             Integer end = parsePositiveInt(token.substring(dash + 1));
             if (start != null && end != null) {
+                long span = Math.abs((long) end - (long) start);
+                if (span > 65_536L) {
+                    // Mirror TileRange: one sentinel slot keeps weights.N
+                    // alignment for later tokens; the resolver treats it as
+                    // an out-of-range skin and falls back to the base texture.
+                    out.add(TileRange.SKIP);
+                    return;
+                }
                 int step = start <= end ? 1 : -1;
                 for (int v = start; ; v += step) {
                     out.add(v);
