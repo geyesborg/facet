@@ -210,13 +210,39 @@ public final class RenderTargetRegistry {
         return this.mainIdentity;
     }
 
+    private static final ThreadLocal<Long> REPLAY_IDENTITY = new ThreadLocal<>();
+    private volatile boolean replayIdentityActive;
+
+    /** Wave 15: pins {@link #currentIdentity()} / {@link #currentIsMain()} on the replay worker thread. */
+    void installReplayIdentity(long identity) {
+        REPLAY_IDENTITY.set(identity);
+        this.replayIdentityActive = true;
+    }
+
+    void clearReplayIdentity() {
+        REPLAY_IDENTITY.remove();
+        this.replayIdentityActive = false;
+    }
+
     /** {@return the identity bound right now}. */
     public long currentIdentity() {
+        if (this.replayIdentityActive) {
+            Long override = REPLAY_IDENTITY.get();
+            if (override != null) {
+                return override;
+            }
+        }
         return this.currentIdentity;
     }
 
     /** {@return whether the current bind is the renderer's main target}. */
     public boolean currentIsMain() {
+        if (this.replayIdentityActive) {
+            Long override = REPLAY_IDENTITY.get();
+            if (override != null) {
+                return override == this.mainIdentity && this.mainIdentity != Long.MIN_VALUE;
+            }
+        }
         return this.currentIsMain;
     }
 

@@ -220,8 +220,14 @@ final class PresentSwapchain {
      * rebuild consumed inside {@link #ensureSwapchain()} leaves it to that call's own creation step.
      */
     private void consumeSwapchainRebuild() {
+        if (frame != null) {
+            frame.workerDetectedSwapchainRebuild = false;
+        }
         if (funnel.swapchain == null) {
             return;
+        }
+        if (frame != null) {
+            frame.flushDeferredFrameAndAwaitIdle("swapchain-rebuild");
         }
         consumeSwapchainRebuildVerdicts();
         if (funnel.swapchain == null) {
@@ -540,6 +546,15 @@ final class PresentSwapchain {
         if (!(funnel.frameTarget instanceof GllessFrameTarget)) {
             return;
         }
+        if (frame != null && frame.fullFrameRenderThread != null
+                && !frame.fullFrameRenderThread.isCurrentThreadWorker()) {
+            if (frame.deferredFrameActive) {
+                return;
+            }
+            if (!frame.fullFrameRenderThread.isIdle()) {
+                frame.flushDeferredFrameAndAwaitIdle("borrow-present-image");
+            }
+        }
         GllessFrameTarget target = (GllessFrameTarget) funnel.frameTarget;
         if (target.hasLivePresentBorrow()) {
             return;
@@ -653,7 +668,7 @@ final class PresentSwapchain {
                     () -> hookTarget.tryPreAcquireNextPresentImage(frame.context.presentEngine()));
         }
         long acquireStartNanos = FrameBudgetTimings.enabled() ? System.nanoTime() : 0L;
-        target.borrowNextPresentImage(frame.context.presentEngine(), (int) (frame.frameId & 1L));
+        target.borrowNextPresentImage(frame.context.presentEngine(), (int) (frame.recordingFrameId() & 1L));
         if (acquireStartNanos != 0L) {
             FrameBudgetTimings.addAcquireWait(System.nanoTime() - acquireStartNanos);
         }
@@ -834,6 +849,94 @@ final class PresentSwapchain {
         }
     }
 
+    /**
+     * Wave 15: executes the Vulkan present half of a deferred frame on FullFrameRenderThread
+     * immediately after {@code seatOwner.facet$finishFrameBuffer()} submits the frame CB.
+     */
+    void facet$presentDeferredFrameOnWorker(long packetFrameId) {
+        if (!frame.lastFrameReachedQueue) {
+            return;
+        }
+        frame.lastFrameReachedQueue = false;
+        if (frame.queuedFrameId >= 0L) {
+            long lag = packetFrameId - frame.queuedFrameId;
+            if (lag > funnel.presentLagMax) {
+                funnel.presentLagMax = lag;
+            }
+            if (lag <= 1L) {
+                funnel.presentLagOne++;
+            } else {
+                funnel.presentLagMore++;
+            }
+        }
+        boolean reached = false;
+        try {
+            if (funnel.frameTarget == null || funnel.swapchain == null) {
+                return;
+            }
+            long presentImageStartedNanos = System.nanoTime();
+            long presentedCandidateImage = funnel.frameTarget.borrowedPresentImage() != null
+                    ? funnel.frameTarget.borrowedPresentImage().image()
+                    : funnel.frameTarget.colorImage();
+            int presentedCandidateLayout = funnel.frameTarget.borrowedPresentImage() != null
+                    ? org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                    : GllessFrameTarget.COLOR_RENDER_LAYOUT;
+            boolean presentedCandidateBorrowed = funnel.frameTarget.borrowedPresentImage() != null;
+            Lane3FrameTargetCensus.notePresent(presentedCandidateImage, presentedCandidateBorrowed,
+                    funnel.frameTarget.colorImage());
+            Lane3ArmCensus.notePresent(packetFrameId, presentedCandidateImage);
+            if (funnel.frameTarget.borrowedPresentImage() != null) {
+                funnel.lastPresentResult = funnel.swapchain.presentDirect(funnel.frameTarget);
+            } else {
+                int presentSourceLayout = funnel.frameTarget.colorImageLayout();
+                funnel.lastPresentResult = funnel.swapchain.presentImage(funnel.frameTarget.colorImage(),
+                        presentSourceLayout, funnel.targetWidth, funnel.targetHeight,
+                        org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE,
+                        GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                if (funnel.swapchain.lastPresentSubmitDone()) {
+                    VulkanGlTexture.noteExternalConfirmedForeignLayout(
+                            funnel.frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                }
+            }
+            long presentImageNanos = System.nanoTime() - presentImageStartedNanos;
+            this.swapPointImageNanos += presentImageNanos;
+            facet$noteSwapPointImage(presentImageNanos);
+            funnel.presentAttempts++;
+            funnel.presentSkipReason = "presented";
+            reached = funnel.swapchain.lastPresentSucceeded();
+            if (reached) {
+                funnel.frameTarget.facet$notePresentedFrame(presentedCandidateImage,
+                        presentedCandidateLayout, presentedCandidateBorrowed);
+                seatOwner.framePresentedFromVulkan++;
+                java.util.Map<String, Long> writes = funnel.swapchain.dumpWriteSerialByPath();
+                if (!writes.isEmpty()) {
+                    for (java.util.Map.Entry<String, Long> write : writes.entrySet()) {
+                        Long seen = funnel.seenDumpWriteSerialByName.get(write.getKey());
+                        if (seen == null || seen.longValue() != write.getValue().longValue()) {
+                            funnel.seenDumpWriteSerialByName.put(write.getKey(), write.getValue());
+                            funnel.presentedDumpWrittenFrames.put(write.getKey(),
+                                    Integer.valueOf(seatOwner.framePresentedFromVulkan));
+                        }
+                    }
+                }
+                long dumpStartedNanos = System.nanoTime();
+                dumpFrameIfRequested(seatOwner.framePresentedFromVulkan);
+                this.swapPointDumpNanos += System.nanoTime() - dumpStartedNanos;
+            } else {
+                funnel.presentFailures++;
+            }
+        } catch (RuntimeException | LinkageError error) {
+            funnel.presentFailures++;
+            funnel.lastPresentResult = "present threw: " + error;
+            reached = false;
+        }
+        if (!reached || (funnel.swapchain != null && funnel.swapchain.rebuildNeeded())) {
+            frame.workerDetectedSwapchainRebuild = true;
+        }
+        funnel.facet$noteStalledOnDeviceLoss();
+    }
+
     private boolean facet$presentFrameBody() {
         // A device loss an earlier path routed into the context latches the backend's stall before this
         // frame's gates read it (DP-17): the gates below key on the backend's own latch, not the
@@ -895,6 +998,33 @@ final class PresentSwapchain {
         // the presented loading frames stayed one update behind for the whole phase. Drawing the bound target's
         // pending work here restores the swap-point ordering; groups for other targets stay queued for their own
         // pass, exactly as at a bind boundary, and an empty queue costs one list check.
+        if (frame.deferredFrameActive && frame.activeDeferredPacket != null) {
+            if (!funnel.immediateWindowBusy) {
+                try {
+                    funnel.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
+                    funnel.flushPendingBeforeGlDraw();
+                } catch (RuntimeException | LinkageError error) {
+                    funnel.presentFlushFailures++;
+                }
+            }
+            if (frame.deferredFrameActive && frame.activeDeferredPacket != null
+                    && !frame.activeDeferredPacket.isEmpty()
+                    && !frame.workerDetectedSwapchainRebuild
+                    && !funnel.swapchain.rebuildNeeded()) {
+                FullFrameRenderThread.DeferredFramePacket packet = frame.activeDeferredPacket;
+                frame.activeDeferredPacket = null;
+                frame.deferredFrameActive = false;
+                packet.addOp(new FullFrameRenderThread.Op(FullFrameRenderThread.OP_FINISH_AND_PRESENT));
+                frame.nextProducerSlot = (packet.slot + 1) % FrameCoordinator.FRAME_SLOTS;
+                frame.fullFrameRenderThread.submit(packet);
+                long pollStartedNanos = System.nanoTime();
+                facet$pollEvents();
+                this.swapPointPollNanos += System.nanoTime() - pollStartedNanos;
+                funnel.swapPendingFromVulkan = true;
+                return true;
+            }
+            frame.flushDeferredFrameAndAwaitIdle("present-sync");
+        }
         if (!funnel.immediateWindowBusy) {
             boolean frameBufferOpenBeforeDrain = frame.frameBufferOpen;
             try {
@@ -1205,6 +1335,7 @@ final class PresentSwapchain {
      * inspected over a run: one image at the fixture's capture cannot say whether what is on screen is a loading
      * screen, the world, or a frame that never got drawn.
      */
+
     private void dumpFrameIfRequested(int presented) {
         if (Lane2ImmediateRecorder.DUMP_PAIRS_AT_PRESENT > 0 && presented == Lane2ImmediateRecorder.DUMP_PAIRS_AT_PRESENT) {
             funnel.dumpChainPairs("present" + presented);
@@ -2349,4 +2480,5 @@ final class PresentSwapchain {
             return created;
         }
     }
+
 }

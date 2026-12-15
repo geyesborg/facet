@@ -113,8 +113,8 @@ public final class HudCacheRuntime {
     private static long passesCompleted;
     private static long framesHeaded;
     private static long compositesRecorded;
-    private static long compositesDisplayOrder;
-    private static long compositesGlOrder;
+    private static final java.util.concurrent.atomic.AtomicLong compositesDisplayOrder = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong compositesGlOrder = new java.util.concurrent.atomic.AtomicLong();
     private static long captureWindows;
     private static long captureFlipSuppressed;
     private static long redirectTransitions;
@@ -447,11 +447,11 @@ public final class HudCacheRuntime {
     }
 
     /** Row-order census of recorded composites (item 18, q-1134): display = borrowed destination. */
-    public static synchronized void noteCompositeRowOrder(boolean displayOrder) {
+    public static void noteCompositeRowOrder(boolean displayOrder) {
         if (displayOrder) {
-            compositesDisplayOrder++;
+            compositesDisplayOrder.incrementAndGet();
         } else {
-            compositesGlOrder++;
+            compositesGlOrder.incrementAndGet();
         }
     }
 
@@ -587,8 +587,8 @@ public final class HudCacheRuntime {
                 + " postAllCaptured=" + postAllCaptured
                 + " framesHeaded=" + s.framesHeaded()
                 + " composites=" + compositesRecorded
-                + " compositesDisplay=" + compositesDisplayOrder
-                + " compositesGl=" + compositesGlOrder
+                + " compositesDisplay=" + compositesDisplayOrder.get()
+                + " compositesGl=" + compositesGlOrder.get()
                 + " captureWindows=" + captureWindows
                 + " captureFlipSuppressed=" + captureFlipSuppressed
                 + " presentable=" + presentable()
@@ -613,8 +613,8 @@ public final class HudCacheRuntime {
         passesCompleted = 0L;
         framesHeaded = 0L;
         compositesRecorded = 0L;
-        compositesDisplayOrder = 0L;
-        compositesGlOrder = 0L;
+        compositesDisplayOrder.set(0L);
+        compositesGlOrder.set(0L);
         captureWindows = 0L;
         captureFlipSuppressed = 0L;
         redirectTransitions = 0L;
