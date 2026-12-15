@@ -42,6 +42,7 @@ layout(location = 4) flat out vec4 v_FogParams;
 layout(location = 5) flat out int v_TextureIndex;
 layout(location = 6) flat out vec4 v_AlphaColour;
 layout(location = 7) flat out float v_CombineAlphaRef;
+layout(location = 8) flat out float v_AlphaFunc;   // record u_TexPad.y: raw GL alpha-function enum, 0 = disabled
 
 float facetFogDistance(vec4 clip, DrawRecord record) {
     float sx = record.u_Light0Dir.w;
@@ -86,5 +87,6 @@ void main() {
             ? vec4(record.u_AlphaColour.x, record.u_AlphaColour.yzw * lightmap)
             : record.u_AlphaColour;
     v_CombineAlphaRef = record.u_TexPad.z;
+    v_AlphaFunc = record.u_TexPad.y;
     gl_Position = clip;
 }

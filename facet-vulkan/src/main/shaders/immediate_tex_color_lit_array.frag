@@ -15,6 +15,7 @@ layout(location = 4) flat in vec4 v_FogParams;
 layout(location = 5) flat in int v_TextureIndex;
 layout(location = 6) flat in vec4 v_AlphaColour;
 layout(location = 7) flat in float v_CombineAlphaRef;
+layout(location = 8) flat in float v_AlphaFunc;   // raw GL alpha-function enum, 0 = test disabled
 layout(location = 0) out vec4 fragColor;
 
 float facetFogAmount(float distance) {
@@ -35,6 +36,22 @@ float facetFogAmount(float distance) {
     return (1.0 - weight) * v_FogColor.a;
 }
 
+/**
+ * The GL alpha comparison, as immediate_tex_color.frag evaluates it (BH-03): the selector is the raw GL enum
+ * (0 = test disabled, so a reference of 0 stays distinguishable from a disabled test). This family used to
+ * hard-code {@code colour.a < reference} - GEQUAL - whatever function the game set.
+ */
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
     vec4 colour = texture(u_Textures[nonuniformEXT(v_TextureIndex)], v_TexCoord) * v_Color;
     if (v_AlphaColour.x < 0.0) {
@@ -42,8 +59,11 @@ void main() {
             discard;
         }
         colour.rgb = mix(colour.rgb, v_AlphaColour.yzw, -v_AlphaColour.x);
-    } else if (v_AlphaColour.x > 0.0 && colour.a < v_AlphaColour.x) {
-        discard;
+    } else {
+        int alphaFunc = int(v_AlphaFunc + 0.5);
+        if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, v_AlphaColour.x)) {
+            discard;
+        }
     }
     float fog = facetFogAmount(v_FogDistance);
     if (fog > 0.0) {

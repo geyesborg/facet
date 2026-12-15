@@ -61,6 +61,22 @@ float facetFogAmount(float distance) {
     return (1.0 - weight) * v_FogColor.a;
 }
 
+/**
+ * The GL alpha comparison, as immediate_tex_color.frag evaluates it (BH-03): the selector is the raw GL enum
+ * (0 = test disabled, so a reference of 0 stays distinguishable from a disabled test). This family used to
+ * hard-code {@code colour.a < reference} - GEQUAL - whatever function the game set.
+ */
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
     vec4 colour = texture(u_Texture, v_TexCoord) * v_Color;
     if (facet.u_AlphaRef < 0.0) {
@@ -79,8 +95,12 @@ void main() {
         // zombie head (78.9,123.7,87.7) -> (117.3,105.0,79.4) and the creeper (74.1,140.8,87.4) -> (118.1,113.2,76.0)
         // while ours moved by at most 1.8 pixels.
         colour.rgb = mix(colour.rgb, v_CombineColour, -facet.u_AlphaRef);
-    } else if (facet.u_AlphaRef > 0.0 && colour.a < facet.u_AlphaRef) {
-        discard;
+    } else {
+        // The selector rides at push offset 100 (u_MvColumn2.y), written for every group; 0 is disabled.
+        int alphaFunc = int(facet.u_MvColumn2.y + 0.5);
+        if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, facet.u_AlphaRef)) {
+            discard;
+        }
     }
     // The fixed-function fog, after the alpha test and the combine and before blending - where GL applies it. The
     // fragment's alpha is not touched, which is also what the fixed pipeline does.
