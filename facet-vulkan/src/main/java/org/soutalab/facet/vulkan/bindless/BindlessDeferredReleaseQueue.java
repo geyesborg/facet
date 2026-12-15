@@ -1,7 +1,7 @@
 package org.soutalab.facet.vulkan.bindless;
 
-import java.util.ArrayList;
-import java.util.List;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 
 /**
  * The timing half of deferred bindless slot release (S5-1): when a texture is destroyed, its
@@ -16,11 +16,15 @@ import java.util.List;
  * without a device and the integration only supplies the two numbers.
  *
  * <p>Threading: render thread only, like the table it drains into.
+ *
+ * <p>The two parallel ledgers are primitive fastutil lists: a defer is on the texture-destroy path
+ * and a drain runs against frame completion, so the previous {@code ArrayList<Integer>} /
+ * {@code ArrayList<Long>} pair paid two boxes per queued release and unboxed on every drain scan.
  */
 public final class BindlessDeferredReleaseQueue {
 
-    private final List<Integer> handles = new ArrayList<Integer>();
-    private final List<Long> retireAtValues = new ArrayList<Long>();
+    private final IntArrayList handles = new IntArrayList();
+    private final LongArrayList retireAtValues = new LongArrayList();
 
     /**
      * Detaches {@code glId}'s registration from the table and queues its slot for release once
@@ -33,8 +37,8 @@ public final class BindlessDeferredReleaseQueue {
         if (handle == BindlessTextureTable.INVALID_HANDLE) {
             return false;
         }
-        this.handles.add(Integer.valueOf(handle));
-        this.retireAtValues.add(Long.valueOf(retireAtValue));
+        this.handles.add(handle);
+        this.retireAtValues.add(retireAtValue);
         return true;
     }
 
@@ -49,12 +53,12 @@ public final class BindlessDeferredReleaseQueue {
     public int drain(BindlessTextureTable table, long completedValue) {
         int freed = 0;
         for (int i = this.handles.size() - 1; i >= 0; i--) {
-            if (this.retireAtValues.get(i).longValue() <= completedValue) {
-                if (table.completeDeferredRelease(this.handles.get(i).intValue())) {
+            if (this.retireAtValues.getLong(i) <= completedValue) {
+                if (table.completeDeferredRelease(this.handles.getInt(i))) {
                     freed++;
                 }
-                this.handles.remove(i);
-                this.retireAtValues.remove(i);
+                this.handles.removeInt(i);
+                this.retireAtValues.removeLong(i);
             }
         }
         return freed;
