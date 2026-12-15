@@ -782,7 +782,9 @@ public final class DirectGlStateTracker {
             case 0x1E01 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_REPLACE;
             case 0x1E02 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_INCREMENT_AND_CLAMP;
             case 0x1E03 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_DECREMENT_AND_CLAMP;
-            case 0x1E04 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_INVERT;
+            // GL_INVERT is 0x150A - the one token GL shares between glStencilOp and
+            // glLogicOp (logicOpVk below maps the same value); 0x1E04 is no GL token.
+            case 0x150A -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_INVERT;
             case 0x8507 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_INCREMENT_AND_WRAP;
             case 0x8508 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_DECREMENT_AND_WRAP;
             default -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_KEEP;
