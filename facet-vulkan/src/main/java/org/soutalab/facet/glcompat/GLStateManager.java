@@ -1947,6 +1947,7 @@ public class GLStateManager {
             glCtx.poppingAttributes = prevPoppingAttributes;
             // Indexed state the pop did not re-broadcast (not in the popped set, or held by an
             // override) persists into the outer level, as GL leaves it.
+            glCtx.blendState.clampFuncUnknownDepth(glCtx.attribDepth);
             glCtx.blendState.clampEquationUnknownDepth(glCtx.attribDepth);
             glCtx.colorMask.clampMaskUnknownDepth(glCtx.attribDepth);
         }
@@ -2043,7 +2044,10 @@ public class GLStateManager {
         }
         if ((restore & StateSet.R_BLEND) != 0) {
             final BlendStateStack blend = glCtx.blendState;
-            if ((changed & StateSet.R_BLEND) != 0 || blend.isFuncUnknown()) {
+            // An indexed blend-function write inside the popped level left buffers the cache does not
+            // hold: GL's pop resets them all, so broadcast even when the cached factors are unchanged.
+            // A write from before the push is push-time state the pop must preserve, not broadcast over.
+            if ((changed & StateSet.R_BLEND) != 0 || blend.isFuncUnknownAbove(glCtx.attribDepth)) {
                 final DeferredBlendHandler restoreBlendHandler = GLSMHooks.blendHandler;
                 if (restoreBlendHandler == null || !restoreBlendHandler.isOverrideHeld()) {
                     issueBlendFunc(blend);

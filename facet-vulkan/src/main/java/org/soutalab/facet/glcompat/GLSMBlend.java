@@ -293,7 +293,7 @@ public final class GLSMBlend {
         if (buf == 0 && isCachingEnabled()) {
             mod(ctx().blendState).setAll(srcRGB, dstRGB, srcAlpha, dstAlpha);
         }
-        ctx().blendState.setFuncUnknownState();
+        ctx().blendState.setFuncUnknownState(ctx().attribDepth);
     }
 
     /** Indexed blend equations: recorded per buffer by the executor; the cached (buffer 0)
@@ -361,7 +361,7 @@ public final class GLSMBlend {
             issueBlendFunc(blend);
             blend.clearFuncUnknownState();
         } else {
-            blend.setFuncUnknownState();
+            blend.setFuncUnknownState(ctx().attribDepth);
         }
     }
 
@@ -403,7 +403,7 @@ public final class GLSMBlend {
             }
             if (bufferZeroOnly) {
                 issueBlendFuncSeparatei(0, srcRgb, dstRgb, srcAlpha, dstAlpha);
-                blend.setFuncUnknownState();
+                blend.setFuncUnknownState(glCtx.attribDepth);
             } else {
                 issueBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
             }

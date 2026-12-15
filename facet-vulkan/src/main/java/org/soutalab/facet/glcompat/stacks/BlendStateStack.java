@@ -17,7 +17,8 @@ import org.soutalab.facet.glcompat.states.BlendState;
 public final class BlendStateStack extends BlendState implements CowStateStack<BlendStateStack> {
     protected final BlendState[] stack;
     private final CowDepths cow = new CowDepths(StateSet.R_BLEND);
-    private boolean funcUnknown;
+    /** Attrib depth at which the cached blend factors went stale, or -1 while they hold for every buffer. */
+    private int funcUnknownDepth = -1;
     /** Attrib depth at which the cached equations went stale, or -1 while they hold for every buffer. */
     private int equationUnknownDepth = -1;
 
@@ -38,7 +39,7 @@ public final class BlendStateStack extends BlendState implements CowStateStack<B
 
     @Override
     public boolean slotChanged(int slot) {
-        return funcUnknown || VanillaStateLayer.isHeld(vanillaLayer) || !sameAs(stack[slot]);
+        return isFuncUnknown() || VanillaStateLayer.isHeld(vanillaLayer) || !sameAs(stack[slot]);
     }
 
     @Override
@@ -61,16 +62,32 @@ public final class BlendStateStack extends BlendState implements CowStateStack<B
         return !cow.isEmpty() && !sameAs(stack[cow.top()]);
     }
 
-    public void setFuncUnknownState() {
-        funcUnknown = true;
+    /** Marks the cached blend factors stale after an indexed write the cache does not hold,
+     * so the next unindexed glBlendFunc(Separate) reaches the executor and broadcasts.
+     * {@code attribDepth} is the attrib depth of the write; an already-stale cache keeps the
+     * outer depth it went stale at. */
+    public void setFuncUnknownState(int attribDepth) {
+        if (funcUnknownDepth < 0) funcUnknownDepth = attribDepth;
     }
 
     public void clearFuncUnknownState() {
-        funcUnknown = false;
+        funcUnknownDepth = -1;
     }
 
     public boolean isFuncUnknown() {
-        return funcUnknown;
+        return funcUnknownDepth >= 0;
+    }
+
+    /** Whether the blend factors went stale inside a level deeper than {@code attribDepth}: a pop
+     * back to it must broadcast the restored factors, since GL's pop resets every buffer to
+     * the push-time value and the cache was uniform at that push. */
+    public boolean isFuncUnknownAbove(int attribDepth) {
+        return funcUnknownDepth > attribDepth;
+    }
+
+    /** After a pop to {@code attribDepth}: a staleness that survived it now belongs to that level. */
+    public void clampFuncUnknownDepth(int attribDepth) {
+        if (funcUnknownDepth > attribDepth) funcUnknownDepth = attribDepth;
     }
 
     /** Marks the cached equations stale after an indexed write the cache does not hold,
