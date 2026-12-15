@@ -44,9 +44,24 @@ public final class MapAtlasWiring {
     private final Map<Integer, Integer> mapByTextureId = new HashMap<>();
     private final Map<Integer, Integer> textureByMap = new HashMap<>();
     private int[] atlasPixels;
+    private MapAtlasUploadScheduler scheduler;
 
     public MapAtlasWiring(MapAtlas atlas) {
         this.atlas = atlas;
+    }
+
+    /** The frame-scoped re-upload scheduler over this wiring. */
+    public synchronized MapAtlasUploadScheduler scheduler() {
+        if (scheduler == null) {
+            scheduler = new MapAtlasUploadScheduler(this);
+        }
+        return scheduler;
+    }
+
+    /** The atlas slot owned by the map a texture presents, or -1 (vanilla path). */
+    public synchronized int slotForTexture(int glTextureId) {
+        int mapId = mapOfTexture(glTextureId);
+        return mapId < 0 ? -1 : atlas.slotOf(mapId);
     }
 
     public MapAtlas atlas() {
@@ -167,5 +182,6 @@ public final class MapAtlasWiring {
         textureByMap.clear();
         atlas.clear();
         atlasPixels = null;
+        scheduler = null;
     }
 }
