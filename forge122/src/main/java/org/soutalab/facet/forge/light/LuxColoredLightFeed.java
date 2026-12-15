@@ -77,6 +77,7 @@ public final class LuxColoredLightFeed {
     private static Field luxEnabledField;
 
     // Publish scratch, reused every frame on the render thread (the only caller).
+    private static Object[] snapshot = new Object[64];
     private static float[][] records = new float[64][];
     private static float[] distances = new float[64];
     private static Integer[] order = new Integer[64];
@@ -144,9 +145,12 @@ public final class LuxColoredLightFeed {
                 return;
             }
             // Snapshot the references first: the list belongs to Lux and the
-            // read of each element's fields happens after this copy.
-            Object[] snapshot = list.toArray();
-            int count = extract(snapshot);
+            // read of each element's fields happens after this copy. The
+            // snapshot rides the reused scratch like the rest of the publish
+            // state: a fresh toArray() allocated an Object[] every frame.
+            int snapshotCount = snapshotInto(list);
+            int count = extract(snapshot, snapshotCount);
+            Arrays.fill(snapshot, 0, snapshotCount, null);
             if (mode == org.soutalab.facet.forge.ui.FacetConfig.ColoredLightsMode.TINTED) {
                 for (int i = 0; i < count; i++) {
                     applyTinted(records[i]);
@@ -169,11 +173,35 @@ public final class LuxColoredLightFeed {
         }
     }
 
+    /**
+     * Copies Lux's gathered references into the reused snapshot scratch and
+     * returns how many were copied. The scratch grows with the rest of the
+     * publish state; the caller clears the copied range after extracting so
+     * removed lights are not retained between frames.
+     */
+    static int snapshotInto(List<?> list) {
+        ensureCapacity(list.size());
+        Object[] copied = list.toArray(snapshot);
+        if (copied != snapshot) {
+            // The list grew between sizing and copying; adopt the array
+            // toArray allocated as the new scratch rather than dropping it.
+            snapshot = copied;
+            return copied.length;
+        }
+        return list.size();
+    }
+
+    /** Test seat: the reused snapshot scratch, so a test can pin that no fresh array is taken. */
+    static Object[] snapshotScratchForTest() {
+        return snapshot;
+    }
+
     /** Extracts up to the scratch capacity of source records from a snapshot of Lux's list. */
-    private static int extract(Object[] snapshot) throws ReflectiveOperationException {
-        ensureCapacity(snapshot.length);
+    private static int extract(Object[] snapshot, int snapshotCount) throws ReflectiveOperationException {
+        ensureCapacity(snapshotCount);
         int count = 0;
-        for (Object element : snapshot) {
+        for (int i = 0; i < snapshotCount; i++) {
+            Object element = snapshot[i];
             if (element == null) {
                 continue;
             }
@@ -247,10 +275,11 @@ public final class LuxColoredLightFeed {
     }
 
     private static void ensureCapacity(int count) {
-        if (records.length >= count) {
+        if (records.length >= count && snapshot.length >= count) {
             return;
         }
         int capacity = Math.max(count, records.length * 2);
+        snapshot = Arrays.copyOf(snapshot, capacity);
         records = Arrays.copyOf(records, capacity);
         distances = new float[capacity];
         order = new Integer[capacity];
