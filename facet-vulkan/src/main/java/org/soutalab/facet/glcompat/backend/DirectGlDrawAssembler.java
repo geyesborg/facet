@@ -612,12 +612,20 @@ final class DirectGlDrawAssembler {
      * so leaving the location undescribed made the shader read an undefined value
      * where GL promises the generic one. Returns the input list unchanged when
      * nothing is missing, so the resolved-attribute and layout caches keep their
-     * identity fast path.
+     * identity fast path. The result is memoised on (input list identity,
+     * compiled program identity): the merge is a pure function of those two, and
+     * the generic values themselves are read live at repack, so a repeated draw
+     * with unchanged state reuses the same list instance instead of rebuilding
+     * it - and missing the layout cache - on every draw.
      */
     private java.util.List<ResolvedAttrib> withGenericColumns(java.util.List<ResolvedAttrib> attribs,
                                                               DirectGlRecords.Program program) {
         if (program == null || program.compiled == null) {
             return attribs;
+        }
+        if (attribs == this.cachedGenericBase && program.compiled == this.cachedGenericCompiled
+                && this.cachedGenericResult != null) {
+            return this.cachedGenericResult;
         }
         // The fed locations as a bitmask: the only lookups are the declared locations
         // below, which are bounded by genericAttribs.length (16), so a mask over the
@@ -645,9 +653,15 @@ final class DirectGlDrawAssembler {
             merged.add(ResolvedAttrib.genericColumn(location, components));
         }
         if (merged == null) {
+            this.cachedGenericBase = attribs;
+            this.cachedGenericCompiled = program.compiled;
+            this.cachedGenericResult = attribs;
             return attribs;
         }
         merged.sort(java.util.Comparator.comparingInt(ResolvedAttrib::index));
+        this.cachedGenericBase = attribs;
+        this.cachedGenericCompiled = program.compiled;
+        this.cachedGenericResult = merged;
         return merged;
     }
 
@@ -897,7 +911,18 @@ final class DirectGlDrawAssembler {
     private DirectGlRecords.VertexArray cachedAttribsVao;
     private long cachedAttribsVersion = -1L;
     private java.util.List<ResolvedAttrib> cachedAttribs;
+    // The generic-column merge cache: the merged list is a pure function of the
+    // resolved list and the compiled program (generic values are read live from
+    // genericAttribs at repack, never captured in the list), so the pair of
+    // identities above is a sound key - the same discipline as cachedAttribs.
+    // Without it, a generic-shape draw rebuilt the merged list and, because the
+    // fresh list identity always missed layoutFor's cache, the sink layout on
+    // every draw.
+    private java.util.List<ResolvedAttrib> cachedGenericBase;
+    private DirectGlShaderCompiler.CompiledProgram cachedGenericCompiled;
+    private java.util.List<ResolvedAttrib> cachedGenericResult;
     private DirectGlVulkanSink.AttribDesc[] cachedLayout;
+    private java.util.List<ResolvedAttrib> cachedLayoutAttribs;
     private DirectGlRecords.Program cachedLayoutProgram;
 
     /** Whether the bound vertex array carries an enabled instanced (divisor &gt; 0) attribute. */
@@ -947,6 +972,7 @@ final class DirectGlDrawAssembler {
         this.cachedAttribsVersion = vao.attribsVersion;
         this.cachedAttribs = out;
         this.cachedLayout = null;
+        this.cachedLayoutAttribs = null;
         this.cachedLayoutProgram = null;
         return out;
     }
@@ -954,13 +980,14 @@ final class DirectGlDrawAssembler {
     /** {@link #layoutOf} through the resolved-attribute cache: the layout is a pure function of the resolved list and the program's declared types. */
     private DirectGlVulkanSink.AttribDesc[] layoutFor(java.util.List<ResolvedAttrib> attribs,
             java.util.Map<Integer, String> declaredTypes, DirectGlRecords.Program program) {
-        if (attribs == this.cachedAttribs && program == this.cachedLayoutProgram
+        if (attribs == this.cachedLayoutAttribs && program == this.cachedLayoutProgram
                 && this.cachedLayout != null) {
             return this.cachedLayout;
         }
         DirectGlVulkanSink.AttribDesc[] layout = layoutOf(attribs, declaredTypes);
-        if (attribs == this.cachedAttribs) {
+        if (attribs == this.cachedAttribs || attribs == this.cachedGenericResult) {
             this.cachedLayout = layout;
+            this.cachedLayoutAttribs = attribs;
             this.cachedLayoutProgram = program;
         }
         return layout;
