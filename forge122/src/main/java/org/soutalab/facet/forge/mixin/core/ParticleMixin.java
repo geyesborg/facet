@@ -189,10 +189,19 @@ public abstract class ParticleMixin {
         if (!FACET_DEFAULT_BRIGHTNESS.get(self.getClass())) {
             return self.getBrightnessForRender(partialTicks);
         }
-        return FacetRenderSettings.particleLightCache().getOrCompute(
-                MathHelper.floor(posX),
-                MathHelper.floor(posY),
-                MathHelper.floor(posZ),
-                () -> self.getBrightnessForRender(partialTicks));
+        // Lookup/store split, not getOrCompute with a capturing supplier: the supplier would
+        // allocate per particle per render pass, on cache hits too.
+        org.soutalab.facet.impl.render.particle.FacetParticleLightCache cache =
+                FacetRenderSettings.particleLightCache();
+        int bx = MathHelper.floor(posX);
+        int by = MathHelper.floor(posY);
+        int bz = MathHelper.floor(posZ);
+        Integer cached = cache.lookup(bx, by, bz);
+        if (cached != null) {
+            return cached;
+        }
+        int brightness = self.getBrightnessForRender(partialTicks);
+        cache.store(bx, by, bz, brightness);
+        return brightness;
     }
 }

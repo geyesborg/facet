@@ -59,28 +59,53 @@ public final class FacetParticleLightCache {
     }
 
     /**
-     * Returns the cached packed light for {@code (bx, by, bz)}, or computes and caches it via
-     * {@code lightLookup} on a miss. When disabled, invokes {@code lightLookup} directly.
+     * Returns the cached packed light for {@code (bx, by, bz)}, or {@code null} when the caller
+     * must compute it (a miss, or the cache is disabled). Split from {@link #store} so a hot
+     * caller can compute directly on a miss instead of allocating a capturing supplier for
+     * every query, hit or miss. A disabled cache records neither a hit nor a miss.
      */
-    public int getOrCompute(int bx, int by, int bz, IntSupplier lightLookup) {
+    public Integer lookup(int bx, int by, int bz) {
         if (!enabled) {
-            return lightLookup.getAsInt();
+            return null;
         }
-        long key = packBlockPos(bx, by, bz);
-        Integer existing = cache.get(key);
+        Integer existing = cache.get(packBlockPos(bx, by, bz));
         if (existing != null) {
             hits.incrementAndGet();
-            return existing;
+        } else {
+            misses.incrementAndGet();
         }
-        misses.incrementAndGet();
-        int value = lightLookup.getAsInt();
+        return existing;
+    }
+
+    /**
+     * Stores a value the caller computed after a {@link #lookup} miss, subject to the same
+     * capacity bound as {@link #getOrCompute}. No-op when disabled; a racing store for the
+     * same cell keeps the first value, as {@code putIfAbsent} did before.
+     */
+    public void store(int bx, int by, int bz, int packedLight) {
+        if (!enabled) {
+            return;
+        }
         if (sizeApprox.get() < maxEntries) {
-            if (cache.putIfAbsent(key, value) == null) {
+            if (cache.putIfAbsent(packBlockPos(bx, by, bz), packedLight) == null) {
                 sizeApprox.incrementAndGet();
             }
         } else {
             capped.incrementAndGet();
         }
+    }
+
+    /**
+     * Returns the cached packed light for {@code (bx, by, bz)}, or computes and caches it via
+     * {@code lightLookup} on a miss. When disabled, invokes {@code lightLookup} directly.
+     */
+    public int getOrCompute(int bx, int by, int bz, IntSupplier lightLookup) {
+        Integer existing = lookup(bx, by, bz);
+        if (existing != null) {
+            return existing;
+        }
+        int value = lightLookup.getAsInt();
+        store(bx, by, bz, value);
         return value;
     }
 
