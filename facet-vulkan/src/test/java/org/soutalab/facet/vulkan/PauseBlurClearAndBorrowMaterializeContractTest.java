@@ -146,6 +146,12 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
                 "facet$publishFrameTexture must classify the owned colour image as frameImage even while a borrow is live");
     }
 
+    // Windows checkouts use CRLF (only *.md is pinned to LF in .gitattributes), which
+    // breaks multi-line signature matches; normalize so the contract is OS-independent.
+    private static String normalizeLineEndings(String source) {
+        return source.replace("\r\n", "\n");
+    }
+
     private static String methodWindow(String source, String signature, int length) {
         int start = source.indexOf(signature);
         assertTrue(start >= 0, "missing method signature: " + signature);
@@ -155,11 +161,11 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
     private static String readRepoFile(String repoRelative) throws IOException {
         Path direct = Paths.get(repoRelative);
         if (Files.exists(direct)) {
-            return Files.readString(direct);
+            return normalizeLineEndings(Files.readString(direct));
         }
         Path fromModule = Paths.get("..").resolve(repoRelative);
         if (Files.exists(fromModule)) {
-            return Files.readString(fromModule);
+            return normalizeLineEndings(Files.readString(fromModule));
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
     }
