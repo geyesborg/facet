@@ -148,9 +148,12 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             return 0;
         }
         float partialTicks = minecraft.getRenderPartialTicks();
-        this.accumulator.begin(cameraX, cameraY, cameraZ);
-        double radius = DynamicLightService.GATHER_RADIUS;
-        double radiusSq = radius * radius;
+        // Issue #1752, group 1: the reach follows the render distance, capped at what the
+        // light grid covers; the accumulator applies the same volume test and fades levels
+        // out at its edge.
+        double radius = DynamicLightService.gatherRadiusForRenderDistance(
+                minecraft.gameSettings.renderDistanceChunks);
+        this.accumulator.begin(cameraX, cameraY, cameraZ, radius);
         for (Entity entity : world.loadedEntityList) {
             double x = entity.prevPosX + (entity.posX - entity.prevPosX) * partialTicks;
             double y = entity.prevPosY + (entity.posY - entity.prevPosY) * partialTicks;
@@ -164,7 +167,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             double dx = x - cameraX;
             double dy = y + lift - cameraY;
             double dz = z - cameraZ;
-            if (dx * dx + dy * dy + dz * dz > radiusSq) {
+            if (!DynamicLightService.withinGatherRange(dx, dy, dz, radius)) {
                 continue;
             }
             int level = lightLevel(entity);

@@ -21,13 +21,25 @@ public final class DynamicLightAccumulator {
     private double cameraX;
     private double cameraY;
     private double cameraZ;
+    private double radius = org.soutalab.facet.vulkan.DynamicLightService.GATHER_RADIUS;
     private int count;
 
     /** Starts a gather around the given camera position, discarding the previous frame's sources. */
     public void begin(double cameraX, double cameraY, double cameraZ) {
+        begin(cameraX, cameraY, cameraZ,
+                org.soutalab.facet.vulkan.DynamicLightService.GATHER_RADIUS);
+    }
+
+    /**
+     * Starts a gather with an explicit reach (the render distance, grid-capped, as
+     * {@code DynamicLightService.gatherRadiusForRenderDistance} computes it), discarding the
+     * previous frame's sources.
+     */
+    public void begin(double cameraX, double cameraY, double cameraZ, double radius) {
         this.cameraX = cameraX;
         this.cameraY = cameraY;
         this.cameraZ = cameraZ;
+        this.radius = radius;
         this.count = 0;
     }
 
@@ -43,8 +55,7 @@ public final class DynamicLightAccumulator {
         double dy = y - this.cameraY;
         double dz = z - this.cameraZ;
         double candidateSq = dx * dx + dy * dy + dz * dz;
-        double radius = org.soutalab.facet.vulkan.DynamicLightService.GATHER_RADIUS;
-        if (candidateSq > radius * radius) {
+        if (!org.soutalab.facet.vulkan.DynamicLightService.withinGatherRange(dx, dy, dz, this.radius)) {
             return;
         }
         if (this.count < org.soutalab.facet.vulkan.DynamicLightService.MAX_LIGHTS) {
@@ -71,33 +82,59 @@ public final class DynamicLightAccumulator {
     }
 
     /**
-     * Writes the surviving sources into {@code out} as camera-relative vec4s (x, y, z, level) and
-     * returns how many were written.
+     * A survivor's level after the gather-edge fade (issue #1752, group 1): the stored level
+     * scaled by how far inside the gather volume the source sits, so a source crossing the edge
+     * fades in over the last blocks instead of switching on at full level.
+     */
+    private float fadedLevel(int slot) {
+        double dx = this.world[slot * 3] - this.cameraX;
+        double dy = this.world[slot * 3 + 1] - this.cameraY;
+        double dz = this.world[slot * 3 + 2] - this.cameraZ;
+        double factor = org.soutalab.facet.vulkan.DynamicLightService.edgeFadeFactor(
+                dx, dy, dz, this.radius);
+        return (float) (this.levels[slot] * factor);
+    }
+
+    /**
+     * Writes the surviving sources into {@code out} as camera-relative vec4s (x, y, z, level)
+     * and returns how many were written. Levels carry the gather-edge fade; a source sitting
+     * exactly on the edge has faded to nothing and is not written.
      */
     public int finish(float[] out) {
+        int written = 0;
         for (int i = 0; i < this.count; i++) {
-            out[i * 4] = (float) (this.world[i * 3] - this.cameraX);
-            out[i * 4 + 1] = (float) (this.world[i * 3 + 1] - this.cameraY);
-            out[i * 4 + 2] = (float) (this.world[i * 3 + 2] - this.cameraZ);
-            out[i * 4 + 3] = this.levels[i];
+            float level = fadedLevel(i);
+            if (level <= 0.0F) {
+                continue;
+            }
+            out[written * 4] = (float) (this.world[i * 3] - this.cameraX);
+            out[written * 4 + 1] = (float) (this.world[i * 3 + 1] - this.cameraY);
+            out[written * 4 + 2] = (float) (this.world[i * 3 + 2] - this.cameraZ);
+            out[written * 4 + 3] = level;
+            written++;
         }
-        return this.count;
+        return written;
     }
 
     /**
      * Writes the surviving sources into {@code out} as world-space vec4s (x, y, z, level) and
-     * returns how many were written - the same selection {@link #finish} converts to
-     * camera-relative coordinates, kept in the frame the CPU mirror (item 430) measures its
-     * distances in.
+     * returns how many were written - the same selection and edge fade {@link #finish} applies,
+     * kept in the frame the CPU mirror (item 430) measures its distances in.
      */
     public int copyWorldSources(float[] out) {
+        int written = 0;
         for (int i = 0; i < this.count; i++) {
-            out[i * 4] = (float) this.world[i * 3];
-            out[i * 4 + 1] = (float) this.world[i * 3 + 1];
-            out[i * 4 + 2] = (float) this.world[i * 3 + 2];
-            out[i * 4 + 3] = this.levels[i];
+            float level = fadedLevel(i);
+            if (level <= 0.0F) {
+                continue;
+            }
+            out[written * 4] = (float) this.world[i * 3];
+            out[written * 4 + 1] = (float) this.world[i * 3 + 1];
+            out[written * 4 + 2] = (float) this.world[i * 3 + 2];
+            out[written * 4 + 3] = level;
+            written++;
         }
-        return this.count;
+        return written;
     }
 
     /** {@return how many sources the current gather holds so far}. */
