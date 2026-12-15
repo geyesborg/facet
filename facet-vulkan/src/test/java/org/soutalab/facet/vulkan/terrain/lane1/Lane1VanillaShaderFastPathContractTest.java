@@ -4,8 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
@@ -113,5 +118,56 @@ class Lane1VanillaShaderFastPathContractTest {
         assertTrue(bytes != null && bytes.length > 4, "compiled SPIR-V must be non-empty");
         int magic = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
         assertEquals(0x07230203, magic, "compiled module must carry the SPIR-V magic word");
+    }
+
+    /**
+     * Wave 23 NO_DYNLIGHT selection must key on the prepared light count. prepareFrame
+     * resets lightCount to 0 and ensureLightGrid publishes the real count only during
+     * the bind, after the program is chosen, so a selector reading lightCount picks the
+     * no-dynamic-light program at the frame's first bind even with lights present
+     * (SOLID axis faces unlit on the GPU-cull path). The decision is a pure function
+     * and is exercised directly; the selectors are device-bound, so their wiring is
+     * pinned by source contract: which count the device-bound seat reads cannot be
+     * observed without a live device, so the seat's shape itself is the contract
+     * (AGENTS.md).
+     */
+    @Test
+    void noDynLightSelectionKeysOnPreparedLightCount() throws IOException {
+        assertTrue(Lane1TerrainFrontend.noDynLightSelected(0, false, true),
+                "a frame with no prepared lights takes the no-dynamic-light fastpath");
+        assertFalse(Lane1TerrainFrontend.noDynLightSelected(1, false, true),
+                "a frame with prepared lights must not select NO_DYNLIGHT at its first bind");
+        assertFalse(Lane1TerrainFrontend.noDynLightSelected(64, false, true));
+        assertFalse(Lane1TerrainFrontend.noDynLightSelected(0, true, true),
+                "capture-armed frames keep the lit program family");
+        assertFalse(Lane1TerrainFrontend.noDynLightSelected(0, false, false),
+                "an unbuilt no-light program is never selected");
+
+        String source = readFrontend();
+        for (String selector : new String[]{"axisProgramFor", "generalProgramFor"}) {
+            int start = source.indexOf("private TerrainStageProgram " + selector + "(");
+            assertTrue(start >= 0, "missing selector: " + selector);
+            int end = source.indexOf("\n    }", start);
+            String slice = source.substring(start, end);
+            assertTrue(slice.contains("noDynLightSelected(this.preparedLightCount"),
+                    selector + " must key NO_DYNLIGHT selection on preparedLightCount");
+            assertFalse(slice.contains("this.lightCount"),
+                    selector + " must not read lightCount (reset by prepareFrame, "
+                            + "published only during the bind, after selection)");
+        }
+    }
+
+    private static String readFrontend() throws IOException {
+        String repoRelative = "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/"
+                + "Lane1TerrainFrontend.java";
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return Files.readString(direct);
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return Files.readString(fromModule);
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative);
     }
 }
