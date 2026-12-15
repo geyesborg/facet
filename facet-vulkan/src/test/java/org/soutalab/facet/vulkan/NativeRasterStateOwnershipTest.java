@@ -253,9 +253,14 @@ class NativeRasterStateOwnershipTest {
         NativeRasterState fresh = new NativeRasterState();
         Lane2ImmediateState freshState = new Lane2ImmediateState(fresh, new NativeTextureBindings(fresh));
         fresh.beforeChange(() -> { throw new IllegalStateException("cannot submit old glyphs"); });
-        assertThrows(IllegalStateException.class, () -> freshState.blendFunc(1, 0, 1, 0));
-        assertEquals(Lane2ImmediateState.BLEND_SRC_ALPHA, freshState.blendSrcRgb());
-        assertEquals(Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA, freshState.blendDstRgb());
+        // The write must differ from GL's initial ONE, ZERO, or it is a no-op that never reaches the boundary.
+        assertThrows(IllegalStateException.class, () -> freshState.blendFunc(Lane2ImmediateState.BLEND_SRC_ALPHA,
+                Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA, Lane2ImmediateState.BLEND_ONE,
+                Lane2ImmediateState.BLEND_ONE_MINUS_SRC_ALPHA));
+        assertEquals(Lane2ImmediateState.BLEND_ONE, freshState.blendSrcRgb());
+        assertEquals(Lane2ImmediateState.BLEND_ZERO, freshState.blendDstRgb());
+        assertEquals(Lane2ImmediateState.BLEND_ONE, freshState.blendSrcAlpha());
+        assertEquals(Lane2ImmediateState.BLEND_ZERO, freshState.blendDstAlpha());
     }
     @Test
     void rawModFogAndNativeTerrainShareStateWhileQueuedDrawsKeepTheirSnapshot() throws Exception {
