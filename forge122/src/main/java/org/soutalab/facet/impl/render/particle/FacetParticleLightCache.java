@@ -1,9 +1,10 @@
 package org.soutalab.facet.impl.render.particle;
 
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.IntSupplier;
+
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 
 /**
  * Per-tick thread-safe spatial light cache for particles (issue #429 section 12).
@@ -13,18 +14,33 @@ import java.util.function.IntSupplier;
  * and lightmap lookups. This cache memoises packed lightmap values keyed by integer block coordinates for the
  * duration of one client tick and clears cleanly at {@link #advanceTick()}.
  * <p>
- * Thread-safety: backed by a bounded {@link ConcurrentHashMap} so both the client main thread and any
- * allowlisted async particle worker can query or prefetch light values without corrupting state. Entries
- * beyond {@link #maxEntries} bypass insertion rather than evicting under lock, keeping the hot path bounded
- * and wait-free on hits.
+ * Thread-safety: the store is striped over {@link #STRIPES} primitive {@link Long2IntOpenHashMap}s, each
+ * guarded by its own lock, so both the client main thread and any allowlisted async particle worker can
+ * query or prefetch light values without corrupting state. Striping keeps the previous
+ * {@code ConcurrentHashMap} contract (including the concurrent readers/writers exercised by
+ * {@code FacetParticleAsyncTest}) while removing the per-lookup {@code Long} key box and the per-store
+ * key/value boxes the boxed map allocated: packed block positions are far outside the {@code Long} cache,
+ * and packed light values are far outside the {@code Integer} cache. Entries beyond {@link #maxEntries}
+ * bypass insertion rather than evicting, keeping the hot path bounded.
+ * <p>
+ * Stored values are packed combined-light values, which are non-negative by construction
+ * ({@code skyLight << 20 | blockLight << 4}); {@link #MISS} ({@code -1}) is therefore free to serve as the
+ * primitive miss sentinel, and negative values are never stored.
  */
 public final class FacetParticleLightCache {
 
     /** Default per-tick block-cell capacity; covers dense particle clusters without unbounded heap growth. */
     public static final int DEFAULT_MAX_ENTRIES = 4096;
 
+    /** Returned by {@link #lookup} on a miss or when disabled. Never a stored value (see class doc). */
+    public static final int MISS = -1;
+
+    /** Number of independently locked primitive stripes. A power of two so the stripe index is a mask. */
+    private static final int STRIPES = 32;
+
     private final int maxEntries;
-    private final ConcurrentHashMap<Long, Integer> cache = new ConcurrentHashMap<>(512);
+    private final Long2IntOpenHashMap[] stripes = new Long2IntOpenHashMap[STRIPES];
+    private final Object[] stripeLocks = new Object[STRIPES];
     private final AtomicInteger sizeApprox = new AtomicInteger();
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong misses = new AtomicLong();
@@ -38,6 +54,11 @@ public final class FacetParticleLightCache {
 
     public FacetParticleLightCache(int maxEntries) {
         this.maxEntries = Math.max(1, maxEntries);
+        for (int i = 0; i < STRIPES; i++) {
+            stripes[i] = new Long2IntOpenHashMap(64);
+            stripes[i].defaultReturnValue(MISS);
+            stripeLocks[i] = new Object();
+        }
     }
 
     /** Packs integer block coordinates into the same 26/12/26-bit layout as Minecraft's {@code BlockPos.toLong()}. */
@@ -45,6 +66,11 @@ public final class FacetParticleLightCache {
         return (((long) bx & 0x3FFFFFFL) << 38)
                 | (((long) by & 0xFFFL) << 26)
                 | ((long) bz & 0x3FFFFFFL);
+    }
+
+    private static int stripeIndex(long key) {
+        long spread = key ^ (key >>> 32);
+        return (int) spread & (STRIPES - 1);
     }
 
     public void setEnabled(boolean enabled) {
@@ -59,35 +85,40 @@ public final class FacetParticleLightCache {
     }
 
     /**
-     * Returns the cached packed light for {@code (bx, by, bz)}, or {@code null} when the caller
+     * Returns the cached packed light for {@code (bx, by, bz)}, or {@link #MISS} when the caller
      * must compute it (a miss, or the cache is disabled). Split from {@link #store} so a hot
      * caller can compute directly on a miss instead of allocating a capturing supplier for
      * every query, hit or miss. A disabled cache records neither a hit nor a miss.
      */
-    public Integer lookup(int bx, int by, int bz) {
+    public int lookup(int bx, int by, int bz) {
         if (!enabled) {
-            return null;
+            return MISS;
         }
-        Integer existing = cache.get(packBlockPos(bx, by, bz));
-        if (existing != null) {
-            hits.incrementAndGet();
-        } else {
-            misses.incrementAndGet();
+        long key = packBlockPos(bx, by, bz);
+        int stripe = stripeIndex(key);
+        synchronized (stripeLocks[stripe]) {
+            Long2IntOpenHashMap map = stripes[stripe];
+            if (map.containsKey(key)) {
+                hits.incrementAndGet();
+                return map.get(key);
+            }
         }
-        return existing;
+        misses.incrementAndGet();
+        return MISS;
     }
 
     /**
      * Stores a value the caller computed after a {@link #lookup} miss, subject to the same
-     * capacity bound as {@link #getOrCompute}. No-op when disabled; a racing store for the
-     * same cell keeps the first value, as {@code putIfAbsent} did before.
+     * capacity bound as {@link #getOrCompute}. No-op when disabled or for negative values
+     * (never valid packed light, see class doc); a racing store for the same cell keeps the
+     * first value, as {@code putIfAbsent} did before.
      */
     public void store(int bx, int by, int bz, int packedLight) {
-        if (!enabled) {
+        if (!enabled || packedLight < 0) {
             return;
         }
         if (sizeApprox.get() < maxEntries) {
-            if (cache.putIfAbsent(packBlockPos(bx, by, bz), packedLight) == null) {
+            if (putIfAbsent(packBlockPos(bx, by, bz), packedLight)) {
                 sizeApprox.incrementAndGet();
             }
         } else {
@@ -100,8 +131,8 @@ public final class FacetParticleLightCache {
      * {@code lightLookup} on a miss. When disabled, invokes {@code lightLookup} directly.
      */
     public int getOrCompute(int bx, int by, int bz, IntSupplier lightLookup) {
-        Integer existing = lookup(bx, by, bz);
-        if (existing != null) {
+        int existing = lookup(bx, by, bz);
+        if (existing != MISS) {
             return existing;
         }
         int value = lightLookup.getAsInt();
@@ -113,16 +144,27 @@ public final class FacetParticleLightCache {
      * Stores a precomputed packed light value for {@code (bx, by, bz)} (for example, from an async prefetch pass).
      */
     public void prefetch(int bx, int by, int bz, int packedLight) {
-        if (!enabled) {
+        if (!enabled || packedLight < 0) {
             return;
         }
         if (sizeApprox.get() >= maxEntries) {
             capped.incrementAndGet();
             return;
         }
-        long key = packBlockPos(bx, by, bz);
-        if (cache.putIfAbsent(key, packedLight) == null) {
+        if (putIfAbsent(packBlockPos(bx, by, bz), packedLight)) {
             sizeApprox.incrementAndGet();
+        }
+    }
+
+    private boolean putIfAbsent(long key, int value) {
+        int stripe = stripeIndex(key);
+        synchronized (stripeLocks[stripe]) {
+            Long2IntOpenHashMap map = stripes[stripe];
+            if (map.containsKey(key)) {
+                return false;
+            }
+            map.put(key, value);
+            return true;
         }
     }
 
@@ -133,12 +175,22 @@ public final class FacetParticleLightCache {
     }
 
     public void clear() {
-        cache.clear();
+        for (int i = 0; i < STRIPES; i++) {
+            synchronized (stripeLocks[i]) {
+                stripes[i].clear();
+            }
+        }
         sizeApprox.set(0);
     }
 
     public int size() {
-        return cache.size();
+        int total = 0;
+        for (int i = 0; i < STRIPES; i++) {
+            synchronized (stripeLocks[i]) {
+                total += stripes[i].size();
+            }
+        }
+        return total;
     }
 
     public long hits() {
