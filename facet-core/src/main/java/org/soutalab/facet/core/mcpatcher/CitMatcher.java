@@ -1,6 +1,7 @@
 package org.soutalab.facet.core.mcpatcher;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -30,10 +31,36 @@ public final class CitMatcher {
             Comparator.comparingInt(CitRule::weight).reversed()
                     .thenComparing(r -> r.sourceName() == null ? "" : r.sourceName());
 
+    /** An unmodifiable rule list and its {@link #PRIORITY} order, published as one pair. */
+    private record SortedRules(List<CitRule> source, CitRule[] order) {
+    }
+
+    /**
+     * The last unmodifiable list {@link #resolve} sorted. The live caller
+     * ({@code McPatcherRuntime.citArmorTexture}, once per armor layer per entity per frame)
+     * passes the same {@code List.copyOf} instance until the next pack install, so copying
+     * and re-sorting every rule of the pack on each call repeated identical work. Only a
+     * list {@code List.copyOf} returns unchanged is memoised: its contents cannot change,
+     * and {@link CitRule} is a record, so its sorted order cannot either.
+     */
+    private static volatile SortedRules lastSorted;
+
     /** The winning rule for a stack, or null when no rule of the wanted type matches. */
     public static CitRule resolve(List<CitRule> rules, CitRule.Type type, CitItemView stack) {
-        List<CitRule> sorted = new ArrayList<>(rules);
-        sorted.sort(PRIORITY);
+        SortedRules memo = lastSorted;
+        CitRule[] sorted;
+        if (memo != null && memo.source() == rules) {
+            sorted = memo.order();
+        } else {
+            List<CitRule> frozen = List.copyOf(rules);
+            sorted = frozen.toArray(new CitRule[0]);
+            // Arrays.sort on objects is the same stable sort List.sort uses: equal-priority
+            // rules keep their list order.
+            Arrays.sort(sorted, PRIORITY);
+            if (frozen == rules) {
+                lastSorted = new SortedRules(rules, sorted);
+            }
+        }
         for (CitRule rule : sorted) {
             if (rule.type() == type && matches(rule, stack)) {
                 return rule;
