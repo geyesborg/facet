@@ -142,6 +142,9 @@ public final class TerrainSectionStore {
     private long[] sortedKeys = new long[64];
     private SectionDesc[] sortedDescs = new SectionDesc[64];
     private Resident[] sortedResidents = new Resident[64];
+    // Reusable sort scratch for ensureSorted (census #15): filled, sorted and copied
+    // out under the store monitor on every call, never retained or published.
+    private Resident[] sortedTmp = new Resident[64];
     private int sortedCount;
     private boolean sortedDirty;
 
@@ -1934,17 +1937,20 @@ public final class TerrainSectionStore {
             sortedKeys = new long[cap];
             sortedDescs = new SectionDesc[cap];
             sortedResidents = new Resident[cap];
+            sortedTmp = new Resident[cap];
         }
-        Resident[] tmp = new Resident[n];
+        Resident[] tmp = sortedTmp;
         for (int i = 0; i < n; i++) {
             tmp[i] = slotResidents[activeSlots[i]];
         }
-        Arrays.sort(tmp, (a, b) -> Long.compare(a.key, b.key));
+        Arrays.sort(tmp, 0, n, (a, b) -> Long.compare(a.key, b.key));
         for (int i = 0; i < n; i++) {
             sortedResidents[i] = tmp[i];
             sortedKeys[i] = tmp[i].key;
             sortedDescs[i] = tmp[i].desc;
         }
+        // Drop the scratch references so removed residents are not pinned by the reuse.
+        Arrays.fill(tmp, 0, n, null);
         if (n < sortedCount) {
             Arrays.fill(sortedDescs, n, sortedCount, null);
             Arrays.fill(sortedResidents, n, sortedCount, null);
