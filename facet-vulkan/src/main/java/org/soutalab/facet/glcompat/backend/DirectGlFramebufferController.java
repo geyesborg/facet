@@ -51,7 +51,12 @@ final class DirectGlFramebufferController {
 
     private record ExternalFramebufferRef(long sinkId, long tableVersion, int width, int height) {
     }
-    final Map<Integer, Integer> boundFramebuffers = new HashMap<>(); // target -> fbo id
+    // GL has exactly two framebuffer binding points; GL_FRAMEBUFFER binds both.
+    // Plain fields, not a target->id map: boundFramebufferId(GL_DRAW_FRAMEBUFFER)
+    // is asked on every direct-GL draw submit, and a HashMap lookup there boxes
+    // the 0x8CA9 key (outside the Integer cache) per draw.
+    private int boundDrawFramebuffer;
+    private int boundReadFramebuffer;
     int boundRenderbuffer;
     int drawBufferMode = 0x8CE0;
     int readBufferMode = 0x8CE0;
@@ -200,21 +205,18 @@ final class DirectGlFramebufferController {
     }
 
     DirectGlRecords.Framebuffer currentFramebuffer(int target) {
-        int id = this.boundFramebuffers.getOrDefault(
-                target == GL_FRAMEBUFFER ? GL_DRAW_FRAMEBUFFER : target, 0);
-        if (target == GL_FRAMEBUFFER) {
-            id = this.boundFramebuffers.getOrDefault(GL_DRAW_FRAMEBUFFER,
-                    this.boundFramebuffers.getOrDefault(GL_FRAMEBUFFER, 0));
-        }
+        int id = boundFramebufferId(target);
         return id == 0 ? null : this.framebuffers.get(id);
     }
 
     int boundFramebufferId(int target) {
-        if (target == GL_FRAMEBUFFER) {
-            return this.boundFramebuffers.getOrDefault(GL_DRAW_FRAMEBUFFER,
-                    this.boundFramebuffers.getOrDefault(GL_FRAMEBUFFER, 0));
+        if (target == GL_DRAW_FRAMEBUFFER || target == GL_FRAMEBUFFER) {
+            return this.boundDrawFramebuffer;
         }
-        return this.boundFramebuffers.getOrDefault(target, 0);
+        if (target == GL_READ_FRAMEBUFFER) {
+            return this.boundReadFramebuffer;
+        }
+        return 0;
     }
 
     /**
@@ -255,7 +257,12 @@ final class DirectGlFramebufferController {
         if (ext != null && ext.sinkId() != 0L && this.shell.sink() != null) {
             this.shell.sink().framebufferOps().destroyFramebuffer(ext.sinkId());
         }
-        this.boundFramebuffers.values().removeIf(id -> id == framebuffer);
+        if (this.boundDrawFramebuffer == framebuffer) {
+            this.boundDrawFramebuffer = 0;
+        }
+        if (this.boundReadFramebuffer == framebuffer) {
+            this.boundReadFramebuffer = 0;
+        }
     }
 
     public boolean isFramebuffer(int framebuffer) {
@@ -268,11 +275,13 @@ final class DirectGlFramebufferController {
             bindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
             return;
         }
-        if (framebuffer == 0) {
-            this.boundFramebuffers.remove(target);
-        } else {
-            this.boundFramebuffers.put(target, framebuffer);
+        if (target == GL_DRAW_FRAMEBUFFER) {
+            this.boundDrawFramebuffer = framebuffer;
+        } else if (target == GL_READ_FRAMEBUFFER) {
+            this.boundReadFramebuffer = framebuffer;
         }
+        // Any other target is not a GL framebuffer binding point; real GL
+        // answers GL_INVALID_ENUM and changes no binding, so neither do we.
     }
 
     /**
