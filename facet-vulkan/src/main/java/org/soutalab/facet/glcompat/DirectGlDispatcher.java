@@ -35,7 +35,7 @@ import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 public final class DirectGlDispatcher {
 
     private static LightStateRegister register;
-    private static final ThreadLocal<Integer> LANE3_DEPTH = ThreadLocal.withInitial(() -> 0);
+    private static final ThreadLocal<int[]> LANE3_DEPTH = ThreadLocal.withInitial(() -> new int[1]);
 
     private DirectGlDispatcher() {
     }
@@ -55,9 +55,10 @@ public final class DirectGlDispatcher {
      * state, and the register is marked entered (its values are no longer stale).
      */
     public static void enterLane3() {
-        int depth = LANE3_DEPTH.get();
+        int[] depthSlot = LANE3_DEPTH.get();
+        int depth = depthSlot[0];
         if (depth > 0) {
-            LANE3_DEPTH.set(depth + 1);
+            depthSlot[0] = depth + 1;
             return;
         }
         // The 0->1 transition is one excursion (PERF-SCOUT4 V-2 census): it pairs 1:1 with the
@@ -76,12 +77,12 @@ public final class DirectGlDispatcher {
                         DirectGlExecutor.EXECUTOR.syncFromRegister(current);
             current.markLane3Entered();
         }
-        LANE3_DEPTH.set(1);
+        depthSlot[0] = 1;
     }
 
     /** Whether the caller is inside a converter excursion on this thread. */
     public static boolean inLane3() {
-        return LANE3_DEPTH.get() != 0;
+        return LANE3_DEPTH.get()[0] != 0;
     }
 
     /**
@@ -89,12 +90,13 @@ public final class DirectGlDispatcher {
      * the register is marked dirty for its Lane 2 readers.
      */
     public static void exitLane3() {
-        int depth = LANE3_DEPTH.get();
+        int[] depthSlot = LANE3_DEPTH.get();
+        int depth = depthSlot[0];
         if (depth > 1) {
-            LANE3_DEPTH.set(depth - 1);
+            depthSlot[0] = depth - 1;
             return;
         }
-        LANE3_DEPTH.remove();
+        depthSlot[0] = 0;
         LightStateRegister current = register;
         if (current != null) {
             DirectGlExecutor.EXECUTOR.syncToRegister(current);

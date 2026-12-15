@@ -3918,6 +3918,12 @@ public final class VulkanContext {
      * counter is queried at most once on demand.
      */
     public int facet$pollDeferredSubmits(long knownCompletedTimelineValue) {
+        synchronized (this) {
+            return facet$pollDeferredSubmitsLocked(knownCompletedTimelineValue);
+        }
+    }
+
+    private int facet$pollDeferredSubmitsLocked(long knownCompletedTimelineValue) {
         if (this.deviceLost) {
             throw facet$lostDevice("pollDeferredSubmits after previous loss");
         }
@@ -3984,12 +3990,14 @@ public final class VulkanContext {
      * timeout or another failure quarantines the resources the queue may still own and latches the context unusable.
      */
     private void facet$awaitOldestDeferredSubmit(String reason) {
-        facet$flushBatchedSubmits();
-        DeferredSubmit head = this.deferredSubmits.peek();
-        if (head == null) {
-            return;
+        synchronized (this) {
+            facet$flushBatchedSubmits();
+            DeferredSubmit head = this.deferredSubmits.peek();
+            if (head == null) {
+                return;
+            }
+            facet$awaitDeferredEntry(head, reason);
         }
-        facet$awaitDeferredEntry(head, reason);
     }
 
     /**

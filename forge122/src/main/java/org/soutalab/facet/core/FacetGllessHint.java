@@ -39,6 +39,8 @@ public final class FacetGllessHint {
     // the query it rode in on.
     private static boolean probingCaps;
     private static volatile boolean capsProbeAllDone;
+    private static volatile boolean voxelMapAbsent;
+    private static Class<?> voxelMapGlUtilsClass;
 
     static void noteCapsProbe() {
         if (vanillaFramebufferDepth > 0 && NOTED_ONCE.add("FACET_VOXEL_FBO_DEPTH")) {
@@ -54,7 +56,7 @@ public final class FacetGllessHint {
             boolean lwjgl2 = probeCapabilities("lwjgl2", "org.lwjgl.opengl.GLContext", "getCapabilities")
                     || probeCapabilities("lwjgl2", "org.lwjglx.opengl.GLContext", "getCapabilities");
             noteVoxelMapFboState();
-            if (lwjgl3 && lwjgl2 && NOTED_ONCE.contains("FACET_VOXEL_FBO")) {
+            if (lwjgl3 && lwjgl2 && (voxelMapAbsent || NOTED_ONCE.contains("FACET_VOXEL_FBO"))) {
                 capsProbeAllDone = true;
             }
         } finally {
@@ -97,10 +99,19 @@ public final class FacetGllessHint {
      * mod, absent fields and a not-yet-loaded class all stay silent.
      */
     private static void noteVoxelMapFboState() {
-        if (NOTED_ONCE.contains("FACET_VOXEL_FBO")) return;
+        if (voxelMapAbsent || NOTED_ONCE.contains("FACET_VOXEL_FBO")) return;
         try {
-            Class<?> glUtils = Class.forName("com.mamiyaotaru.voxelmap.util.GLUtils", false,
-                    FacetGllessHint.class.getClassLoader());
+            Class<?> glUtils = voxelMapGlUtilsClass;
+            if (glUtils == null) {
+                try {
+                    glUtils = Class.forName("com.mamiyaotaru.voxelmap.util.GLUtils", false,
+                            FacetGllessHint.class.getClassLoader());
+                    voxelMapGlUtilsClass = glUtils;
+                } catch (ClassNotFoundException absent) {
+                    voxelMapAbsent = true;
+                    return;
+                }
+            }
             // An uninitialised class reads as all-default: only a state the class
             // initializer or setupFBO could have written (a flag up, or a name
             // allocated) is a state worth printing, and only it consumes the note.
@@ -2434,23 +2445,16 @@ public final class FacetGllessHint {
     /** Enables a client array, as {@code glEnableClientState(capability)} does. */
     public static void glEnableClientState(int capability) {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.setCapability(capability, true);
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glEnableClientState(capability);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        // Wave 16: GLSMVertexInput.glEnableClientState only updates ctx().vaos and ShaderManager
+        // client flags; it never reads or mutates RenderStateTable / LightStateRegister / lighting,
+        // so wrapping it in a full Lane 3 register round-trip is pure overhead (~40/frame on Vanilla).
+        org.soutalab.facet.glcompat.GLSMVertexInput.glEnableClientState(capability);
     }
 
     /** Disables a client array, as {@code glDisableClientState(capability)} does. */
     public static void glDisableClientState(int capability) {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.setCapability(capability, false);
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glDisableClientState(capability);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMVertexInput.glDisableClientState(capability);
     }
 
     /** The generic attribute pointer, recorded for index 0 (the position attribute the decoder reads). */
@@ -2570,48 +2574,28 @@ public final class FacetGllessHint {
         attrib.integer = false;
         attrib.pointerSet = true;
         attrib.buffer = org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId();
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glVertexPointer(size, type, stride, pointer);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMVertexInput.glVertexPointer(size, type, stride, pointer);
     }
 
     /** Sets the split texture-coordinate pointer, as {@code glTexCoordPointer(size, type, stride, pointer)} does. */
     public static void glTexCoordPointer(int size, int type, int stride, long pointer) {
         org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8078, size, type, stride,
                 pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMVertexInput.glTexCoordPointer(size, type, stride, pointer);
     }
 
     /** Sets the split colour pointer, as {@code glColorPointer(size, type, stride, pointer)} does. */
     public static void glColorPointer(int size, int type, int stride, long pointer) {
         org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8076, size, type, stride,
                 pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glColorPointer(size, type, stride, pointer);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMVertexInput.glColorPointer(size, type, stride, pointer);
     }
 
     /** Sets the split normal pointer, as {@code glNormalPointer(type, stride, pointer)} does. */
     public static void glNormalPointer(int type, int stride, long pointer) {
         org.soutalab.facet.vulkan.GlsmClientArrayState.current().setClientPointer(0x8075, 3, type, stride,
                 pointer, org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId());
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMVertexInput.glNormalPointer(type, stride, pointer);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMVertexInput.glNormalPointer(type, stride, pointer);
     }
 
     /**
@@ -6426,21 +6410,13 @@ public final class FacetGllessHint {
      * set between glBegin/glEnd lands on the vertices that follow it.
      */
     public static void glNormal3f(float nx, float ny, float nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3f(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        // Wave 16: GLSMCurrentAttribs.glNormal3* only updates ShaderManager current normal,
+        // ImmediateModeRecorder, and ctx().dirtyNormalAttrib — never LightStateRegister.
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3f(nx, ny, nz);
     }
 
     public static void glNormal3b(byte nx, byte ny, byte nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3b(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3b(nx, ny, nz);
     }
 
     public static void glNormal3s(short nx, short ny, short nz) {
@@ -6448,21 +6424,11 @@ public final class FacetGllessHint {
     }
 
     public static void glNormal3d(double nx, double ny, double nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3d(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3d(nx, ny, nz);
     }
 
     public static void glNormal3i(int nx, int ny, int nz) {
-        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
-        try {
-            org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3i(nx, ny, nz);
-        } finally {
-            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
-        }
+        org.soutalab.facet.glcompat.GLSMCurrentAttribs.glNormal3i(nx, ny, nz);
     }
 
     public static void glNormal3fv(long address) {
