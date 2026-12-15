@@ -64,7 +64,7 @@ public final class ShaderPackRuntime {
      * is completely untouched.
      */
     private static final boolean PACK_WORKER_STAGE1 =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.packWorkerStage1");
+            !org.soutalab.facet.core.DebugProps.bool("facet.vulkan.disablePackWorker");
 
     public static boolean packWorkerStage1Enabled() {
         return PACK_WORKER_STAGE1;
@@ -77,6 +77,8 @@ public final class ShaderPackRuntime {
     private PackFrameBracket.PreparedSeat pendingPreparedSeat;
     private PackFrameSink pendingPackSink;
     private long pendingPackMainStartNanos;
+    private final java.util.concurrent.atomic.AtomicReference<Long> asyncPackFailureFrame =
+            new java.util.concurrent.atomic.AtomicReference<>();
 
     private final Path shaderpacksRoot;
     private final FacetPackCompiler compiler = new FacetPackCompiler();
@@ -489,7 +491,8 @@ public final class ShaderPackRuntime {
     private PackRenderWorker ensurePackWorker(VulkanContext context) {
         if (packWorker == null) {
             packWorker = new PackRenderWorker(new PackRenderWorker.VulkanPrimaryBatchBackend(
-                    context, executor, executor.terrainDrawSinkForWorker(), FRAMES_IN_FLIGHT));
+                    context, executor, executor.terrainDrawSinkForWorker(),
+                    executor.terrainIndirectSinkForWorker(), FRAMES_IN_FLIGHT));
         }
         return packWorker;
     }
@@ -526,7 +529,8 @@ public final class ShaderPackRuntime {
      * the frame is not pipeline-eligible (held Lane 3 synchronous drain, or a terrain driver
      * that cannot snapshot) so the caller falls back to the synchronous path unchanged.
      */
-    private Boolean tryPipelinedFinish(VulkanContext context, FrameContext ctx,
+    private Boolean tryPipelinedFinish(VulkanContext context, VkCommandBuffer prePackCmd,
+                                       FrameContext ctx,
                                        PackFrameEnvironment env,
                                        Function<VulkanContext, PackTerrainDriver> factory,
                                        PackFrameSink sink, Lane2CaptureSession session,
@@ -540,12 +544,7 @@ public final class ShaderPackRuntime {
         } catch (Throwable e) {
             return null;
         }
-        // Advance evaluation of shadow reuse for THIS frame, before the packet is frozen:
-        // the prediction must describe the frame being submitted, not the next one.
-        boolean reuseShadow = willReuseShadowThisFrame();
-        org.soutalab.facet.vulkan.terrain.lane1.PackTerrainSnapshot terrainSnapshot =
-                executor.captureTerrainSnapshot(frameId, frameSlot, !reuseShadow);
-        if (terrainSnapshot == null) {
+        if (!executor.canCaptureTerrainSnapshot()) {
             return null;
         }
         boolean recordingBegun = false;
@@ -568,11 +567,69 @@ public final class ShaderPackRuntime {
             }
             return false;
         }
+        Long priorAsyncFailure = asyncPackFailureFrame.getAndSet(null);
+        if (priorAsyncFailure != null) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} failed; backing off",
+                    activePackName, priorAsyncFailure);
+            if (sink != null) {
+                sink.endPackRecording();
+                if (session != null) {
+                    sink.settleCapture(frameId, false);
+                }
+            }
+            machine.frameFailed(priorAsyncFailure);
+            retireExecutor();
+            return false;
+        }
+        // Advance evaluation of shadow reuse for THIS frame, before the packet is frozen:
+        // the prediction must describe the frame being submitted, not the next one.
+        // beginPackRecording already ended any open main rendering pass, so prePackCmd is
+        // outside dynamic rendering and safe for GPU compute cull dispatch.
+        boolean reuseShadow = willReuseShadowThisFrame();
+        org.soutalab.facet.vulkan.terrain.lane1.PackTerrainSnapshot terrainSnapshot =
+                executor.captureTerrainSnapshot(env, prePackCmd, frameId, frameSlot, !reuseShadow);
+        if (terrainSnapshot == null) {
+            if (sink != null) {
+                sink.endPackRecording();
+            }
+            return null;
+        }
         PackWorkerPacket packet = new PackWorkerPacket(
                 frameId, frameSlot, ctx, PackFrameEnvironmentSnapshot.copyOf(env),
                 terrainSnapshot, depthSeed, compiledPack.frameState().deepCopy());
         long mainStart = System.nanoTime();
         PackRenderWorker.Ticket ticket = ensurePackWorker(context).submit(packet);
+        if (sink != null && sink.supportsDeferredPackBatch()) {
+            java.util.function.Supplier<java.util.List<VkCommandBuffer>> resolver = () -> {
+                PackFrameBracket.RecordingOutcome outcome =
+                        PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
+                if (outcome == null || outcome.fatalError() != null || !outcome.succeeded()) {
+                    if (outcome != null && outcome.fatalError() != null) {
+                        ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} threw",
+                                activePackName, frameId, outcome.fatalError());
+                    }
+                    asyncPackFailureFrame.compareAndSet(null, frameId);
+                    return java.util.Collections.emptyList();
+                }
+                PackCommandBatch batch = outcome.commandBatch();
+                return batch != null ? batch.primaryBuffers() : java.util.Collections.emptyList();
+            };
+            if (sink.submitDeferredPackBatch(resolver)) {
+                sink.endPackRecording();
+                sink.promote(frameId);
+                if (session != null) {
+                    sink.settleCapture(frameId, true);
+                }
+                machine.frameSucceeded(frameId);
+                return true;
+            }
+            // Aux CB pool exhausted on this frame: finish synchronously on this frame.
+            PackFrameBracket.RecordingOutcome outcome =
+                    PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
+            PackFrameBracket.CommitResult result =
+                    PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
+            return result.packSucceeded();
+        }
         pendingPackTicket = ticket;
         pendingPreparedSeat = prepared;
         pendingPackSink = sink;
@@ -971,11 +1028,19 @@ public final class ShaderPackRuntime {
         noteSeatConsumption(seatState, sink, frameId, frameSlot);
         boolean dueEarly = attemptDue != null ? attemptDue : machine.frameAttemptDue(frameId);
         if (PACK_WORKER_STAGE1 && dueEarly && ctx != null && compiledPack != null) {
-            Boolean pipelined = tryPipelinedFinish(context, ctx, env, factory, sink, session,
+            Boolean pipelined = tryPipelinedFinish(context, cmd, ctx, env, factory, sink, session,
                     frameId, frameSlot);
             if (pipelined != null) {
                 org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
                 return pipelined;
+            }
+            // Falling back to synchronous recording on this frame: drain any in-flight worker
+            // ticket and release exclusive worker ownership before Client thread enters executeFrame.
+            if (packWorker != null) {
+                packWorker.drain();
+            }
+            if (executor != null) {
+                executor.setWorkerOwnerThread(null);
             }
         }
         boolean recorded = false;

@@ -1576,11 +1576,57 @@ public final class PackFrameExecutor implements AutoCloseable {
      * (the caller then falls back to the synchronous path rather than letting the worker
      * read live terrain state).
      */
+    public boolean canCaptureTerrainSnapshot() {
+        return activeTerrainDriver() instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage;
+    }
+
     public org.soutalab.facet.vulkan.terrain.lane1.PackTerrainSnapshot captureTerrainSnapshot(
+            long frameId, int frameSlot, boolean gatherShadowBlockEntities) {
+        return captureTerrainSnapshot(null, null, frameId, frameSlot, gatherShadowBlockEntities);
+    }
+
+    public org.soutalab.facet.vulkan.terrain.lane1.PackTerrainSnapshot captureTerrainSnapshot(
+            PackFrameEnvironment env, long frameId, int frameSlot, boolean gatherShadowBlockEntities) {
+        return captureTerrainSnapshot(env, null, frameId, frameSlot, gatherShadowBlockEntities);
+    }
+
+    public org.soutalab.facet.vulkan.terrain.lane1.PackTerrainSnapshot captureTerrainSnapshot(
+            PackFrameEnvironment env, VkCommandBuffer prePackCmd,
             long frameId, int frameSlot, boolean gatherShadowBlockEntities) {
         PackTerrainDriver driver = activeTerrainDriver();
         if (driver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage stage) {
-            return stage.capturePackSnapshot(frameId, frameSlot, gatherShadowBlockEntities);
+            boolean mainGpuIndirectArmed = false;
+            boolean shadowGpuIndirectArmed = false;
+            if (env != null) {
+                driver.prepareMainView(env.mainCamera(), env.mainFrustum(), frameId);
+                float[] mainViewProj = new float[16];
+                VK_Z_REMAP.mul(pack.frameState().gbufferProjection, new org.joml.Matrix4f())
+                        .mul(pack.frameState().gbufferModelView)
+                        .get(mainViewProj);
+                driver.prepareMainViewProj(mainViewProj);
+                driver.supplyFrameDescriptors(frameSlot);
+                boolean hasShadowView = env.shadowCamera() != null && env.shadowFrustum() != null;
+                if (hasShadowView) {
+                    driver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
+                            env.shadowDistance(), frameId);
+                    for (PackExecutionPlan.OrderedPass.ShadowPass shadowPass : shadowPasses) {
+                        driver.prepareShadowDistanceGate(
+                                shadowPass.terrainCullDistance(env.shadowDistance()));
+                        driver.prepareShadowCulling(shadowPass.culling());
+                    }
+                }
+                if (prePackCmd != null) {
+                    if (!shadowPasses.isEmpty() && gatherShadowBlockEntities && hasShadowView) {
+                        driver.recordDualCullDispatch(prePackCmd.address(), frameSlot);
+                    } else {
+                        driver.recordMainCullDispatch(prePackCmd.address(), frameSlot);
+                    }
+                    mainGpuIndirectArmed = stage.indirectArmed(frameId);
+                    shadowGpuIndirectArmed = stage.shadowIndirectArmed(frameId);
+                }
+            }
+            return stage.capturePackSnapshot(frameId, frameSlot, gatherShadowBlockEntities,
+                    mainGpuIndirectArmed, shadowGpuIndirectArmed);
         }
         return null;
     }
@@ -1590,6 +1636,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackTerrainDriver driver = activeTerrainDriver();
         if (driver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage stage) {
             return stage.drawSink();
+        }
+        return null;
+    }
+
+    /** The live driver's GPU-indirect draw sink for the worker backend, or null when unavailable. */
+    public org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage.IndirectDrawSink terrainIndirectSinkForWorker() {
+        PackTerrainDriver driver = activeTerrainDriver();
+        if (driver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage stage) {
+            return stage.indirectDrawSink();
         }
         return null;
     }

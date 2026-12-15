@@ -123,6 +123,7 @@ public final class PackRenderWorker implements AutoCloseable {
     private final AtomicReferenceArray<Ticket> ring = new AtomicReferenceArray<>(QUEUE_CAPACITY);
     private final AtomicLong producerIndex = new AtomicLong();
     private final AtomicLong consumerIndex = new AtomicLong();
+    private volatile Ticket lastSubmittedTicket;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Thread workerThread;
 
@@ -153,10 +154,19 @@ public final class PackRenderWorker implements AutoCloseable {
             }
         }
         int slot = (int) (prod & QUEUE_MASK);
+        lastSubmittedTicket = ticket;
         ring.set(slot, ticket);
         producerIndex.lazySet(prod + 1L);
         LockSupport.unpark(workerThread);
         return ticket;
+    }
+
+    /** Waits until all previously submitted pack frames have finished recording on the worker. */
+    public void drain() {
+        Ticket t = lastSubmittedTicket;
+        if (t != null) {
+            t.await();
+        }
     }
 
     /**
@@ -266,6 +276,7 @@ public final class PackRenderWorker implements AutoCloseable {
         private final VulkanContext context;
         private final PackFrameExecutor executor;
         private final TerrainDrawStage.DrawSink terrainDrawSink;
+        private final TerrainDrawStage.IndirectDrawSink terrainIndirectSink;
         private final int frameSlots;
         private final long[] commandPools;
         private final VkCommandBuffer[][] primarySegments;
@@ -276,9 +287,19 @@ public final class PackRenderWorker implements AutoCloseable {
                 PackFrameExecutor executor,
                 TerrainDrawStage.DrawSink terrainDrawSink,
                 int frameSlots) {
+            this(context, executor, terrainDrawSink, null, frameSlots);
+        }
+
+        public VulkanPrimaryBatchBackend(
+                VulkanContext context,
+                PackFrameExecutor executor,
+                TerrainDrawStage.DrawSink terrainDrawSink,
+                TerrainDrawStage.IndirectDrawSink terrainIndirectSink,
+                int frameSlots) {
             this.context = Objects.requireNonNull(context, "context");
             this.executor = Objects.requireNonNull(executor, "executor");
             this.terrainDrawSink = terrainDrawSink;
+            this.terrainIndirectSink = terrainIndirectSink;
             this.frameSlots = Math.max(1, frameSlots);
             this.commandPools = new long[this.frameSlots];
             this.primarySegments = new VkCommandBuffer[this.frameSlots][MAX_SEGMENTS_PER_SLOT];
@@ -344,7 +365,8 @@ public final class PackRenderWorker implements AutoCloseable {
             };
 
             SnapshotPackTerrainDriver snapshotDriver = packet.terrainSnapshot != null
-                    ? new SnapshotPackTerrainDriver(packet.terrainSnapshot, terrainDrawSink)
+                    ? new SnapshotPackTerrainDriver(
+                            packet.terrainSnapshot, terrainDrawSink, terrainIndirectSink)
                     : null;
 
             long start = System.nanoTime();
@@ -403,13 +425,16 @@ public final class PackRenderWorker implements AutoCloseable {
                 return;
             }
             VkDevice device = context.device();
-            for (int s = 0; s < frameSlots; s++) {
-                if (commandPools[s] != 0L) {
-                    VK10.vkDestroyCommandPool(device, commandPools[s], null);
-                    commandPools[s] = 0L;
-                }
-            }
+            long[] poolsToDestroy = commandPools.clone();
+            java.util.Arrays.fill(commandPools, 0L);
             poolsInitialized = false;
+            org.soutalab.facet.vulkan.VulkanRetireQueue.retire(device.address(), () -> {
+                for (long pool : poolsToDestroy) {
+                    if (pool != 0L) {
+                        VK10.vkDestroyCommandPool(device, pool, null);
+                    }
+                }
+            });
         }
     }
 }

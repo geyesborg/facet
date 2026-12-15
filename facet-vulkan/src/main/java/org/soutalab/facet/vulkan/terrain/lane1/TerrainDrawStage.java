@@ -508,15 +508,27 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         return drawSink;
     }
 
+    /** The GPU-indirect draw sink installed on this stage, or null when unavailable. */
+    public IndirectDrawSink indirectDrawSink() {
+        return indirectSink;
+    }
+
     /**
      * Captures the immutable pack terrain snapshot for a worker packet on the main thread
      * (Stage 1 pipelining, P-3): slot table, both views and fetch buffers frozen together.
      */
     public PackTerrainSnapshot capturePackSnapshot(long frameId, int frameSlot,
                                                    boolean gatherShadowBlockEntities) {
+        return capturePackSnapshot(frameId, frameSlot, gatherShadowBlockEntities, false, false);
+    }
+
+    public PackTerrainSnapshot capturePackSnapshot(long frameId, int frameSlot,
+                                                   boolean gatherShadowBlockEntities,
+                                                   boolean mainGpuIndirectArmed,
+                                                   boolean shadowGpuIndirectArmed) {
         return PackTerrainSnapshot.captureFrom(world, frameId, frameSlot,
                 (float) world.shadowDistance(), terrainFetchBuffers(frameSlot),
-                gatherShadowBlockEntities);
+                gatherShadowBlockEntities, mainGpuIndirectArmed, shadowGpuIndirectArmed);
     }
 
     public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, DrawSink drawSink) {

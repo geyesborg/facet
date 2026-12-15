@@ -34,13 +34,21 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
 
     private final PackTerrainSnapshot snapshot;
     private final TerrainDrawStage.DrawSink drawSink;
+    private final TerrainDrawStage.IndirectDrawSink indirectSink;
     private final double[] shadowPlaneSweepScratch = new double[24];
     private int[] packedScratch = new int[256];
     private int lastEmittedDrawCount;
 
     public SnapshotPackTerrainDriver(PackTerrainSnapshot snapshot, TerrainDrawStage.DrawSink drawSink) {
+        this(snapshot, drawSink, null);
+    }
+
+    public SnapshotPackTerrainDriver(PackTerrainSnapshot snapshot,
+                                     TerrainDrawStage.DrawSink drawSink,
+                                     TerrainDrawStage.IndirectDrawSink indirectSink) {
         this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
         this.drawSink = drawSink;
+        this.indirectSink = indirectSink;
     }
 
     public PackTerrainSnapshot snapshot() {
@@ -146,14 +154,23 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
     public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
                                           TerrainStageProgram program) {
         boolean shadowPass = kind.isShadow();
+        int layer = layerOf(kind);
+        boolean translucent = (layer == TerrainSectionStore.LAYER_TRANSLUCENT);
+        boolean gpuIndirectActive = indirectSink != null
+                && indirectSink.canDrawIndirect()
+                && !translucent
+                && (shadowPass ? snapshot.shadowGpuIndirectArmed() : snapshot.mainGpuIndirectArmed());
+        if (gpuIndirectActive) {
+            indirectSink.drawPass(cmd, kind, layer, program);
+            this.lastEmittedDrawCount = 1;
+            return;
+        }
         PackTerrainSnapshot.ViewSnapshot view = shadowPass ? snapshot.shadowView() : snapshot.mainView();
         if (view == null || view.frustum() == null || view.pose() == null) {
             throw new IllegalStateException(
                     "SnapshotPackTerrainDriver: terrain pass " + kind + " missing frozen view");
         }
-        int layer = layerOf(kind);
         TerrainSectionStore.SlotTableSnapshot table = snapshot.slotTable();
-        boolean translucent = (layer == TerrainSectionStore.LAYER_TRANSLUCENT);
         int[] candidates = translucent ? table.translucentSlots() : table.activeSlots();
         int candidateCount = translucent ? table.translucentCount() : table.activeCount();
         SectionDesc[] descs = table.descs();
