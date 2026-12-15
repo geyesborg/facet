@@ -470,13 +470,18 @@ public final class Lane1Shaders {
                 // boundaries mirror SOLID's (32 / 64 blocks axis, 48 blocks
                 // general) but are separate constants so CUTOUT tunes
                 // independently of SOLID.
-                const float CUTOUT_RING_AXIS_MID_DIST2 = 256.0;
-                const float CUTOUT_RING_AXIS_FAR_DIST2 = 1024.0;
+                const float CUTOUT_RING_AXIS_MID_DIST2 = 576.0;
+                const float CUTOUT_RING_AXIS_FAR_DIST2 = 2304.0;
+                const float CUTOUT_RING_AXIS_DISTANT_DIST2 = 9216.0;
                 const float CUTOUT_RING_GENERAL_FAR_DIST2 = 576.0;
+                const float CUTOUT_RING_GENERAL_DISTANT_DIST2 = 4096.0;
                 // Cutout always keeps alpha-test discard at every distance (C4 opaque
                 // routing caused black alpha=0 cutout artifacts and mismatched stream sets).
+                // Regions 11 and 12 extend CUTOUT's front-to-back depth bucketing across
+                // high render distances (RD=12+) while keeping the CUTOUT program bound.
                 uint cutoutAxisRegion = dist2 < CUTOUT_RING_AXIS_MID_DIST2 ? 2u
-                        : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u : 9u);
+                        : (dist2 < CUTOUT_RING_AXIS_FAR_DIST2 ? 8u
+                        : (dist2 < CUTOUT_RING_AXIS_DISTANT_DIST2 ? 9u : 11u));
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
@@ -493,6 +498,7 @@ public final class Lane1Shaders {
                                 secOrigin, prevOrigin, fullInside, hizActive, layer == 0u ? 0.05 : 0.5);
                     }
                     uint genRegion = (layer == 0u && dist2 >= 2304.0) ? 7u
+                            : (layer == 1u && dist2 >= CUTOUT_RING_GENERAL_DISTANT_DIST2) ? 12u
                             : (layer == 1u && dist2 >= CUTOUT_RING_GENERAL_FAR_DIST2) ? 10u
                             : (layer * 2u + 1u);
                     emitCommand(genRegion, ranges[range + 3u],
@@ -1176,6 +1182,211 @@ public final class Lane1Shaders {
             }
             """;
 
+    /** Shared draw push layout and light-LUT sampling without dynamic-light SSBOs or int64. */
+    private static final String DRAW_LIGHTING_NO_DYNLIGHT = """
+            layout(set = 0, binding = 11) uniform LightLutBlock { vec4 lightLut[256]; };
+            vec3 sampleLightMap(vec2 sums) {
+                vec2 p = sums * 0.25;
+                vec2 base = floor(p);
+                vec2 frac = p - base;
+                ivec2 i0 = ivec2(base);
+                ivec2 i1 = min(i0 + 1, ivec2(15));
+                int r0 = i0.y << 4;
+                int r1 = i1.y << 4;
+                vec3 c00 = lightLut[r0 + i0.x].rgb;
+                vec3 c10 = lightLut[r0 + i1.x].rgb;
+                vec3 c01 = lightLut[r1 + i0.x].rgb;
+                vec3 c11 = lightLut[r1 + i1.x].rgb;
+                return mix(mix(c00, c10, frac.x), mix(c01, c11, frac.x), frac.y);
+            }
+            layout(push_constant) uniform DrawPush {
+                mat4 viewProj;
+                ivec4 cameraSection;
+                ivec4 gridOriginSection;
+                int lightCount;
+                float pushPad1;
+                int textureCellCount;
+                int pushPad2;
+                vec4 cameraFrac;
+            } pc;
+            layout(set = 0, binding = 8) uniform FogBlock {
+                vec4 fogColor;
+                int fogShape;
+                float invFogRange;
+                int fogPad1;
+                float fogStart;
+                float fogEnd;
+                float fogDensity;
+                int fogMode;
+                float alphaCutoff;
+                vec2 atlasCells;
+                vec2 invAtlasCells;
+            } fog;
+            float evaluateFogFactor(vec3 relative) {
+                if (fog.fogMode == 0) return 0.0;
+                float dist = (fog.fogShape == 1)
+                        ? max(length(relative.xz), abs(relative.y))
+                        : length(relative);
+                if (fog.fogMode == 1) {
+                    return (dist - fog.fogStart) * fog.invFogRange;
+                } else if (fog.fogMode == 2) {
+                    return 1.0 - exp(-fog.fogDensity * dist);
+                } else {
+                    float d = fog.fogDensity * dist;
+                    return 1.0 - exp(-d * d);
+                }
+            }
+            """;
+
+    /**
+     * Vertex-pulling axis draw specialized for {@code lightCount == 0}: omits {@code int64},
+     * dynamic-light SSBOs/loops, and the {@code fragLightSums} varying export.
+     */
+    public static final String AXIS_VERTEX_NO_DYNLIGHT = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + DRAW_LIGHTING_NO_DYNLIGHT + FaceVariants.GLSL + """
+            layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
+            layout(std430, set = 0, binding = 1) readonly buffer AxisQuads { uvec4 quads[]; };
+            layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
+            layout(location = 0) flat out vec2 fragCellUv;
+            layout(location = 1) out vec4 fragColor;
+            layout(location = 2) out float fragFogFactor;
+            layout(location = 5) out vec2 fragLocalUv;
+            layout(location = 3) flat out uvec2 fragFaceWords;
+            layout(location = 6) flat out ivec3 fragSection;
+            uint aoScore(uint f) {
+                return ((f >> 12u) << 7u) + ((f >> 6u) & 63u) + (f & 63u);
+            }
+            void main() {
+                uint quadIndex = uint(gl_VertexIndex) >> 2u;
+                uvec4 q = quads[quadIndex];
+                uint cornerIndex = uint(gl_VertexIndex) & 3u;
+                vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);
+                SectionDesc d = descs[gl_InstanceIndex];
+                vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u), float((q.x >> 12) & 63u));
+                uint axis = (q.x >> 18) & 3u;
+                bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
+                uint localQuad = quadIndex - (uint(d.axisOffset) >> 4u);
+                uint lightBase = uint(d.lightBase) + localQuad * 2u;
+                uint lw0 = auxWords[lightBase];
+                uint lw1 = auxWords[lightBase + 1u];
+                uint s0 = aoScore(lw0 & 0xFFFFu);
+                uint s1 = aoScore((lw0 >> 16u) & 0xFFFFu);
+                uint s2 = aoScore(lw1 & 0xFFFFu);
+                uint s3 = aoScore((lw1 >> 16u) & 0xFFFFu);
+                bool useDiag03 = (s0 + s3) > (s1 + s2);
+                bool mirrorU = negativeFacing == (axis == 2u);
+                if (useDiag03 != mirrorU) {
+                    corner = vec2(corner.y, 1.0 - corner.x);
+                }
+                if (negativeFacing == (axis == 2u)) {
+                    corner.x = 1.0 - corner.x;
+                }
+                uint extentU = (q.y & 15u) + 1u;
+                uint extentV = ((q.y >> 6) & 15u) + 1u;
+                fragFaceWords = q.xy;
+                fragSection = d.section;
+                vec3 local = minCorner;
+                if (axis == 0u) { local.z += corner.x * float(extentU); local.y += corner.y * float(extentV); }
+                else if (axis == 1u) { local.x += corner.x * float(extentU); local.z += corner.y * float(extentV); }
+                else { local.x += corner.x * float(extentU); local.y += corner.y * float(extentV); }
+                vec3 relative = relativeSectionOrigin(d.section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
+                gl_Position = pc.viewProj * vec4(relative, 1.0);
+                float cellU = float((q.z & 255u) | (((q.x >> 21u) & 15u) << 8u));
+                float cellV = float(((q.z >> 8u) & 255u) | (((q.x >> 25u) & 15u) << 8u));
+                fragCellUv = vec2(cellU, cellV) * fog.invAtlasCells;
+                bool flipU = (axis == 0u && !negativeFacing) || (axis == 2u && negativeFacing);
+                bool flipV = (axis != 1u) || negativeFacing;
+                vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
+                                     flipV ? (1.0 - corner.y) : corner.y);
+                uvCorner = facet_orientUv(facet_unitOrientation(q.x, q.y), uvCorner);
+                fragLocalUv = uvCorner * vec2(float(extentU), float(extentV));
+                float shade = unpackUnorm4x8(q.z).w;
+                float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) * (1.0 / 255.0);
+                vec3 tint = ((q.w & (1u << 24)) != 0u) ? unpackUnorm4x8(q.w).rgb : vec3(1.0);
+                uint slot = uint(corner.x) + 2u * uint(corner.y);
+                uint lightWord = (slot < 2u) ? lw0 : lw1;
+                uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
+                float aoFactor = float(field >> 12u) * (1.0 / 15.0);
+                vec2 lightSums = vec2(float((field >> 6u) & 63u), float(field & 63u));
+                fragColor = vec4(tint * shade * aoFactor * sampleLightMap(lightSums), alpha);
+                fragFogFactor = evaluateFogFactor(relative);
+            }
+            """;
+
+    /**
+     * Vertex-pulling general draw specialized for {@code lightCount == 0}: omits {@code int64},
+     * dynamic-light SSBOs/loops, and the {@code fragLightSums}/{@code fragRelative} exports.
+     */
+    public static final String GENERAL_VERTEX_NO_DYNLIGHT = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + DRAW_LIGHTING_NO_DYNLIGHT + """
+            layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
+            layout(std430, set = 0, binding = 1) readonly buffer GeneralQuads { float generalWords[]; };
+            layout(std430, set = 0, binding = 2) readonly buffer AuxColumn { uint auxWords[]; };
+            layout(std430, set = 0, binding = 9) readonly buffer TextureRects { vec4 textureRects[]; };
+            layout(location = 0) out vec2 fragAtlasUv;
+            layout(location = 1) out vec4 fragColor;
+            layout(location = 2) out float fragFogFactor;
+            layout(location = 3) flat out vec4 fragSpriteRect;
+            layout(location = 4) flat out float fragTiled;
+            uint aoScore(uint f) {
+                return ((f >> 12u) << 7u) + ((f >> 6u) & 63u) + (f & 63u);
+            }
+            void main() {
+                uint quadIndex = uint(gl_VertexIndex) >> 2u;
+                int corner = gl_VertexIndex & 3;
+                SectionDesc d = descs[gl_InstanceIndex];
+                uint localQuad = quadIndex - (uint(d.generalOffset) / 84u);
+                uint glightBase = uint(d.lightBase) + (uint(d.axisCount) + localQuad) * 2u;
+                uint glw0 = auxWords[glightBase];
+                uint glw1 = auxWords[glightBase + 1u];
+                uint gs0 = aoScore(glw0 & 0xFFFFu);
+                uint gs1 = aoScore((glw0 >> 16u) & 0xFFFFu);
+                uint gs2 = aoScore(glw1 & 0xFFFFu);
+                uint gs3 = aoScore((glw1 >> 16u) & 0xFFFFu);
+                if ((gs0 + gs2) < (gs1 + gs3)) {
+                    corner = (corner + 3) & 3;
+                }
+                uint wordBase = quadIndex * 21u;
+                vec3 local = vec3(generalWords[wordBase + uint(corner * 3)],
+                                  generalWords[wordBase + uint(corner * 3) + 1u],
+                                  generalWords[wordBase + uint(corner * 3) + 2u]);
+                vec3 relative = relativeSectionOrigin(d.section, pc.cameraSection.xyz, pc.cameraFrac.xyz) + local;
+                gl_Position = pc.viewProj * vec4(relative, 1.0);
+                int textureIndex = floatBitsToInt(generalWords[wordBase + 12u]);
+                uint rectIndex = (textureIndex > 0 && textureIndex < pc.textureCellCount) ? uint(textureIndex) : 0u;
+                vec4 rect = textureRects[rectIndex];
+                int uvBits = floatBitsToInt(generalWords[wordBase + 16u + uint(corner)]);
+                vec2 localUv = vec2(float(uvBits & 0xFFFF), float((uvBits >> 16) & 0xFFFF)) / 32768.0;
+                uint shadeWord = floatBitsToUint(generalWords[wordBase + 20u]);
+                if (((shadeWord >> 24u) & 1u) != 0u) {
+                    vec2 tileExtent = vec2(
+                            float(((shadeWord >> 16u) & 15u) + 1u),
+                            float(((shadeWord >> 20u) & 15u) + 1u));
+                    fragAtlasUv = localUv * tileExtent;
+                    fragSpriteRect = rect;
+                    fragTiled = 1.0;
+                } else {
+                    fragAtlasUv = rect.xy + localUv * rect.zw;
+                    fragSpriteRect = vec4(0.0);
+                    fragTiled = 0.0;
+                }
+                uint flags = floatBitsToUint(generalWords[wordBase + 15u]);
+                vec3 tint = ((flags & 1u) != 0u) ? unpackUnorm4x8(flags).gba : vec3(1.0);
+                uint gslot = uint(corner);
+                uint glightWord = (gslot < 2u) ? glw0 : glw1;
+                uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
+                float aoFactor = float(gfield >> 12u) * (1.0 / 15.0);
+                vec2 shadeAlpha = unpackUnorm4x8(shadeWord).xy;
+                float shade = shadeAlpha.x;
+                float alpha = shadeAlpha.y;
+                vec2 lightSums = vec2(float((gfield >> 6u) & 63u), float(gfield & 63u));
+                fragColor = vec4(tint * aoFactor * shade * sampleLightMap(lightSums), alpha);
+                fragFogFactor = evaluateFogFactor(relative);
+            }
+            """;
+
     /** Shared draw push layout and LightGrid sampling for the built-in terrain vertex stages. */
     private static final String DRAW_LIGHTING = LIGHT_GRID + """
             layout(set = 0, binding = 8) uniform FogBlock {
@@ -1669,6 +1880,114 @@ public final class Lane1Shaders {
      * Early-Z opaque general fragment stage for {@code SOLID} ({@code alphaCutoff == 0.0}).
      */
     public static final String GENERAL_FRAGMENT_OPAQUE = opaqueFragment(GENERAL_FRAGMENT);
+
+    /**
+     * Built-in axis fragment stage specialized for frames with zero dynamic lights
+     * ({@code lightCount == 0}): omits {@code GL_EXT_shader_explicit_arithmetic_types_int64},
+     * the light-grid SSBOs, the 64-bit dynamic-light loop, and merged-face light reconstruction
+     * to cut VGPR pressure and varying interpolation on the common vanilla path.
+     */
+    public static final String TERRAIN_FRAGMENT_NO_DYNLIGHT = "#version 450\n"
+            + FaceVariants.GLSL + FaceVariants.MERGED_GLSL + """
+            layout(set = 0, binding = 6) uniform sampler2D atlas;
+            layout(set = 0, binding = 8) uniform FogBlock {
+                vec4 fogColor;
+                int fogShape;
+                float invFogRange;
+                int fogPad1;
+                float fogStart;
+                float fogEnd;
+                float fogDensity;
+                int fogMode;
+                float alphaCutoff;
+                vec2 atlasCells;
+                vec2 invAtlasCells;
+            } fog;
+            layout(location = 0) flat in vec2 fragCellUv;
+            layout(location = 3) flat in uvec2 fragFaceWords;
+            layout(location = 6) flat in ivec3 fragSection;
+            layout(location = 5) in vec2 fragLocalUv;
+            layout(location = 1) in vec4 fragColor;
+            layout(location = 2) in float fragFogFactor;
+            layout(location = 0) out vec4 outColor;
+            void main() {
+                vec2 uv;
+                vec4 texel;
+                if ((fragFaceWords.y & FACET_CLASS_MASK) != 0u) {
+                    uint orientation = facet_mergedOrientation(fragFaceWords.x, fragFaceWords.y,
+                            fragSection, fragLocalUv);
+                    vec2 tileUv = min(facet_orientUv(orientation, fract(fragLocalUv)), vec2(0.9999));
+                    vec2 flip = vec2((orientation & 1u) != 0u ? -1.0 : 1.0, (orientation & 2u) != 0u ? -1.0 : 1.0);
+                    vec2 gradX = dFdx(fragLocalUv);
+                    vec2 gradY = dFdy(fragLocalUv);
+                    if ((orientation & 4u) != 0u) {
+                        gradX = gradX.yx;
+                        gradY = gradY.yx;
+                    }
+                    uv = fragCellUv + tileUv * fog.invAtlasCells;
+                    texel = textureGrad(atlas, uv, gradX * flip * fog.invAtlasCells, gradY * flip * fog.invAtlasCells);
+                } else if ((fragFaceWords.y & FACET_MERGED_MASK) != 0u) {
+                    uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
+                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                } else {
+                    uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
+                    texel = texture(atlas, uv);
+                }
+                if (texel.a < fog.alphaCutoff) discard;
+                vec3 rgb = texel.rgb * fragColor.rgb;
+                rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
+                outColor = vec4(rgb, texel.a * fragColor.a);
+            }
+            """;
+
+    /** No-dynamic-light CUTOUT axis fragment stage (kind == 1 when {@code lightCount == 0}). */
+    public static final String TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT = TERRAIN_FRAGMENT_NO_DYNLIGHT;
+
+    /** No-dynamic-light Early-Z opaque axis fragment stage (kind == 0 when {@code lightCount == 0}). */
+    public static final String TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT = opaqueFragment(TERRAIN_FRAGMENT_NO_DYNLIGHT);
+
+    /** No-dynamic-light general stream fragment stage when {@code lightCount == 0}. */
+    public static final String GENERAL_FRAGMENT_NO_DYNLIGHT = "#version 450\n"
+            + """
+            layout(set = 0, binding = 6) uniform sampler2D atlas;
+            layout(set = 0, binding = 8) uniform FogBlock {
+                vec4 fogColor;
+                int fogShape;
+                float invFogRange;
+                int fogPad1;
+                float fogStart;
+                float fogEnd;
+                float fogDensity;
+                int fogMode;
+                float alphaCutoff;
+                vec2 atlasCells;
+                vec2 invAtlasCells;
+            } fog;
+            layout(location = 0) in vec2 fragAtlasUv;
+            layout(location = 1) in vec4 fragColor;
+            layout(location = 2) in float fragFogFactor;
+            layout(location = 3) flat in vec4 fragSpriteRect;
+            layout(location = 4) flat in float fragTiled;
+            layout(location = 0) out vec4 outColor;
+            void main() {
+                vec4 texel;
+                if (fragTiled > 0.5) {
+                    vec2 uv = fragSpriteRect.xy + fract(fragAtlasUv) * fragSpriteRect.zw;
+                    texel = textureGrad(atlas, uv,
+                            dFdx(fragAtlasUv) * fragSpriteRect.zw,
+                            dFdy(fragAtlasUv) * fragSpriteRect.zw);
+                } else {
+                    texel = texture(atlas, fragAtlasUv);
+                }
+                if (texel.a < fog.alphaCutoff) discard;
+                vec3 rgb = texel.rgb * fragColor.rgb;
+                rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
+                outColor = vec4(rgb, texel.a * fragColor.a);
+            }
+            """;
+
+    /** No-dynamic-light Early-Z opaque general stream fragment stage (kind == 0 when {@code lightCount == 0}). */
+    public static final String GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT = opaqueFragment(GENERAL_FRAGMENT_NO_DYNLIGHT);
 
     private static String opaqueFragment(String source) {
         return source.replace("#version 450\n", "#version 450\nlayout(early_fragment_tests) in;\n")

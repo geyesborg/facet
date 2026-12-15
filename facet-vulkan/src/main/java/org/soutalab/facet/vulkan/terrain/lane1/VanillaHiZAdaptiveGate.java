@@ -19,13 +19,13 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 final class VanillaHiZAdaptiveGate {
 
     /** Minimum GPU-occluded sections per frame required to justify vanilla Hi-Z build cost. */
-    static final int MIN_OCCLUDED_SECTIONS = 32;
+    static final int MIN_OCCLUDED_SECTIONS = 96;
 
     /** Consecutive low-yield vanilla Hi-Z drains before entering backoff. */
     static final int LOW_YIELD_STREAK_TO_BACKOFF = 4;
 
     /** Frames to skip vanilla Hi-Z pyramid construction between single-frame probes. */
-    static final int BACKOFF_FRAMES = 60;
+    static final int BACKOFF_FRAMES = 240;
 
     /** Upper bound on frames to wait for a probe's cull slot to drain before returning to backoff. */
     static final int PROBE_WAIT_LIMIT = 8;
