@@ -41,11 +41,36 @@ public final class DynamicLightPolicy {
     public static final int MAX_LEVEL = 15;
 
     private final boolean[] categoryEnabled = new boolean[Category.values().length];
+    /** Item-wide overrides by item key; the meta-specific entries live in {@link #itemMetaOverrides}. */
     private final Map<String, Integer> itemOverrides;
+    /** Meta-specific overrides by item key, then metadata value. */
+    private final Map<String, Map<Integer, Integer>> itemMetaOverrides;
     private final Map<String, Integer> entityOverrides;
 
     private DynamicLightPolicy(Map<String, Integer> itemOverrides, Map<String, Integer> entityOverrides) {
-        this.itemOverrides = itemOverrides;
+        // Split the parsed item entries once, here, so the per-frame lookup
+        // never builds the "key@meta" string the flat parsed form keys on:
+        // the gather asks itemOverride for every carried stack of every
+        // in-range entity, every frame, overrides configured or not.
+        Map<String, Integer> wide = new LinkedHashMap<>();
+        Map<String, Map<Integer, Integer>> byMeta = new LinkedHashMap<>();
+        for (Map.Entry<String, Integer> entry : itemOverrides.entrySet()) {
+            String key = entry.getKey();
+            int at = key.lastIndexOf('@');
+            if (at > 0) {
+                try {
+                    int meta = Integer.parseInt(key.substring(at + 1));
+                    byMeta.computeIfAbsent(key.substring(0, at), item -> new LinkedHashMap<>())
+                            .put(meta, entry.getValue());
+                    continue;
+                } catch (NumberFormatException notAMeta) {
+                    // Not a meta suffix; fall through and keep the key whole.
+                }
+            }
+            wide.put(key, entry.getValue());
+        }
+        this.itemOverrides = wide;
+        this.itemMetaOverrides = byMeta;
         this.entityOverrides = entityOverrides;
     }
 
@@ -87,9 +112,15 @@ public final class DynamicLightPolicy {
      * entry wins over the item-wide one.
      */
     public int itemOverride(String itemKey, int meta) {
-        Integer specific = this.itemOverrides.get(itemKey + "@" + meta);
-        if (specific != null) {
-            return specific;
+        if (this.itemOverrides.isEmpty() && this.itemMetaOverrides.isEmpty()) {
+            return -1;
+        }
+        Map<Integer, Integer> byMeta = this.itemMetaOverrides.get(itemKey);
+        if (byMeta != null) {
+            Integer specific = byMeta.get(meta);
+            if (specific != null) {
+                return specific;
+            }
         }
         Integer general = this.itemOverrides.get(itemKey);
         return general == null ? -1 : general;
@@ -97,7 +128,7 @@ public final class DynamicLightPolicy {
 
     /** The override level for an entity registry name, or -1 when no entry names it. */
     public int entityOverride(String entityKey) {
-        if (entityKey == null) {
+        if (entityKey == null || this.entityOverrides.isEmpty()) {
             return -1;
         }
         Integer level = this.entityOverrides.get(entityKey.toLowerCase(Locale.ROOT));
