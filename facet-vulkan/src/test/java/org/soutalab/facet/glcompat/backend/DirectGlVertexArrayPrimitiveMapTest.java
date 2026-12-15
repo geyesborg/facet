@@ -1,0 +1,146 @@
+package org.soutalab.facet.glcompat.backend;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
+import java.lang.reflect.Method;
+import java.nio.IntBuffer;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+/**
+ * The vertex array record's attribute/binding ledgers are primitive-keyed:
+ * {@code DirectGlDrawAssembler.hasDivisorAttrib} scans the attribs ledger on every
+ * instanced draw, and attribute indices past the {@code Integer} cache made the
+ * boxed form allocate on that path. Semantics must stay identical: creation is
+ * on-absent-only (a repeat mutator call updates the same record), an absent index
+ * reads as no record (the GL query answers 0 and creates nothing), an absent
+ * binding leaves the attribute's own buffer/offset/stride in the resolved layout,
+ * and the resolved layout stays in sorted guest-index order even though the
+ * primitive map's iteration order is unspecified.
+ */
+class DirectGlVertexArrayPrimitiveMapTest {
+
+    private static final int GL_FLOAT = 0x1406;
+    private static final int GL_VERTEX_ATTRIB_ARRAY_ENABLED = 0x8622;
+    private static final int GL_VERTEX_ATTRIB_ARRAY_SIZE = 0x8623;
+
+    private static Object invoke(Object target, String name) throws Exception {
+        Method method = target.getClass().getDeclaredMethod(name);
+        method.setAccessible(true);
+        return method.invoke(target);
+    }
+
+    private static Object invokeAccessor(Object target, String name) throws Exception {
+        Method method = target.getClass().getDeclaredMethod(name);
+        method.setAccessible(true);
+        return method.invoke(target);
+    }
+
+    @Test
+    void attribAndBindingSemanticsSurvivePastTheIntegerCache() throws Exception {
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        DirectGlDrawAssembler assembler = runtime.drawAssembler;
+        int vaoId = assembler.genVertexArrays();
+        assembler.bindVertexArray(vaoId);
+        DirectGlRecords.VertexArray vao = assembler.vertexArrays.get(vaoId);
+
+        // Out-of-order creation at indices far past the Integer cache (127).
+        assembler.vertexAttribPointer(300, 3, GL_FLOAT, false, 12, 4);
+        assembler.vertexAttribPointer(5, 2, GL_FLOAT, false, 8, 0);
+        assembler.vertexAttribPointer(1000, 4, GL_FLOAT, false, 16, 8);
+        assembler.enableVertexAttribArray(300);
+        assembler.enableVertexAttribArray(5);
+        assembler.enableVertexAttribArray(1000);
+        assertEquals(3, vao.attribs.size());
+
+        // Create-on-absent-only: a repeat mutator call updates the same record.
+        DirectGlRecords.Attrib before = vao.attribs.get(300);
+        assembler.vertexAttribPointer(300, 1, GL_FLOAT, false, 4, 2);
+        assertSame(before, vao.attribs.get(300), "repeat creation must reuse the record");
+        assertEquals(3, vao.attribs.size());
+        assertEquals(1, vao.attribs.get(300).size);
+
+        // Absence reads as no record: the query answers 0 and creates nothing.
+        assertNull(vao.attribs.get(301));
+        IntBuffer params = IntBuffer.allocate(1);
+        assembler.getVertexAttribi(301, GL_VERTEX_ATTRIB_ARRAY_ENABLED, params);
+        assertEquals(0, params.get(0));
+        assertEquals(3, vao.attribs.size(), "a query for an absent index must not create a record");
+        assembler.getVertexAttribi(300, GL_VERTEX_ATTRIB_ARRAY_SIZE, params);
+        assertEquals(1, params.get(0));
+
+        // Bindings follow the same shape: create once, then update in place.
+        assembler.bindVertexBuffer(400, 77, 100, 24);
+        DirectGlRecords.Binding binding = vao.bindings.get(400);
+        assembler.bindVertexBuffer(400, 77, 200, 32);
+        assertSame(binding, vao.bindings.get(400));
+        assertEquals(1, vao.bindings.size());
+        assertEquals(200, vao.bindings.get(400).offset);
+        assertNull(vao.bindings.get(401));
+
+        // The resolved layout is sorted by guest index (the sort is load-bearing),
+        // resolves attribute 300 through binding 400, and leaves attribute 5 -
+        // whose bindingIndex names no binding - on its own buffer/offset/stride.
+        assembler.vertexAttribBinding(300, 400);
+        assembler.vertexAttribBinding(5, 999);
+        List<?> resolved = (List<?>) invoke(assembler, "resolvedAttribs");
+        assertEquals(3, resolved.size());
+        assertEquals(5, invokeAccessor(resolved.get(0), "index"));
+        assertEquals(300, invokeAccessor(resolved.get(1), "index"));
+        assertEquals(1000, invokeAccessor(resolved.get(2), "index"));
+        assertEquals(77, invokeAccessor(resolved.get(1), "buffer"),
+                "attribute 300 resolved through binding 400's buffer");
+        assertEquals(202L, invokeAccessor(resolved.get(1), "offset"),
+                "attribute offset 2 plus binding offset 200");
+        assertEquals(32, invokeAccessor(resolved.get(1), "stride"),
+                "the binding's nonzero stride wins");
+        assertEquals(8, invokeAccessor(resolved.get(0), "stride"),
+                "an absent binding leaves the attribute's own stride in place");
+
+        // The per-draw divisor scan sees the recorded divisor, and only that.
+        assertFalse((Boolean) invoke(assembler, "hasDivisorAttrib"));
+        assembler.vertexAttribDivisor(1000, 2);
+        assertTrue((Boolean) invoke(assembler, "hasDivisorAttrib"));
+    }
+
+    @Test
+    void divisorScanStaysInsideTheAllocationBound() {
+        DirectGlRecords.VertexArray vao = new DirectGlRecords.VertexArray();
+        for (int i = 0; i < 256; i++) {
+            DirectGlRecords.Attrib attrib = new DirectGlRecords.Attrib();
+            attrib.enabled = true;
+            vao.attribs.put(1000 + i, attrib);
+        }
+        ThreadMXBean bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long threadId = Thread.currentThread().threadId();
+        // Warm the scan so one-time class loading stays out of the measure. The
+        // loop body is hasDivisorAttrib's scan verbatim: a values() walk with an
+        // enabled/divisor test per record.
+        long sinkSum = 0;
+        for (int warm = 0; warm < 4096; warm++) {
+            for (DirectGlRecords.Attrib attrib : vao.attribs.values()) {
+                if (attrib.enabled && attrib.divisor > 0) {
+                    sinkSum++;
+                }
+            }
+        }
+        long before = bean.getThreadAllocatedBytes(threadId);
+        for (int scan = 0; scan < 4096; scan++) {
+            for (DirectGlRecords.Attrib attrib : vao.attribs.values()) {
+                if (attrib.enabled && attrib.divisor > 0) {
+                    sinkSum++;
+                }
+            }
+        }
+        long allocated = bean.getThreadAllocatedBytes(threadId) - before;
+        assertEquals(0, sinkSum);
+        assertTrue(allocated < 65_536,
+                "4,096 divisor scans over 256 attribs allocated " + allocated + " bytes");
+    }
+}

@@ -316,7 +316,15 @@ final class DirectGlDrawAssembler {
         // Every attribute mutator funnels through here before writing fields, so the
         // bump invalidates the resolved-layout cache ahead of the mutation it precedes.
         vao.attribsVersion++;
-        return vao.attribs.computeIfAbsent(index, key -> new DirectGlRecords.Attrib());
+        // get+put, not computeIfAbsent: fastutil 7.1.0 has no primitive computeIfAbsent
+        // overload, so the Map default would box the key. Values are never null, so a
+        // null answer is exactly absence and the create-on-absent-only shape is kept.
+        DirectGlRecords.Attrib attrib = vao.attribs.get(index);
+        if (attrib == null) {
+            attrib = new DirectGlRecords.Attrib();
+            vao.attribs.put(index, attrib);
+        }
+        return attrib;
     }
 
     public void vertexAttribPointer(int index, int size, int type, boolean normalized, int stride,
@@ -374,8 +382,13 @@ final class DirectGlDrawAssembler {
     public void bindVertexBuffer(int bindingindex, int buffer, long offset, int stride) {
         DirectGlRecords.VertexArray vao = currentVertexArray();
         vao.attribsVersion++;
-        DirectGlRecords.Binding binding = vao.bindings
-                .computeIfAbsent(bindingindex, key -> new DirectGlRecords.Binding());
+        // get+put for the same reason as attrib(int): no primitive computeIfAbsent
+        // in fastutil 7.1.0, and a null answer is exactly absence.
+        DirectGlRecords.Binding binding = vao.bindings.get(bindingindex);
+        if (binding == null) {
+            binding = new DirectGlRecords.Binding();
+            vao.bindings.put(bindingindex, binding);
+        }
         int previousBuffer = binding.buffer;
         binding.buffer = buffer;
         binding.offset = offset;
@@ -904,8 +917,11 @@ final class DirectGlDrawAssembler {
             return this.cachedAttribs;
         }
         java.util.List<ResolvedAttrib> out = new java.util.ArrayList<>();
-        java.util.List<Integer> indices = new java.util.ArrayList<>(vao.attribs.keySet());
-        java.util.Collections.sort(indices);
+        // The sort is load-bearing: the resolved layout is in guest index order,
+        // whatever order the map iterates in. The primitive array copy keeps the
+        // boxed key list (and its per-miss boxing) off this path.
+        int[] indices = vao.attribs.keySet().toIntArray();
+        java.util.Arrays.sort(indices);
         for (int index : indices) {
             DirectGlRecords.Attrib attrib = vao.attribs.get(index);
             if (!attrib.enabled) {

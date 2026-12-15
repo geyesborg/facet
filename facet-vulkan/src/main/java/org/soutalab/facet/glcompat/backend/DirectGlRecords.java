@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import java.util.Map;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlockBufferDesc;
@@ -285,8 +286,16 @@ final class DirectGlRecords {
     }
 
     static final class VertexArray {
-        final Map<Integer, Attrib> attribs = new HashMap<>();
-        final Map<Integer, Binding> bindings = new HashMap<>();
+        /**
+         * Attribute and binding records by guest index. Primitive-keyed:
+         * {@code DirectGlDrawAssembler.hasDivisorAttrib} scans {@code attribs} on every
+         * instanced draw, and attribute indices past the Integer cache made the boxed
+         * form allocate on the per-draw path. Absence still reads as null: the primitive
+         * {@code get(int)} answers the map's default return value (null here), and the
+         * assembler's query and resolved-layout paths rely on that null check.
+         */
+        final Int2ObjectOpenHashMap<Attrib> attribs = new Int2ObjectOpenHashMap<>();
+        final Int2ObjectOpenHashMap<Binding> bindings = new Int2ObjectOpenHashMap<>();
         int elementBuffer;
         /** Bumped by the assembler on every attribute/binding mutation; keys its resolved-layout cache. */
         long attribsVersion;
