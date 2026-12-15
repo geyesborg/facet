@@ -110,37 +110,43 @@ class DirectGlVertexArrayPrimitiveMapTest {
     }
 
     @Test
-    void divisorScanStaysInsideTheAllocationBound() {
+    void primitiveLookupsStayInsideTheAllocationBound() {
         DirectGlRecords.VertexArray vao = new DirectGlRecords.VertexArray();
         for (int i = 0; i < 256; i++) {
             DirectGlRecords.Attrib attrib = new DirectGlRecords.Attrib();
             attrib.enabled = true;
             vao.attribs.put(1000 + i, attrib);
+            vao.bindings.put(1000 + i, new DirectGlRecords.Binding());
         }
         ThreadMXBean bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
         long threadId = Thread.currentThread().threadId();
-        // Warm the scan so one-time class loading stays out of the measure. The
-        // loop body is hasDivisorAttrib's scan verbatim: a values() walk with an
-        // enabled/divisor test per record.
+        // Warm the lookup path so one-time class loading stays out of the measure.
+        // The lookups are the consumers' own shapes at indices past the Integer
+        // cache: the resolved-layout get(attrib) / get(binding) pair and the GL
+        // query get - the boxed form boxed the key on every one of them.
         long sinkSum = 0;
-        for (int warm = 0; warm < 4096; warm++) {
-            for (DirectGlRecords.Attrib attrib : vao.attribs.values()) {
-                if (attrib.enabled && attrib.divisor > 0) {
-                    sinkSum++;
-                }
+        for (int i = 0; i < 4096; i++) {
+            int index = 1000 + (i & 255);
+            if (vao.attribs.get(index) != null) {
+                sinkSum++;
+            }
+            if (vao.bindings.get(index) != null) {
+                sinkSum++;
             }
         }
         long before = bean.getThreadAllocatedBytes(threadId);
-        for (int scan = 0; scan < 4096; scan++) {
-            for (DirectGlRecords.Attrib attrib : vao.attribs.values()) {
-                if (attrib.enabled && attrib.divisor > 0) {
-                    sinkSum++;
-                }
+        for (int i = 0; i < 65_536; i++) {
+            int index = 1000 + (i & 255);
+            if (vao.attribs.get(index) != null) {
+                sinkSum++;
+            }
+            if (vao.bindings.get(index) != null) {
+                sinkSum++;
             }
         }
         long allocated = bean.getThreadAllocatedBytes(threadId) - before;
-        assertEquals(0, sinkSum);
+        assertEquals(2L * (4096 + 65_536), sinkSum);
         assertTrue(allocated < 65_536,
-                "4,096 divisor scans over 256 attribs allocated " + allocated + " bytes");
+                "131,072 primitive ledger lookups allocated " + allocated + " bytes");
     }
 }
