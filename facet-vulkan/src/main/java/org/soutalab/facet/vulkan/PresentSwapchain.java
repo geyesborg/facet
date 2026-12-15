@@ -61,6 +61,11 @@ final class PresentSwapchain {
 
     /** A surface kept across a rebuild: it belongs to the window, and recreating it breaks Wayland's explicit sync. */
     private long reusableSurface;
+
+    /** Slow-present println budget (see FrameCoordinator.SLOW_FRAME_PRINT_LIMIT): FACET_PRESENT_SLOW
+     * fires on every present past 50 ms during a sustained stall, and the stdout write amplifies the
+     * tail frames it reports. The present timing itself stays measured and summarised elsewhere. */
+    private int presentSlowPrints;
     private long reusableSurfaceWindow;
     /** The swapchain last shown on {@link #reusableSurface}; it keeps its picture up until the next one presents. */
     private long replacedSwapchain;
@@ -860,7 +865,8 @@ final class PresentSwapchain {
             return facet$presentFrameBody();
         } finally {
             long presentNanos = System.nanoTime() - presentStart;
-            if (presentNanos > 50_000_000L) {
+            if (presentNanos > 50_000_000L && this.presentSlowPrints < FrameCoordinator.SLOW_FRAME_PRINT_LIMIT) {
+                this.presentSlowPrints++;
                 System.out.println("[Facet] FACET_PRESENT_SLOW millis=" + (presentNanos / 1_000_000L)
                         + " frame=" + frame.frameId);
             }
