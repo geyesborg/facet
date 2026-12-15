@@ -383,7 +383,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private static final boolean CLUSTER_CULL_CENSUS_PROBE =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.clusterCullCensus");
-    private static final long HIZ_PARAMS_BYTES = 112L;
+    // 128 since Wave 23: the fog-occlusion tuple (fogCull) occupies offsets 112-127.
+    private static final long HIZ_PARAMS_BYTES = 128L;
     private static final long SECTION_BITS_BYTES = (MAX_SECTIONS / 32L) * Integer.BYTES;
     private static final int MAX_HIZ_LEVELS = 31;
     private static final int KIND_COUNT = 3;
@@ -3185,6 +3186,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             hiZParams.set(ValueLayout.JAVA_FLOAT, 104L, 1.0f);
             hiZParams.set(ValueLayout.JAVA_FLOAT, 108L, 1.0f);
         }
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 112L, fogTupleValid ? Float.intBitsToFloat(lastFogTuple[6]) : 0.0f);
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 116L, fogTupleValid ? (float) lastFogTuple[8] : 0.0f);
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 120L, fogTupleValid ? (float) lastFogTuple[4] : 0.0f);
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 124L, 0.0f);
         if (hiZActive) {
             System.arraycopy(stagedSectionKeys, 0, cullSectionKeys[slot], 0, descCount);
             cullSectionCounts[slot] = descCount;
@@ -3696,6 +3701,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             hiZParams.set(ValueLayout.JAVA_FLOAT, 104L, 1.0f);
             hiZParams.set(ValueLayout.JAVA_FLOAT, 108L, 1.0f);
         }
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 112L, fogTupleValid ? Float.intBitsToFloat(lastFogTuple[6]) : 0.0f);
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 116L, fogTupleValid ? (float) lastFogTuple[8] : 0.0f);
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 120L, fogTupleValid ? (float) lastFogTuple[4] : 0.0f);
+        hiZParams.set(ValueLayout.JAVA_FLOAT, 124L, 0.0f);
         if (hiZActive) {
             System.arraycopy(stagedSectionKeys, 0, cullSectionKeys[slot], 0, descCount);
             cullSectionCounts[slot] = descCount;

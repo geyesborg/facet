@@ -274,6 +274,7 @@ public final class Lane1Shaders {
                 ivec4 prevCamSection;
                 vec4 prevCamFracAndHiZ;
                 vec4 hiZDimensions;
+                vec4 fogCull;
             } hiz;
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
@@ -452,6 +453,13 @@ public final class Lane1Shaders {
                 vec3 mn = vec3(secOrigin.x, secOrigin.y + yb.x, secOrigin.z);
                 vec3 mx = vec3(secOrigin.x + 16.0, secOrigin.y + yb.y, secOrigin.z + 16.0);
                 if (!frustumVisible(mn, mx)) return;
+                if (hiz.fogCull.y == 1.0 && hiz.fogCull.x > 0.0) {
+                    vec3 closest = clamp(vec3(0.0), mn, mx);
+                    float minFogDist = (hiz.fogCull.z == 1.0)
+                            ? max(length(closest.xz), abs(closest.y))
+                            : length(closest);
+                    if (minFogDist >= hiz.fogCull.x + 1.0) return;
+                }
                 bool fullInside = frustumCompletelyInside(mn, mx);
                 bool hizActive = hiz.prevCamSection.w != 0;
                 mn = secOrigin;
@@ -530,6 +538,7 @@ public final class Lane1Shaders {
                 ivec4 prevCamSection;
                 vec4 prevCamFracAndHiZ;
                 vec4 hiZDimensions;
+                vec4 fogCull;
             } hiz;
             layout(std430, set = 0, binding = 2) readonly buffer BoxQueries { vec4 boxes[]; };
             layout(std430, set = 0, binding = 3) buffer BoxVisibleBits { uint boxVisibleBits[]; };
@@ -1919,6 +1928,8 @@ public final class Lane1Shaders {
             layout(location = 2) in float fragFogFactor;
             layout(location = 0) out vec4 outColor;
             void main() {
+                vec2 gradX = dFdx(fragLocalUv) * fog.invAtlasCells;
+                vec2 gradY = dFdy(fragLocalUv) * fog.invAtlasCells;
                 vec2 uv;
                 vec4 texel;
                 if ((fragFaceWords.y & FACET_CLASS_MASK) != 0u) {
@@ -1926,17 +1937,16 @@ public final class Lane1Shaders {
                             fragSection, fragLocalUv);
                     vec2 tileUv = min(facet_orientUv(orientation, fract(fragLocalUv)), vec2(0.9999));
                     vec2 flip = vec2((orientation & 1u) != 0u ? -1.0 : 1.0, (orientation & 2u) != 0u ? -1.0 : 1.0);
-                    vec2 gradX = dFdx(fragLocalUv);
-                    vec2 gradY = dFdy(fragLocalUv);
                     if ((orientation & 4u) != 0u) {
-                        gradX = gradX.yx;
-                        gradY = gradY.yx;
+                        vec2 gx = gradX;
+                        gradX = gradY;
+                        gradY = gx;
                     }
                     uv = fragCellUv + tileUv * fog.invAtlasCells;
-                    texel = textureGrad(atlas, uv, gradX * flip * fog.invAtlasCells, gradY * flip * fog.invAtlasCells);
+                    texel = textureGrad(atlas, uv, gradX * flip, gradY * flip);
                 } else if ((fragFaceWords.y & FACET_MERGED_MASK) != 0u) {
                     uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
-                    texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
+                    texel = textureGrad(atlas, uv, gradX, gradY);
                 } else {
                     uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
                     texel = texture(atlas, uv);
@@ -1949,7 +1959,47 @@ public final class Lane1Shaders {
             """;
 
     /** No-dynamic-light CUTOUT axis fragment stage (kind == 1 when {@code lightCount == 0}). */
-    public static final String TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT = TERRAIN_FRAGMENT_NO_DYNLIGHT;
+    public static final String TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT = "#version 450\n"
+            + """
+            const uint FACET_MERGED_MASK = 0x3CFu;
+            layout(set = 0, binding = 6) uniform sampler2D atlas;
+            layout(set = 0, binding = 8) uniform FogBlock {
+                vec4 fogColor;
+                int fogShape;
+                float invFogRange;
+                int fogPad1;
+                float fogStart;
+                float fogEnd;
+                float fogDensity;
+                int fogMode;
+                float alphaCutoff;
+                vec2 atlasCells;
+                vec2 invAtlasCells;
+            } fog;
+            layout(location = 0) flat in vec2 fragCellUv;
+            layout(location = 3) flat in uvec2 fragFaceWords;
+            layout(location = 5) in vec2 fragLocalUv;
+            layout(location = 1) in vec4 fragColor;
+            layout(location = 2) in float fragFogFactor;
+            layout(location = 0) out vec4 outColor;
+            void main() {
+                vec2 gradX = dFdx(fragLocalUv) * fog.invAtlasCells;
+                vec2 gradY = dFdy(fragLocalUv) * fog.invAtlasCells;
+                vec2 uv;
+                vec4 texel;
+                if ((fragFaceWords.y & FACET_MERGED_MASK) != 0u) {
+                    uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
+                    texel = textureGrad(atlas, uv, gradX, gradY);
+                } else {
+                    uv = fragCellUv + fragLocalUv * fog.invAtlasCells;
+                    texel = texture(atlas, uv);
+                }
+                if (texel.a < fog.alphaCutoff) discard;
+                vec3 rgb = texel.rgb * fragColor.rgb;
+                rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
+                outColor = vec4(rgb, texel.a * fragColor.a);
+            }
+            """;
 
     /** No-dynamic-light Early-Z opaque axis fragment stage (kind == 0 when {@code lightCount == 0}). */
     public static final String TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT = opaqueFragment(TERRAIN_FRAGMENT_NO_DYNLIGHT);

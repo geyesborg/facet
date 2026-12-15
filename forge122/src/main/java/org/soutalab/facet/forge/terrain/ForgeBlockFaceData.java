@@ -1796,7 +1796,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 if (quads.isEmpty() && variants == 1) {
                     continue;
                 }
-                int variantClass = variantClassOf(model, state, dir);
+                int variantClass = t.layer[id] == TerrainLayer.SOLID.ordinal() ? variantClassOf(model, state, dir) : FaceVariants.NONE;
                 FaceLook[] looks = variants == 1 || variantClass != FaceVariants.NONE ? null
                         : faceLooksOf(t, sprites, model, state, dir, variants);
                 if (looks != null || ((variants == 1 || variantClass != FaceVariants.NONE)
