@@ -1326,13 +1326,38 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             }
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
             String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(op.terrainKind);
+            // q-facet-v040-1896: the terrain worker gate, mirrored from the inline seat.
+            // The capture seat (facet$captureDeferredLane1) already refuses deferral when
+            // lane4 is enabled, a built-in shader pack is active, the portal ring trace is
+            // on, or the selection matrix dump is present, so the lane4 / pack clauses of
+            // the inline gate are structurally false here; they are spelled out anyway so
+            // the two seats cannot drift apart if the capture gate ever loosens.
+            boolean useTerrainWorker = org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend.terrainWorkerProtoEnabled()
+                    && !reuseMainPass
+                    && op.terrainKind.isMain()
+                    && !org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive()
+                    && !(op.terrainKind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID
+                            && this.lane4Enabled && this.lane4 != null);
+            org.soutalab.facet.vulkan.terrain.lane1.TerrainRenderWorker.Ticket workerTicket = null;
+            long workerMainStartNanos = 0L;
+            if (useTerrainWorker) {
+                workerTicket = frontend.submitTerrainWorkerPass(
+                        op.terrainKind, this.frameCoordinator.commandBuffer,
+                        colorFormat, depthFormat, this.frameCoordinator.frameSlot,
+                        0, 0, op.targetWidth, op.targetHeight,
+                        op.atlasTexture.view(), op.lightmapTexture.view(),
+                        op.atlasTexture.width(), op.atlasTexture.height(), op.atlasTexture.samplerMaxLod(),
+                        op.atlasTexture.key(), op.atlasTexture.effectiveAnisotropy(),
+                        op.lightmapTexture.key());
+                workerMainStartNanos = System.nanoTime();
+            }
             if (!reuseMainPass) {
                 org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
                         this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
                         VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
                         VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
                         VulkanDepthFormat.hasStencil(depthFormat),
-                        false);
+                        useTerrainWorker);
                 long mainId = this.funnel.targetRegistry.mainIdentity();
                 if (mainId != Long.MIN_VALUE) {
                     this.funnel.activeImmediateTarget = mainId;
@@ -1350,8 +1375,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             }
             int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
             try {
-                this.funnel.setViewportAndScissor(stack, op.targetWidth, op.targetHeight,
-                        facet$mainTargetPresentBorrowLive());
+                if (!useTerrainWorker) {
+                    this.funnel.setViewportAndScissor(stack, op.targetWidth, op.targetHeight,
+                            facet$mainTargetPresentBorrowLive());
+                }
                 this.lane1RecordPasses++;
                 if (this.lane1LayerRecordPasses == null) {
                     this.lane1LayerRecordPasses = new long[3];
@@ -1359,14 +1386,21 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 this.lane1LayerRecordPasses[op.layerOrdinal]++;
                 org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteRecord(op.layerOrdinal,
                         this.funnel.frameTarget.colorImage(), colorView);
-                frontend.recordPass(
-                        op.terrainKind,
-                        this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
-                        this.frameCoordinator.frameSlot,
-                        op.atlasTexture.view(), op.lightmapTexture.view(),
-                        op.atlasTexture.width(), op.atlasTexture.height(), op.atlasTexture.samplerMaxLod(),
-                        op.atlasTexture.key(), op.atlasTexture.effectiveAnisotropy(),
-                        op.lightmapTexture.key());
+                if (useTerrainWorker) {
+                    long workerMainEndNanos = System.nanoTime();
+                    frontend.executeTerrainWorkerPass(
+                            this.frameCoordinator.commandBuffer, workerTicket,
+                            workerMainStartNanos, workerMainEndNanos);
+                } else {
+                    frontend.recordPass(
+                            op.terrainKind,
+                            this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
+                            this.frameCoordinator.frameSlot,
+                            op.atlasTexture.view(), op.lightmapTexture.view(),
+                            op.atlasTexture.width(), op.atlasTexture.height(), op.atlasTexture.samplerMaxLod(),
+                            op.atlasTexture.key(), op.atlasTexture.effectiveAnisotropy(),
+                            op.lightmapTexture.key());
+                }
             } finally {
                 this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
                 if (!reuseMainPass && !keepMainPassOpen) {
