@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
 import org.soutalab.facet.vulkan.FramebufferBindings;
@@ -24,6 +25,7 @@ import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.NativeTextureBindings;
 import org.soutalab.facet.vulkan.PixelUnpackState;
 import org.soutalab.facet.vulkan.VulkanTextureRegistry;
+import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 
 /**
  * The {@code glGet*} composite query router split out of {@link DirectGlCaptureEntry}
