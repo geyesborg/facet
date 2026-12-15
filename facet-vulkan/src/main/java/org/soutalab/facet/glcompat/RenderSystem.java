@@ -560,6 +560,9 @@ public class RenderSystem {
 
     public static void blendFuncSeparatei(int buffer, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         EXECUTOR.blendFuncSeparatei(buffer, srcRGB, dstRGB, srcAlpha, dstAlpha);
+        // The cache does not hold this per-buffer write; mark it unknown (as
+        // GLSMBlend.glBlendFuncSeparatei does) so the next unindexed set broadcasts.
+        GLStateManager.getBlendState().setFuncUnknownState();
     }
 
     public static void bindTextureToUnit(int unit, int texture) {
