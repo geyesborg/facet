@@ -753,7 +753,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
-    private static float f(long slot) {
+    static float f(long slot) {
         return Float.intBitsToFloat((int) slot);
     }
 
@@ -761,16 +761,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return Double.longBitsToDouble(slot);
     }
 
-    private static ByteBuffer bytes(long ptr, int size) {
+    static ByteBuffer bytes(long ptr, int size) {
         return ptr == 0L || size <= 0 ? null : MemoryUtil.memByteBuffer(ptr, size);
     }
 
-    private static String cString(long ptr) {
+    static String cString(long ptr) {
         return ptr == 0L ? "" : MemoryUtil.memUTF8(ptr);
     }
 
     /** Bytes one tex image of this shape carries, honouring the recorded unpack row length. */
-    private static int texBytes(int format, int type, int width, int height) {
+    static int texBytes(int format, int type, int width, int height) {
         int comps;
         switch (format) {
             case 0x1903: case 0x1906: case 0x1909: case 0x1902: case 0x8D94: comps = 1; break;
@@ -791,7 +791,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /** Bytes of one glTexSubImage3D upload: the per-image size times the depth, clamped. */
-    private static int texSubImage3DBytes(long[] c) {
+    static int texSubImage3DBytes(long[] c) {
         long perImage = texBytes((int) c[8], (int) c[9], (int) c[5], (int) c[6]);
         long size = perImage * Math.max(0L, c[7]);
         return (int) Math.min(size, Integer.MAX_VALUE - 8);
@@ -805,7 +805,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * resolved - the door then receives no pixels rather than a view over memory that
      * is not the caller's upload.
      */
-    private static ByteBuffer uploadPixels(long address, int size) {
+    static ByteBuffer uploadPixels(long address, int size) {
         if (size <= 0) {
             return null;
         }
@@ -4202,7 +4202,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * to null and keep the VBO-offset path unchanged: the buffer is only ever built over the
      * range the game's own publication vouched for, never over unverified memory.
      */
-    private static ByteBuffer resolveClientArrayPointer(long pointer) {
+    static ByteBuffer resolveClientArrayPointer(long pointer) {
         if (pointer == 0L || GLStateManager.getBoundVBO() != 0) {
             return null;
         }
@@ -4304,7 +4304,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /** The generic attribute pointer's per-VAO record (the Hint door writes the same fields). */
-    private static void recordVertexAttribPointer(int index, int size, int type, boolean normalized,
+    static void recordVertexAttribPointer(int index, int size, int type, boolean normalized,
             int stride, long pointer) {
         if (index < 0 || index >= GlsmClientArrayState.MAX_VERTEX_ATTRIBS) {
             return;
@@ -4324,7 +4324,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     /** The generic attribute enable's per-VAO record; index 0 also feeds the capability record. */
-    private static void recordVertexAttribEnabled(int index, boolean enabled) {
+    static void recordVertexAttribEnabled(int index, boolean enabled) {
         if (index >= 0 && index < GlsmClientArrayState.MAX_VERTEX_ATTRIBS) {
             GlsmClientArrayState.current().boundAttribs()[index].enabled = enabled;
         }
@@ -4333,20 +4333,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
-    // ---- the SEM_NOOP name router -------------------------------------------------------------
-    //
-    // The table's no-op block registers its rows with a rough all-pointer signature, because the
-    // old stub discarded the arguments. The values that survive that marshalling are the integer
-    // and pointer arguments (floats and doubles travel in other registers and never reach the
-    // slots), so this router sends exactly the integer/pointer/no-argument names to their
-    // converter destinations - draws, program lifecycle, attrib pointers, FBO composition, the
-    // attrib stack, sampler and buffer bindings - and leaves the float-carrying names as counted
-    // arrivals, which is the answer the old stub gave them too. Transformed callers are not
-    // affected either way: they reach the same GLSM* destinations through the hint doors with
-    // exact values.
-
-    private static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES =
-            DirectGlCaptureDirectRoutes.ROUTES;
+    // ---- the SEM_NOOP name router (DirectGlCaptureNoopRouter, #449) ---------------------------
 
     /**
      * {@return whether the converter implements the named entry point, in the conservative sense
@@ -4362,499 +4349,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return false;
         }
         GlFn row = TABLE.get(id.intValue());
-        return row.semantics != SEM_NOOP || DIRECT_ROUTES.containsKey(name);
+        return row.semantics != SEM_NOOP || DirectGlCaptureNoopRouter.hasDirectRoute(name);
     }
 
     private long routeNoopByName(GlFn fn, long[] c) {
-        java.util.function.Consumer<long[]> direct = DIRECT_ROUTES.get(fn.name);
-        if (direct != null) {
-            direct.accept(c);
-            return 0L;
-        }
-        switch (fn.name) {
-            // draws (integer + pointer arguments)
-            case "glDrawElements":
-                GLSMDraws.glDrawElements((int) c[0], (int) c[1], (int) c[2], c[3]);
-                return 0L;
-            case "glDrawRangeElements":
-                GLSMDraws.glDrawRangeElements((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4], c[5]);
-                return 0L;
-            case "glDrawElementsInstanced":
-                GLSMDraws.glDrawElementsInstanced((int) c[0], (int) c[1], (int) c[2], c[3], (int) c[4]);
-                return 0L;
-            case "glDrawArraysInstanced":
-                GLSMDraws.glDrawArraysInstanced((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                return 0L;
-            case "glDrawElementsBaseVertex":
-                GLSMDraws.glDrawElementsBaseVertex((int) c[0], (int) c[1], (int) c[2], c[3], (int) c[4]);
-                return 0L;
-            case "glDrawRangeElementsBaseVertex":
-                GLSMDraws.glDrawRangeElementsBaseVertex((int) c[0], (int) c[1], (int) c[2], (int) c[3],
-                        (int) c[4], c[5], (int) c[6]);
-                return 0L;
-            case "glMultiDrawArrays": {
-                int drawcount = (int) c[3];
-                if (c[1] != 0L && c[2] != 0L && drawcount > 0) {
-                    int[] firsts = new int[drawcount];
-                    int[] counts = new int[drawcount];
-                    for (int i = 0; i < drawcount; i++) {
-                        firsts[i] = MemoryUtil.memGetInt(c[1] + (long) i * 4L);
-                        counts[i] = MemoryUtil.memGetInt(c[2] + (long) i * 4L);
-                    }
-                    GLSMDraws.glMultiDrawArrays((int) c[0], firsts, counts);
-                }
-                return 0L;
-            }
-            case "glMultiDrawElementsBaseVertex":
-                GLSMDraws.glMultiDrawElementsBaseVertex((int) c[0], c[1], (int) c[2], c[3], (int) c[4], c[5]);
-                return 0L;
-            case "glPrimitiveRestartIndex":
-                GLSMDraws.glPrimitiveRestartIndex((int) c[0]);
-                return 0L;
-            case "glFlush":
-                GLSMDraws.glFlush();
-                return 0L;
-            case "glFinish":
-                GLSMDraws.glFinish();
-                return 0L;
-            // program lifecycle and uniforms with integer/pointer payloads
-            case "glAttachShader": case "glAttachObjectARB":
-                GLSMPrograms.glAttachShader((int) c[0], (int) c[1]);
-                return 0L;
-            case "glDetachShader": case "glDetachObjectARB":
-                GLSMPrograms.glDetachShader((int) c[0], (int) c[1]);
-                return 0L;
-            case "glCompileShader": case "glCompileShaderARB":
-                GLSMPrograms.glCompileShader((int) c[0]);
-                return 0L;
-            case "glLinkProgram": case "glLinkProgramARB":
-                GLSMPrograms.glLinkProgram((int) c[0]);
-                return 0L;
-            case "glValidateProgram": case "glValidateProgramARB":
-                GLSMPrograms.glValidateProgram((int) c[0]);
-                return 0L;
-            case "glShaderSource": case "glShaderSourceARB":
-                GLSMPrograms.nglShaderSource((int) c[0], (int) c[1], c[2], c[3]);
-                return 0L;
-            case "glUniform1i": case "glUniform1iARB":
-                GLSMPrograms.glUniform1i((int) c[0], (int) c[1]);
-                return 0L;
-            case "glUniform2i": case "glUniform2iARB":
-                GLSMPrograms.glUniform2i((int) c[0], (int) c[1], (int) c[2]);
-                return 0L;
-            case "glUniform3i":
-                GLSMPrograms.glUniform3i((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                return 0L;
-            case "glUniformMatrix2fv": case "glUniformMatrix2fvARB":
-                if (c[3] != 0L) {
-                    GLSMPrograms.glUniformMatrix2((int) c[0], c[2] != 0L,
-                            MemoryUtil.memFloatBuffer(c[3], (int) c[1] * 4));
-                }
-                return 0L;
-            case "glUniformMatrix3fv": case "glUniformMatrix3fvARB":
-                if (c[3] != 0L) {
-                    GLSMPrograms.glUniformMatrix3((int) c[0], c[2] != 0L,
-                            MemoryUtil.memFloatBuffer(c[3], (int) c[1] * 9));
-                }
-                return 0L;
-            case "glUniformMatrix4fv": case "glUniformMatrix4fvARB":
-                if (c[3] != 0L) {
-                    GLSMPrograms.glUniformMatrix4((int) c[0], c[2] != 0L,
-                            MemoryUtil.memFloatBuffer(c[3], (int) c[1] * 16));
-                }
-                return 0L;
-            case "glBindAttribLocation":
-                GLSMPrograms.glBindAttribLocation((int) c[0], (int) c[1], cString(c[2]));
-                return 0L;
-            case "glBindFragDataLocation":
-                GLSMPrograms.glBindFragDataLocation((int) c[0], (int) c[1], cString(c[2]));
-                return 0L;
-            case "glUniformBlockBinding":
-                GLSMPrograms.glUniformBlockBinding((int) c[0], (int) c[1], (int) c[2]);
-                return 0L;
-            // vertex input
-            case "glEnableVertexAttribArray": case "glEnableVertexAttribArrayARB":
-                recordVertexAttribEnabled((int) c[0], true);
-                GLSMVertexInput.glEnableVertexAttribArray((int) c[0]);
-                return 0L;
-            case "glDisableVertexAttribArray": case "glDisableVertexAttribArrayARB":
-                recordVertexAttribEnabled((int) c[0], false);
-                GLSMVertexInput.glDisableVertexAttribArray((int) c[0]);
-                return 0L;
-            case "glVertexAttribPointer": case "glVertexAttribPointerARB": {
-                recordVertexAttribPointer((int) c[0], (int) c[1], (int) c[2], c[3] != 0L, (int) c[4], c[5]);
-                final ByteBuffer client = resolveClientArrayPointer(c[5]);
-                if (client != null) {
-                    GLSMVertexInput.glVertexAttribPointer((int) c[0], (int) c[1], (int) c[2], c[3] != 0L,
-                            (int) c[4], client);
-                } else {
-                    GLSMVertexInput.glVertexAttribPointer((int) c[0], (int) c[1], (int) c[2], c[3] != 0L,
-                            (int) c[4], c[5]);
-                }
-                return 0L;
-            }
-            case "glVertexAttribDivisor": {
-                int index = (int) c[0];
-                int divisor = (int) c[1];
-                if (index >= 0 && index < GlsmClientArrayState.MAX_VERTEX_ATTRIBS) {
-                    GlsmClientArrayState.current().boundAttribs()[index].divisor = divisor;
-                }
-                GLSMVertexInput.glVertexAttribDivisor(index, divisor);
-                return 0L;
-            }
-            case "glTexCoordPointer": {
-                GlsmClientArrayState.current().setClientPointer(0x8078, (int) c[0], (int) c[1], (int) c[2], c[3],
-                        NativeGeometryBuffer.boundId());
-                final ByteBuffer client = resolveClientArrayPointer(c[3]);
-                if (client != null) {
-                    GLSMVertexInput.glTexCoordPointer((int) c[0], (int) c[1], (int) c[2], client);
-                } else {
-                    GLSMVertexInput.glTexCoordPointer((int) c[0], (int) c[1], (int) c[2], c[3]);
-                }
-                return 0L;
-            }
-            case "glColorPointer": {
-                GlsmClientArrayState.current().setClientPointer(0x8076, (int) c[0], (int) c[1], (int) c[2], c[3],
-                        NativeGeometryBuffer.boundId());
-                final ByteBuffer client = resolveClientArrayPointer(c[3]);
-                if (client != null) {
-                    GLSMVertexInput.glColorPointer((int) c[0], (int) c[1], (int) c[2], client);
-                } else {
-                    GLSMVertexInput.glColorPointer((int) c[0], (int) c[1], (int) c[2], c[3]);
-                }
-                return 0L;
-            }
-            case "glNormalPointer": {
-                GlsmClientArrayState.current().setClientPointer(0x8075, 3, (int) c[0], (int) c[1], c[2],
-                        NativeGeometryBuffer.boundId());
-                final ByteBuffer client = resolveClientArrayPointer(c[2]);
-                if (client != null) {
-                    GLSMVertexInput.glNormalPointer((int) c[0], (int) c[1], client);
-                } else {
-                    GLSMVertexInput.glNormalPointer((int) c[0], (int) c[1], c[2]);
-                }
-                return 0L;
-            }
-            case "glEdgeFlagPointer":
-                GLSMVertexInput.glEdgeFlagPointer((int) c[0], c[1]);
-                return 0L;
-            case "glSecondaryColorPointer":
-                GLSMVertexInput.glSecondaryColorPointer((int) c[0], (int) c[1], (int) c[2], c[3]);
-                return 0L;
-            case "glFogCoordPointer":
-                GLSMVertexInput.glFogCoordPointer((int) c[0], (int) c[1], c[2]);
-                return 0L;
-            // buffers
-            case "glBindBufferBase":
-                GLSMBuffers.glBindBufferBase((int) c[0], (int) c[1], (int) c[2]);
-                return 0L;
-            case "glBindBufferRange":
-                GLSMBuffers.glBindBufferRange((int) c[0], (int) c[1], (int) c[2], c[3], c[4]);
-                return 0L;
-            case "glCopyBufferSubData":
-                GLSMBuffers.glCopyBufferSubData((int) c[0], (int) c[1], c[2], c[3], c[4]);
-                return 0L;
-            case "glGetBufferSubData":
-                if (c[3] != 0L) {
-                    GLSMBuffers.glGetBufferSubData((int) c[0], c[1], bytes(c[3], (int) c[2]));
-                }
-                return 0L;
-            case "glFlushMappedBufferRange":
-                GLSMBuffers.glFlushMappedBufferRange((int) c[0], c[1], c[2]);
-                return 0L;
-            case "glFlushMappedNamedBufferRange":
-                GLSMBuffers.glFlushMappedNamedBufferRange((int) c[0], c[1], c[2]);
-                return 0L;
-            case "glWaitSync":
-                GLSMBuffers.glWaitSync(c[0], (int) c[1], c[2]);
-                return 0L;
-            // framebuffers and renderbuffers
-            case "glBindRenderbuffer": case "glBindRenderbufferEXT": case "glBindRenderbufferARB":
-                GLSMFramebuffer.glBindRenderbuffer((int) c[0], (int) c[1]);
-                return 0L;
-            case "glFramebufferTexture2D": case "glFramebufferTexture2DEXT": case "glFramebufferTexture2DARB":
-                GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                return 0L;
-            case "glFramebufferTexture1D":
-                GLSMFramebuffer.glFramebufferTexture1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                return 0L;
-            case "glFramebufferTexture3D":
-                GLSMFramebuffer.glFramebufferTexture3D((int) c[0], (int) c[1], (int) c[2], (int) c[3],
-                        (int) c[4], (int) c[5]);
-                recordFramebufferTextureAttach((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                return 0L;
-            case "glFramebufferTextureLayer":
-                GLSMFramebuffer.glFramebufferTextureLayer((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                recordFramebufferTextureAttach((int) c[0], (int) c[1], 0x0DE1 /* GL_TEXTURE_2D */,
-                        (int) c[2], (int) c[3]);
-                return 0L;
-            case "glFramebufferTexture":
-                GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], 0x0DE1 /* GL_TEXTURE_2D */,
-                        (int) c[2], (int) c[3]);
-                recordFramebufferTextureAttach((int) c[0], (int) c[1], 0x0DE1 /* GL_TEXTURE_2D */,
-                        (int) c[2], (int) c[3]);
-                return 0L;
-            case "glFramebufferRenderbuffer": case "glFramebufferRenderbufferEXT": case "glFramebufferRenderbufferARB":
-                GLSMFramebuffer.glFramebufferRenderbuffer((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                return 0L;
-            case "glNamedFramebufferRenderbuffer":
-                GLSMFramebuffer.glNamedFramebufferRenderbuffer((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                return 0L;
-            case "glRenderbufferStorage": case "glRenderbufferStorageEXT": case "glRenderbufferStorageARB":
-                GLSMFramebuffer.glRenderbufferStorage((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                return 0L;
-            case "glRenderbufferStorageMultisample":
-                GLSMFramebuffer.glRenderbufferStorageMultisample((int) c[0], (int) c[1], (int) c[2],
-                        (int) c[3], (int) c[4]);
-                return 0L;
-            case "glDrawBuffer":
-                GLSMFramebuffer.glDrawBuffer((int) c[0]);
-                return 0L;
-            case "glDrawBuffers":
-                if (c[1] != 0L) {
-                    GLSMFramebuffer.glDrawBuffers(MemoryUtil.memIntBuffer(c[1], (int) c[0]));
-                }
-                return 0L;
-            case "glReadBuffer":
-                GLSMFramebuffer.glReadBuffer((int) c[0]);
-                return 0L;
-            // textures
-            case "glGenerateMipmap": case "glGenerateMipmapEXT": case "glGenerateMipmapARB":
-                GLSMTextures.glGenerateMipmap((int) c[0]);
-                return 0L;
-            case "glBindSampler":
-                GLSMTextures.glBindSampler((int) c[0], (int) c[1]);
-                return 0L;
-            case "glBindTextureUnit":
-                GLSMTextures.glBindTextureUnit((int) c[0], (int) c[1]);
-                return 0L;
-            case "glGetTexImage":
-                serveGetTexImage((int) c[0], (int) c[1], (int) c[2], (int) c[3], c[4]);
-                return 0L;
-            case "glSamplerParameteri":
-                GLSMTextures.glSamplerParameteri((int) c[0], (int) c[1], (int) c[2]);
-                return 0L;
-            case "glSamplerParameterf":
-                GLSMTextures.glSamplerParameterf((int) c[0], (int) c[1], f(c[2]));
-                return 0L;
-            case "glSamplerParameteriv": case "glSamplerParameterIiv": case "glSamplerParameterIuiv":
-                if (c[2] != 0L) {
-                    int n = (int) c[1] == 0x1004 ? 4 : 1;
-                    int[] values = new int[n];
-                    for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetInt(c[2] + 4L * i);
-                    GLSMTextures.glSamplerParameteriv((int) c[0], (int) c[1], values);
-                }
-                return 0L;
-            case "glSamplerParameterfv":
-                if (c[2] != 0L) {
-                    int n = (int) c[1] == 0x1004 ? 4 : 1;
-                    float[] values = new float[n];
-                    for (int i = 0; i < n; i++) values[i] = MemoryUtil.memGetFloat(c[2] + 4L * i);
-                    GLSMTextures.glSamplerParameterfv((int) c[0], (int) c[1], values);
-                }
-                return 0L;
-            case "glTexSubImage1D":
-                GLSMTextures.glTexSubImage1D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
-                        (int) c[5], uploadPixels(c[6], texBytes((int) c[4], (int) c[5], (int) c[3], 1)));
-                return 0L;
-            case "glCompressedTexSubImage2D":
-                GLStateManager.glCompressedTexSubImage2D((int) c[0], (int) c[1], (int) c[2],
-                        (int) c[3], (int) c[4], (int) c[5], (int) c[6],
-                        uploadPixels(c[8], (int) c[7]));
-                return 0L;
-            case "glTexSubImage3D":
-                GLSMTextures.glTexSubImage3D((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
-                        (int) c[5], (int) c[6], (int) c[7], (int) c[8], (int) c[9],
-                        uploadPixels(c[10], texSubImage3DBytes(c)));
-                return 0L;
-            case "glGenerateTextureMipmap":
-                GLStateManager.glGenerateTextureMipmap((int) c[0]);
-                return 0L;
-            case "glGetCompressedTexImage": {
-                int target = (int) c[0];
-                int level = (int) c[1];
-                int span = DirectGlExecutor.EXECUTOR.compressedTexLevelSize(target, level);
-                ByteBuffer buf = (span > 0 && c[2] != 0L) ? MemoryUtil.memByteBuffer(c[2], span) : null;
-                GLStateManager.glGetCompressedTexImage(target, level, buf);
-                return 0L;
-            }
-            // fixed-function state with integer payloads
-            case "glDepthMask":
-                GLSMDepthStencilAlpha.glDepthMask(c[0] != 0L);
-                return 0L;
-            case "glDepthFunc":
-                GLSMDepthStencilAlpha.glDepthFunc((int) c[0]);
-                return 0L;
-            case "glStencilFunc":
-                GLSMDepthStencilAlpha.glStencilFunc((int) c[0], (int) c[1], (int) c[2]);
-                return 0L;
-            case "glStencilFuncSeparate":
-                GLSMDepthStencilAlpha.glStencilFuncSeparate((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                return 0L;
-            case "glStencilOp":
-                GLSMDepthStencilAlpha.glStencilOp((int) c[0], (int) c[1], (int) c[2]);
-                return 0L;
-            case "glStencilOpSeparate":
-                GLSMDepthStencilAlpha.glStencilOpSeparate((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                return 0L;
-            case "glStencilMask":
-                GLSMDepthStencilAlpha.glStencilMask((int) c[0]);
-                return 0L;
-            case "glStencilMaskSeparate":
-                GLSMDepthStencilAlpha.glStencilMaskSeparate((int) c[0], (int) c[1]);
-                return 0L;
-            case "glLogicOp":
-                GLSMBlend.glLogicOp((int) c[0]);
-                return 0L;
-            case "glPolygonMode":
-                GLSMRasterizer.glPolygonMode((int) c[0], (int) c[1]);
-                return 0L;
-            case "glHint":
-                GLSMRasterizer.glHint((int) c[0], (int) c[1]);
-                return 0L;
-            case "glShadeModel":
-                GLSMRasterizer.glShadeModel((int) c[0]);
-                return 0L;
-            case "glLineStipple":
-                GLSMRasterizer.glLineStipple((int) c[0], (short) c[1]);
-                return 0L;
-            // Raw lighting scalar setters (e99): the GLSMLighting seats existed and the
-            // mirrored GlStateManager path wrote them, but these names sat in the no-op
-            // table with no route here and in the transformer's VOID_NOOPS, so a mod
-            // setting spot/attenuation/material/light-model state straight through GL11
-            // silently kept whichever value the last mirrored call left. Guards mirror
-            // GL's own error cases (bad light/face is dropped, never thrown into the
-            // caller): the seats index lightDataStates[light - GL_LIGHT0] unchecked and
-            // throw on an unknown material face.
-            case "glLightf":
-                if (c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLightf((int) c[0], (int) c[1], f(c[2]));
-                }
-                return 0L;
-            case "glLighti":
-                if (c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLighti((int) c[0], (int) c[1], (int) c[2]);
-                }
-                return 0L;
-            case "glLightModelf":
-                GLSMLighting.glLightModelf((int) c[0], f(c[1]));
-                return 0L;
-            case "glLightModeli":
-                GLSMLighting.glLightModeli((int) c[0], (int) c[1]);
-                return 0L;
-            case "glColorMaterial":
-                GLSMLighting.glColorMaterial((int) c[0], (int) c[1]);
-                return 0L;
-            case "glMaterialf":
-                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
-                    GLSMLighting.glMaterialf((int) c[0], (int) c[1], f(c[2]));
-                }
-                return 0L;
-            case "glMateriali":
-                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
-                    GLSMLighting.glMateriali((int) c[0], (int) c[1], (int) c[2]);
-                }
-                return 0L;
-            // Raw lighting vector setters (q-1201): same seats as the scalar forms
-            // above; the vector names sat in the no-op table, so a mod setting
-            // light/material/light-model vectors straight through GL11 never
-            // reached them. glLightfv/glLightModelfv join here too: their hint
-            // route only mirrored position/diffuse/ambient to the backend, so
-            // every other pname was dropped. Guards mirror GL error cases and
-            // an undefined pname reads nothing (component count 0).
-            case "glLightfv": {
-                int n = GLSMLighting.lightParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLight((int) c[0], (int) c[1], MemoryUtil.memFloatBuffer(c[2], n));
-                }
-                return 0L;
-            }
-            case "glLightiv": {
-                int n = GLSMLighting.lightParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLight((int) c[0], (int) c[1], MemoryUtil.memIntBuffer(c[2], n));
-                }
-                return 0L;
-            }
-            case "glMaterialfv": {
-                int n = GLSMLighting.materialParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408)) {
-                    GLSMLighting.glMaterial((int) c[0], (int) c[1], MemoryUtil.memFloatBuffer(c[2], n));
-                }
-                return 0L;
-            }
-            case "glMaterialiv": {
-                int n = GLSMLighting.materialParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408)) {
-                    GLSMLighting.glMaterial((int) c[0], (int) c[1], MemoryUtil.memIntBuffer(c[2], n));
-                }
-                return 0L;
-            }
-            case "glLightModelfv": {
-                int n = GLSMLighting.lightModelParamComponents((int) c[0]);
-                if (n > 0 && c[1] != 0L) {
-                    GLSMLighting.glLightModel((int) c[0], MemoryUtil.memFloatBuffer(c[1], n));
-                }
-                return 0L;
-            }
-            case "glLightModeliv": {
-                int n = GLSMLighting.lightModelParamComponents((int) c[0]);
-                if (n > 0 && c[1] != 0L) {
-                    GLSMLighting.glLightModel((int) c[0], MemoryUtil.memIntBuffer(c[1], n));
-                }
-                return 0L;
-            }
-            case "glClipPlane":
-                if (c[1] != 0L) {
-                    GLSMRasterizer.glClipPlane((int) c[0], MemoryUtil.memDoubleBuffer(c[1], 4));
-                }
-                return 0L;
-            case "glLoadIdentity":
-                GLSMMatrices.glLoadIdentity();
-                return 0L;
-            case "glPushMatrix":
-                GLSMMatrices.glPushMatrix();
-                return 0L;
-            case "glPopMatrix":
-                GLSMMatrices.glPopMatrix();
-                return 0L;
-            case "glPushAttrib":
-                GLSMAttribStack.glPushAttrib((int) c[0]);
-                return 0L;
-            case "glPopAttrib":
-                GLSMAttribStack.glPopAttrib();
-                return 0L;
-            case "glPushClientAttrib":
-                GLSMAttribStack.glPushClientAttrib((int) c[0]);
-                return 0L;
-            case "glPopClientAttrib":
-                GLSMAttribStack.glPopClientAttrib();
-                return 0L;
-            // queries
-            case "glBeginQuery": case "glBeginQueryARB":
-                GLSMQueries.glBeginQuery((int) c[0], (int) c[1]);
-                return 0L;
-            case "glEndQuery": case "glEndQueryARB":
-                GLSMQueries.glEndQuery((int) c[0]);
-                return 0L;
-            default:
-                // Counted refusal for unimplemented SEM_NOOP arrivals (R-83 A 22 disposition):
-                // every unimplemented name that reaches this default branch is counted by name.
-                UNIMPLEMENTED_NOOP_ARRIVALS.computeIfAbsent(fn.name, k -> new java.util.concurrent.atomic.LongAdder())
-                        .increment();
-                return 0L;
-        }
+        return DirectGlCaptureNoopRouter.route(this, fn, c);
     }
-
-    /** Per-name counter of unimplemented {@code SEM_NOOP} arrivals (R-83 A 22 counted refusal). */
-    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.LongAdder>
-            UNIMPLEMENTED_NOOP_ARRIVALS = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Returns how many unimplemented {@code SEM_NOOP} calls arrived for {@code name}. */
     public static long unimplementedNoopArrivals(String name) {
-        java.util.concurrent.atomic.LongAdder adder = UNIMPLEMENTED_NOOP_ARRIVALS.get(name);
-        return adder == null ? 0L : adder.sum();
+        return DirectGlCaptureNoopRouter.unimplementedNoopArrivals(name);
     }
+
 }
