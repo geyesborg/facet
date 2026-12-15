@@ -276,6 +276,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.faceLooks = tables.faceLooks;
         this.faceGeneral = tables.faceGeneral;
         this.tintIndices = tables.tintIndices;
+        this.dynamicTintSets = new java.util.concurrent.atomic.AtomicReferenceArray<>(tables.size);
         this.neighborBrightness = tables.neighborBrightness;
         this.columnTintCacheable = tables.columnTintCacheable;
         this.blockColorMapSize = tables.blockColorMapSize;
@@ -3734,8 +3735,17 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * do not use costs one colour lookup and stores an unused extra tint,
      * while missing one would render that cell's tinted quads white.
      */
-    private final java.util.concurrent.ConcurrentHashMap<Integer, int[]> dynamicTintSets =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    // Per-state array beside the baked tintIndices, not a boxed map: stateTintIndices
+    // runs per non-liquid cell in every section scan, and for the common untinted
+    // state (baked row null) the old ConcurrentHashMap<Integer, int[]> get boxed the
+    // state id on every cell. AtomicReferenceArray gives each slot volatile
+    // publication semantics, so a capture worker's freshly built union array is
+    // safely visible to scanner workers, and published arrays are never mutated
+    // (unionTintIndices always builds a new one). Sized in the constructor; the
+    // empty field value only serves hand-wired fixtures that never populate it.
+    private java.util.concurrent.atomic.AtomicReferenceArray<int[]> dynamicTintSets =
+            new java.util.concurrent.atomic.AtomicReferenceArray<>(0);
+    private final Object dynamicTintLock = new Object();
 
     /** Folds one capture's record tint indices into the state's discovered set. */
     private void noteDynamicTintIndices(int stateId, IntArrayList meta, int quads) {
@@ -3757,10 +3767,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (found == null) {
             return;
         }
-        synchronized (dynamicTintSets) {
+        synchronized (dynamicTintLock) {
+            if (stateId >= dynamicTintSets.length()) {
+                return;
+            }
             int[] merged = unionTintIndices(dynamicTintSets.get(stateId), found);
             if (merged != null) {
-                dynamicTintSets.put(stateId, merged);
+                dynamicTintSets.set(stateId, merged);
             }
         }
     }
@@ -3798,7 +3811,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return null;
         }
         int[] baked = tintIndices[state];
-        return baked != null ? baked : dynamicTintSets.get(state);
+        if (baked != null) {
+            return baked;
+        }
+        return state < dynamicTintSets.length() ? dynamicTintSets.get(state) : null;
     }
 
     /**
