@@ -104,6 +104,7 @@ public final class SectionMesher {
     private final int[] gridOverlay = new int[256];
     private final int[] gridBakedOverlay = new int[256];
     private final int[] gridBakedOverlayTint = new int[256];
+    private final int[] gridBakedOverlayAlpha = new int[256];
     private final boolean[] gridFilled = new boolean[256];
     private final boolean[] gridUsed = new boolean[256];
 
@@ -602,6 +603,7 @@ public final class SectionMesher {
                     int overlay = gridOverlay[g];
                     int bakedOverlay = gridBakedOverlay[g];
                     int bakedOverlayTint = gridBakedOverlayTint[g];
+                    int bakedOverlayAlpha = gridBakedOverlayAlpha[g];
                     int f00 = (int) (keyC & 0xFFFFL);
                     int f10 = (int) ((keyC >>> 16) & 0xFFFFL);
                     int f01 = (int) ((keyC >>> 32) & 0xFFFFL);
@@ -616,7 +618,8 @@ public final class SectionMesher {
                             if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
                                     || gridKeyC[n] != keyC || gridOverlay[n] != overlay
                                     || gridBakedOverlay[n] != bakedOverlay
-                                    || gridBakedOverlayTint[n] != bakedOverlayTint) {
+                                    || gridBakedOverlayTint[n] != bakedOverlayTint
+                                    || gridBakedOverlayAlpha[n] != bakedOverlayAlpha) {
                                 break;
                             }
                             width++;
@@ -628,7 +631,8 @@ public final class SectionMesher {
                                 if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
                                         || gridKeyC[n] != keyC || gridOverlay[n] != overlay
                                         || gridBakedOverlay[n] != bakedOverlay
-                                        || gridBakedOverlayTint[n] != bakedOverlayTint) {
+                                        || gridBakedOverlayTint[n] != bakedOverlayTint
+                                        || gridBakedOverlayAlpha[n] != bakedOverlayAlpha) {
                                     break growFlat;
                                 }
                             }
@@ -658,6 +662,7 @@ public final class SectionMesher {
                                         || gridOverlay[n] != overlay
                                         || gridBakedOverlay[n] != bakedOverlay
                                         || gridBakedOverlayTint[n] != bakedOverlayTint
+                                        || gridBakedOverlayAlpha[n] != bakedOverlayAlpha
                                         || !matchesAffineCell(gridKeyC[n], b00, s00, a00,
                                                 duB, duS, duA, dvB, dvS, dvA, width, 0)) {
                                     break;
@@ -672,6 +677,7 @@ public final class SectionMesher {
                                             || gridOverlay[n] != overlay
                                             || gridBakedOverlay[n] != bakedOverlay
                                             || gridBakedOverlayTint[n] != bakedOverlayTint
+                                            || gridBakedOverlayAlpha[n] != bakedOverlayAlpha
                                             || !matchesAffineCell(gridKeyC[n], b00, s00, a00,
                                                     duB, duS, duA, dvB, dvS, dvA, du, height)) {
                                         break growAffine;
@@ -773,6 +779,12 @@ public final class SectionMesher {
                 gridBakedOverlayTint[g] = bakedOverlayTex >= 0
                         ? snapshot.tintAt(i, data.faceOverlayTintIndex(state, dir))
                         : WorldSectionSnapshot.NO_TINT;
+                // The overlay's baked alpha is part of the merge key for the same
+                // reason the base face's alpha rides in gridKeyB (WATER-02): the
+                // merged overlay quad carries one alpha byte, so faces that differ
+                // in overlay alpha must not merge.
+                gridBakedOverlayAlpha[g] = bakedOverlayTex >= 0
+                        ? data.faceOverlayAlpha(state, dir) : 255;
                 int variantClass = cellKey == data.faceCell(state, dir) ? data.faceVariantClass(state, dir) : 0;
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
                 // Per-corner smooth light/AO is checked via exact integer affine continuity in
