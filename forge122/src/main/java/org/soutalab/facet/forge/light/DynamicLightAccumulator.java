@@ -23,6 +23,13 @@ public final class DynamicLightAccumulator {
     private double cameraZ;
     private double radius = org.soutalab.facet.vulkan.DynamicLightService.GATHER_RADIUS;
     private int count;
+    /**
+     * Slot of the farthest survivor (the first such slot, on ties), cached so a candidate
+     * offered to a full accumulator is refused or accepted in O(1) instead of rescanning
+     * every slot. Maintained on each store; rescanned only when the farthest slot itself
+     * is replaced by a nearer source.
+     */
+    private int farthest;
 
     /** Starts a gather around the given camera position, discarding the previous frame's sources. */
     public void begin(double cameraX, double cameraY, double cameraZ) {
@@ -41,6 +48,7 @@ public final class DynamicLightAccumulator {
         this.cameraZ = cameraZ;
         this.radius = radius;
         this.count = 0;
+        this.farthest = 0;
     }
 
     /**
@@ -59,17 +67,22 @@ public final class DynamicLightAccumulator {
             return;
         }
         if (this.count < org.soutalab.facet.vulkan.DynamicLightService.MAX_LIGHTS) {
-            store(this.count++, x, y, z, level, candidateSq);
+            int slot = this.count++;
+            store(slot, x, y, z, level, candidateSq);
+            if (slot == 0 || candidateSq > this.distanceSq[this.farthest]) {
+                this.farthest = slot;
+            }
             return;
         }
-        int farthest = 0;
-        for (int i = 1; i < this.count; i++) {
-            if (this.distanceSq[i] > this.distanceSq[farthest]) {
-                farthest = i;
+        if (candidateSq < this.distanceSq[this.farthest]) {
+            store(this.farthest, x, y, z, level, candidateSq);
+            // The replaced slot held the maximum; find the new first-max slot.
+            this.farthest = 0;
+            for (int i = 1; i < this.count; i++) {
+                if (this.distanceSq[i] > this.distanceSq[this.farthest]) {
+                    this.farthest = i;
+                }
             }
-        }
-        if (candidateSq < this.distanceSq[farthest]) {
-            store(farthest, x, y, z, level, candidateSq);
         }
     }
 
