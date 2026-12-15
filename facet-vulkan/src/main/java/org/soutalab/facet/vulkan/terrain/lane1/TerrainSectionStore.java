@@ -254,6 +254,10 @@ public final class TerrainSectionStore {
     @FunctionalInterface
     public interface ClusterBoundsSink {
         void publish(long axisOffsetBytes, MemorySegment axisSegment, int axisQuadCount);
+
+        /** Wave 16: fast bulk-copy path for worker-precomputed cluster bounds. */
+        default void publishPrecomputed(long axisOffsetBytes, int[] packedBounds) {
+        }
     }
 
     private static final long CLUSTER_ALIGNMENT_MIN_SLAB_BYTES = 16L * 1024L * 1024L;
@@ -729,6 +733,11 @@ public final class TerrainSectionStore {
         /** The segment the watched-section census reads axis words back from; null when no axis column. */
         MemorySegment axisReadbackSegment();
 
+        /** Wave 16: worker-precomputed cluster bounds, or null to fall back to scanning axisReadbackSegment(). */
+        default int[] precomputedClusterBounds() {
+            return null;
+        }
+
         /** Acquires the light write target (legacy: the aux space's light segment). */
         void beginLight(long lightOffset, long lightBytes);
 
@@ -920,6 +929,11 @@ public final class TerrainSectionStore {
         @Override
         public MemorySegment axisReadbackSegment() {
             return staged.axisReadbackSegment();
+        }
+
+        @Override
+        public int[] precomputedClusterBounds() {
+            return staged.precomputedClusterBounds();
         }
 
         @Override
@@ -1202,9 +1216,14 @@ public final class TerrainSectionStore {
             }
             ClusterBoundsSink cbSink = this.clusterBoundsSink;
             if (cbSink != null && axisAlignment == ClusterBoundsPacker.CLUSTER_ALIGNMENT_BYTES) {
-                MemorySegment cbSeg = io.axisReadbackSegment();
-                if (cbSeg != null) {
-                    cbSink.publish(axisOffset, cbSeg, axisCount);
+                int[] precomputed = io.precomputedClusterBounds();
+                if (precomputed != null) {
+                    cbSink.publishPrecomputed(axisOffset, precomputed);
+                } else {
+                    MemorySegment cbSeg = io.axisReadbackSegment();
+                    if (cbSeg != null) {
+                        cbSink.publish(axisOffset, cbSeg, axisCount);
+                    }
                 }
             }
             io.flushAxis(axisOffset, axisBytes);

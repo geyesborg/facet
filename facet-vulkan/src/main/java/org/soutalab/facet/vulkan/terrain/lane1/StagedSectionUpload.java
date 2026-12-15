@@ -48,6 +48,7 @@ public final class StagedSectionUpload {
     private final TerrainSectionStore.TranslucentMeta translucentMeta;
     private final int[] faceCounts;
     private final int sectionFlags;
+    private final int[] precomputedClusterBounds;
     private boolean consumed;
 
     public StagedSectionUpload(StagingChunk chunk, int[] axisCounts, int[] generalCounts,
@@ -80,6 +81,13 @@ public final class StagedSectionUpload {
         this.translucentMeta = Objects.requireNonNull(translucentMeta, "translucentMeta");
         this.faceCounts = Objects.requireNonNull(faceCounts, "faceCounts");
         this.sectionFlags = sectionFlags;
+        int totalAxisQuads = 0;
+        for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
+            totalAxisQuads += axisCounts[layer];
+        }
+        this.precomputedClusterBounds = totalAxisQuads > 0
+                ? ClusterBoundsPacker.packSectionToArray(axisReadbackSegment(), totalAxisQuads)
+                : null;
     }
 
     /** The chunk holding the payload; disposition goes through its pool. */
@@ -161,6 +169,11 @@ public final class StagedSectionUpload {
 
     public int sectionFlags() {
         return sectionFlags;
+    }
+
+    /** Wave 16: worker-precomputed 64-quad cluster AABBs (null when section has 0 axis quads). */
+    public int[] precomputedClusterBounds() {
+        return precomputedClusterBounds;
     }
 
     /**

@@ -201,13 +201,17 @@ public final class WinHeadSlowTimings {
         }
     }
 
+    private static final ThreadMXBean THREAD_BEAN = ManagementFactory.getThreadMXBean();
+    private static final boolean THREAD_CPU_SUPPORTED = THREAD_BEAN.isCurrentThreadCpuTimeSupported();
+    private static final java.util.List<GarbageCollectorMXBean> GC_BEANS =
+            ManagementFactory.getGarbageCollectorMXBeans();
+
     /** {@return the calling thread's CPU time in nanoseconds}, or -1 when the platform cannot say. */
     static long currentThreadCpuNanos() {
-        ThreadMXBean bean = ManagementFactory.getThreadMXBean();
-        if (!bean.isCurrentThreadCpuTimeSupported()) {
+        if (!THREAD_CPU_SUPPORTED) {
             return -1L;
         }
-        return bean.getCurrentThreadCpuTime();
+        return THREAD_BEAN.getCurrentThreadCpuTime();
     }
 
     /**
@@ -226,7 +230,7 @@ public final class WinHeadSlowTimings {
     static long[] gcTotals() {
         long count = 0L;
         long timeMs = 0L;
-        for (GarbageCollectorMXBean bean : ManagementFactory.getGarbageCollectorMXBeans()) {
+        for (GarbageCollectorMXBean bean : GC_BEANS) {
             long beanCount = bean.getCollectionCount();
             if (beanCount > 0L) {
                 count += beanCount;

@@ -156,4 +156,23 @@ public final class ClusterBoundsPacker {
         }
         return written;
     }
+
+    /**
+     * Wave 16: pre-packs every 64-quad cluster of a section's axis quad stream into a
+     * compact {@code int[]} on the mesh worker thread so {@code TerrainSectionStore.doUpload}
+     * can bulk-copy the words on the client thread without scanning every quad.
+     */
+    public static int[] packSectionToArray(MemorySegment axisSegment, int totalQuads) {
+        if (axisSegment == null || totalQuads <= 0) {
+            return null;
+        }
+        int clusterCount = (totalQuads + CLUSTER_QUADS - 1) >>> CLUSTER_SHIFT;
+        int[] packed = new int[clusterCount];
+        for (int c = 0; c < clusterCount; c++) {
+            int qStart = c << CLUSTER_SHIFT;
+            int qCount = Math.min(CLUSTER_QUADS, totalQuads - qStart);
+            packed[c] = packCluster(axisSegment, qStart, qCount);
+        }
+        return packed;
+    }
 }
