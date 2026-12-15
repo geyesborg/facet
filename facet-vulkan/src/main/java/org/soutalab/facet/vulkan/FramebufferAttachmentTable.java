@@ -1,7 +1,9 @@
 package org.soutalab.facet.vulkan;
 
-import java.util.HashMap;
-import java.util.Map;
+import it.unimi.dsi.fastutil.ints.Int2IntMap;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 
 /**
  * GLSM stage 3, GAP-ST-3 (census S-20; stage-2 design S2-4 deferred it to stage 3 "with the
@@ -13,6 +15,14 @@ import java.util.Map;
  * forward and reverse maps in one owner is the point: the stub's pair could disagree when a
  * texture was re-attached to a second framebuffer, because two call sites updated them;
  * here {@link #attachColor} is the only writer of both.
+ * <p>
+ * Primitive maps throughout: the readers ({@link #colorTexture}, {@link #depthTexture},
+ * {@link #colorSlot}, {@link #framebufferOfTexture}, the two self-healing resolutions) run
+ * on draw-submit and texture-supply paths keyed by GL names, which pass the {@code Integer}
+ * cache almost immediately, so the boxed {@code HashMap<Integer, Integer>} probes these
+ * replaced allocated a key object per lookup. Absent reads as 0, the GL "no name" value,
+ * which is never stored as a texture; where a stored framebuffer can itself be 0 the
+ * presence check is explicit ({@code containsKey}) rather than inferred from the value.
  */
 public final class FramebufferAttachmentTable {
     /** Colour attachment slots per framebuffer record (GL_MAX_COLOR_ATTACHMENTS). */
@@ -22,28 +32,32 @@ public final class FramebufferAttachmentTable {
 
     public static FramebufferAttachmentTable current() { return CURRENT; }
 
-    private final Map<Integer, Integer> colorTextureByFbo = new HashMap<Integer, Integer>();
-    private final Map<Integer, Integer> fboByColorTexture = new HashMap<Integer, Integer>();
-    private final Map<Integer, int[]> colorSlotsByFbo = new HashMap<Integer, int[]>();
-    private final Map<Integer, Integer> depthTextureByFbo = new HashMap<Integer, Integer>();
-    private final Map<Integer, Integer> fboByDepthTexture = new HashMap<Integer, Integer>();
+    private final Int2IntOpenHashMap colorTextureByFbo = new Int2IntOpenHashMap();
+    private final Int2IntOpenHashMap fboByColorTexture = new Int2IntOpenHashMap();
+    private final Int2ObjectOpenHashMap<int[]> colorSlotsByFbo = new Int2ObjectOpenHashMap<int[]>();
+    private final Int2IntOpenHashMap depthTextureByFbo = new Int2IntOpenHashMap();
+    private final Int2IntOpenHashMap fboByDepthTexture = new Int2IntOpenHashMap();
     private long version;
-    private final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap colorLookupCache =
-            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+    private final Int2IntOpenHashMap colorLookupCache = new Int2IntOpenHashMap();
     private long colorLookupCacheVersion = -1L;
 
     private FramebufferAttachmentTable() {
+        this.colorTextureByFbo.defaultReturnValue(0);
+        this.fboByColorTexture.defaultReturnValue(0);
+        this.depthTextureByFbo.defaultReturnValue(0);
+        this.fboByDepthTexture.defaultReturnValue(0);
         this.colorLookupCache.defaultReturnValue(-1);
     }
 
     public void attachColor(int framebuffer, int slot, int texture) {
-        Integer previous = this.colorTextureByFbo.get(framebuffer);
+        int previous = this.colorTextureByFbo.get(framebuffer);
         if (slot == 0) {
             // The stub record's guard: a texture shared with another framebuffer keeps its
             // reverse entry when this framebuffer re-attaches (several FBOs share one depth
             // texture in the measured packs; colour shares the same rule here).
-            if (previous != null && previous.intValue() != texture
-                    && Integer.valueOf(framebuffer).equals(this.fboByColorTexture.get(previous))) {
+            if (previous != 0 && previous != texture
+                    && this.fboByColorTexture.containsKey(previous)
+                    && this.fboByColorTexture.get(previous) == framebuffer) {
                 this.fboByColorTexture.remove(previous);
             }
             if (texture != 0) {
@@ -63,9 +77,10 @@ public final class FramebufferAttachmentTable {
     }
 
     public void attachDepth(int framebuffer, int texture) {
-        Integer previous = this.depthTextureByFbo.get(framebuffer);
-        if (previous != null && previous.intValue() != texture
-                && Integer.valueOf(framebuffer).equals(this.fboByDepthTexture.get(previous))) {
+        int previous = this.depthTextureByFbo.get(framebuffer);
+        if (previous != 0 && previous != texture
+                && this.fboByDepthTexture.containsKey(previous)
+                && this.fboByDepthTexture.get(previous) == framebuffer) {
             this.fboByDepthTexture.remove(previous);
         }
         if (texture != 0) {
@@ -79,31 +94,36 @@ public final class FramebufferAttachmentTable {
 
     /** A deleted texture stops being any framebuffer's attachment, in both directions. */
     public void textureDeleted(int texture) {
-        Integer colorFbo = this.fboByColorTexture.remove(texture);
-        if (colorFbo != null) {
+        if (this.fboByColorTexture.containsKey(texture)) {
+            int colorFbo = this.fboByColorTexture.remove(texture);
             this.colorTextureByFbo.remove(colorFbo);
             int[] slots = this.colorSlotsByFbo.get(colorFbo);
             if (slots != null) {
                 for (int i = 0; i < slots.length; i++) if (slots[i] == texture) slots[i] = 0;
             }
         }
-        Integer depthFbo = this.fboByDepthTexture.remove(texture);
-        if (depthFbo != null) this.depthTextureByFbo.remove(depthFbo);
+        if (this.fboByDepthTexture.containsKey(texture)) {
+            int depthFbo = this.fboByDepthTexture.remove(texture);
+            this.depthTextureByFbo.remove(depthFbo);
+        }
         this.version++;
     }
 
     public void framebufferDeleted(int framebuffer) {
-        Integer color = this.colorTextureByFbo.remove(framebuffer);
-        if (color != null) this.fboByColorTexture.remove(color);
-        Integer depth = this.depthTextureByFbo.remove(framebuffer);
-        if (depth != null) this.fboByDepthTexture.remove(depth);
+        if (this.colorTextureByFbo.containsKey(framebuffer)) {
+            int color = this.colorTextureByFbo.remove(framebuffer);
+            this.fboByColorTexture.remove(color);
+        }
+        if (this.depthTextureByFbo.containsKey(framebuffer)) {
+            int depth = this.depthTextureByFbo.remove(framebuffer);
+            this.fboByDepthTexture.remove(depth);
+        }
         this.colorSlotsByFbo.remove(framebuffer);
         this.version++;
     }
 
     public int colorTexture(int framebuffer) {
-        Integer texture = this.colorTextureByFbo.get(framebuffer);
-        return texture == null ? 0 : texture.intValue();
+        return this.colorTextureByFbo.get(framebuffer);
     }
 
     public int colorSlot(int framebuffer, int slot) {
@@ -112,15 +132,13 @@ public final class FramebufferAttachmentTable {
     }
 
     public int depthTexture(int framebuffer) {
-        Integer texture = this.depthTextureByFbo.get(framebuffer);
-        return texture == null ? 0 : texture.intValue();
+        return this.depthTextureByFbo.get(framebuffer);
     }
 
     /** @return the framebuffer a texture is attached to (colour first), or 0. */
     public int framebufferOfTexture(int texture) {
-        Integer fbo = this.fboByColorTexture.get(texture);
-        if (fbo == null) fbo = this.fboByDepthTexture.get(texture);
-        return fbo == null ? 0 : fbo.intValue();
+        if (this.fboByColorTexture.containsKey(texture)) return this.fboByColorTexture.get(texture);
+        return this.fboByDepthTexture.get(texture);
     }
 
     // ---- rewiring additions (stage-3 routes): the stub readers' self-healing forms ----
@@ -131,8 +149,8 @@ public final class FramebufferAttachmentTable {
     /** Every framebuffer whose slot-0 colour texture is {@code texture} (the delete notify sweep). */
     public java.util.List<Integer> framebuffersWithColorTexture(int texture) {
         java.util.List<Integer> out = new java.util.ArrayList<Integer>();
-        for (Map.Entry<Integer, Integer> entry : this.colorTextureByFbo.entrySet()) {
-            if (entry.getValue().intValue() == texture) out.add(entry.getKey());
+        for (Int2IntMap.Entry entry : this.colorTextureByFbo.int2IntEntrySet()) {
+            if (entry.getIntValue() == texture) out.add(entry.getIntKey());
         }
         return out;
     }
@@ -163,28 +181,32 @@ public final class FramebufferAttachmentTable {
             this.colorLookupCacheVersion = this.version;
         }
         int result = 0;
-        Integer cached = this.fboByColorTexture.get(texture);
-        if (cached != null && this.attachesColor(cached.intValue(), texture)) {
-            result = cached.intValue();
-        } else {
-            if (cached != null) this.fboByColorTexture.remove(texture);
-            for (Map.Entry<Integer, Integer> entry : this.colorTextureByFbo.entrySet()) {
-                if (entry.getValue().intValue() == texture) {
-                    this.fboByColorTexture.put(texture, entry.getKey());
-                    result = entry.getKey().intValue();
+        if (this.fboByColorTexture.containsKey(texture)) {
+            int cached = this.fboByColorTexture.get(texture);
+            if (this.attachesColor(cached, texture)) {
+                result = cached;
+            } else {
+                this.fboByColorTexture.remove(texture);
+            }
+        }
+        if (result == 0 && !this.fboByColorTexture.containsKey(texture)) {
+            for (Int2IntMap.Entry entry : this.colorTextureByFbo.int2IntEntrySet()) {
+                if (entry.getIntValue() == texture) {
+                    this.fboByColorTexture.put(texture, entry.getIntKey());
+                    result = entry.getIntKey();
                     break;
                 }
             }
-            if (result == 0) {
-                outer:
-                for (Map.Entry<Integer, int[]> entry : this.colorSlotsByFbo.entrySet()) {
-                    int[] slots = entry.getValue();
-                    for (int slot = 1; slot < slots.length; slot++) {
-                        if (slots[slot] == texture) {
-                            this.fboByColorTexture.put(texture, entry.getKey());
-                            result = entry.getKey().intValue();
-                            break outer;
-                        }
+        }
+        if (result == 0) {
+            outer:
+            for (Int2ObjectMap.Entry<int[]> entry : this.colorSlotsByFbo.int2ObjectEntrySet()) {
+                int[] slots = entry.getValue();
+                for (int slot = 1; slot < slots.length; slot++) {
+                    if (slots[slot] == texture) {
+                        this.fboByColorTexture.put(texture, entry.getIntKey());
+                        result = entry.getIntKey();
+                        break outer;
                     }
                 }
             }
@@ -196,13 +218,15 @@ public final class FramebufferAttachmentTable {
     /** The depth twin of {@link #framebufferForColorTexture(int)}. */
     public int framebufferForDepthTexture(int texture) {
         if (texture == 0) return 0;
-        Integer cached = this.fboByDepthTexture.get(texture);
-        if (cached != null && this.depthTexture(cached.intValue()) == texture) return cached.intValue();
+        if (this.fboByDepthTexture.containsKey(texture)) {
+            int cached = this.fboByDepthTexture.get(texture);
+            if (this.depthTexture(cached) == texture) return cached;
+        }
         this.fboByDepthTexture.remove(texture);
-        for (Map.Entry<Integer, Integer> entry : this.depthTextureByFbo.entrySet()) {
-            if (entry.getValue().intValue() == texture) {
-                this.fboByDepthTexture.put(texture, entry.getKey());
-                return entry.getKey().intValue();
+        for (Int2IntMap.Entry entry : this.depthTextureByFbo.int2IntEntrySet()) {
+            if (entry.getIntValue() == texture) {
+                this.fboByDepthTexture.put(texture, entry.getIntKey());
+                return entry.getIntKey();
             }
         }
         return 0;
