@@ -193,6 +193,26 @@ public final class TerrainCullStage {
     static final int SHADOW_SWEEP_TABLE_LENGTH =
             (FrustumPlanes.PLANE_COUNT + MAX_SILHOUETTE_PLANES) * PLANE_SWEEP_STRIDE + 1;
 
+    /**
+     * Per-thread silhouette-plane scratch for {@link #computeSilhouettePlanes} (perfnext
+     * census #12): the three callers ({@link #shadowPlaneSweep}, {@link #canCastIntoView} and
+     * {@code ShadowCullGpuParams.pack}) each used to allocate a fresh
+     * {@code float[MAX_SILHOUETTE_PLANES * 4]} on every call - per frame for the sweep table
+     * and the GPU params, and per section on the unhoisted predicate path. The planes are
+     * written by {@code computeSilhouettePlanes} and consumed synchronously inside the same
+     * call (copied into the sweep table, evaluated against one section, or packed into the
+     * UBO), and no caller retains or nests on the array, so a per-thread reused scratch
+     * yields identical values without the per-call allocation. The {@link ThreadLocal}
+     * keeps concurrent main-thread and terrain-worker use apart.
+     */
+    private static final ThreadLocal<float[]> SILHOUETTE_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[MAX_SILHOUETTE_PLANES * 4]);
+
+    /** The calling thread's shared silhouette-plane scratch (see {@link #SILHOUETTE_SCRATCH}). */
+    static float[] silhouetteScratch() {
+        return SILHOUETTE_SCRATCH.get();
+    }
+
     /** The 12 edges of a 6-plane frustum as pairs of adjacent plane indices. */
     private static final int[] FRUSTUM_EDGES = {
             FrustumPlanes.NEAR, FrustumPlanes.LEFT,
@@ -304,7 +324,7 @@ public final class TerrainCullStage {
             out[base + 3] = d;
             out[base + 4] = reach > 0.0 ? sweep * reach : 0.0;
         }
-        float[] sil = new float[MAX_SILHOUETTE_PLANES * 4];
+        float[] sil = silhouetteScratch();
         int silCount = computeSilhouettePlanes(mainFrustum, dirX, dirY, dirZ, shadowDistance, sil);
         for (int s = 0; s < silCount; s++) {
             int srcBase = s * 4;
@@ -419,7 +439,7 @@ public final class TerrainCullStage {
             }
         }
         if (shadowDistance > 0.0f) {
-            float[] sil = new float[MAX_SILHOUETTE_PLANES * 4];
+            float[] sil = silhouetteScratch();
             int silCount = computeSilhouettePlanes(mainFrustum, dirX, dirY, dirZ, shadowDistance, sil);
             for (int s = 0; s < silCount; s++) {
                 int base = s * 4;

@@ -105,7 +105,7 @@ final class ShadowCullGpuParams {
                 ubo.set(ValueLayout.JAVA_FLOAT, base + 8L, c);
                 ubo.set(ValueLayout.JAVA_FLOAT, base + 12L, (float) w);
             }
-            float[] sil = new float[TerrainCullStage.MAX_SILHOUETTE_PLANES * 4];
+            float[] sil = TerrainCullStage.silhouetteScratch();
             silhouetteCount = TerrainCullStage.computeSilhouettePlanes(
                     mainFrustum, dirX, dirY, dirZ, shadowDistance, sil);
             for (int s = 0; s < silhouetteCount; s++) {
