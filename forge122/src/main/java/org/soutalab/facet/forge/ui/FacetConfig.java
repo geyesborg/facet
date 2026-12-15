@@ -117,6 +117,71 @@ public class FacetConfig {
          * fixture legs via {@code -Dfacet.dynamicLights=true|false}.
          */
         public boolean enableDynamicLights = true;
+
+        /**
+         * Issue #1752, group 3: per-category dynamic-light toggles. Every category defaults
+         * ON, so the defaults reproduce the pre-group-3 gather exactly. Consumed by
+         * {@code MinecraftDynamicLightService} through {@code DynamicLightPolicy} on every
+         * gather. The underwater-torch option from the same group was declined by the
+         * maintainer and is deliberately absent.
+         */
+        public boolean dynamicLightOwnHand = true;
+        /** Other players' held stacks as dynamic-light sources. */
+        public boolean dynamicLightOtherPlayers = true;
+        /** Dropped items (EntityItem) as dynamic-light sources. */
+        public boolean dynamicLightDroppedItems = true;
+        /** Non-player living entities' held stacks (and ignited creepers) as sources. */
+        public boolean dynamicLightMobs = true;
+        /** Burning entities as level-15 sources, whatever category they also belong to. */
+        public boolean dynamicLightBurning = true;
+
+        /**
+         * Issue #1752, group 3: modpack light-level overrides for items, one entry per
+         * string, in the form {@code modid:item=level} or {@code modid:item@meta=level}
+         * (level 0..15; 0 suppresses a source that would otherwise glow). An entry wins
+         * over the built-in rules for that stack. Malformed entries are ignored.
+         */
+        public java.util.List<String> dynamicLightItemOverrides = new java.util.ArrayList<>();
+
+        /**
+         * Issue #1752, group 3: modpack light-level overrides for entities, one entry per
+         * string, in the form {@code modid:entity=level} (level 0..15; the entity's
+         * registry name, e.g. {@code minecraft:blaze}). An entry makes the named entity a
+         * source at that level (subject to its category toggle) and wins over the built-in
+         * rules for that entity. Malformed entries are ignored.
+         */
+        public java.util.List<String> dynamicLightEntityOverrides = new java.util.ArrayList<>();
+
+        /**
+         * Issue #1752, group 4: how Coloured Lux lights join the terrain light grid.
+         * Default ADDED is the historical behaviour. The maintainer declined the
+         * "spread like light" mode, so it is deliberately absent.
+         */
+        public ColoredLightsMode coloredLightsMode = ColoredLightsMode.ADDED;
+    }
+
+    /**
+     * Issue #1752, group 4: the coloured-light modes the settings offer. OFF drops
+     * coloured sources entirely; TINTED gives a source the torch brightness rule
+     * (level minus distance, brightest wins) with only its colour taken from the
+     * source; ADDED is the historical Lux mapping (colour added with a squared
+     * falloff). There is no spread/propagation mode: the maintainer declined it
+     * for the cost of light updates and section rebuilds.
+     */
+    public enum ColoredLightsMode {
+        OFF("facet.options.colored_lights_mode.off"),
+        TINTED("facet.options.colored_lights_mode.tinted"),
+        ADDED("facet.options.colored_lights_mode.added");
+
+        private final String translationKey;
+
+        ColoredLightsMode(String translationKey) {
+            this.translationKey = translationKey;
+        }
+
+        public String translationKey() {
+            return this.translationKey;
+        }
     }
 
     public static class ZoomSettings {
@@ -494,6 +559,15 @@ public class FacetConfig {
         config.performance.unfocusedFrameLimit = clamp(config.performance.unfocusedFrameLimit, 10, 260);
         config.performance.idleFrameLimit = clamp(config.performance.idleFrameLimit, 10, 260);
         config.performance.idleDelaySeconds = clamp(config.performance.idleDelaySeconds, 30, 1800);
+        if (config.lighting.coloredLightsMode == null) {
+            config.lighting.coloredLightsMode = ColoredLightsMode.ADDED;
+        }
+        if (config.lighting.dynamicLightItemOverrides == null) {
+            config.lighting.dynamicLightItemOverrides = new java.util.ArrayList<>();
+        }
+        if (config.lighting.dynamicLightEntityOverrides == null) {
+            config.lighting.dynamicLightEntityOverrides = new java.util.ArrayList<>();
+        }
         if (config.presentation.presentMode == null) {
             config.presentation.presentMode = PresentMode.VSYNC;
         }

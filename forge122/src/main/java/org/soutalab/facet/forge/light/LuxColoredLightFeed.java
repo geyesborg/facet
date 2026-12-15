@@ -113,6 +113,17 @@ public final class LuxColoredLightFeed {
         if (!ENABLED || backend == null) {
             return;
         }
+        // Issue #1752, group 4: the coloured-lights mode from the lighting
+        // settings. OFF publishes an empty seat (the supplier's lights leave
+        // with it); TINTED rewrites the extracted records below; ADDED is the
+        // historical verbatim mapping.
+        org.soutalab.facet.forge.ui.FacetConfig.ColoredLightsMode mode =
+                org.soutalab.facet.FacetMod.options().lighting.coloredLightsMode;
+        if (mode == org.soutalab.facet.forge.ui.FacetConfig.ColoredLightsMode.OFF) {
+            backend.facet$setColoredLightSources(packed, 0);
+            publishLastCount = 0;
+            return;
+        }
         publishCalls++;
         if (state == ABSENT) {
             return;
@@ -136,6 +147,11 @@ public final class LuxColoredLightFeed {
             // read of each element's fields happens after this copy.
             Object[] snapshot = list.toArray();
             int count = extract(snapshot);
+            if (mode == org.soutalab.facet.forge.ui.FacetConfig.ColoredLightsMode.TINTED) {
+                for (int i = 0; i < count; i++) {
+                    applyTinted(records[i]);
+                }
+            }
             int published = packNearest(count, cameraX, cameraY, cameraZ, MAX_FEED_LIGHTS, packed);
             backend.facet$setColoredLightSources(packed, published);
             publishLastCount = published;
@@ -206,6 +222,20 @@ public final class LuxColoredLightFeed {
             System.arraycopy(records[order[i]], 0, out, i * FLOATS_PER_LIGHT, FLOATS_PER_LIGHT);
         }
         return packedCount;
+    }
+
+    /**
+     * Rewrites one extracted record (8 floats: x, y, z, radius, r, g, b,
+     * intensity) into the tinted encoding of issue #1752 group 4: the radius
+     * becomes the source's level on the 0..15 scale and the red channel is
+     * stored as the tinted marker ({@link DynamicLightPolicy#encodeTintedRed}),
+     * so the terrain shader applies the torch brightness rule and takes only
+     * the colour from the source. Green and blue ride verbatim; intensity is
+     * kept so the grid's ranking still sees the supplier's strength.
+     */
+    static void applyTinted(float[] record) {
+        record[3] = DynamicLightPolicy.tintedLevel(record[3]);
+        record[4] = DynamicLightPolicy.encodeTintedRed(record[4]);
     }
 
     /** Test seat: installs records directly, bypassing the reflective extract. */

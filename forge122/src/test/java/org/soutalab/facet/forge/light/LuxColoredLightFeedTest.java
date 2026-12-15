@@ -56,6 +56,24 @@ class LuxColoredLightFeedTest {
     }
 
     @Test
+    void applyTintedRewritesRadiusToLevelAndMarksTheRedChannel() {
+        // Issue #1752, group 4: in Tinted mode the radius becomes the level on
+        // the 0..15 scale and red rides as the tinted marker, so the terrain
+        // shader applies the torch brightness rule and recovers the colour.
+        float[] record = record(3f, 64f, 0f, 20f, 0.5f, 0.25f, 1f);
+        LuxColoredLightFeed.applyTinted(record);
+        assertEquals(15f, record[3], 0.0f, "the radius caps to the level scale");
+        assertEquals(-2.5f, record[4], 0.0f, "red encodes as -2 - red");
+        assertEquals(0.25f, record[5], 0.0f, "green rides verbatim");
+        assertEquals(1f, record[6], 0.0f, "blue rides verbatim");
+        assertEquals(1f, record[7], 0.0f, "intensity is kept for the grid ranking");
+
+        float[] small = record(0f, 0f, 0f, 9f, 0f, 0f, 0f);
+        LuxColoredLightFeed.applyTinted(small);
+        assertEquals(9f, small[3], 0.0f, "a radius inside the scale keeps its value as the level");
+    }
+
+    @Test
     void packNearestOfNothingIsNothing() {
         float[] out = new float[LuxColoredLightFeed.FLOATS_PER_LIGHT];
         assertEquals(0, LuxColoredLightFeed.packNearest(0, 0.0, 0.0, 0.0, 256, out));
