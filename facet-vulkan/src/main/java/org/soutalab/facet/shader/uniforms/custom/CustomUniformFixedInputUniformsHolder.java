@@ -105,67 +105,83 @@ public class CustomUniformFixedInputUniformsHolder {
             return add(new Float2VectorCachedUniform(name, updateFrequency, value));
         }
 
+        // The converting suppliers below fill one scratch object per uniform instead of
+        // allocating a fresh one on every update: VectorCachedUniform.doUpdate only compares
+        // the supplied value against its own cached copy and copies it in (setFrom), never
+        // retaining the supplied object, and the supplier is reachable from nowhere else.
+        // Null/short sources reproduce the fresh-object defaults exactly (Vector4f's w is 1).
+
         @Override
         public UniformHolder uniform2i(UniformUpdateFrequency updateFrequency, String name, Supplier<Vector2ic> value) {
+            Vector2i scratch = new Vector2i();
             return add(new Int2VectorCachedUniform(name, updateFrequency, () -> {
                 Vector2ic v = value.get();
-                return v == null ? new Vector2i() : new Vector2i(v.x(), v.y());
+                return v == null ? scratch.set(0, 0) : scratch.set(v.x(), v.y());
             }));
         }
 
         @Override
         public UniformHolder uniform3f(UniformUpdateFrequency updateFrequency, String name, Supplier<Vector3fc> value) {
+            Vector3f scratch = new Vector3f();
             return add(new Float3VectorCachedUniform(name, updateFrequency, () -> {
                 Vector3fc v = value.get();
-                return v == null ? new Vector3f() : new Vector3f(v.x(), v.y(), v.z());
+                return v == null ? scratch.set(0.0f, 0.0f, 0.0f) : scratch.set(v.x(), v.y(), v.z());
             }));
         }
 
         @Override
         public UniformHolder uniform3i(UniformUpdateFrequency updateFrequency, String name, Supplier<Vector3ic> value) {
+            Vector3i scratch = new Vector3i();
             return add(new Int3VectorCachedUniform(name, updateFrequency, () -> {
                 Vector3ic v = value.get();
-                return v == null ? new Vector3i() : new Vector3i(v.x(), v.y(), v.z());
+                return v == null ? scratch.set(0, 0, 0) : scratch.set(v.x(), v.y(), v.z());
             }));
         }
 
         @Override
         public UniformHolder uniformTruncated3f(UniformUpdateFrequency updateFrequency, String name, Supplier<Vector4fc> value) {
+            Vector3f scratch = new Vector3f();
             return add(new Float3VectorCachedUniform(name, updateFrequency, () -> {
                 Vector4fc v = value.get();
-                return v == null ? new Vector3f() : new Vector3f(v.x(), v.y(), v.z());
+                return v == null ? scratch.set(0.0f, 0.0f, 0.0f) : scratch.set(v.x(), v.y(), v.z());
             }));
         }
 
         @Override
         public UniformHolder uniform3d(UniformUpdateFrequency updateFrequency, String name, Supplier<Vector3d> value) {
+            Vector3f scratch = new Vector3f();
             return add(new Float3VectorCachedUniform(name, updateFrequency, () -> {
                 Vector3d v = value.get();
-                return v == null ? new Vector3f() : new Vector3f((float) v.x, (float) v.y, (float) v.z);
+                return v == null ? scratch.set(0.0f, 0.0f, 0.0f) : scratch.set((float) v.x, (float) v.y, (float) v.z);
             }));
         }
 
         @Override
         public UniformHolder uniform4f(UniformUpdateFrequency updateFrequency, String name, Supplier<Vector4fc> value) {
+            Vector4f scratch = new Vector4f();
             return add(new Float4VectorCachedUniform(name, updateFrequency, () -> {
                 Vector4fc v = value.get();
-                return v == null ? new Vector4f() : new Vector4f(v.x(), v.y(), v.z(), v.w());
+                return v == null ? scratch.set(0.0f, 0.0f, 0.0f, 1.0f) : scratch.set(v.x(), v.y(), v.z(), v.w());
             }));
         }
 
         @Override
         public UniformHolder uniform4fArray(UniformUpdateFrequency updateFrequency, String name, Supplier<float[]> value) {
+            Vector4f scratch = new Vector4f();
             return add(new Float4VectorCachedUniform(name, updateFrequency, () -> {
                 float[] a = value.get();
-                return a != null && a.length >= 4 ? new Vector4f(a[0], a[1], a[2], a[3]) : new Vector4f();
+                return a != null && a.length >= 4
+                        ? scratch.set(a[0], a[1], a[2], a[3])
+                        : scratch.set(0.0f, 0.0f, 0.0f, 1.0f);
             }));
         }
 
         @Override
         public UniformHolder uniformMatrix(UniformUpdateFrequency updateFrequency, String name, Supplier<Matrix4fc> value) {
+            Matrix4f scratch = new Matrix4f();
             return add(new Float4MatrixCachedUniform(name, updateFrequency, () -> {
                 Matrix4fc m = value.get();
-                return m == null ? new Matrix4f() : new Matrix4f(m);
+                return m == null ? scratch.identity() : scratch.set(m);
             }));
         }
 
