@@ -20,8 +20,12 @@ import java.util.List;
  *       properties directory</li>
  *   <li>a token containing {@code /} is a path relative to the
  *       namespace's {@code assets/<namespace>/} root</li>
- *   <li>{@code <skip>} keeps its slot but selects nothing (the resolver
- *       falls through to the next matching rule)</li>
+ *   <li>{@code <skip>} / {@code <null>} keep their slot but select nothing
+ *       (the resolver falls through to the next matching rule), matching
+ *       {@link TileRange}'s treatment of the same tokens</li>
+ *   <li>a numeric range spanning more than 65536 (the {@link TileRange}
+ *       cap) collapses to one skip slot instead of expanding without
+ *       bound during pack scan</li>
  *   <li>{@code <default>} keeps its slot and selects the face's original
  *       texture</li>
  * </ul>
@@ -55,7 +59,7 @@ public record TileRef(Kind kind, String path) {
             if (t.isEmpty()) {
                 continue;
             }
-            if (t.equals("<skip>") || t.equals("skip")) {
+            if (t.equals("<skip>") || t.equals("skip") || t.equals("<null>") || t.equals("null")) {
                 out.add(SKIP_REF);
                 continue;
             }
@@ -64,6 +68,10 @@ public record TileRef(Kind kind, String path) {
                 continue;
             }
             int[] range = numericRange(t);
+            if (range != null && Math.abs((long) range[1] - (long) range[0]) > 65_536L) {
+                out.add(SKIP_REF);
+                continue;
+            }
             if (range != null) {
                 int step = range[1] >= range[0] ? 1 : -1;
                 for (int n = range[0]; ; n += step) {
