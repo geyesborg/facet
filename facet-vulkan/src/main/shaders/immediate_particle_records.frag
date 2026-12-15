@@ -13,13 +13,32 @@ layout(location = 0) in vec2 v_TexCoord;
 layout(location = 1) in vec4 v_Color;
 layout(location = 2) in vec2 v_Lightmap;
 layout(location = 3) flat in float v_AlphaRef;
+layout(location = 4) flat in float v_AlphaFunc;   // raw GL alpha-function enum, 0 = test disabled
 layout(location = 0) out vec4 fragColor;
+
+/**
+ * The GL alpha comparison, as immediate_tex_color.frag evaluates it (BH-03): the selector is the raw GL enum
+ * forwarded from the record's u_TexPad.y (offset 100), with 0 meaning "the test is disabled" - no GL enum is 0,
+ * so a reference of 0 stays distinguishable from a disabled test, which the old {@code v_AlphaRef > 0.0} guard
+ * conflated (it implemented GEQUAL alone, whatever glAlphaFunc said).
+ */
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
 
 void main() {
     vec4 textureColour = texture(u_Texture, v_TexCoord);
     vec4 colour = textureColour * v_Color * texture(u_Lightmap, v_Lightmap);
     colour.a = textureColour.a * v_Color.a;
-    if (v_AlphaRef > 0.0 && colour.a < v_AlphaRef) {
+    int alphaFunc = int(v_AlphaFunc + 0.5);
+    if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, v_AlphaRef)) {
         discard;
     }
     fragColor = colour;
