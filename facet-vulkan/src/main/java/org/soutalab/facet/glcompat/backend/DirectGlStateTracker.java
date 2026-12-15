@@ -108,6 +108,9 @@ public final class DirectGlStateTracker {
     // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
     // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
     final Int2IntOpenHashMap colorMaskPerBuffer = new Int2IntOpenHashMap();
+    // The draw-buffer slots the per-attachment form resolves (the renderer's attachment
+    // ceiling). An indexed buffer-0 write pins the unrecorded slots in this range.
+    static final int DRAW_BUFFER_SLOTS = 8;
     final int[] viewport = {0, 0, 0, 0};
     final int[] scissor = {0, 0, 0, 0};
     final double[] depthRange = {0.0, 1.0};
@@ -700,7 +703,7 @@ public final class DirectGlStateTracker {
         }
         java.util.List<DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend> attachments =
                 new java.util.ArrayList<>(8);
-        for (int buf = 0; buf < 8; buf++) {
+        for (int buf = 0; buf < DRAW_BUFFER_SLOTS; buf++) {
             int[] factors = blendFuncForBuffer(buf);
             int[] equations = blendEquationForBuffer(buf);
             attachments.add(new DirectGlVulkanSink.ExtendedFixedState.AttachmentBlend(
@@ -891,7 +894,18 @@ public final class DirectGlStateTracker {
 
     public void blendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         if (buf == 0) {
-            // Buffer 0 alone: the other buffers' recorded sets must survive this call.
+            // Buffer 0 alone: the other buffers' recorded sets must survive this call, and
+            // so must the unrecorded ones - they follow the live fields this call moves, so
+            // they are pinned to the factors they hold before the move.
+            if (srcRGB != this.blendSrcRgb || dstRGB != this.blendDstRgb
+                    || srcAlpha != this.blendSrcAlpha || dstAlpha != this.blendDstAlpha) {
+                int[] held = {this.blendSrcRgb, this.blendDstRgb, this.blendSrcAlpha, this.blendDstAlpha};
+                for (int b = 1; b < DRAW_BUFFER_SLOTS; b++) {
+                    if (!this.blendFuncPerBuffer.containsKey(b)) {
+                        this.blendFuncPerBuffer.put(b, held.clone());
+                    }
+                }
+            }
             setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
         } else if (buf > 0) {
             this.blendFuncPerBuffer.put(buf, new int[]{srcRGB, dstRGB, srcAlpha, dstAlpha});
@@ -928,6 +942,16 @@ public final class DirectGlStateTracker {
 
     public void blendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
         if (buf == 0) {
+            // Buffer 0 alone: unrecorded buffers are pinned before the live pair moves,
+            // as in blendFuncSeparatei.
+            if (modeRGB != this.blendEquationRgb || modeAlpha != this.blendEquationAlpha) {
+                for (int b = 1; b < DRAW_BUFFER_SLOTS; b++) {
+                    if (!this.blendEquationPerBuffer.containsKey(b)) {
+                        this.blendEquationPerBuffer.put(b,
+                                new int[]{this.blendEquationRgb, this.blendEquationAlpha});
+                    }
+                }
+            }
             setBlendEquationSeparate(modeRGB, modeAlpha);
         } else if (buf > 0) {
             this.blendEquationPerBuffer.put(buf, new int[]{modeRGB, modeAlpha});
@@ -976,7 +1000,18 @@ public final class DirectGlStateTracker {
     /** Indexed colour mask (q-1224): buffer 0 alone, or a recorded per-buffer mask. */
     public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
         if (index == 0) {
-            // Buffer 0 alone: the other buffers' recorded masks must survive this call.
+            // Buffer 0 alone: the other buffers' recorded masks must survive this call,
+            // and unrecorded buffers are pinned before the live mask moves, as in
+            // blendFuncSeparatei.
+            int held = colorMaskForBuffer(0);
+            int next = (red ? 0x1 : 0) | (green ? 0x2 : 0) | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0);
+            if (next != held) {
+                for (int b = 1; b < DRAW_BUFFER_SLOTS; b++) {
+                    if (!this.colorMaskPerBuffer.containsKey(b)) {
+                        this.colorMaskPerBuffer.put(b, held);
+                    }
+                }
+            }
             setColorMask(red, green, blue, alpha);
         } else if (index > 0) {
             this.colorMaskPerBuffer.put(index, (red ? 0x1 : 0) | (green ? 0x2 : 0)
