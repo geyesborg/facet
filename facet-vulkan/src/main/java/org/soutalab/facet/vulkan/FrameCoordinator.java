@@ -1323,7 +1323,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 // it reports the wait, not a remainder.
                 FrameBudgetTimings.addSlotWait(FrameBudgetTimings.slotSpanOutsideFence(waitNanos,
                         FrameBudgetTimings.fenceWaitNanos() - fenceWaitBefore));
-                if (waitNanos > 50_000_000L) {
+                if (waitNanos > 50_000_000L && this.slotWaitSlowPrints < SLOW_FRAME_PRINT_LIMIT) {
+                    this.slotWaitSlowPrints++;
                     System.out.println("[Facet] FACET_SLOT_WAIT millis=" + (waitNanos / 1_000_000L)
                             + " slot=" + this.frameSlot + " frame=" + this.frameId);
                 }
@@ -2561,7 +2562,8 @@ public void setLastFrameReachedQueue(boolean reached) {
             facet$flushPendingAtFrameBoundaryBody(flushStartedNanos);
         } finally {
             long boundaryNanos = System.nanoTime() - flushStartedNanos;
-            if (boundaryNanos > 50_000_000L) {
+            if (boundaryNanos > 50_000_000L && this.boundarySlowPrints < SLOW_FRAME_PRINT_LIMIT) {
+                this.boundarySlowPrints++;
                 System.out.println("[Facet] FACET_BOUNDARY_SLOW millis=" + (boundaryNanos / 1_000_000L)
                         + " frame=" + this.frameId);
             }
@@ -3391,6 +3393,17 @@ public void setLastFrameReachedQueue(boolean reached) {
     long boundarySubmitNanos;
 
     long slotWaitNanos;
+
+    /** Slow-frame println budget: the FACET_SLOT_WAIT / FACET_BOUNDARY_SLOW lines are diagnostics for the
+     * first slow episodes, not a per-frame log. During a sustained GPU stall both sites fire on every
+     * frame past 50 ms, and the synchronized stdout write then amplifies exactly the frames that define
+     * p95/p99. The waits themselves stay fully counted (slotWaitNanos / FrameBudgetTimings); only the
+     * repeated println is capped, in the same bounded style as VulkanSwapchain's presentTraces. */
+    static final int SLOW_FRAME_PRINT_LIMIT = 12;
+
+    int slotWaitSlowPrints;
+
+    int boundarySlowPrints;
 
     int boundaryFrames;
 
