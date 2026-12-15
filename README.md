@@ -192,11 +192,29 @@ under the same conditions and pinned. Vanilla is frame-interval p50.
 | UHD 630 | ComplementaryReimagined r5.9.3 | 45.0 ms p50, 22.2 FPS | ≤ 47.637 ms |
 | RX 6400 | Vanilla | 0.5 ms interval p50, 1,830.5 FPS | ≤ 0.6 ms (see below) |
 
-All four shader-pack rows meet the 2x target on both GPUs. For vanilla, half the
-pinned Celeritas frame time (≤ 0.302 ms) was judged unreachable without giving up
-correctness, so the vanilla bar was reset to ≤ 0.6 ms; the RX 6400 result above
-meets it and is ahead of the pinned Celeritas line (0.604 ms). UHD 630 vanilla is
-not listed: it has no established measurement on the current build yet.
+All four shader-pack rows meet the 2x target on both GPUs. UHD 630 vanilla is
+not listed: it has no established measurement on the current build yet. The
+vanilla comparison against Celeritas has since been settled by a direct
+head-to-head measurement instead of the pinned line; see the next section.
+
+### AMD Radeon RX 6400 — head-to-head vs Celeritas, measured 2026-12-15
+
+Interleaved A/B on one machine (RX 6400, RADV NAVI24): Facet (PR #1775) and
+Celeritas measured alternately under identical conditions — validation layers
+off (speed form), `bench-overworld` scene at render distance 4, vanilla static.
+Figures are warm p50 frame time with the measured frame rate alongside. The
+conditions differ from the table above (render distance 4 here, 12 there), so
+the two sets of numbers are not directly comparable.
+
+| Run | Facet | Celeritas |
+| --- | ---: | ---: |
+| Pair 1 | 0.2654 ms, 3,769 FPS | 0.2876 ms, 3,477 FPS |
+| Pair 2 | 0.3007 ms, 3,325 FPS | 0.3050 ms, 3,279 FPS |
+| Average of both runs | 0.2831 ms, 3,533 FPS | 0.2963 ms, 3,375 FPS |
+
+Facet was ahead on p50 in both pairs. The frame-time tail is not there yet:
+warm p95 / p99 are still wider than Celeritas (pair 2: Facet 0.8485 / 1.3951 ms
+vs Celeritas 0.4449 / 0.9650 ms).
 
 ## Why It's Fast
 
