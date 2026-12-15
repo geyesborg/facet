@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan.lane2;
 
+import com.sun.management.ThreadMXBean;
+import java.lang.management.ManagementFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -16,6 +18,7 @@ import org.soutalab.facet.vulkan.NativeTextureBindings;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The Step 2 interop contract: the GlStateManager route and the raw-GL route, executed
@@ -207,6 +210,60 @@ class RenderStateTableInteropTest {
             immediate.loadIdentity();
             immediate.matrixModeGl(RenderStateTable.GL_MODELVIEW);
             immediate.activeTextureUnit(unitBefore);
+        }
+    }
+
+    /**
+     * The exit adoption runs once per Lane 3 excursion, i.e. once per top-level raw-GL call a
+     * mod makes. It must carry both texture units' tops into the table exactly, and it must do
+     * so without a per-call allocation: it used to take two sixteen-float snapshot copies of
+     * the texture tops only to arraycopy them, 160 bytes per excursion.
+     */
+    @Test
+    void theExitAdoptionKeepsBothTextureTopsAndAllocatesNothing() {
+        Lane2ImmediateState immediate = this.mirror.immediate();
+        int unitBefore = immediate.activeTextureUnit();
+        try {
+            immediate.activeTextureUnit(0);
+            immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
+            immediate.translate(2.0, 3.0, 0.0);
+            immediate.activeTextureUnit(1);
+            immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
+            immediate.translate(5.0, 0.0, 0.0);
+            immediate.activeTextureUnit(unitBefore);
+            immediate.matrixModeGl(RenderStateTable.GL_MODELVIEW);
+            float[] expect0 = immediate.textureMatrix(0);
+            float[] expect1 = immediate.textureMatrix(1);
+
+            this.table.syncFromHousehold();
+            float[] tableUnit0 = new float[16];
+            float[] tableUnit1 = new float[16];
+            this.table.textureMatrix(0, tableUnit0);
+            this.table.textureMatrix(1, tableUnit1);
+            assertArrayEquals(expect0, tableUnit0, 0.0f, "unit 0's texture top is adopted exactly");
+            assertArrayEquals(expect1, tableUnit1, 0.0f, "unit 1's texture top is adopted exactly");
+            assertEquals(2.0f, tableUnit0[12], 0.0f);
+            assertEquals(3.0f, tableUnit0[13], 0.0f);
+            assertEquals(5.0f, tableUnit1[12], 0.0f);
+
+            ThreadMXBean mx = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+            long tid = Thread.currentThread().threadId();
+            int rounds = 10_000;
+            long before = mx.getThreadAllocatedBytes(tid);
+            for (int i = 0; i < rounds; i++) {
+                this.table.syncFromHousehold();
+            }
+            long allocated = mx.getThreadAllocatedBytes(tid) - before;
+            this.table.textureMatrix(0, tableUnit0);
+            this.table.textureMatrix(1, tableUnit1);
+            assertArrayEquals(expect0, tableUnit0, 0.0f, "repeated adoption leaves unit 0's top unchanged");
+            assertArrayEquals(expect1, tableUnit1, 0.0f, "repeated adoption leaves unit 1's top unchanged");
+            // The old snapshot copies cost 2 x 80 bytes per call, ~1.6 MB over these rounds.
+            assertTrue(allocated < 64 * 1024,
+                    "syncFromHousehold allocated " + allocated + " bytes over " + rounds + " calls");
+        } finally {
+            immediate.activeTextureUnit(unitBefore);
+            immediate.matrixModeGl(RenderStateTable.GL_MODELVIEW);
         }
     }
 

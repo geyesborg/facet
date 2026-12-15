@@ -1520,10 +1520,10 @@ public final class RenderStateTable {
         mirror.projectionMatrix(this.scratchTop);
         System.arraycopy(this.scratchTop, 0, this.projectionStack,
                 (this.projectionDepth - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
-        float[] tex0 = immediate.textureMatrix(0);
+        float[] tex0 = immediate.peekTextureMatrix(0);
         System.arraycopy(tex0, 0, this.textureStack0,
                 (this.textureDepth0 - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
-        float[] tex1 = immediate.textureMatrix(1);
+        float[] tex1 = immediate.peekTextureMatrix(1);
         System.arraycopy(tex1, 0, this.textureStack1,
                 (this.textureDepth1 - 1) * MATRIX_FLOATS, MATRIX_FLOATS);
         this.dirtyMask = DIRTY_BLEND | DIRTY_DEPTH | DIRTY_ALPHA | DIRTY_COLOR | DIRTY_TEXTURE
