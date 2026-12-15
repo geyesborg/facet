@@ -216,8 +216,12 @@ public final class HudCacheRuntime {
 
     private static long groupsClassified;
     private static long groupsCacheable;
-    private static final Map<HudGroupClass.Category, Long> GROUP_CLASSES =
-            new EnumMap<>(HudGroupClass.Category.class);
+    /**
+     * Per-category counts indexed by {@link HudGroupClass.Category#ordinal()}. Incremented once per gui
+     * group, so it is a primitive array: an EnumMap merge boxed a fresh {@code Long} per group once a
+     * category's count left the {@code Long.valueOf} cache.
+     */
+    private static final long[] GROUP_CLASSES = new long[HudGroupClass.Category.values().length];
     private static long postAllSkipped;
     private static long postAllCaptured;
 
@@ -249,7 +253,7 @@ public final class HudCacheRuntime {
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category) {
         groupsClassified++;
         if (category != null) {
-            GROUP_CLASSES.merge(category, 1L, Long::sum);
+            GROUP_CLASSES[category.ordinal()]++;
             if (category.cacheable()) {
                 groupsCacheable++;
             }
@@ -258,7 +262,7 @@ public final class HudCacheRuntime {
 
     /** {@return how many classified gui groups landed in {@code category}}. */
     public static synchronized long groupsInClass(HudGroupClass.Category category) {
-        return GROUP_CLASSES.getOrDefault(category, 0L);
+        return category == null ? 0L : GROUP_CLASSES[category.ordinal()];
     }
 
     public static synchronized long groupsClassified() {
@@ -576,13 +580,13 @@ public final class HudCacheRuntime {
                 + " passes=" + s.passesCompleted()
                 + " groupsClassified=" + groupsClassified
                 + " groupsCacheable=" + groupsCacheable
-                + " groupsOver=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.OVER, 0L)
-                + " groupsReplace=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.REPLACE, 0L)
-                + " groupsDepth=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.DEPTH, 0L)
-                + " groupsMask=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.MASK, 0L)
-                + " groupsTarget=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.TARGET, 0L)
-                + " groupsBlend=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.BLEND, 0L)
-                + " groupsNoState=" + GROUP_CLASSES.getOrDefault(HudGroupClass.Category.NO_STATE, 0L)
+                + " groupsOver=" + GROUP_CLASSES[HudGroupClass.Category.OVER.ordinal()]
+                + " groupsReplace=" + GROUP_CLASSES[HudGroupClass.Category.REPLACE.ordinal()]
+                + " groupsDepth=" + GROUP_CLASSES[HudGroupClass.Category.DEPTH.ordinal()]
+                + " groupsMask=" + GROUP_CLASSES[HudGroupClass.Category.MASK.ordinal()]
+                + " groupsTarget=" + GROUP_CLASSES[HudGroupClass.Category.TARGET.ordinal()]
+                + " groupsBlend=" + GROUP_CLASSES[HudGroupClass.Category.BLEND.ordinal()]
+                + " groupsNoState=" + GROUP_CLASSES[HudGroupClass.Category.NO_STATE.ordinal()]
                 + " postAllSkipped=" + postAllSkipped
                 + " postAllCaptured=" + postAllCaptured
                 + " framesHeaded=" + s.framesHeaded()
@@ -622,7 +626,7 @@ public final class HudCacheRuntime {
         ridingBypassFrames = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;
-        GROUP_CLASSES.clear();
+        java.util.Arrays.fill(GROUP_CLASSES, 0L);
         postAllSkipped = 0L;
         postAllCaptured = 0L;
         INVALIDATIONS.clear();
