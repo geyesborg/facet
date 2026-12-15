@@ -53,6 +53,9 @@ class DynamicLightGroup2ContractTest {
      * {@link IFluidHandlerItem} capability provider attached in
      * {@link Item#initCapabilities}. The fluid lives on the item itself, so the provider
      * rebuilt for a copied stack (FluidUtil queries a copy) reports the same contents.
+     * {@code FluidUtil.getFluidContained} itself never reads the tank properties: it
+     * asks the handler to {@code drain(Integer.MAX_VALUE, false)}, so the handler's
+     * drain methods below are the part of the contract that carries the contents.
      */
     private static final class TestFluidContainer extends Item {
         private final FluidStack contained;
@@ -82,12 +85,20 @@ class DynamicLightGroup2ContractTest {
 
                 @Override
                 public FluidStack drain(FluidStack resource, boolean doDrain) {
-                    return null;
+                    if (contained == null || resource == null || !resource.isFluidEqual(contained)) {
+                        return null;
+                    }
+                    return drain(resource.amount, doDrain);
                 }
 
                 @Override
                 public FluidStack drain(int maxDrain, boolean doDrain) {
-                    return null;
+                    if (contained == null || maxDrain <= 0) {
+                        return null;
+                    }
+                    FluidStack drained = contained.copy();
+                    drained.amount = Math.min(maxDrain, contained.amount);
+                    return drained;
                 }
             };
             return new ICapabilityProvider() {
