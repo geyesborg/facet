@@ -1158,11 +1158,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                         int dFlags = desc.flags();
                         double tyMin = SectionDesc.tightMinY(dFlags);
                         double tyMax = SectionDesc.tightMaxY(dFlags);
-                        boolean inFrustum = translucentOnly
-                                ? frustum.intersectsAabb(ox - 1.0, oy + tyMin - 1.0, oz - 1.0,
-                                        ox + 17.0, oy + tyMax + 1.0, oz + 17.0)
-                                : frustum.intersectsAabb(ox, oy + tyMin, oz,
-                                        ox + 16.0, oy + tyMax, oz + 16.0);
+                        // Padded by 1.0 on every side for both cache kinds: the main-pose
+                        // hysteresis above reuses this build while the camera stays within
+                        // 0.75 blocks, so the cull needs the same margin the visibility-graph
+                        // BFS and the region tier already carry, or a section that enters
+                        // the frustum inside that radius stays culled until a rebuild.
+                        boolean inFrustum = frustum.intersectsAabb(
+                                ox - 1.0, oy + tyMin - 1.0, oz - 1.0,
+                                ox + 17.0, oy + tyMax + 1.0, oz + 17.0);
                         if (!inFrustum) {
                             continue;
                         }
