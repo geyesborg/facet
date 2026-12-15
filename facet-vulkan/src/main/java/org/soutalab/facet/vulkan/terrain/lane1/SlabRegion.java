@@ -1,7 +1,5 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
@@ -33,7 +31,13 @@ public final class SlabRegion implements SlabAllocator {
     private final long capacity;
     private final TreeMap<Long, Long> freeRuns = new TreeMap<>(); // offset -> size, ordered by offset
     private final TreeMap<Long, TreeSet<Long>> runsBySize = new TreeMap<>(); // size -> offsets, both ordered
-    private final List<long[]> pendingFrees = new ArrayList<>(); // [offset, size, timelineValue]
+    // Deferred releases as primitive parallel arrays (offset / size / timelineValue),
+    // grown geometrically: the release path runs per slab range of every section
+    // residency teardown, so it must not allocate a long[3] per release.
+    private long[] pendingOffsets = new long[8];
+    private long[] pendingSizes = new long[8];
+    private long[] pendingTimelines = new long[8];
+    private int pendingCount;
     private long usedBytes;
 
     public SlabRegion(long capacityBytes) {
@@ -123,28 +127,39 @@ public final class SlabRegion implements SlabAllocator {
             throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
                     + ") is outside the region of " + capacity + " bytes");
         }
-        pendingFrees.add(new long[]{offset, sizeBytes, timelineValue});
+        if (pendingCount == pendingOffsets.length) {
+            int grown = pendingOffsets.length * 2;
+            pendingOffsets = java.util.Arrays.copyOf(pendingOffsets, grown);
+            pendingSizes = java.util.Arrays.copyOf(pendingSizes, grown);
+            pendingTimelines = java.util.Arrays.copyOf(pendingTimelines, grown);
+        }
+        pendingOffsets[pendingCount] = offset;
+        pendingSizes[pendingCount] = sizeBytes;
+        pendingTimelines[pendingCount] = timelineValue;
+        pendingCount++;
     }
 
     /** Makes every deferred release whose timeline value has completed reusable, coalescing neighbours. */
     public void collectCompleted(long completedTimelineValue) {
-        // The pending list is a bag (its order carries no meaning - each release is
+        // The pending set is a bag (its order carries no meaning - each release is
         // independent and insertRun coalesces by offset), so a completed entry is
-        // removed by swapping the tail into its slot instead of shifting the list.
-        for (int i = pendingFrees.size() - 1; i >= 0; i--) {
-            long[] pending = pendingFrees.get(i);
-            if (pending[2] <= completedTimelineValue) {
-                int last = pendingFrees.size() - 1;
-                pendingFrees.set(i, pendingFrees.get(last));
-                pendingFrees.remove(last);
-                usedBytes -= pending[1];
-                insertRun(pending[0], pending[1]);
+        // removed by swapping the tail into its slot instead of shifting the array.
+        for (int i = pendingCount - 1; i >= 0; i--) {
+            if (pendingTimelines[i] <= completedTimelineValue) {
+                long offset = pendingOffsets[i];
+                long size = pendingSizes[i];
+                int last = --pendingCount;
+                pendingOffsets[i] = pendingOffsets[last];
+                pendingSizes[i] = pendingSizes[last];
+                pendingTimelines[i] = pendingTimelines[last];
+                usedBytes -= size;
+                insertRun(offset, size);
             }
         }
     }
 
     public int pendingFreeCount() {
-        return pendingFrees.size();
+        return pendingCount;
     }
 
     private void insertRun(long offset, long size) {
