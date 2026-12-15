@@ -43,7 +43,11 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("uint sectionCount;   // byte 108"));
         assertTrue(shader.contains("vec3 cameraFrac;     // byte 112"));
         assertTrue(shader.contains("uint regionStride;   // byte 124"));
-        assertTrue(shader.contains("uint counts[13];"));
+        assertTrue(shader.contains("uint counts[15];"));
+        // #1748 S1 census: counters 13/14 count clusters tested / culled in the
+        // main shader's cluster loop (the yield the S1 gate threshold reads).
+        assertTrue(shader.contains("atomicAdd(counts[13], 1u);"));
+        assertTrue(shader.contains("atomicAdd(counts[14], 1u);"));
         // comp-c1-rings + C4: CUTOUT distance rings (axis 2/8/9/11, general 3/10/12)
         // extend the main cull's region layout past the SOLID ring block, with
         // distant (>= 96 blocks) regions 11/12 rendered via the SOLID programs.

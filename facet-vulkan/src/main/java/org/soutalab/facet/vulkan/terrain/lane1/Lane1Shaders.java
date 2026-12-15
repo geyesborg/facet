@@ -266,7 +266,7 @@ public final class Lane1Shaders {
             layout(local_size_x = 64) in;
             layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
             layout(std430, set = 0, binding = 1) writeonly buffer Commands { uint commands[]; };
-            layout(std430, set = 0, binding = 2) buffer Counters { uint counts[13]; };
+            layout(std430, set = 0, binding = 2) buffer Counters { uint counts[15]; };
             layout(set = 0, binding = 3) uniform sampler2D hiZ;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
             layout(std140, set = 0, binding = 5) uniform HiZCullParams {
@@ -403,12 +403,20 @@ public final class Lane1Shaders {
                         uint cb = clusterBounds[clusterIdx];
                         bool visible = true;
                         if ((cb & 0x40000000u) != 0u) {
+                            // #1748 S1 census: counts[13] = valid-bounds clusters the
+                            // frustum/Hi-Z test was applied to, counts[14] = of those,
+                            // the ones judged invisible. The culled/tested ratio is the
+                            // yield the pre-registered S1 gate threshold is set from.
+                            atomicAdd(counts[13], 1u);
                             vec3 cMn = vec3(float(cb & 31u), float((cb >> 5u) & 31u), float((cb >> 10u) & 31u)) - pad;
                             vec3 cMx = vec3(float((cb >> 15u) & 31u), float((cb >> 20u) & 31u), float((cb >> 25u) & 31u)) + pad;
                             if (!fullInside && !frustumVisible(secOrigin + cMn, secOrigin + cMx)) {
                                 visible = false;
                             } else if (hizActive && !hiZVisible(prevOrigin + cMn, prevOrigin + cMx)) {
                                 visible = false;
+                            }
+                            if (!visible) {
+                                atomicAdd(counts[14], 1u);
                             }
                         }
                         if (visible) {
