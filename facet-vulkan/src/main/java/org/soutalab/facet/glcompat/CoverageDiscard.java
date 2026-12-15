@@ -45,6 +45,10 @@ public final class CoverageDiscard {
     public static int mode() {
         if (!GLSMBlend.getBlendMode().isEnabled()) return OFF;
         final var blend = GLSMBlend.getBlendState();
+        // An indexed blend-func/equation write leaves the cache not describing every
+        // buffer (buffer 0 included), so classifying from it could discard fragments
+        // that do contribute. Stay off until an unindexed set makes the cache uniform.
+        if (blend.isFuncUnknown() || blend.isEquationUnknown()) return OFF;
         if (blend.getDstRgb() != GL11.GL_ONE) return ALPHA;
         return blend.getSrcRgb() == GL11.GL_SRC_ALPHA ? RGB_ALPHA : RGB;
     }
