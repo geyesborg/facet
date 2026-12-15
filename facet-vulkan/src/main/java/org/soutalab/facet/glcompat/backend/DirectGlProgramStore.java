@@ -1161,8 +1161,9 @@ final class DirectGlProgramStore {
         if (location < canonicalCount) {
             return location;
         }
-        Integer resolved = rec.gllessHashLocations.get(location);
-        return resolved == null ? -1 : resolved;
+        // The primitive map's default return value is -1, so an absent hash
+        // answers -1 directly (a stored canonical location 0 stays 0).
+        return rec.gllessHashLocations.get(location);
     }
 
     private org.soutalab.facet.vulkan.shader.ModGlslTranslator.UniformMember memberOf(int location) {
