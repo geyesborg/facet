@@ -42,6 +42,13 @@ public final class FacetParticleSpawnBudget {
     private final Map<Integer, Double> rates = new HashMap<>();
     /** Carry per type, in request units: {@code accumulate(rate) - 1} when admitted. */
     private final Map<Integer, Double> carry = new HashMap<>();
+    /**
+     * {@link #isThrottlingAnything()}'s answer, settled by {@link #configure} - the only writer of
+     * {@link #defaultRate} and {@link #rates}. The spawn seat asks it on every spawn request, so it is
+     * a field read rather than a rebuild of {@link #throttledTypes()} (a list, an iterator and a sort
+     * per spawn, with the throttle off).
+     */
+    private boolean throttling;
 
     private long requested;
     private long admitted;
@@ -69,6 +76,7 @@ public final class FacetParticleSpawnBudget {
                 }
             }
         }
+        this.throttling = this.defaultRate < 1.0 || !throttledTypes().isEmpty();
         this.carry.clear();
     }
 
@@ -147,7 +155,7 @@ public final class FacetParticleSpawnBudget {
     }
 
     public boolean isThrottlingAnything() {
-        return defaultRate < 1.0 || !throttledTypes().isEmpty();
+        return throttling;
     }
 
     /** {@return one line for diagnostics: the win, per-type drops and the effective default}. */
