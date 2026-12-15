@@ -14,8 +14,8 @@ import org.soutalab.facet.glcompat.capture.GlFn;
 
 /**
  * Issue #1822 (GL compat silent divergence): glPopAttrib(GL_COLOR_BUFFER_BIT) resets every
- * draw buffer's blend equation and colour mask to the values saved at the push. The GLSM
- * stack saves only the unindexed (buffer 0) value, and the restore re-issued the equation
+ * draw buffer's blend function, blend equation and colour mask to the values saved at
+ * the push. The GLSM stack saves only the unindexed (buffer 0) value, and the restore re-issued the equation
  * and mask only when that cached value moved, so an indexed write for a buffer above 0
  * inside the push/pop survived the pop in the executor's per-buffer records.
  *
@@ -33,6 +33,10 @@ final class DirectGlIndexedStateAttribPopContractTest {
     private static final int MAX = 0x8008;
     private static final int GL_TRUE = 1;
     private static final int GL_FALSE = 0;
+    private static final int GL_ZERO = 0;
+    private static final int GL_ONE = 1;
+    private static final int SRC_ALPHA = 0x0302;
+    private static final int ONE_MINUS_SRC_ALPHA = 0x0303;
 
     @Test
     void popAttribUndoesAnIndexedBlendEquationWrittenInsideThePush() throws Exception {
@@ -113,6 +117,60 @@ final class DirectGlIndexedStateAttribPopContractTest {
             call("glColorMask", GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
             tracker().blendEquation(FUNC_ADD);
             tracker().colorMask(true, true, true, true);
+            uninstallEntry();
+        }
+    }
+
+    @Test
+    void popAttribUndoesAnIndexedBlendFuncWrittenInsideThePush() throws Exception {
+        assertTrue(GLStateManager.isCachingEnabled(), "the GLSM cache must be live for this contract");
+        installEntry();
+        boolean pushed = false;
+        try {
+            call("glBlendFunc", GL_ONE, GL_ZERO);
+            call("glPushAttrib", GL_COLOR_BUFFER_BIT);
+            pushed = true;
+            call("glBlendFuncSeparatei", 2, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+            assertArrayEquals(new int[]{SRC_ALPHA, ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO},
+                    tracker().blendFuncForBuffer(2), "the indexed factors are recorded");
+            pushed = false;
+            call("glPopAttrib");
+            assertArrayEquals(new int[]{GL_ONE, GL_ZERO, GL_ONE, GL_ZERO},
+                    tracker().blendFuncForBuffer(2),
+                    "glPopAttrib must reset buffer 2 to the factors saved at the push");
+        } finally {
+            if (pushed) call("glPopAttrib");
+            call("glBlendFunc", GL_ONE, GL_ZERO);
+            // Direct broadcast so a failing run cannot leak a per-buffer record.
+            tracker().blendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
+            uninstallEntry();
+        }
+    }
+
+    @Test
+    void popAttribKeepsIndexedBlendFuncWrittenBeforeThePush() throws Exception {
+        assertTrue(GLStateManager.isCachingEnabled(), "the GLSM cache must be live for this contract");
+        installEntry();
+        boolean pushed = false;
+        try {
+            call("glBlendFunc", GL_ONE, GL_ZERO);
+            call("glBlendFuncSeparatei", 2, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+
+            // Nothing inside: the pop restores exactly what the push saved.
+            call("glPushAttrib", GL_COLOR_BUFFER_BIT);
+            call("glPopAttrib");
+            assertArrayEquals(new int[]{SRC_ALPHA, ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO},
+                    tracker().blendFuncForBuffer(2),
+                    "the push saved buffer 2's indexed factors; the pop must not overwrite them");
+
+            // The cache is still stale after the pop: a matching unindexed set still broadcasts.
+            call("glBlendFunc", GL_ONE, GL_ZERO);
+            assertArrayEquals(new int[]{GL_ONE, GL_ZERO, GL_ONE, GL_ZERO},
+                    tracker().blendFuncForBuffer(2));
+        } finally {
+            if (pushed) call("glPopAttrib");
+            call("glBlendFunc", GL_ONE, GL_ZERO);
+            tracker().blendFuncSeparate(GL_ONE, GL_ZERO, GL_ONE, GL_ZERO);
             uninstallEntry();
         }
     }

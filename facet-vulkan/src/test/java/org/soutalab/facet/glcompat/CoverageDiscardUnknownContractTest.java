@@ -51,7 +51,7 @@ class CoverageDiscardUnknownContractTest {
         GLSMBlend.getBlendState().setAll(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA,
                 GL11.GL_ONE, GL11.GL_ZERO);
         assertNotEquals(CoverageDiscard.OFF, CoverageDiscard.mode());
-        GLSMBlend.getBlendState().setFuncUnknownState();
+        GLSMBlend.getBlendState().setFuncUnknownState(0);
         assertEquals(CoverageDiscard.OFF, CoverageDiscard.mode(),
                 "stale cached factors must not classify the coverage discard");
     }
