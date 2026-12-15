@@ -233,7 +233,15 @@ final class DirectGlRecords {
         DirectGlShaderCompiler.CompiledProgram compiled;
         final Map<String, Integer> uniformLocations = new HashMap<>();
         /** GL-less name hash -> canonical location, built beside {@code uniformLocations} at link. */
-        final Map<Integer, Integer> gllessHashLocations = new HashMap<>();
+        final Int2IntOpenHashMap gllessHashLocations = newGllessHashLocations();
+
+        private static Int2IntOpenHashMap newGllessHashLocations() {
+            // Canonical location 0 is a legitimate stored value, so absence must not
+            // read as 0: the primitive map answers -1 for a missing hash.
+            Int2IntOpenHashMap map = new Int2IntOpenHashMap();
+            map.defaultReturnValue(-1);
+            return map;
+        }
         final Map<String, Integer> attribLocations = new HashMap<>();
         /** Packed uniform values, laid out at the compiled block's member offsets. */
         ByteBuffer uniformBlock;
