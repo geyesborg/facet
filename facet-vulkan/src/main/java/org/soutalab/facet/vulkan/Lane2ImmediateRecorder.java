@@ -2157,6 +2157,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     final it.unimi.dsi.fastutil.ints.Int2IntLinkedOpenHashMap shaderProgramRefusedPrograms =
             new it.unimi.dsi.fastutil.ints.Int2IntLinkedOpenHashMap();
 
+    /**
+     * The {@link #shaderProgramRefusedIds} key of each refused (program, format) pair, built on the pair's first
+     * refusal. The refusal seat runs once per batch drawn under a mod's bound program, and concatenating the same
+     * key for each of them allocated (and re-hashed) a fresh String per batch. The text is a pure function of the
+     * pair, so the cached instance is exactly the key the concatenation would have built.
+     */
+    final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<String> shaderProgramRefusedKeys =
+            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+
     /** Per target: batches dropped at a frame boundary because no pass ran for that identity (BH-15). */
     final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap unflushedTargetDroppedByTarget =
             new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
@@ -14402,12 +14411,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             System.out.println("[Facet] FACET_ENTITY_REFUSED_SITE" + entityFrames);
         }
-        String programKey = boundProgram + "/fmt" + formatId;
+        String programKey = facet$programRefusalKey(boundProgram, formatId);
         Integer seenCount = this.shaderProgramRefusedIds.get(programKey);
         this.shaderProgramRefusedIds.put(programKey,
                 Integer.valueOf(seenCount == null ? 1 : seenCount.intValue() + 1));
-        this.shaderProgramRefusedPrograms.put(boundProgram,
-                this.shaderProgramRefusedPrograms.get(boundProgram) + 1);
+        // One probe instead of get + put; the map's default return value is 0, so an absent
+        // program starts at 1 exactly as get(...) + 1 did, and an existing entry keeps its
+        // insertion position (neither form moves it).
+        this.shaderProgramRefusedPrograms.addTo(boundProgram, 1);
         if (seenCount == null) {
             System.out.println("[Facet] FACET_SHADER_PROGRAM_REFUSED program=" + boundProgram
                     + " format=" + formatId
@@ -14424,6 +14435,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.lastRefusalCustomProgram = true;
         this.immediateStatistics.noteShaderProgramRefusals();
         this.immediateStatistics.noteRefusedBeforeAppend();
+    }
+
+
+    /** {@return the census key {@code "<program>/fmt<format>"} for the pair}, concatenated on its first refusal only. */
+    String facet$programRefusalKey(int boundProgram, int formatId) {
+        long pair = ((long) boundProgram << 32) | (formatId & 0xFFFFFFFFL);
+        String key = this.shaderProgramRefusedKeys.get(pair);
+        if (key == null) {
+            key = boundProgram + "/fmt" + formatId;
+            this.shaderProgramRefusedKeys.put(pair, key);
+        }
+        return key;
     }
 
 
