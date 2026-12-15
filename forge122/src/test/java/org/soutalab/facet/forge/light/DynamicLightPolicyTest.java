@@ -91,6 +91,52 @@ class DynamicLightPolicyTest {
     }
 
     @Test
+    void overrideLookupsAllocateNothingPerGatherQuestion() {
+        // The gather asks itemOverride for every carried stack and
+        // entityOverride for every in-range entity, every frame. Building
+        // the "key@meta" lookup string per question taxed that path even
+        // with no overrides configured, which is the default.
+        java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
+                "per-thread allocation accounting needs the com.sun.management bean");
+        com.sun.management.ThreadMXBean accounting = (com.sun.management.ThreadMXBean) threads;
+        org.junit.jupiter.api.Assumptions.assumeTrue(accounting.isThreadAllocatedMemorySupported()
+                && accounting.isThreadAllocatedMemoryEnabled(), "per-thread allocation accounting is off");
+
+        DynamicLightPolicy unconfigured = DynamicLightPolicy.allEnabled();
+        DynamicLightPolicy configured = DynamicLightPolicy.of(true, true, true, true, true,
+                List.of("examplemod:gem@3=12", "examplemod:gem=7"),
+                List.of("minecraft:blaze=14"));
+        long thread = Thread.currentThread().threadId();
+        int questions = 100_000;
+        long answers = 0;
+        for (int i = 0; i < questions; i++) {
+            answers += unconfigured.itemOverride("minecraft:torch", 0);
+            answers += unconfigured.entityOverride("minecraft:zombie");
+            answers += configured.itemOverride("examplemod:gem", 3);
+            answers += configured.itemOverride("examplemod:gem", 5);
+            answers += configured.entityOverride("minecraft:blaze");
+        }
+        long before = accounting.getThreadAllocatedBytes(thread);
+        for (int i = 0; i < questions; i++) {
+            answers += unconfigured.itemOverride("minecraft:torch", 0);
+            answers += unconfigured.entityOverride("minecraft:zombie");
+            answers += configured.itemOverride("examplemod:gem", 3);
+            answers += configured.itemOverride("examplemod:gem", 5);
+            answers += configured.entityOverride("minecraft:blaze");
+        }
+        long allocated = accounting.getThreadAllocatedBytes(thread) - before;
+
+        assertEquals(2L * questions * (-1 - 1 + 12 + 7 + 14), answers,
+                "the answers are the configured levels, allocation-free or not");
+        // A per-question lookup string would cost at least 16 bytes per
+        // question (1.6 MB here); the bound only leaves room for the
+        // accounting calls themselves.
+        assertTrue(allocated < 64 * 1024, "the lookups allocated " + allocated + " bytes over "
+                + questions + " questions");
+    }
+
+    @Test
     void tintedEncodingNeverCollidesWithTheOtherRecordKinds() {
         // Minecraft sources ride red exactly -1 and added coloured sources
         // ride red >= 0; the tinted encoding must stay clear of both, and the
