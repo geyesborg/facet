@@ -28572,11 +28572,20 @@ this.frame.frameBufferOpen = false;
             this.frame.commandState.endPass();
             facet$resetOpenPassFormats();
         }
+        // The recording ends here, as at the adapter's frame finish: whatever records next is a
+        // new recording, so Tier-A streams armed into this one stop being issuable.
+        this.recordingEpoch++;
         try {
             this.frame.facet$finishFrameBuffer();
         } finally {
             org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(
                     org.soutalab.facet.vulkan.pack.ShaderPackRuntime.SeatCloseReason.BOUNDARY);
+            // Withdraw the Lane 3 publication with the buffer, as the adapter's finish does. A
+            // mid-frame submit (the idle wait behind an F2 screenshot's readback) left the bridge
+            // answering the ended buffer, so the sink saw a frame and never reopened one: the next
+            // direct-GL draw recorded a barrier into a buffer that was not recording, and the
+            // driver crashed (VUID-vkCmdPipelineBarrier-commandBuffer-recording).
+            DirectGlFrameBridge.unbindFrame();
         }
         return true;
     }
