@@ -2363,7 +2363,7 @@ final class DirectGlDrawAssembler {
      * vertex numbers, so its callers pass GL_UNSIGNED_INT as the type.
      */
     private long activeRestartValue(int indexType) {
-        java.util.Set<Integer> caps = this.shell.stateTracker.enabledCaps;
+        it.unimi.dsi.fastutil.ints.IntSet caps = this.shell.stateTracker.enabledCaps;
         if (caps.contains(GL_PRIMITIVE_RESTART_FIXED_INDEX)) {
             return switch (indexType) {
                 case GL_UNSIGNED_BYTE -> 0xFFL;

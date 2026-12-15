@@ -9,10 +9,10 @@ import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Map;
-import java.util.Set;
 import org.joml.Matrix4f;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
@@ -62,13 +62,18 @@ public final class DirectGlStateTracker {
     private final float[] excursionModelView = new float[16];
     private final float[] excursionProjection = new float[16];
 
-    final Set<Integer> enabledCaps = new HashSet<>();
-    final Map<Integer, Set<Integer>> enabledCapsIndexed = new HashMap<>();
+    // Primitive enable sets: stateKey() and pushExtendedState() probe enabledCaps
+    // on every direct-GL draw, and the GL capability constants sit outside the
+    // Integer cache, so the boxed HashSet these replaced allocated a key object
+    // per probe (boxedmap2 census, 2026-12-15; the bound-FBO seat went primitive
+    // the same way in PR #1777).
+    final IntOpenHashSet enabledCaps = new IntOpenHashSet();
+    final Int2ObjectOpenHashMap<IntOpenHashSet> enabledCapsIndexed = new Int2ObjectOpenHashMap<>();
     // Indexed-enable exceptions/default (q-1164): enabledCaps is the index-0 seat,
     // indexedCapDefault is the broadcast a scalar enable/disable leaves for other
     // indices, and the two maps hold per-index exceptions recorded after it.
-    final Map<Integer, Set<Integer>> disabledCapsIndexed = new HashMap<>();
-    final Set<Integer> indexedCapDefault = new HashSet<>();
+    final Int2ObjectOpenHashMap<IntOpenHashSet> disabledCapsIndexed = new Int2ObjectOpenHashMap<>();
+    final IntOpenHashSet indexedCapDefault = new IntOpenHashSet();
     int blendSrcRgb = 1, blendDstRgb = 0, blendSrcAlpha = 1, blendDstAlpha = 0; // GL_ONE, GL_ZERO
     int blendEquationRgb = 0x8006, blendEquationAlpha = 0x8006; // GL_FUNC_ADD
     final float[] blendColor = {0f, 0f, 0f, 0f};
@@ -711,11 +716,11 @@ public final class DirectGlStateTracker {
     }
 
     private static boolean hasBlendExceptionAboveBufferZero(
-            Map<Integer, Set<Integer>> exceptions) {
+            Int2ObjectOpenHashMap<IntOpenHashSet> exceptions) {
         if (exceptions.isEmpty()) {
             return false;
         }
-        Set<Integer> blend = exceptions.get(GL_BLEND);
+        IntOpenHashSet blend = exceptions.get(GL_BLEND);
         if (blend == null) {
             return false;
         }
@@ -829,16 +834,26 @@ public final class DirectGlStateTracker {
 
     public void enablei(int cap, int index) {
         if (index < 0) return;
-        this.enabledCapsIndexed.computeIfAbsent(cap, key -> new HashSet<>()).add(index);
-        Set<Integer> off = this.disabledCapsIndexed.get(cap);
+        IntOpenHashSet on = this.enabledCapsIndexed.get(cap);
+        if (on == null) {
+            on = new IntOpenHashSet();
+            this.enabledCapsIndexed.put(cap, on);
+        }
+        on.add(index);
+        IntOpenHashSet off = this.disabledCapsIndexed.get(cap);
         if (off != null) off.remove(index);
         if (index == 0) this.enabledCaps.add(cap);
     }
 
     public void disablei(int cap, int index) {
         if (index < 0) return;
-        this.disabledCapsIndexed.computeIfAbsent(cap, key -> new HashSet<>()).add(index);
-        Set<Integer> on = this.enabledCapsIndexed.get(cap);
+        IntOpenHashSet off = this.disabledCapsIndexed.get(cap);
+        if (off == null) {
+            off = new IntOpenHashSet();
+            this.disabledCapsIndexed.put(cap, off);
+        }
+        off.add(index);
+        IntOpenHashSet on = this.enabledCapsIndexed.get(cap);
         if (on != null) on.remove(index);
         if (index == 0) this.enabledCaps.remove(cap);
     }
@@ -846,9 +861,9 @@ public final class DirectGlStateTracker {
     public boolean isEnabledIndexed(int cap, int index) {
         if (index < 0) return false;
         if (index == 0) return this.enabledCaps.contains(cap);
-        Set<Integer> on = this.enabledCapsIndexed.get(cap);
+        IntOpenHashSet on = this.enabledCapsIndexed.get(cap);
         if (on != null && on.contains(index)) return true;
-        Set<Integer> off = this.disabledCapsIndexed.get(cap);
+        IntOpenHashSet off = this.disabledCapsIndexed.get(cap);
         if (off != null && off.contains(index)) return false;
         return this.indexedCapDefault.contains(cap);
     }
