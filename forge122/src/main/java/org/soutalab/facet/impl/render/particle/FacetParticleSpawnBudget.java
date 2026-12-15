@@ -1,11 +1,13 @@
 package org.soutalab.facet.impl.render.particle;
 
+import it.unimi.dsi.fastutil.ints.Int2DoubleMap;
+import it.unimi.dsi.fastutil.ints.Int2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 
 /**
  * Per-type particle spawn throttling (issue #429 section 12).
@@ -38,10 +40,17 @@ public final class FacetParticleSpawnBudget {
 
     /** Spawn requests admitted at most once per tick per type, whatever the rate, is not a rule here. */
     private double defaultRate = 1.0;
-    /** Per-type rates; a type without an entry takes {@link #defaultRate}. */
-    private final Map<Integer, Double> rates = new HashMap<>();
+    /**
+     * Per-type rates; a type without an entry takes {@link #defaultRate}. Primitive maps throughout:
+     * {@link #allow} runs on every spawn request while throttling, and boxed
+     * {@code HashMap<Integer, Double>} probes plus a {@code TreeMap} counter lookup allocated on that
+     * path (the carry's {@code Double} every request, the id's {@code Integer} for mod ids above the
+     * cache), contradicting the no-allocation contract above. Rates are clamped to 0..1 on the way
+     * in, so -1 is a safe absent sentinel; the carry's absent value is its natural 0.
+     */
+    private final Int2DoubleOpenHashMap rates = new Int2DoubleOpenHashMap();
     /** Carry per type, in request units: {@code accumulate(rate) - 1} when admitted. */
-    private final Map<Integer, Double> carry = new HashMap<>();
+    private final Int2DoubleOpenHashMap carry = new Int2DoubleOpenHashMap();
     /**
      * {@link #isThrottlingAnything()}'s answer, settled by {@link #configure} - the only writer of
      * {@link #defaultRate} and {@link #rates}. The spawn seat asks it on every spawn request, so it is
@@ -53,12 +62,16 @@ public final class FacetParticleSpawnBudget {
     private long requested;
     private long admitted;
     private long dropped;
-    private final Map<Integer, long[]> perTypeCounters = new TreeMap<>();
+    private final Int2ObjectOpenHashMap<long[]> perTypeCounters = new Int2ObjectOpenHashMap<>();
+
+    public FacetParticleSpawnBudget() {
+        rates.defaultReturnValue(-1.0);
+    }
 
     /** {@return the rate a type is throttled at: its override, else the default}. */
     public double rateFor(int particleId) {
-        Double rate = rates.get(particleId);
-        return rate == null ? defaultRate : rate;
+        double rate = rates.get(particleId);
+        return rate < 0.0 ? defaultRate : rate;
     }
 
     /**
@@ -72,7 +85,7 @@ public final class FacetParticleSpawnBudget {
         if (perType != null) {
             for (Map.Entry<Integer, Double> entry : perType.entrySet()) {
                 if (entry.getKey() != null && entry.getValue() != null) {
-                    this.rates.put(entry.getKey(), clamp(entry.getValue()));
+                    this.rates.put(entry.getKey().intValue(), clamp(entry.getValue()));
                 }
             }
         }
@@ -94,7 +107,7 @@ public final class FacetParticleSpawnBudget {
             note(particleId, false);
             return false;
         }
-        double next = carry.getOrDefault(particleId, 0.0) + rate;
+        double next = carry.get(particleId) + rate;
         if (next >= 1.0) {
             carry.put(particleId, next - 1.0);
             admitted++;
@@ -108,8 +121,19 @@ public final class FacetParticleSpawnBudget {
     }
 
     private void note(int particleId, boolean admit) {
-        long[] counters = perTypeCounters.computeIfAbsent(particleId, id -> new long[2]);
+        long[] counters = perTypeCounters.get(particleId);
+        if (counters == null) {
+            counters = new long[2];
+            perTypeCounters.put(particleId, counters);
+        }
         counters[admit ? 0 : 1]++;
+    }
+
+    /** Counter ids in ascending order; the diagnostics reads sort here so the spawn path never does. */
+    private int[] sortedCounterIds() {
+        int[] ids = perTypeCounters.keySet().toIntArray();
+        Arrays.sort(ids);
+        return ids;
     }
 
     /** Drops the counters and carries but keeps the configuration; a leg reads a clean window with this. */
@@ -136,8 +160,8 @@ public final class FacetParticleSpawnBudget {
     /** {@return the particle ids with traffic, each as {admitted, dropped}}, ordered by id}. */
     public Map<Integer, long[]> perType() {
         Map<Integer, long[]> copy = new LinkedHashMap<>();
-        for (Map.Entry<Integer, long[]> entry : perTypeCounters.entrySet()) {
-            copy.put(entry.getKey(), entry.getValue().clone());
+        for (int id : sortedCounterIds()) {
+            copy.put(id, perTypeCounters.get(id).clone());
         }
         return copy;
     }
@@ -145,9 +169,9 @@ public final class FacetParticleSpawnBudget {
     /** {@return the ids whose rate is below 1 (the configured overrides)}, ordered by id}. */
     public List<Integer> throttledTypes() {
         List<Integer> ids = new ArrayList<>();
-        for (Map.Entry<Integer, Double> entry : rates.entrySet()) {
-            if (entry.getValue() != null && entry.getValue() < 1.0) {
-                ids.add(entry.getKey());
+        for (Int2DoubleMap.Entry entry : rates.int2DoubleEntrySet()) {
+            if (entry.getDoubleValue() < 1.0) {
+                ids.add(entry.getIntKey());
             }
         }
         ids.sort(Integer::compareTo);
@@ -168,13 +192,13 @@ public final class FacetParticleSpawnBudget {
         if (!perTypeCounters.isEmpty()) {
             text.append(" types=");
             boolean first = true;
-            for (Map.Entry<Integer, long[]> entry : perTypeCounters.entrySet()) {
+            for (int id : sortedCounterIds()) {
                 if (!first) {
                     text.append(',');
                 }
                 first = false;
-                text.append(entry.getKey()).append(':').append(entry.getValue()[0]).append('/')
-                        .append(entry.getValue()[1]);
+                long[] counters = perTypeCounters.get(id);
+                text.append(id).append(':').append(counters[0]).append('/').append(counters[1]);
             }
         }
         return text.toString();
