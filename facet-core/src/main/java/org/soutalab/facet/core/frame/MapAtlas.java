@@ -1,0 +1,160 @@
+package org.soutalab.facet.core.frame;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Aggregation seat for map textures (issue #429 section 2, q-facet-v040-1505).
+ *
+ * <p>Vanilla gives every map its own 128x128 dynamic texture, so a wall of
+ * item-frame maps costs one texture bind and one upload stream per map. This
+ * atlas packs all live maps into one fixed-grid texture: each map id owns a
+ * slot until it is released, a slot's UV rect never moves while owned, and a
+ * per-slot version counter tells the renderer exactly which tiles need a
+ * re-upload after their map data changes. The class is device-free: pixel
+ * storage and GPU upload live in the renderer seat that consumes the slot
+ * and version state recorded here.
+ *
+ * <p>Deterministic: the lowest free slot is always handed out first, so a
+ * released-and-reacquired map reuses the same slot when nothing else took it.
+ */
+public final class MapAtlas {
+    /** Vanilla map texture edge length in pixels. */
+    public static final int TILE_PIXELS = 128;
+
+    private final int tilesPerRow;
+    private final int capacity;
+    private final int[] slotByFreeList;
+    private int freeCount;
+    private final Map<Integer, Integer> slotByMap = new HashMap<>();
+    private final int[] versionBySlot;
+    private final boolean[] dirtyBySlot;
+
+    public MapAtlas(int tilesPerRow) {
+        if (tilesPerRow <= 0) {
+            throw new IllegalArgumentException("tilesPerRow must be positive: " + tilesPerRow);
+        }
+        this.tilesPerRow = tilesPerRow;
+        this.capacity = tilesPerRow * tilesPerRow;
+        this.slotByFreeList = new int[capacity];
+        // Reverse fill so the lowest slot is popped first.
+        for (int s = 0; s < capacity; s++) {
+            slotByFreeList[s] = capacity - 1 - s;
+        }
+        this.freeCount = capacity;
+        this.versionBySlot = new int[capacity];
+        this.dirtyBySlot = new boolean[capacity];
+    }
+
+    /** Default atlas: 16x16 tiles, a 2048x2048 texture holding 256 maps. */
+    public static MapAtlas createDefault() {
+        return new MapAtlas(16);
+    }
+
+    public int capacity() {
+        return capacity;
+    }
+
+    public int liveCount() {
+        return slotByMap.size();
+    }
+
+    /** Atlas edge length in pixels. */
+    public int atlasPixels() {
+        return tilesPerRow * TILE_PIXELS;
+    }
+
+    /**
+     * Returns the slot owned by {@code mapId}, allocating the lowest free
+     * slot on first use, or -1 when the atlas is full (the caller then falls
+     * back to the per-map texture path; no existing slot is evicted, so UVs
+     * of live maps never move).
+     */
+    public int acquire(int mapId) {
+        Integer owned = slotByMap.get(mapId);
+        if (owned != null) {
+            return owned;
+        }
+        if (freeCount == 0) {
+            return -1;
+        }
+        int slot = slotByFreeList[--freeCount];
+        slotByMap.put(mapId, slot);
+        versionBySlot[slot]++;
+        dirtyBySlot[slot] = true;
+        return slot;
+    }
+
+    /** Releases the map's slot, or does nothing when the map owns none. */
+    public void release(int mapId) {
+        Integer slot = slotByMap.remove(mapId);
+        if (slot == null) {
+            return;
+        }
+        dirtyBySlot[slot] = false;
+        slotByFreeList[freeCount++] = slot;
+    }
+
+    /** The slot owned by {@code mapId}, or -1 when it owns none. */
+    public int slotOf(int mapId) {
+        return slotByMap.getOrDefault(mapId, -1);
+    }
+
+    /** Pixel x origin of the slot's tile inside the atlas. */
+    public int slotPixelX(int slot) {
+        return (slot % tilesPerRow) * TILE_PIXELS;
+    }
+
+    /** Pixel y origin of the slot's tile inside the atlas. */
+    public int slotPixelY(int slot) {
+        return (slot / tilesPerRow) * TILE_PIXELS;
+    }
+
+    /**
+     * UV rect of the slot's tile as {u0, v0, u1, v1}, inset by half a tile
+     * texel on each side so bilinear sampling at the tile edge never bleeds
+     * into a neighbouring map.
+     */
+    public float[] slotUv(int slot) {
+        float atlas = atlasPixels();
+        float inset = 0.5f / atlas;
+        float u0 = slotPixelX(slot) / atlas;
+        float v0 = slotPixelY(slot) / atlas;
+        float u1 = (slotPixelX(slot) + TILE_PIXELS) / atlas;
+        float v1 = (slotPixelY(slot) + TILE_PIXELS) / atlas;
+        return new float[]{u0 + inset, v0 + inset, u1 - inset, v1 - inset};
+    }
+
+    /** Records that the map's pixels changed and must be re-uploaded. */
+    public void markDirty(int mapId) {
+        int slot = slotOf(mapId);
+        if (slot >= 0) {
+            versionBySlot[slot]++;
+            dirtyBySlot[slot] = true;
+        }
+    }
+
+    /** Monotonic upload version of a slot; changes exactly when its tile does. */
+    public int version(int slot) {
+        return versionBySlot[slot];
+    }
+
+    public boolean isDirty(int slot) {
+        return dirtyBySlot[slot];
+    }
+
+    /** Clears the dirty flag after the renderer uploaded the slot's tile. */
+    public void clearDirty(int slot) {
+        dirtyBySlot[slot] = false;
+    }
+
+    /** Drops every map (resource reload): all slots free, versions keep counting. */
+    public void clear() {
+        slotByMap.clear();
+        freeCount = 0;
+        for (int s = capacity - 1; s >= 0; s--) {
+            slotByFreeList[freeCount++] = s;
+            dirtyBySlot[s] = false;
+        }
+    }
+}

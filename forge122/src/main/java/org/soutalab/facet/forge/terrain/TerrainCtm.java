@@ -78,7 +78,7 @@ final class TerrainCtm {
         int z = snapshot.sectionZ() * 16 + i / size % size - 1;
         int[] pattern = patternCoords(dir, x, y, z);
         int[] patternOpposite = patternCoords(dir & ~1, x, y, z);
-        int[] linked = linkedCoords(state, x, y, z);
+        int[] linked = linkedCoords(snapshot, data, i, state, x, y, z);
         var query = new CtmResolver.FaceQuery(spriteNames.apply(original), blockNames.apply(state),
                 faceName(dir), snapshot.ctmBiome(i), y, 0, x, y, z, dir, 0,
                 pattern[0], pattern[1], linked[0], linked[1], linked[2],
@@ -108,19 +108,27 @@ final class TerrainCtm {
     /**
      * The representative coordinate a {@code linked=true} rule reads instead
      * of the block's own position (the grammar's BlockOrientation rules).
-     * Only the cases decidable from the block name + legacy meta this seat
-     * already carries are applied: a double plant's upper half reads its
-     * lower half, and a bed's foot reads its head. The remaining original
-     * case — tracing a crossed-squares column (render type 1) down to its
-     * base — needs the block's render shape, which this seat does not have;
-     * those blocks keep their own position (recorded as a residual in
-     * issue #429, not silently approximated).
+     * The cases decidable at this seat are applied: a double plant's upper
+     * half reads its lower half, a bed's foot reads its head, and a
+     * crossed-squares block (render type 1) reads the base of its column.
+     * The render shape the crossed-squares case needs comes from the baked
+     * model quads this seat already carries through {@link BlockFaceData}
+     * (the same source {@code faceHasTexture} reads): a state is crossed
+     * squares when one of its unculled general quads spans a vertical
+     * diagonal plane. Issue #429 q-facet-v040-1504.
      */
-    private int[] linkedCoords(int state, int x, int y, int z) {
+    int[] linkedCoords(WorldSectionSnapshot snapshot, BlockFaceData data, int i,
+                       int state, int x, int y, int z) {
         String name = blockNames.apply(state);
         int meta = blockMetadata.applyAsInt(state);
         if ("minecraft:double_plant".equals(name) && (meta & 8) != 0) {
             return new int[]{x, y - 1, z};
+        }
+        if (isCrossedSquares(snapshot, data, i, state)) {
+            int base = columnBase(snapshot, i,
+                    below -> !data.isAir(below) && sameBlock(state, below));
+            int size = WorldSectionSnapshot.SIZE;
+            return new int[]{x, y - (i - base) / (size * size), z};
         }
         if ("minecraft:bed".equals(name)) {
             if ((meta & 8) != 0) {
@@ -136,6 +144,66 @@ final class TerrainCtm {
             };
         }
         return new int[]{x, y, z};
+    }
+
+    private final java.util.Map<Integer, Boolean> crossedSquaresByState = new java.util.HashMap<>();
+
+    /** Whether the state's baked model is the crossed-squares (render type 1) form. */
+    private boolean isCrossedSquares(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int state) {
+        Boolean cached = crossedSquaresByState.get(state);
+        if (cached != null) {
+            return cached;
+        }
+        boolean dynamic = data.isDynamicModel(state);
+        int count = dynamic ? snapshot.dynamicQuadCount(i) : data.generalQuadCount(state);
+        boolean crossed = false;
+        var quad = new BlockFaceData.ModelQuadView();
+        for (int q = 0; q < count && !crossed; q++) {
+            if (dynamic) {
+                snapshot.readDynamicQuad(i, q, quad);
+            } else {
+                data.readGeneralQuad(state, q, quad);
+            }
+            crossed = quad.cullFace < 0 && isCrossedSquaresQuad(quad.positions);
+        }
+        crossedSquaresByState.put(state, crossed);
+        return crossed;
+    }
+
+    /**
+     * A crossed-squares quad lies on a vertical diagonal plane: its corners
+     * span most of the cell on all three axes. Axis-planar quads (cube faces,
+     * slab tops) always leave one axis range near zero.
+     */
+    static boolean isCrossedSquaresQuad(float[] positions) {
+        float minX = Float.MAX_VALUE, maxX = -Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        float minZ = Float.MAX_VALUE, maxZ = -Float.MAX_VALUE;
+        for (int c = 0; c < 4; c++) {
+            minX = Math.min(minX, positions[c * 3]);
+            maxX = Math.max(maxX, positions[c * 3]);
+            minY = Math.min(minY, positions[c * 3 + 1]);
+            maxY = Math.max(maxY, positions[c * 3 + 1]);
+            minZ = Math.min(minZ, positions[c * 3 + 2]);
+            maxZ = Math.max(maxZ, positions[c * 3 + 2]);
+        }
+        return maxX - minX > 0.5f && maxY - minY > 0.5f && maxZ - minZ > 0.5f;
+    }
+
+    /**
+     * Walks down from snapshot index {@code i} while the cell below continues
+     * the column, and returns the base cell's index. The snapshot's first
+     * real cell layer is local y = 1 (index plane {@code SIZE * SIZE}), so
+     * the walk never leaves the snapshot.
+     */
+    static int columnBase(WorldSectionSnapshot snapshot, int i,
+                          java.util.function.IntPredicate continuesColumn) {
+        int plane = WorldSectionSnapshot.SIZE * WorldSectionSnapshot.SIZE;
+        int base = i;
+        while (base >= plane * 2 && continuesColumn.test(snapshot.stateAt(base - plane))) {
+            base -= plane;
+        }
+        return base;
     }
 
     private int neighbours(WorldSectionSnapshot snapshot, BlockFaceData data, ScannedCtmRule scanned,
