@@ -187,7 +187,7 @@ public final class GLSMBlend {
         } else {
             rejectExitCapture();
             EXECUTOR.colorMaski(index, red, green, blue, alpha);
-            ctx().colorMask.setMaskUnknownState();
+            ctx().colorMask.setMaskUnknownState(ctx().attribDepth);
         }
     }
 
@@ -281,8 +281,12 @@ public final class GLSMBlend {
      * equations no longer describe every buffer, so the next unindexed set must broadcast. */
     public static void glBlendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
         rejectExitCapture();
+        // The batch does not record the equation per draw (see applyBlendEquation); draining
+        // here also moves the batch generation, so a popAttrib that re-broadcasts the restored
+        // equations over this write drains the draws made under it first.
+        beforeUncapturedStateChange();
         EXECUTOR.blendEquationSeparatei(buf, modeRGB, modeAlpha);
-        ctx().blendState.setEquationUnknownState();
+        ctx().blendState.setEquationUnknownState(ctx().attribDepth);
     }
 
     /**

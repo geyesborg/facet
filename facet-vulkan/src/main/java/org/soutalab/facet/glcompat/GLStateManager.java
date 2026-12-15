@@ -1938,6 +1938,10 @@ public class GLStateManager {
             applyRestoredState(set, blendSnapshotted);
         } finally {
             glCtx.poppingAttributes = prevPoppingAttributes;
+            // Indexed state the pop did not re-broadcast (not in the popped set, or held by an
+            // override) persists into the outer level, as GL leaves it.
+            glCtx.blendState.clampEquationUnknownDepth(glCtx.attribDepth);
+            glCtx.colorMask.clampMaskUnknownDepth(glCtx.attribDepth);
         }
 
         postBlendChangeIfMoved(glCtx, (set.restore & StateSet.R_BLEND) != 0,
@@ -2038,14 +2042,23 @@ public class GLStateManager {
                     issueBlendFunc(blend);
                     blend.clearFuncUnknownState();
                 }
-                if ((changed & StateSet.R_BLEND) != 0) {
-                    EXECUTOR.blendEquationSeparate(blend.getEquationRgb(), blend.getEquationAlpha());
-                    EXECUTOR.blendColor(blend.getBlendColorR(), blend.getBlendColorG(), blend.getBlendColorB(), blend.getBlendColorA());
-                }
+            }
+            // An indexed equation write inside the popped level left buffers the cache does not
+            // hold: GL's pop resets them all, so broadcast even when the cached pair is unchanged.
+            if ((changed & StateSet.R_BLEND) != 0 || blend.isEquationUnknownAbove(glCtx.attribDepth)) {
+                EXECUTOR.blendEquationSeparate(blend.getEquationRgb(), blend.getEquationAlpha());
+                blend.clearEquationUnknownState();
+            }
+            // glBlendColor has no indexed form; only a changed value needs re-issuing.
+            if ((changed & StateSet.R_BLEND) != 0) {
+                EXECUTOR.blendColor(blend.getBlendColorR(), blend.getBlendColorG(), blend.getBlendColorB(), blend.getBlendColorA());
             }
         }
-        if (restoreChanged(restore, changed, StateSet.R_COLOR_MASK) && !isDepthColorOverridden()) {
+        if ((restore & StateSet.R_COLOR_MASK) != 0
+                && ((changed & StateSet.R_COLOR_MASK) != 0 || glCtx.colorMask.isMaskUnknownAbove(glCtx.attribDepth))
+                && !isDepthColorOverridden()) {
             EXECUTOR.colorMask(glCtx.colorMask.red, glCtx.colorMask.green, glCtx.colorMask.blue, glCtx.colorMask.alpha);
+            glCtx.colorMask.clearMaskUnknownState();
         }
         if (restoreChanged(restore, changed, StateSet.R_CLEAR_COLOR)) {
             EXECUTOR.clearColor(glCtx.clearColor.getRed(), glCtx.clearColor.getGreen(), glCtx.clearColor.getBlue(), glCtx.clearColor.getAlpha());

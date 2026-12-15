@@ -18,7 +18,8 @@ public final class BlendStateStack extends BlendState implements CowStateStack<B
     protected final BlendState[] stack;
     private final CowDepths cow = new CowDepths(StateSet.R_BLEND);
     private boolean funcUnknown;
-    private boolean equationUnknown;
+    /** Attrib depth at which the cached equations went stale, or -1 while they hold for every buffer. */
+    private int equationUnknownDepth = -1;
 
      private VanillaStateLayer<BlendState> vanillaLayer;
 
@@ -73,17 +74,31 @@ public final class BlendStateStack extends BlendState implements CowStateStack<B
     }
 
     /** Marks the cached equations stale after an indexed write the cache does not hold,
-     * so the next unindexed glBlendEquation(Separate) reaches the executor and broadcasts. */
-    public void setEquationUnknownState() {
-        equationUnknown = true;
+     * so the next unindexed glBlendEquation(Separate) reaches the executor and broadcasts.
+     * {@code attribDepth} is the attrib depth of the write; an already-stale cache keeps the
+     * outer depth it went stale at. */
+    public void setEquationUnknownState(int attribDepth) {
+        if (equationUnknownDepth < 0) equationUnknownDepth = attribDepth;
     }
 
     public void clearEquationUnknownState() {
-        equationUnknown = false;
+        equationUnknownDepth = -1;
     }
 
     public boolean isEquationUnknown() {
-        return equationUnknown;
+        return equationUnknownDepth >= 0;
+    }
+
+    /** Whether the equations went stale inside a level deeper than {@code attribDepth}: a pop
+     * back to it must broadcast the restored equations, since GL's pop resets every buffer to
+     * the push-time value and the cache was uniform at that push. */
+    public boolean isEquationUnknownAbove(int attribDepth) {
+        return equationUnknownDepth > attribDepth;
+    }
+
+    /** After a pop to {@code attribDepth}: a staleness that survived it now belongs to that level. */
+    public void clampEquationUnknownDepth(int attribDepth) {
+        if (equationUnknownDepth > attribDepth) equationUnknownDepth = attribDepth;
     }
 
     public BlendState readEffective(BlendState out) {
