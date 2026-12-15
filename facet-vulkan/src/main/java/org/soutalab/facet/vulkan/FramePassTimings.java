@@ -1111,60 +1111,88 @@ public final class FramePassTimings {
     }
 
     private static void noteWorldSectionBegin(String pass) {
-        if (pass == null || pass.isEmpty()) {
+        if (pass == null) {
             return;
         }
-        char first = pass.charAt(0);
-        if (first != 's' && first != 'e' && first != 'p' && first != 'c'
-                && first != 'h' && first != 'w' && first != 'b') {
-            return;
-        }
-        switch (pass) {
-            case "sky" -> WORLD_SECTION_DEPTH[SECTION_SKY]++;
-            case "entities" -> WORLD_SECTION_DEPTH[SECTION_ENTITIES]++;
-            case "particles", "particlesLit" -> WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
-            case "clouds" -> WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
-            case "hand" -> WORLD_SECTION_DEPTH[SECTION_HAND]++;
-            case "weather" -> WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
-            case "blockEntities" -> WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
-            case "wpDestroyProgress" -> WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
-            case "wpWorldBorder" -> WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
-            case "wpRenderLast" -> WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
-            case "skySunset" -> SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
-            case "skySun" -> SKY_SUB_DEPTH[SKY_SUB_SUN]++;
-            case "skyMoon" -> SKY_SUB_DEPTH[SKY_SUB_MOON]++;
-            case "skyStars" -> SKY_SUB_DEPTH[SKY_SUB_STARS]++;
-            case "skyVoid" -> SKY_SUB_DEPTH[SKY_SUB_VOID]++;
+        switch (pass.length()) {
+            case 3 -> {
+                if (pass == "sky" || "sky".equals(pass)) WORLD_SECTION_DEPTH[SECTION_SKY]++;
+            }
+            case 4 -> {
+                if (pass == "hand" || "hand".equals(pass)) WORLD_SECTION_DEPTH[SECTION_HAND]++;
+            }
+            case 6 -> {
+                if (pass == "clouds" || "clouds".equals(pass)) WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
+                else if (pass == "skySun" || "skySun".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_SUN]++;
+            }
+            case 7 -> {
+                if (pass == "weather" || "weather".equals(pass)) WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
+                else if (pass == "skyMoon" || "skyMoon".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_MOON]++;
+                else if (pass == "skyVoid" || "skyVoid".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_VOID]++;
+            }
+            case 8 -> {
+                if (pass == "entities" || "entities".equals(pass)) WORLD_SECTION_DEPTH[SECTION_ENTITIES]++;
+                else if (pass == "skyStars" || "skyStars".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_STARS]++;
+            }
+            case 9 -> {
+                if (pass == "particles" || "particles".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
+                else if (pass == "skySunset" || "skySunset".equals(pass)) SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
+            }
+            case 12 -> {
+                if (pass == "particlesLit" || "particlesLit".equals(pass)) WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
+                else if (pass == "wpRenderLast" || "wpRenderLast".equals(pass)) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
+            }
+            case 13 -> {
+                if (pass == "blockEntities" || "blockEntities".equals(pass)) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
+                else if (pass == "wpWorldBorder" || "wpWorldBorder".equals(pass)) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
+            }
+            case 17 -> {
+                if (pass == "wpDestroyProgress" || "wpDestroyProgress".equals(pass)) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
+            }
             default -> {
             }
         }
     }
 
     private static void noteWorldSectionEnd(String pass) {
-        if (pass == null || pass.isEmpty()) {
+        if (pass == null) {
             return;
         }
-        char first = pass.charAt(0);
-        if (first != 's' && first != 'e' && first != 'p' && first != 'c'
-                && first != 'h' && first != 'w' && first != 'b') {
-            return;
-        }
-        switch (pass) {
-            case "sky" -> { if (WORLD_SECTION_DEPTH[SECTION_SKY] > 0) WORLD_SECTION_DEPTH[SECTION_SKY]--; }
-            case "entities" -> { if (WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITIES]--; }
-            case "particles", "particlesLit" -> { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
-            case "clouds" -> { if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--; }
-            case "hand" -> { if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--; }
-            case "weather" -> { if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--; }
-            case "blockEntities" -> { if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--; }
-            case "wpDestroyProgress" -> { if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--; }
-            case "wpWorldBorder" -> { if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--; }
-            case "wpRenderLast" -> { if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--; }
-            case "skySunset" -> { if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--; }
-            case "skySun" -> { if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--; }
-            case "skyMoon" -> { if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--; }
-            case "skyStars" -> { if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--; }
-            case "skyVoid" -> { if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--; }
+        switch (pass.length()) {
+            case 3 -> {
+                if (pass == "sky" || "sky".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_SKY] > 0) WORLD_SECTION_DEPTH[SECTION_SKY]--; }
+            }
+            case 4 -> {
+                if (pass == "hand" || "hand".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--; }
+            }
+            case 6 -> {
+                if (pass == "clouds" || "clouds".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--; }
+                else if (pass == "skySun" || "skySun".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--; }
+            }
+            case 7 -> {
+                if (pass == "weather" || "weather".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--; }
+                else if (pass == "skyMoon" || "skyMoon".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--; }
+                else if (pass == "skyVoid" || "skyVoid".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--; }
+            }
+            case 8 -> {
+                if (pass == "entities" || "entities".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITIES]--; }
+                else if (pass == "skyStars" || "skyStars".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--; }
+            }
+            case 9 -> {
+                if (pass == "particles" || "particles".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
+                else if (pass == "skySunset" || "skySunset".equals(pass)) { if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--; }
+            }
+            case 12 -> {
+                if (pass == "particlesLit" || "particlesLit".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
+                else if (pass == "wpRenderLast" || "wpRenderLast".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--; }
+            }
+            case 13 -> {
+                if (pass == "blockEntities" || "blockEntities".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--; }
+                else if (pass == "wpWorldBorder" || "wpWorldBorder".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--; }
+            }
+            case 17 -> {
+                if (pass == "wpDestroyProgress" || "wpDestroyProgress".equals(pass)) { if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--; }
+            }
             default -> {
             }
         }

@@ -70,9 +70,9 @@ public final class Lane3ArmCensus {
 
     /** Frame records retained for pairing; older records fold into the closed aggregates. */
     private static final int MAX_FRAME_RECORDS = 128;
+    private static final int RING_MASK = MAX_FRAME_RECORDS - 1;
 
-    private static final java.util.LinkedHashMap<Long, FrameRec> FRAMES =
-            new java.util.LinkedHashMap<Long, FrameRec>();
+    private static final FrameRec[] RING = new FrameRec[MAX_FRAME_RECORDS];
 
     private static long draws;
     private static long ndcKnownDraws;
@@ -98,7 +98,7 @@ public final class Lane3ArmCensus {
 
     /** One frame's pairing record: draws, first-draw state, clear, submit, present. */
     static final class FrameRec {
-        final long frameId;
+        long frameId;
         long mainDraws;
         boolean firstStateTaken;
         boolean depthTest;
@@ -130,29 +130,53 @@ public final class Lane3ArmCensus {
         FrameRec(long frameId) {
             this.frameId = frameId;
         }
+
+        void reset(long newFrameId) {
+            this.frameId = newFrameId;
+            this.mainDraws = 0;
+            this.depthTest = false;
+            this.depthFunc = 0;
+            this.cullMode = 0;
+            this.frontFace = 0;
+            this.colorWriteMask = 0;
+            this.blendEnabled = false;
+            this.ndcMinX = 0f;
+            this.ndcMinY = 0f;
+            this.ndcMaxX = 0f;
+            this.ndcMaxY = 0f;
+            this.ndcAny = false;
+            this.recordImage = 0L;
+            this.clearDeferredHere = false;
+            this.clearConsumer = null;
+            this.clearBeforeFirstMain = false;
+            this.openerOpened = false;
+            this.submitted = false;
+            this.presented = false;
+            this.presentedImage = 0L;
+            this.linesPrinted = 0;
+            this.linesSuppressed = 0;
+        }
     }
 
-    private static long lastFrameId = Long.MIN_VALUE;
-    private static FrameRec lastFrameRec;
-
     private static FrameRec rec(long frameId) {
-        if (frameId == lastFrameId && lastFrameRec != null) {
-            return lastFrameRec;
+        int idx = (int) (frameId & RING_MASK);
+        FrameRec slot = RING[idx];
+        if (slot != null && slot.frameId == frameId) {
+            return slot;
         }
-        FrameRec rec = FRAMES.get(frameId);
-        if (rec == null) {
-            rec = new FrameRec(frameId);
-            FRAMES.put(frameId, rec);
-            while (FRAMES.size() > MAX_FRAME_RECORDS) {
-                java.util.Iterator<FrameRec> it = FRAMES.values().iterator();
-                FrameRec eldest = it.next();
-                it.remove();
-                foldClosed(eldest);
-            }
+        if (slot == null) {
+            slot = new FrameRec(frameId);
+            RING[idx] = slot;
+            return slot;
         }
-        lastFrameId = frameId;
-        lastFrameRec = rec;
-        return rec;
+        foldClosed(slot);
+        if (slot == lastFrameWithMain) {
+            slot = new FrameRec(frameId);
+            RING[idx] = slot;
+        } else {
+            slot.reset(frameId);
+        }
+        return slot;
     }
 
     private static void foldClosed(FrameRec rec) {
@@ -319,7 +343,10 @@ public final class Lane3ArmCensus {
         long openerSubmitted = closedOpenerSubmitted;
         long openerNotSubmitted = 0;
         long clearUnconsumed = closedClearUnconsumedFrames;
-        for (FrameRec rec : FRAMES.values()) {
+        for (FrameRec rec : RING) {
+            if (rec == null) {
+                continue;
+            }
             if (rec.mainDraws > 0) {
                 framesWithMain++;
                 if (rec.submitted) {
@@ -388,9 +415,7 @@ public final class Lane3ArmCensus {
 
     /** Test-only reset: the census is process-wide, so a test starts clean. */
     static void resetForTest() {
-        FRAMES.clear();
-        lastFrameId = Long.MIN_VALUE;
-        lastFrameRec = null;
+        java.util.Arrays.fill(RING, null);
         draws = 0;
         ndcKnownDraws = 0;
         ndcUnknownDraws = 0;

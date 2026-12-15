@@ -153,11 +153,24 @@ public abstract class WorldVertexBufferUploaderMixin {
      */
     private static final java.util.Map<String, Integer> facet$emptyUploads =
             java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<String, Integer>());
+    private static final int[] facet$emptyUploadsNoScreen = new int[64];
 
     private static void facet$noteEmptyUpload(int formatId, int mode) {
         String screen;
         try {
             net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            if (mc != null && mc.currentScreen == null && formatId >= 0 && formatId < 8 && mode >= 0 && mode < 8) {
+                int slot = (formatId << 3) | mode;
+                int count = ++facet$emptyUploadsNoScreen[slot];
+                if (count == 1 || count == 10 || count == 100 || count == 1000 || count == 10000) {
+                    System.out.println("[Facet] FACET_EMPTY_UPLOAD fmt=" + formatId + " screen=none mode=" + mode
+                            + " count=" + count
+                            + " (a finished batch with no vertices: it is never offered to the backend, so it leaves no"
+                            + " group and no refusal - this line is the only place it can be seen)"
+                            + " callers=[" + facet$drawCallers() + "]");
+                }
+                return;
+            }
             screen = mc == null || mc.currentScreen == null ? "none"
                     : mc.currentScreen.getClass().getSimpleName();
         } catch (RuntimeException | LinkageError error) {

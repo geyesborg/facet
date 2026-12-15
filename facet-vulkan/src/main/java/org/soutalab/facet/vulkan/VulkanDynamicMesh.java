@@ -994,18 +994,11 @@ public final class VulkanDynamicMesh {
      * the degenerate ones (0, negative, 16 itself).
      */
     static long facet$sliceAlignmentFor(int stride) {
-        long alignment = 16L;
-        if (stride > 0) {
-            long g = alignment;
-            long b = stride;
-            while (b != 0L) {
-                long r = g % b;
-                g = b;
-                b = r;
-            }
-            alignment = alignment / g * stride;
+        if (stride <= 0) {
+            return 16L;
         }
-        return alignment;
+        int tz = Integer.numberOfTrailingZeros(stride);
+        return tz >= 4 ? (long) stride : ((long) stride) << (4 - tz);
     }
 
     /**

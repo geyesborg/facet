@@ -1,8 +1,9 @@
 package org.soutalab.facet.vulkan;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Consumer;
 
 import org.soutalab.facet.core.FacetDebugFlags;
@@ -111,52 +112,62 @@ final class FullFrameRenderThread {
         }
     }
 
-    private final ArrayDeque<DeferredFramePacket> queue = new ArrayDeque<>(MAX_IN_FLIGHT + 1);
-    private final boolean[] slotOwnedByWorker = new boolean[FrameSubmissionScheduler.FRAME_SLOTS];
-    private Thread worker;
-    private boolean workerBusy;
-    private boolean workerWaiting;
-    private int producerWaiters;
+    private static final int RING_SIZE = 8;
+    private static final int RING_MASK = RING_SIZE - 1;
+    private static final long WORKER_SPIN_NANOS = 800_000L;
+
+    private final DeferredFramePacket[] ring = new DeferredFramePacket[RING_SIZE];
+    private final AtomicIntegerArray slotOwned = new AtomicIntegerArray(FrameSubmissionScheduler.FRAME_SLOTS);
+    private volatile long tail;
+    private volatile long head;
+    private volatile Thread worker;
+    private volatile boolean workerParked;
+    private volatile Thread producerWaitingThread;
     private volatile boolean closed;
     private volatile Throwable lastError;
 
     long packetsSubmitted;
-    long packetsExecuted;
+    volatile long packetsExecuted;
     long midFrameBailouts;
     long awaitIdleCalls;
     long slotBackpressureWaits;
-    long workerBusyNanos;
+    volatile long workerBusyNanos;
 
-    synchronized boolean isSlotOwnedByWorker(int slot) {
-        if (slot < 0 || slot >= this.slotOwnedByWorker.length) {
+    boolean isSlotOwnedByWorker(int slot) {
+        if (slot < 0 || slot >= this.slotOwned.length()) {
             return false;
         }
-        return this.slotOwnedByWorker[slot];
+        return this.slotOwned.get(slot) != 0;
     }
 
-    synchronized void awaitSlotAvailable(int slot) {
-        if (slot < 0 || slot >= this.slotOwnedByWorker.length) {
+    void awaitSlotAvailable(int slot) {
+        if (slot < 0 || slot >= this.slotOwned.length() || this.slotOwned.get(slot) == 0) {
             return;
         }
         boolean waited = false;
-        while (!this.closed && this.slotOwnedByWorker[slot]) {
+        int spins = 0;
+        while (!this.closed && this.slotOwned.get(slot) != 0) {
             if (!waited) {
                 this.slotBackpressureWaits++;
                 waited = true;
             }
-            this.producerWaiters++;
-            try {
-                this.wait(5L);
-            } catch (InterruptedException interrupted) {
+            if (++spins < 64) {
+                Thread.onSpinWait();
+                continue;
+            }
+            this.producerWaitingThread = Thread.currentThread();
+            if (!this.closed && this.slotOwned.get(slot) != 0) {
+                LockSupport.parkNanos(5_000_000L);
+            }
+            this.producerWaitingThread = null;
+            if (Thread.interrupted()) {
                 Thread.currentThread().interrupt();
                 return;
-            } finally {
-                this.producerWaiters--;
             }
         }
     }
 
-    synchronized void submit(DeferredFramePacket packet) {
+    void submit(DeferredFramePacket packet) {
         if (packet == null) {
             return;
         }
@@ -164,57 +175,51 @@ final class FullFrameRenderThread {
             packet.executor.accept(packet);
             return;
         }
-        ensureWorkerStartedLocked();
-        boolean waited = false;
-        while (!this.closed && (this.queue.size() + (this.workerBusy ? 1 : 0)) >= MAX_IN_FLIGHT) {
-            if (!waited) {
-                this.slotBackpressureWaits++;
-                waited = true;
-            }
-            this.producerWaiters++;
-            try {
-                this.wait(5L);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                break;
-            } finally {
-                this.producerWaiters--;
-            }
+        Thread w = this.worker;
+        if (w == null) {
+            w = ensureWorkerStarted();
         }
-        if (packet.slot >= 0 && packet.slot < this.slotOwnedByWorker.length) {
-            while (!this.closed && this.slotOwnedByWorker[packet.slot]) {
-                this.producerWaiters++;
-                try {
-                    this.wait(5L);
-                } catch (InterruptedException interrupted) {
+        long t = this.tail;
+        if ((t - this.head) >= MAX_IN_FLIGHT) {
+            boolean waited = false;
+            int spins = 0;
+            while (!this.closed && (t - this.head) >= MAX_IN_FLIGHT) {
+                if (!waited) {
+                    this.slotBackpressureWaits++;
+                    waited = true;
+                }
+                if (++spins < 64) {
+                    Thread.onSpinWait();
+                    continue;
+                }
+                this.producerWaitingThread = Thread.currentThread();
+                if (!this.closed && (t - this.head) >= MAX_IN_FLIGHT) {
+                    LockSupport.parkNanos(5_000_000L);
+                }
+                this.producerWaitingThread = null;
+                if (Thread.interrupted()) {
                     Thread.currentThread().interrupt();
                     break;
-                } finally {
-                    this.producerWaiters--;
                 }
             }
-            this.slotOwnedByWorker[packet.slot] = true;
         }
-        this.queue.addLast(packet);
+        if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
+            if (this.slotOwned.get(packet.slot) != 0) {
+                awaitSlotAvailable(packet.slot);
+            }
+            this.slotOwned.set(packet.slot, 1);
+        }
+        this.ring[(int) (t & RING_MASK)] = packet;
         this.packetsSubmitted++;
-        if (this.workerWaiting) {
-            this.notifyAll();
+        this.tail = t + 1L;
+        if (this.workerParked) {
+            LockSupport.unpark(w);
         }
     }
 
-    synchronized void awaitIdle() {
+    void awaitIdle() {
         this.awaitIdleCalls++;
-        while (!this.queue.isEmpty() || this.workerBusy) {
-            this.producerWaiters++;
-            try {
-                this.wait(5L);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                break;
-            } finally {
-                this.producerWaiters--;
-            }
-        }
+        awaitIdleQuiet();
         Throwable error = this.lastError;
         this.lastError = null;
         if (error instanceof RuntimeException runtime) {
@@ -228,8 +233,8 @@ final class FullFrameRenderThread {
         }
     }
 
-    synchronized boolean isIdle() {
-        return this.queue.isEmpty() && !this.workerBusy;
+    boolean isIdle() {
+        return this.head == this.tail;
     }
 
     boolean isCurrentThreadWorker() {
@@ -237,19 +242,11 @@ final class FullFrameRenderThread {
     }
 
     void close() {
-        Thread toJoin;
-        synchronized (this) {
-            while (!this.queue.isEmpty() || this.workerBusy) {
-                try {
-                    this.wait(5L);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    break;
-                }
-            }
-            this.closed = true;
-            this.notifyAll();
-            toJoin = this.worker;
+        awaitIdleQuiet();
+        this.closed = true;
+        Thread toJoin = this.worker;
+        if (toJoin != null) {
+            LockSupport.unpark(toJoin);
         }
         if (toJoin != null && toJoin != Thread.currentThread()) {
             try {
@@ -260,7 +257,26 @@ final class FullFrameRenderThread {
         }
     }
 
-    synchronized String describe() {
+    private void awaitIdleQuiet() {
+        int spins = 0;
+        while (this.head != this.tail) {
+            if (++spins < 64) {
+                Thread.onSpinWait();
+                continue;
+            }
+            this.producerWaitingThread = Thread.currentThread();
+            if (this.head != this.tail) {
+                LockSupport.parkNanos(5_000_000L);
+            }
+            this.producerWaitingThread = null;
+            if (Thread.interrupted()) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
+    String describe() {
         return "fullFrameAsync[enabled=" + ENABLED
                 + " submitted=" + this.packetsSubmitted
                 + " executed=" + this.packetsExecuted
@@ -271,68 +287,67 @@ final class FullFrameRenderThread {
                 + "]";
     }
 
-    private void ensureWorkerStartedLocked() {
-        if (this.worker != null) {
-            return;
+    private synchronized Thread ensureWorkerStarted() {
+        Thread existing = this.worker;
+        if (existing != null) {
+            return existing;
         }
         Thread t = new Thread(this::runLoop, "Facet-FullFrameRender");
         t.setDaemon(true);
         t.setPriority(Math.min(Thread.MAX_PRIORITY, Thread.NORM_PRIORITY + 1));
         this.worker = t;
         t.start();
+        return t;
     }
 
     private void runLoop() {
-        DeferredFramePacket finished = null;
-        long finishedElapsed = 0L;
-        Throwable finishedError = null;
+        long currentHead = this.head;
         while (true) {
-            DeferredFramePacket packet;
-            synchronized (this) {
-                if (finished != null) {
-                    if (finished.slot >= 0 && finished.slot < this.slotOwnedByWorker.length) {
-                        this.slotOwnedByWorker[finished.slot] = false;
-                    }
-                    this.workerBusy = false;
-                    this.packetsExecuted++;
-                    this.workerBusyNanos += finishedElapsed;
-                    if (finishedError != null && this.lastError == null) {
-                        this.lastError = finishedError;
-                    }
-                    if (this.producerWaiters > 0) {
-                        this.notifyAll();
-                    }
-                    finished = null;
-                    finishedError = null;
-                }
-                while (this.queue.isEmpty() && !this.closed) {
-                    this.workerWaiting = true;
-                    try {
-                        this.wait();
-                    } catch (InterruptedException interrupted) {
-                        if (this.closed) {
-                            return;
-                        }
-                    } finally {
-                        this.workerWaiting = false;
-                    }
-                }
-                if (this.queue.isEmpty() && this.closed) {
+            if (this.tail == currentHead) {
+                if (this.closed) {
                     return;
                 }
-                packet = this.queue.pollFirst();
-                this.workerBusy = true;
+                long spinStart = System.nanoTime();
+                int iter = 0;
+                while (this.tail == currentHead && !this.closed) {
+                    Thread.onSpinWait();
+                    if ((++iter & 63) == 0 && (System.nanoTime() - spinStart) >= WORKER_SPIN_NANOS) {
+                        this.workerParked = true;
+                        if (this.tail == currentHead && !this.closed) {
+                            LockSupport.park();
+                        }
+                        this.workerParked = false;
+                        spinStart = System.nanoTime();
+                    }
+                }
+                if (this.tail == currentHead && this.closed) {
+                    return;
+                }
             }
+            int idx = (int) (currentHead & RING_MASK);
+            DeferredFramePacket packet = this.ring[idx];
+            this.ring[idx] = null;
             long started = System.nanoTime();
             Throwable caught = null;
             try {
                 packet.executor.accept(packet);
-            } catch (Throwable t) {
-                caught = t;
-            } finally {
-                finished = packet;
-                finishedElapsed = System.nanoTime() - started;
-                finishedError = caught;
+            } catch (Throwable error) {
+                caught = error;
+            }
+            long elapsed = System.nanoTime() - started;
+            if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
+                this.slotOwned.set(packet.slot, 0);
+            }
+            this.packetsExecuted++;
+            this.workerBusyNanos += elapsed;
+            if (caught != null && this.lastError == null) {
+                this.lastError = caught;
+            }
+            currentHead++;
+            this.head = currentHead;
+            Thread waiter = this.producerWaitingThread;
+            if (waiter != null) {
+                LockSupport.unpark(waiter);
             }
         }
     }
