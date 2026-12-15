@@ -69,6 +69,9 @@ class VideoSettingsConsumerWiringTest {
             "chunkBuilderThreads", "animateOnlyVisibleTextures", "paceToRefresh",
             "useIdleFrameCap", "unfocusedFrameLimit", "idleFrameLimit", "idleDelaySeconds",
             "enableDynamicLights",
+            "dynamicLightOwnHand", "dynamicLightOtherPlayers", "dynamicLightDroppedItems",
+            "dynamicLightMobs", "dynamicLightBurning",
+            "dynamicLightItemOverrides", "dynamicLightEntityOverrides", "coloredLightsMode",
             "uploadBudget", "recordsRingSlotMiB",
             "presentMode", "swapchainImages",
             "greedyMeshing",
@@ -79,8 +82,14 @@ class VideoSettingsConsumerWiringTest {
             "shaderPack", "shaderPackOptionOverrides",
             "fontSupersample", "fontFilter", "fontFile");
 
-    /** Fields edited through the shader pack section rather than an option entry. */
-    private static final List<String> PACK_INTERNAL_FIELDS = List.of("shaderPack", "shaderPackOptionOverrides");
+    /**
+     * Fields edited outside the option entries: the shader pack section's two,
+     * and the issue #1752 group-3 modpack override lists, which are string
+     * lists a pack author edits in the config file itself (no option-entry
+     * type edits a string list, and a per-entry screen would serve nobody).
+     */
+    private static final List<String> PACK_INTERNAL_FIELDS = List.of("shaderPack", "shaderPackOptionOverrides",
+            "dynamicLightItemOverrides", "dynamicLightEntityOverrides");
 
     /** Fields retired by the redesign because nothing consumed them. */
     private static final List<String> RETIRED_FIELDS = List.of(
