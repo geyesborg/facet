@@ -4000,9 +4000,29 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         drawPass(stream, kind, layer, null);
     }
 
+    /**
+     * q-facet-v040-1875: whether the GPU-cull indirect draw must be suppressed.
+     * While {@code submitTerrainWorkerPass} captures a pass for the terrain
+     * worker, only CPU-emitted draws exist as data ({@code sinkDraw} packs
+     * them into {@code workerCapturePacked}); a GPU-cull draw has no packed
+     * representation in {@link TerrainWorkerPacket}, and the capture stream's
+     * command buffer is the caller's primary buffer outside any rendering
+     * scope with no pipeline bound, so issuing
+     * {@code vkCmdDrawIndexedIndirectCount} there segfaulted in RADV
+     * (hs_err on main 57b606075, libvulkan_radeon.so+0x1a3f49). During
+     * capture the GPU-cull draw is therefore dropped, exactly as the CPU
+     * sink drops its Vulkan emission while capturing.
+     */
+    static boolean suppressGpuCullDrawDuringCapture(boolean workerCaptureActive) {
+        return workerCaptureActive;
+    }
+
     @Override
     public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer,
                          TerrainStageProgram program) {
+        if (suppressGpuCullDrawDuringCapture(workerCaptureActive)) {
+            return;
+        }
         if (!context.drawIndirectCountEnabled()) {
             return;
         }
