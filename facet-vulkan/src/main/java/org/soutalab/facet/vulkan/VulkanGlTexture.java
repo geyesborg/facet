@@ -971,24 +971,56 @@ public final class VulkanGlTexture {
     }
 
     /**
-     * Records a layout transition that an image's owner (such as {@link GllessFrameTarget} on a shared depth image)
-     * recorded directly into {@code commandBuffer}, so published wrappers over the same {@code VkImage} stay in step
-     * and do not emit a stale {@code oldLayout} barrier ({@code VUID-VkImageMemoryBarrier-oldLayout-01197}).
+     * Records a layout transition that an image's owner (such as {@link GllessFrameTarget} on the frame colour
+     * image or a shared depth image) recorded directly into {@code commandBuffer}, so published wrappers over the
+     * same {@code VkImage} stay in step and do not emit a stale {@code oldLayout} barrier
+     * ({@code VUID-VkImageMemoryBarrier-oldLayout-01197}) or skip a needed sampling transition
+     * ({@code VUID-vkCmdDrawIndexed-imageLayout-00344}).
      */
     static void noteExternalForeignLayout(VkCommandBuffer commandBuffer, long image, int newLayout) {
-        if (commandBuffer == null || commandBuffer.address() == 0L || image == 0L) {
+        if (commandBuffer == null) {
+            return;
+        }
+        noteExternalForeignLayout(commandBuffer.address(), image, newLayout);
+    }
+
+    /**
+     * Command-address form of {@link #noteExternalForeignLayout(VkCommandBuffer, long, int)}, device-free so
+     * unit tests can drive the owner-to-ledger sync directly without a native {@code VkCommandBuffer}.
+     */
+    static void noteExternalForeignLayout(long commandBuffer, long image, int newLayout) {
+        if (commandBuffer == 0L || image == 0L) {
             return;
         }
         synchronized (VulkanGlTexture.class) {
             if (!FOREIGN_STATES.containsKey(image)) {
                 return;
             }
-            long address = commandBuffer.address();
-            int oldLayout = recordingLayoutOf(address, image);
+            int oldLayout = recordingLayoutOf(commandBuffer, image);
             if (oldLayout == newLayout) {
                 return;
             }
-            noteForeignTransition(address, image, oldLayout, newLayout);
+            noteForeignTransition(commandBuffer, image, oldLayout, newLayout);
+        }
+    }
+
+    /**
+     * Records a confirmed layout transition that already reached the queue outside an open layout recording
+     * (for example a pre-recorded composed-present blit returning the frame colour image to
+     * {@link GllessFrameTarget#COLOR_RENDER_LAYOUT}), so published wrappers see the image's true resting layout
+     * on the next frame instead of a stale {@code SHADER_READ_ONLY_OPTIMAL}.
+     */
+    static void noteExternalConfirmedForeignLayout(long image, int newLayout) {
+        if (image == 0L) {
+            return;
+        }
+        synchronized (VulkanGlTexture.class) {
+            ForeignLayoutState state = FOREIGN_STATES.get(image);
+            if (state == null || state.confirmed == newLayout) {
+                return;
+            }
+            state.confirmed = newLayout;
+            foreignLayoutEpoch++;
         }
     }
 

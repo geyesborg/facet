@@ -746,6 +746,27 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * Records where the frame colour image has been moved to by a barrier in {@code command}, keeping both
+     * this target's tracked layout and any published {@link VulkanGlTexture} foreign-layout ledger in step
+     * (the frame-colour counterpart to {@link Pair#depthLayout(VkCommandBuffer, int)}).
+     */
+    void noteColorImageLayout(VkCommandBuffer command, int layout) {
+        facet$noteColorImageLayout(command == null ? 0L : command.address(), layout);
+    }
+
+    /**
+     * Command-address form of {@link #noteColorImageLayout(VkCommandBuffer, int)}, device-free so contract
+     * tests can execute the production sync path without a native {@code VkCommandBuffer}.
+     */
+    void facet$noteColorImageLayout(long commandBuffer, int layout) {
+        this.colorImageLayout = layout;
+        long image = colorImage();
+        if (commandBuffer != 0L && image != VK_NULL_HANDLE) {
+            VulkanGlTexture.noteExternalForeignLayout(commandBuffer, image, layout);
+        }
+    }
+
+    /**
      * Borrows the next swapchain image from {@code engine} as this frame's colour target.
      * <p>
      * On success the borrowed image becomes what {@link #colorImage()} / {@link #colorView()} answer, the
@@ -1083,7 +1104,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;
-            this.colorImageLayout = COLOR_RENDER_LAYOUT;
+            noteColorImageLayout(commandBuffer, COLOR_RENDER_LAYOUT);
             this.depthImageLayout = DEPTH_RENDER_LAYOUT;
         }
         applyGameClears(commandBuffer);
@@ -1801,6 +1822,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, CONSUMER_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, null, null, barriers);
+            if (color) {
+                VulkanGlTexture.noteExternalForeignLayout(command, colorImage(), DEPTH_TRANSFER_LAYOUT);
+            }
         }
     }
 
@@ -1926,6 +1950,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                     0, null, null, barriers);
+            if (color) {
+                VulkanGlTexture.noteExternalForeignLayout(command, colorImage(), COLOR_RENDER_LAYOUT);
+            }
         }
     }
 
@@ -1945,7 +1972,14 @@ public final class GllessFrameTarget implements FrameImageTarget {
     public void recordReleaseBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, true);
-            this.colorImageLayout = COLOR_RENDER_LAYOUT;
+            // recordLayoutBarriers(command, true) is a visibility-only memory barrier when the image is
+            // already in COLOR_RENDER_LAYOUT and emits no image layout transition. Do not overwrite a
+            // non-render layout (such as SHADER_READ_ONLY_OPTIMAL left by a published-texture sampling pass
+            // while a deferred release was owed), or the following acquire will falsely take the
+            // self-transition fast path and skip the transition back to COLOR_RENDER_LAYOUT.
+            if (this.colorImageLayout == COLOR_RENDER_LAYOUT) {
+                noteColorImageLayout(commandBuffer, COLOR_RENDER_LAYOUT);
+            }
         }
         // Colour and depth both stay in their render layouts across windows: moving either to GENERAL and
         // back at every window would resolve its tile compression (DCC/CCS, HiZ) each time on the hardware
@@ -3322,7 +3356,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
             // The barrier above is the move, so this is where the tracked record of it belongs -
             // the same placement Pair.recordAcquire keeps for its own record.
-            this.colorImageLayout = DEPTH_TRANSFER_LAYOUT;
+            noteColorImageLayout(command, DEPTH_TRANSFER_LAYOUT);
             VkClearColorValue color = VkClearColorValue.calloc(stack);
             VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);
@@ -3340,7 +3374,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     CONSUMER_STAGES, 0, null, null, toRender);
-            this.colorImageLayout = COLOR_RENDER_LAYOUT;
+            noteColorImageLayout(command, COLOR_RENDER_LAYOUT);
         }
         this.context.endCommands(command, "initialize frame image before first sample");
     }

@@ -1826,7 +1826,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                     }
                     layoutBeforePresentFold = restingLayout;
                     foldedTarget = gllessTarget;
-                    gllessTarget.noteColorImageLayout(org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                    gllessTarget.noteColorImageLayout(this.commandBuffer,
+                            org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
                 }
             }
         }
