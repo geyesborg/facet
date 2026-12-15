@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DirectGlFramebufferControllerTest {
 
     private static final int GL_FRAMEBUFFER = 0x8D40;
+    private static final int GL_READ_FRAMEBUFFER = 0x8CA8;
+    private static final int GL_DRAW_FRAMEBUFFER = 0x8CA9;
     private static final int GL_COLOR_ATTACHMENT0 = 0x8CE0;
     private static final int GL_TEXTURE_2D = 0x0DE1;
     private static final int GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
@@ -145,5 +147,72 @@ class DirectGlFramebufferControllerTest {
             table.framebufferDeleted(externalFbo);
             VulkanTextureRegistry.captureStore().texLevels().remove(((long) externalTex) << 16);
         }
+    }
+
+    @Test
+    void readAndDrawBindingsAreIndependentFields() {
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        DirectGlFramebufferController fb = runtime.framebufferController;
+        int draw = fb.genFramebuffers();
+        int read = fb.genFramebuffers();
+
+        // GL_FRAMEBUFFER binds both points; the split targets then move alone.
+        fb.bindFramebuffer(GL_FRAMEBUFFER, draw);
+        assertEquals(draw, fb.boundFramebufferId(GL_DRAW_FRAMEBUFFER));
+        assertEquals(draw, fb.boundFramebufferId(GL_READ_FRAMEBUFFER));
+        assertEquals(draw, fb.boundFramebufferId(GL_FRAMEBUFFER),
+                "GL_FRAMEBUFFER reads back the draw binding");
+        fb.bindFramebuffer(GL_READ_FRAMEBUFFER, read);
+        assertEquals(draw, fb.boundFramebufferId(GL_DRAW_FRAMEBUFFER));
+        assertEquals(read, fb.boundFramebufferId(GL_READ_FRAMEBUFFER));
+
+        // Unbinding one point leaves the other; deleting clears both points
+        // that named the deleted framebuffer and no others.
+        fb.bindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        assertEquals(0, fb.boundFramebufferId(GL_DRAW_FRAMEBUFFER));
+        assertEquals(read, fb.boundFramebufferId(GL_READ_FRAMEBUFFER));
+        fb.bindFramebuffer(GL_FRAMEBUFFER, read);
+        fb.deleteFramebuffers(read);
+        assertEquals(0, fb.boundFramebufferId(GL_DRAW_FRAMEBUFFER));
+        assertEquals(0, fb.boundFramebufferId(GL_READ_FRAMEBUFFER));
+
+        // A target that is not a GL framebuffer binding point changes nothing.
+        fb.bindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+        fb.bindFramebuffer(0x0DE1, read);
+        assertEquals(draw, fb.boundFramebufferId(GL_DRAW_FRAMEBUFFER));
+        assertEquals(0, fb.boundFramebufferId(0x0DE1));
+    }
+
+    @Test
+    void boundFramebufferLookupAllocatesNothing() {
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        DirectGlFramebufferController fb = runtime.framebufferController;
+        int fbo = fb.genFramebuffers();
+        fb.bindFramebuffer(GL_FRAMEBUFFER, fbo);
+        // Warm the exact call submit() makes per direct-GL draw.
+        long warm = 0;
+        for (int i = 0; i < 50_000; i++) {
+            warm += fb.boundFramebufferId(GL_DRAW_FRAMEBUFFER);
+        }
+        assertEquals(50_000L * fbo, warm);
+
+        java.lang.management.ThreadMXBean threads =
+                java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                threads instanceof com.sun.management.ThreadMXBean,
+                "allocation accounting unavailable");
+        com.sun.management.ThreadMXBean accounting = (com.sun.management.ThreadMXBean) threads;
+        long thread = Thread.currentThread().threadId();
+        long before = accounting.getThreadAllocatedBytes(thread);
+        long acc = 0;
+        for (int i = 0; i < 100_000; i++) {
+            acc += fb.boundFramebufferId(GL_DRAW_FRAMEBUFFER);
+        }
+        long allocated = accounting.getThreadAllocatedBytes(thread) - before;
+        assertEquals(100_000L * fbo, acc);
+        // The old target->id HashMap boxed the 0x8CA9 key per call (~16 B/call,
+        // ~1.6 MB over this loop in the standalone probe).
+        assertTrue(allocated < 64 * 1024,
+                "boundFramebufferId allocated " + allocated + " bytes over 100k calls");
     }
 }
