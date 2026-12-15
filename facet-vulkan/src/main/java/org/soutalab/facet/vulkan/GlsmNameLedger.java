@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.core.DebugProps;
+
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -52,7 +54,7 @@ public final class GlsmNameLedger {
         UNKNOWN
     }
 
-    private static final boolean LEASE_TRACE = Boolean.getBoolean("facet.debug.leaseTrace");
+    private static final boolean LEASE_TRACE = DebugProps.bool("facet.debug.leaseTrace", false);
 
     private static final GlsmNameLedger CURRENT = new GlsmNameLedger();
 

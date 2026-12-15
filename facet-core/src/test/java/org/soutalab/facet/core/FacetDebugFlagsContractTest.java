@@ -137,6 +137,17 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void leaseTraceKeyIsARegisteredDirectProperty() {
+        // PR #1758: the lease trace's arming key is a direct property read with
+        // DebugProps.bool in GlsmNameLedger, following the sampler-resolve precedent
+        // (q-facet-v040-1084). Registration is what keeps the direct read inside the
+        // minimal set this contract enforces, so a leg's -Dfacet.debug.leaseTrace=1
+        // is a sanctioned switch, not a stray key.
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.debug.leaseTrace"),
+                "facet.debug.leaseTrace must be registered");
+    }
+
+    @Test
     void directPropertyCeilingFollowsTheRegistrationFormula() {
         // Ruling of 2026-12-05 (ELON-RULINGS-2026-12-05): the ceiling is derived, never
         // hand-raised. ceiling = ceil(registered / 16) * 16 + 16. When registrations
