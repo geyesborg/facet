@@ -91,6 +91,12 @@ class LineStreamDumpWiringTest {
         // stride: what it prints is the stream as received, before any
         // copy or model-view bake could rewrite it.
         ByteBuffer block = lineBlock();
+        // The capped call below formats MAX_VERTICES vertices at stride
+        // 16, so it needs a block that actually holds them. Reading that
+        // far past the 32-byte block faults the JVM whenever the small
+        // allocation happens to end at a page boundary (CI run
+        // 49529424132, EXCEPTION_ACCESS_VIOLATION in memGetFloat).
+        ByteBuffer cappedBlock = MemoryUtil.memAlloc(LineStreamDump.MAX_VERTICES * 16);
         try {
             String formatted = LineStreamDump.formatVertices(
                     MemoryUtil.memAddress(block), 16, 2);
@@ -100,10 +106,11 @@ class LineStreamDumpWiringTest {
                     MemoryUtil.memAddress(block), 8, 2),
                     "a block narrower than the POSITION_COLOR layout is not read");
             String capped = LineStreamDump.formatVertices(
-                    MemoryUtil.memAddress(block), 16, LineStreamDump.MAX_VERTICES + 3);
+                    MemoryUtil.memAddress(cappedBlock), 16, LineStreamDump.MAX_VERTICES + 3);
             assertTrue(capped.endsWith("+3more"), capped);
         } finally {
             MemoryUtil.memFree(block);
+            MemoryUtil.memFree(cappedBlock);
         }
     }
 }
