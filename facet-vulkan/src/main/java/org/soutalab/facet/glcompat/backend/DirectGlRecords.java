@@ -3,10 +3,10 @@ package org.soutalab.facet.glcompat.backend;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import java.util.Map;
-import java.util.Set;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlockBufferDesc;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.TextureDim;
 import org.soutalab.facet.vulkan.NativeGeometryBuffer;
@@ -150,10 +150,15 @@ final class DirectGlRecords {
     }
 
     static final class Framebuffer {
-        /** Attachment point (GL_COLOR_ATTACHMENT0 + i, GL_DEPTH_ATTACHMENT, ...) -> texture id. */
-        final Map<Integer, Integer> textureAttachments = new HashMap<>();
+        /**
+         * Attachment point (GL_COLOR_ATTACHMENT0 + i, GL_DEPTH_ATTACHMENT, ...) -> texture id.
+         * Primitive maps: attachment points are GL enums far outside the Integer cache and
+         * texture/renderbuffer ids are guest names, so boxed lookups allocated per query.
+         * Absent points answer 0, which no attached object ever carries.
+         */
+        final Int2IntOpenHashMap textureAttachments = new Int2IntOpenHashMap();
         /** Attachment point -> renderbuffer id. */
-        final Map<Integer, Integer> renderbufferAttachments = new HashMap<>();
+        final Int2IntOpenHashMap renderbufferAttachments = new Int2IntOpenHashMap();
         /**
          * The distinct values of {@link #textureAttachments}, kept in step by
          * DirectGlFramebufferController at every attachment mutation: the draw path
@@ -162,9 +167,9 @@ final class DirectGlRecords {
          * A texture attached at several points appears once; the controller only
          * drops an id from the set when no point maps to it any more.
          */
-        final Set<Integer> attachedTextureIds = new HashSet<>();
+        final IntOpenHashSet attachedTextureIds = new IntOpenHashSet();
         /** The distinct values of {@link #renderbufferAttachments}, kept in step like {@link #attachedTextureIds}. */
-        final Set<Integer> attachedRenderbufferIds = new HashSet<>();
+        final IntOpenHashSet attachedRenderbufferIds = new IntOpenHashSet();
         long sinkId;
         boolean sinkCreated;
         int width;
