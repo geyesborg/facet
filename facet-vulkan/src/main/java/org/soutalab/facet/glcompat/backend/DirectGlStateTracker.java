@@ -1446,7 +1446,12 @@ public final class DirectGlStateTracker {
 
     private int nextQuery = 1;
     /** Live query ids -> the target recorded at beginQuery/queryCounter (0 = never begun). */
-    private final Map<Integer, Integer> queryTargets = new HashMap<>();
+    // Primitive ledger, same shape as pixelStore above: query ids grow past the
+    // Integer cache, so every boxed put/get paid two allocations per query-object
+    // dispatch. Absence and a recorded 0 answer identically in queryObjectValue
+    // (getOrDefault(id, 0)), so no sentinel work is needed; isQuery keeps its
+    // containsKey read, which is what distinguishes a live id holding 0.
+    private final Int2IntOpenHashMap queryTargets = new Int2IntOpenHashMap();
 
     public int genQuery() {
         int id = this.nextQuery++;
