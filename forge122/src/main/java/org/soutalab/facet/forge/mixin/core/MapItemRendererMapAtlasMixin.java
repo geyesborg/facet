@@ -1,6 +1,6 @@
 package org.soutalab.facet.forge.mixin.core;
 
-import net.minecraft.client.renderer.MapItemRenderer;
+import net.minecraft.client.gui.MapItemRenderer;
 import net.minecraft.world.storage.MapData;
 import org.soutalab.facet.core.frame.MapAtlasWiring;
 import org.spongepowered.asm.mixin.Mixin;
@@ -36,7 +36,7 @@ public class MapItemRendererMapAtlasMixin {
     @Unique
     private static long facet$drawCounter;
 
-    @Inject(method = {"renderMap", "func_191205_a"}, at = @At("HEAD"), require = 0)
+    @Inject(method = {"renderMap", "func_148250_a"}, at = @At("HEAD"), require = 0)
     private void facet$scheduleMapAtlasUploads(MapData mapData, boolean noOverlayRendering,
                                                CallbackInfo info) {
         try {

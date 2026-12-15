@@ -39,7 +39,7 @@ class MapItemRendererMapAtlasMixinContractTest {
         } catch (NoSuchMethodException wrongDescriptor) {
             fail("facet$scheduleMapAtlasUploads must declare (MapData, boolean, "
                     + "CallbackInfo) — the exact descriptor of "
-                    + "MapItemRenderer.renderMap / func_191205_a");
+                    + "MapItemRenderer.renderMap / func_148250_a");
             return;
         }
         assertTrue(Modifier.isPrivate(handler.getModifiers()),
