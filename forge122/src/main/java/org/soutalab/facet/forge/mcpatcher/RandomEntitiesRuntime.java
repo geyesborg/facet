@@ -39,7 +39,7 @@ public final class RandomEntitiesRuntime {
     private static volatile MobPackScanner.Index mobIndex = MobPackScanner.Index.EMPTY;
     private static final RandomEntityCache<ResourceLocation> TEXTURE_CACHE = new RandomEntityCache<>();
     private static final Map<Integer, ExtraInfo> EXTRA_INFO = new HashMap<>();
-    private static final Map<String, MobPackScanner.MobAsset> ASSET_CACHE = new HashMap<>();
+    private static final Map<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE = new HashMap<>();
 
     private static final class ExtraInfo {
         final WeakReference<EntityLivingBase> entityRef;
@@ -99,8 +99,24 @@ public final class RandomEntitiesRuntime {
         }
 
         int entityId = entity.getEntityId();
-        String cacheKey = RandomEntityCache.key(baseTexture.toString(), entityId);
         synchronized (LOCK) {
+            // The asset answer depends only on the texture, so it is looked up
+            // first and keyed by the ResourceLocation itself: a texture the pack
+            // does not vary (the common case) returns without building any key
+            // or path string. Nothing for such a texture is ever put into
+            // TEXTURE_CACHE, so skipping that cache here returns the same value.
+            MobPackScanner.MobAsset asset;
+            if (ASSET_CACHE.containsKey(baseTexture)) {
+                asset = ASSET_CACHE.get(baseTexture);
+            } else {
+                asset = index.lookup("assets/" + baseTexture.getNamespace() + "/" + path);
+                ASSET_CACHE.put(baseTexture, asset);
+            }
+            if (asset == null) {
+                return baseTexture;
+            }
+
+            String cacheKey = RandomEntityCache.key(baseTexture.toString(), entityId);
             ExtraInfo existing = EXTRA_INFO.get(entityId);
             if (existing != null && existing.entityRef.get() == entity) {
                 ResourceLocation cached = TEXTURE_CACHE.get(cacheKey);
@@ -112,18 +128,8 @@ public final class RandomEntitiesRuntime {
                 TEXTURE_CACHE.evictEntity(entityId);
             }
 
-            String baseAssetPath = "assets/" + baseTexture.getNamespace() + "/" + path;
-            MobPackScanner.MobAsset asset;
-            if (ASSET_CACHE.containsKey(baseAssetPath)) {
-                asset = ASSET_CACHE.get(baseAssetPath);
-            } else {
-                asset = index.lookup(baseAssetPath);
-                ASSET_CACHE.put(baseAssetPath, asset);
-            }
-            if (asset == null) {
-                return baseTexture;
-            }
-
+            // The asset was looked up with exactly "assets/<ns>/<path>" of an equal texture.
+            String baseAssetPath = asset.baseTexturePath();
             ExtraInfo info = getOrCreateExtraInfo(entity, entityId);
             String chosenPath = RandomEntityResolver.resolveWithSeed(
                     info.seed,
