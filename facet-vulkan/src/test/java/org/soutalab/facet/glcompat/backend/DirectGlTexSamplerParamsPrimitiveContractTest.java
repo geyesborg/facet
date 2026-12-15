@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DirectGlTexSamplerParamsPrimitiveContractTest {
 
     private static final int GL_TEXTURE_2D = 0x0DE1;
-    private static final int GL_TEXTURE_MIN_FILTER = 0x2703;
-    private static final int GL_TEXTURE_MAG_FILTER = 0x2601;
+    private static final int GL_TEXTURE_MIN_FILTER = 0x2801;
+    private static final int GL_TEXTURE_MAG_FILTER = 0x2800;
     private static final int GL_TEXTURE_MAX_ANISOTROPY = 0x84FE;
     private static final int GL_LINEAR = 0x2601;
     private static final int GL_NEAREST = 0x2600;
