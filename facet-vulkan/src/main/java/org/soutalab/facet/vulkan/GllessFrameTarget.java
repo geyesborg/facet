@@ -1243,8 +1243,35 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return this.neverCleared || FramebufferClearState.current().hasPending();
     }
 
+    private GlsmFrameState.PendingClear replayGlsmClearOverride;
+    private boolean hasReplayGlsmClearOverride;
+
+    /** Wave 15: consumes any pending GLSM clear on the MC thread for deferred worker replay. */
+    GlsmFrameState.PendingClear consumeGlsmClearOnMainThread() {
+        if (this.glsmFrameState == null) {
+            return null;
+        }
+        return this.glsmFrameState.clearState().consume(this.glsmFrameIdentity.getAsLong());
+    }
+
+    /** Wave 15: installs the snapshotted GLSM clear before worker-thread acquire/clear replay. */
+    void installReplayGlsmClear(GlsmFrameState.PendingClear pending) {
+        this.replayGlsmClearOverride = pending;
+        this.hasReplayGlsmClearOverride = true;
+    }
+
+    /** Wave 15: clears the worker-thread GLSM clear override after replay. */
+    void clearReplayGlsmClear() {
+        this.replayGlsmClearOverride = null;
+        this.hasReplayGlsmClearOverride = false;
+    }
+
     /** {@return whether a {@code glClear} of this image was issued, or latched, and not recorded yet}. */
     boolean mainClearWaiting() {
+        if (this.hasReplayGlsmClearOverride) {
+            return this.neverCleared || FramebufferClearState.current().pendingBelongsToMain()
+                    || this.replayGlsmClearOverride != null;
+        }
         return this.neverCleared || FramebufferClearState.current().pendingBelongsToMain()
                 || this.glsmFrameState != null
                         && this.glsmFrameState.clearState().hasPending(this.glsmFrameIdentity.getAsLong());
@@ -1528,7 +1555,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
         // identity, consumed here at the point the pre-stage-2 latch fields were read before
         // stage 5 stage 7 deleted them.
         GlsmFrameState.PendingClear stateLatched = null;
-        if (this.glsmFrameState != null) {
+        if (this.hasReplayGlsmClearOverride) {
+            stateLatched = this.replayGlsmClearOverride;
+            this.replayGlsmClearOverride = null;
+            this.hasReplayGlsmClearOverride = false;
+        } else if (this.glsmFrameState != null) {
             stateLatched = this.glsmFrameState.clearState()
                     .consume(this.glsmFrameIdentity.getAsLong());
         }

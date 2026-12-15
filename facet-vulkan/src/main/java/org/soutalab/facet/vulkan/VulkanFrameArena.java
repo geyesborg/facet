@@ -104,7 +104,7 @@ public final class VulkanFrameArena {
      * backpressure the plan asks for instead of an unbounded arena - and {@link #openMesh()} counts the blocked
      * opening rather than resetting memory a later submission may still be reading.
      */
-    public void beginFrame(long frameId, long completedEpoch) {
+    public synchronized void beginFrame(long frameId, long completedEpoch) {
         this.frameId = frameId;
         this.completedEpoch = completedEpoch;
         if (this.activeSlot != null && (!this.activeSlot.inUse || this.activeSlot.frameId != frameId)) {
@@ -118,14 +118,16 @@ public final class VulkanFrameArena {
      * Callable both at {@link #beginFrame} and immediately after {@code releaseRetiredImmediateGroups()}
      * so pre-terrain draws on the next frame find an already-freed slot instead of blocking.
      */
-    public void reclaim(long completedEpoch) {
+    public synchronized void reclaim(long completedEpoch) {
         if (completedEpoch > this.completedEpoch) {
             this.completedEpoch = completedEpoch;
         }
         long epoch = this.completedEpoch;
         for (Slot slot : this.slots) {
-            if (!slot.inUse || slot.pendingGroups > 0) {
-                continue;
+            synchronized (slot) {
+                if (!slot.inUse || slot.pendingGroups > 0) {
+                    continue;
+                }
             }
             // Completion is what makes the reset legal. A slot whose frame never reached the queue has no work to
             // wait for (awaitingCompletion is false), so it is free as soon as its groups are: that is the abandoned
@@ -150,7 +152,7 @@ public final class VulkanFrameArena {
      * signal to fall back to an owning mesh for that group, and {@link #blockedOpenings()} says how often it happened,
      * so "the arena refused" is a number rather than an inference.
      */
-    public VulkanDynamicMesh openMesh() {
+    public synchronized VulkanDynamicMesh openMesh() {
         Slot slot = slotForThisFrame();
         if (slot == null) {
             this.blockedOpenings++;
@@ -170,7 +172,7 @@ public final class VulkanFrameArena {
      * @param ring     the context's frame linear ring
      * @param ringSlot the frame slot being recorded, which is the ring slot whose slices this frame may consume
      */
-    public VulkanDynamicMesh openRingMesh(org.soutalab.facet.vulkan.hal.FrameLinearRing ring, int ringSlot) {
+    public synchronized VulkanDynamicMesh openRingMesh(org.soutalab.facet.vulkan.hal.FrameLinearRing ring, int ringSlot) {
         if (ring == null) {
             return null;
         }
@@ -220,7 +222,7 @@ public final class VulkanFrameArena {
     }
 
     /** The mesh takes its own hold when the prefilled vertex stream is accepted. */
-    VulkanDynamicMesh openFontMesh(FontSlice slice, int frameSlot) {
+    synchronized VulkanDynamicMesh openFontMesh(FontSlice slice, int frameSlot) {
         if (slice.closed || slice.slot != frameSlot) {
             return null;
         }
@@ -302,7 +304,7 @@ public final class VulkanFrameArena {
      * A wait with nothing in flight passes through here as well; that is not an error, and the counter
      * {@code describe()} would show it as a slot that is still awaiting.
      */
-    public void completed(long epoch, long confirmedSubmitSequence) {
+    public synchronized void completed(long epoch, long confirmedSubmitSequence) {
         for (Slot slot : this.slots) {
             if (slot.inUse && slot.awaitingCompletion && slot.submitSequence <= confirmedSubmitSequence) {
                 slot.epoch = epoch;
@@ -485,7 +487,9 @@ public final class VulkanFrameArena {
         public void seal() {
             if (!this.sealed) {
                 this.sealed = true;
-                this.slot.pendingGroups++;
+                synchronized (this.slot) {
+                    this.slot.pendingGroups++;
+                }
             }
         }
 
@@ -501,8 +505,12 @@ public final class VulkanFrameArena {
                 return;
             }
             this.released = true;
-            if (this.sealed && this.slot.pendingGroups > 0) {
-                this.slot.pendingGroups--;
+            if (this.sealed) {
+                synchronized (this.slot) {
+                    if (this.slot.pendingGroups > 0) {
+                        this.slot.pendingGroups--;
+                    }
+                }
             }
         }
 

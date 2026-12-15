@@ -12,8 +12,71 @@ package org.soutalab.facet.vulkan;
  */
 public final class FramebufferClearState {
     private static final FramebufferClearState CURRENT = new FramebufferClearState();
+    private static final ThreadLocal<FramebufferClearState> REPLAY_OVERRIDE = new ThreadLocal<>();
+    private static volatile boolean replayOverrideActive;
 
-    public static FramebufferClearState current() { return CURRENT; }
+    public static FramebufferClearState current() {
+        if (replayOverrideActive) {
+            FramebufferClearState override = REPLAY_OVERRIDE.get();
+            if (override != null) {
+                return override;
+            }
+        }
+        return CURRENT;
+    }
+
+    /** Installs a thread-local snapshot for worker-thread replay (Wave 15). */
+    static void installReplayOverride(FramebufferClearState snapshot) {
+        if (snapshot != null) {
+            REPLAY_OVERRIDE.set(snapshot);
+            replayOverrideActive = true;
+        }
+    }
+
+    /** Clears the thread-local replay snapshot on the worker thread (Wave 15). */
+    static void clearReplayOverride() {
+        REPLAY_OVERRIDE.remove();
+    }
+
+    /**
+     * Captures a detached snapshot of this clear state on the MC thread and consumes its
+     * pending mask so subsequent MC-thread clears on Frame N+1 cannot clobber Frame N's
+     * deferred clear replay (Wave 15).
+     */
+    FramebufferClearState snapshotAndConsumePending() {
+        FramebufferClearState snap = new FramebufferClearState();
+        snap.red = this.red;
+        snap.green = this.green;
+        snap.blue = this.blue;
+        snap.alpha = this.alpha;
+        snap.depth = this.depth;
+        snap.stencil = this.stencil;
+        snap.pendingStencil = this.pendingStencil;
+        snap.lastMainStencil = this.lastMainStencil;
+        snap.pendingMask = this.pendingMask;
+        snap.pendingDrawFbo = this.pendingDrawFbo;
+        snap.pendingIsMain = this.pendingIsMain;
+        snap.mainClears = this.mainClears;
+        snap.foreignClears = this.foreignClears;
+        snap.lastMainRed = this.lastMainRed;
+        snap.lastMainGreen = this.lastMainGreen;
+        snap.lastMainBlue = this.lastMainBlue;
+        snap.lastMainAlpha = this.lastMainAlpha;
+        snap.lastForeignRed = this.lastForeignRed;
+        snap.lastForeignGreen = this.lastForeignGreen;
+        snap.lastForeignBlue = this.lastForeignBlue;
+        snap.lastMainDepth = this.lastMainDepth;
+        snap.mainValuesKnown = this.mainValuesKnown;
+        snap.version = this.version;
+        snap.pendingChannelMask = this.pendingChannelMask;
+        snap.lastMainChannelMask = this.lastMainChannelMask;
+        snap.lastForeignChannelMask = this.lastForeignChannelMask;
+        if (this.pendingMask != 0) {
+            this.pendingMask = 0;
+            this.version++;
+        }
+        return snap;
+    }
 
     private float red, green, blue = 0.0f, alpha = 1.0f;
     private double depth = 1.0;

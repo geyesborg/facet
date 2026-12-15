@@ -167,11 +167,13 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
      */
     @Override
     public long alloc(int slot, long size, long alignment) {
+        synchronized (this) {
         requireSlot(slot);
         if (this.deleted) {
             return -1L;
         }
         return this.allocators[slot].alloc(size, alignment);
+            }
     }
 
     /** {@return the {@code VkBuffer} handle backing {@code slot}}, or {@code VK_NULL_HANDLE} after delete. */
@@ -259,11 +261,13 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
      *         slot or the slice does not fit in what remains of the window
      */
     public long allocRecords(int slot, long size, long alignment) {
+        synchronized (this) {
         requireSlot(slot);
         if (this.deleted || this.windowAllocators == null || !this.windowActive[slot]) {
             return -1L;
         }
         return this.windowAllocators[slot].alloc(size, alignment);
+            }
     }
 
     /** {@return the bytes handed out of {@code slot}'s records window since its last reset}. */
@@ -294,18 +298,22 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
      * hold is outstanding, a confirmed {@link #reset(int)} is deferred rather than applied.
      */
     public void hold(int slot) {
+        synchronized (this) {
         requireSlot(slot);
         this.allocators[slot].hold();
+            }
     }
 
     /** Gives back one {@link #hold(int)}; the last release applies a reset the holds had deferred. */
     public void release(int slot) {
+        synchronized (this) {
         requireSlot(slot);
         this.allocators[slot].release();
         if (this.windowAllocators != null) {
             // The release may have applied the deferred reset this slot's partition was waiting for.
             activateWindowIfReady(slot);
         }
+            }
     }
 
     /** {@return how many consumers currently hold slices of {@code slot}}. */
@@ -325,6 +333,7 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
      * to the last release (see the class comment). Only the frame-slot completion gate may call this.
      */
     public void reset(int slot) {
+        synchronized (this) {
         requireSlot(slot);
         this.allocators[slot].reset();
         if (this.windowAllocators != null) {
@@ -337,6 +346,7 @@ public final class FrameLinearRing implements FrameLinearRingAccess {
             this.windowAllocators[slot].reset();
             activateWindowIfReady(slot);
         }
+            }
     }
 
     /**

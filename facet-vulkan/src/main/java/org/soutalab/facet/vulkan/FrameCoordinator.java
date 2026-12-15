@@ -1269,6 +1269,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * begin, the native seat opening and the fixed-template stage recording, in that order.
      */
     void beginFrame(boolean modFboRequested) {
+        if (this.fullFrameRenderThread != null
+                && !this.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.deferredFrameActive || !this.fullFrameRenderThread.isIdle())) {
+            flushDeferredFrameAndAwaitIdle("sync-beginFrame");
+        }
 
         if (this.frameBufferOpen) {
             // The frame's buffer is still recording: a later segment (window, terrain pass) continues into it
@@ -1952,7 +1957,7 @@ public void setLastFrameReachedQueue(boolean reached) {
             }
             FrameCoordinator.this.lastFrameReachedQueue = reached;
             if (reached) {
-                FrameCoordinator.this.queuedFrameId = FrameCoordinator.this.frameId;
+                FrameCoordinator.this.queuedFrameId = FrameCoordinator.this.recordingFrameId();
             }
         }
 
@@ -2450,7 +2455,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * at all. The identity is incremented at the camera boundary, which fires exactly once per frame, and the counters are
      * reconciled there rather than on a flush.
      */
-    long frameId;
+    volatile long frameId;
 
     /**
      * The upload budget's window serial (issue #955): advanced once per frame at the swap-point
@@ -3429,6 +3434,11 @@ public void setLastFrameReachedQueue(boolean reached) {
     }
 
     void closeMainCoalescedPassIfOpen() {
+        if (this.fullFrameRenderThread != null
+                && !this.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.deferredFrameActive || !this.fullFrameRenderThread.isIdle())) {
+            flushDeferredFrameAndAwaitIdle("sync-closeMainPass");
+        }
         if (!this.mainCoalescedPassOpen) {
             return;
         }
@@ -3496,9 +3506,221 @@ public void setLastFrameReachedQueue(boolean reached) {
     final VulkanCommandBufferState[] slotCommandStates = new VulkanCommandBufferState[FRAME_SLOTS];
 
     /** Slot this recording belongs to, and the slot the next recording will take. */
-    int frameSlot;
+    volatile int frameSlot;
 
     int nextFrameSlot;
+
+    /** Wave 15: Full-Frame Pipelined Render Thread decoupling all steady-state Vanilla Vulkan recording. */
+    final FullFrameRenderThread fullFrameRenderThread = new FullFrameRenderThread();
+    volatile long workerRecordingFrameId = -1L;
+    boolean deferredFrameActive;
+    int deferredProducerSlot;
+    int nextProducerSlot;
+    FullFrameRenderThread.DeferredFramePacket activeDeferredPacket;
+    volatile boolean workerDetectedSwapchainRebuild;
+
+    long recordingFrameId() {
+        long workerId = this.workerRecordingFrameId;
+        return workerId >= 0L ? workerId : this.frameId;
+    }
+
+    int producerSlot() {
+        return this.deferredFrameActive ? this.deferredProducerSlot : this.frameSlot;
+    }
+
+    boolean canUseProducerLinearRing() {
+        if (!this.deferredFrameActive) {
+            return this.frameBufferOpen;
+        }
+        int slot = this.deferredProducerSlot;
+        return !this.fullFrameRenderThread.isSlotOwnedByWorker(slot)
+                && !this.scheduler.isPending(slot);
+    }
+
+    private String lastDeferRefusal = "none";
+    private long deferEnteredCount;
+    private long deferRefusedCount;
+
+    boolean canEnterDeferredFrame() {
+        if (!FullFrameRenderThread.ENABLED) {
+            this.lastDeferRefusal = "disabled";
+            return false;
+        }
+        if (this.gpuStalled || this.workerDetectedSwapchainRebuild) {
+            this.lastDeferRefusal = "stalled-or-rebuild";
+            return false;
+        }
+        if (this.owner == null || this.funnel == null || this.presentSwapchain == null) {
+            this.lastDeferRefusal = "null-owner";
+            return false;
+        }
+        if (this.owner.framePresentedFromVulkan < 16) {
+            this.lastDeferRefusal = "warmup";
+            return false;
+        }
+        if (this.owner.lane4Enabled || this.isPackExecutorFrame()
+                || org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive()) {
+            this.lastDeferRefusal = "pack-or-lane4";
+            return false;
+        }
+        if (!(this.funnel.frameTarget instanceof GllessFrameTarget)) {
+            this.lastDeferRefusal = "not-glless";
+            return false;
+        }
+        if (this.funnel.swapchain == null || this.context == null || this.context.presentEngine() == null) {
+            this.lastDeferRefusal = "no-swapchain";
+            return false;
+        }
+        if (this.context.presentEngine().swapchain() == org.lwjgl.vulkan.VK10.VK_NULL_HANDLE
+                || !org.soutalab.facet.vulkan.hal.PresentEngine.usageAllowsBorrow(
+                        this.context.presentEngine().swapchainUsage())) {
+            this.lastDeferRefusal = "no-borrow";
+            return false;
+        }
+        if (this.funnel.swapchain.rebuildNeeded()) {
+            this.lastDeferRefusal = "rebuild-needed";
+            return false;
+        }
+        if (this.funnel.hudCacheRedirectActive
+                || this.funnel.targetRegistry.replacementInProgress()) {
+            this.lastDeferRefusal = "hud-or-replace";
+            return false;
+        }
+        if (Lane2ImmediateRecorder.MIRROR_DUMP_ON
+                || Lane2ImmediateRecorder.PRESENT_PATCH_TRACE
+                || Lane2ImmediateRecorder.SKY_FRAME_PROBE >= 0L
+                || Lane2ImmediateRecorder.C03_MAIN_TARGET_DUMP_DIR != null
+                || org.soutalab.facet.vulkan.terrain.lane1.SampledTexelCapture.armed()
+                || PortalRingTrace.ENABLED
+                || this.funnel.selectionMatrixDump != null
+                || this.funnel.hudFrontFaceReadbackPostFrame == this.frameId) {
+            return false;
+        }
+        return true;
+    }
+
+    void beginDeferredFrameIfEligible() {
+        if (this.fullFrameRenderThread == null) {
+            return;
+        }
+        if (this.deferredFrameActive) {
+            flushDeferredFrameAndAwaitIdle("frame-boundary-unfinished");
+        }
+        if (!canEnterDeferredFrame()) {
+            this.deferRefusedCount++;
+            if (!this.fullFrameRenderThread.isIdle()) {
+                this.fullFrameRenderThread.awaitIdle();
+            }
+            return;
+        }
+        this.deferEnteredCount++;
+        if (this.fullFrameRenderThread.isIdle()) {
+            if (this.frameBufferOpen) {
+                return;
+            }
+            this.nextProducerSlot = this.nextFrameSlot;
+        }
+        int slot = this.nextProducerSlot;
+        this.fullFrameRenderThread.awaitSlotAvailable(slot);
+        this.deferredProducerSlot = slot;
+        this.activeDeferredPacket = new FullFrameRenderThread.DeferredFramePacket(
+                this.frameId, slot, this::executeDeferredPacket);
+        this.deferredFrameActive = true;
+    }
+
+    void flushDeferredFrameAndAwaitIdle(String reason) {
+        if (this.fullFrameRenderThread == null || this.fullFrameRenderThread.isCurrentThreadWorker()) {
+            return;
+        }
+        if (this.deferredFrameActive) {
+            FullFrameRenderThread.DeferredFramePacket packet = this.activeDeferredPacket;
+            this.activeDeferredPacket = null;
+            this.deferredFrameActive = false;
+            if (packet != null && !packet.isEmpty()) {
+                this.fullFrameRenderThread.midFrameBailouts++;
+                this.nextProducerSlot = (packet.slot + 1) % FRAME_SLOTS;
+                this.fullFrameRenderThread.submit(packet);
+            }
+        }
+        if (!this.fullFrameRenderThread.isIdle()) {
+            this.fullFrameRenderThread.awaitIdle();
+        }
+        if (!this.frameBufferOpen) {
+            this.nextProducerSlot = this.nextFrameSlot;
+        }
+    }
+
+    void executeDeferredPacket(FullFrameRenderThread.DeferredFramePacket packet) {
+        this.workerRecordingFrameId = packet.frameId;
+        try {
+            if (this.presentSwapchain != null && !this.frameBufferOpen) {
+                this.presentSwapchain.facet$ensureBorrowedFrameImage();
+            }
+            FullFrameRenderThread.Op hoistedCullOp = null;
+            for (int i = 0; i < packet.ops.size(); i++) {
+                FullFrameRenderThread.Op candidate = packet.ops.get(i);
+                if (candidate.kind == FullFrameRenderThread.OP_LANE1_PREPARE_AND_CULL) {
+                    hoistedCullOp = candidate;
+                    break;
+                }
+            }
+            boolean hoistedCullDone = false;
+            for (int i = 0; i < packet.ops.size(); i++) {
+                FullFrameRenderThread.Op op = packet.ops.get(i);
+                switch (op.kind) {
+                    case FullFrameRenderThread.OP_CLEAR_AND_DRAW_GROUPS -> {
+                        if (!this.frameBufferOpen) {
+                            this.funnel.facet$ensureFrameRecording();
+                        }
+                        if (hoistedCullOp != null && !hoistedCullDone && this.commandState.recording()) {
+                            hoistedCullDone = true;
+                            this.owner.facet$replayLane1PrepareAndCull(hoistedCullOp, packet.frameId);
+                        }
+                        this.funnel.facet$replayDeferredGroupsOp(op);
+                    }
+                    case FullFrameRenderThread.OP_LANE1_PREPARE_AND_CULL -> {
+                        if (!hoistedCullDone) {
+                            if (!this.frameBufferOpen) {
+                                this.funnel.facet$ensureFrameRecording();
+                            }
+                            if (this.commandState.recording()) {
+                                hoistedCullDone = true;
+                                this.owner.facet$replayLane1PrepareAndCull(op, packet.frameId);
+                            }
+                        }
+                    }
+                    case FullFrameRenderThread.OP_LANE1_PASS -> {
+                        if (!this.frameBufferOpen) {
+                            this.funnel.facet$ensureFrameRecording();
+                        }
+                        if (this.commandState.recording()) {
+                            this.owner.facet$replayLane1Pass(op, packet.frameId);
+                        }
+                    }
+                    case FullFrameRenderThread.OP_PRE_HAND_HIZ -> {
+                        if (this.frameBufferOpen && this.commandState.recording()) {
+                            this.facet$recordWorldPassHiZBuild();
+                        }
+                    }
+                    case FullFrameRenderThread.OP_HUD_COMPOSITE -> {
+                        if (this.frameBufferOpen && this.commandState.recording()) {
+                            this.funnel.facet$replayDeferredHudComposite(op);
+                        }
+                    }
+                    case FullFrameRenderThread.OP_FINISH_AND_PRESENT -> {
+                        if (this.frameBufferOpen) {
+                            this.owner.facet$finishFrameBuffer();
+                            this.presentSwapchain.facet$presentDeferredFrameOnWorker(packet.frameId);
+                        }
+                    }
+                    default -> {
+                    }
+                }
+            }
+        } finally {
+            this.workerRecordingFrameId = -1L;
+        }
+    }
 
     /** Waits spent on a slot whose previous submission had not completed when it was reused. */
 
@@ -3623,6 +3845,10 @@ public void setLastFrameReachedQueue(boolean reached) {
             this.statisticsPool = 0;
             java.util.Arrays.fill(this.statisticsSlotReset, false);
         }
+        System.out.println("[Facet] FACET_FULL_FRAME_ASYNC " + this.fullFrameRenderThread.describe()
+                + " entered=" + this.deferEnteredCount + " refused=" + this.deferRefusedCount
+                + " lastRefusal=" + this.lastDeferRefusal);
+        this.fullFrameRenderThread.close();
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             if (this.slotFences[slot] != 0) {
                 vkDestroyFence(this.context.device(), this.slotFences[slot], null);
@@ -3753,6 +3979,7 @@ public void setLastFrameReachedQueue(boolean reached) {
     }
 
     boolean settleGpu(String reason) {
+        flushDeferredFrameAndAwaitIdle("settleGpu:" + reason);
         facet$watchDeviceWait(reason);
         if (this.gpuStalled) {
             // A stalled GPU means the last command buffer may never have been begun and never submitted, so its recorded

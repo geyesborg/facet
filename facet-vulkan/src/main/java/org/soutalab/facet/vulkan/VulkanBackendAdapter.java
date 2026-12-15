@@ -381,7 +381,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
 
     org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend lane1;
     org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend lane4;
-    private volatile boolean lane4Enabled;
+    volatile boolean lane4Enabled;
     private volatile int lane4LodDistanceChunks = 32;
     private volatile int lane4NearRenderDistanceChunks = 12;
 
@@ -796,6 +796,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // and native-pass seats open with), and the R-100 guard below remains
         // the refusal for the frames where even that open cannot be established.
         this.funnel.facet$preflushBeforeTerrain();
+        if (this.frameCoordinator.deferredFrameActive && this.frameCoordinator.activeDeferredPacket != null) {
+            if (facet$captureDeferredLane1(layerOrdinal, projection, modelView, cameraX, cameraY, cameraZ)) {
+                return;
+            }
+            this.frameCoordinator.flushDeferredFrameAndAwaitIdle("lane1-fallback");
+        }
         // #1542: Close any open Lane 3 main rendering bracket before Lane 1 opens its own pass,
         // and discard any stale pre-terrain deferred depth clear so it cannot survive past Lane 1
         // and wipe SOLID/CUTOUT_MIPPED depth right before renderEntities() draws Lane 3 vehicles.
@@ -882,7 +888,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 try {
                     frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
                 } finally {
-                    this.funnel.facet$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
+                    this.funnel.facet$closeNamedPassTimestamp(cullSlot, CULL_SPAN_NAME);
                     FramePassTimings.end("terrainPrep");
                 }
             }
@@ -1110,6 +1116,268 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
      * camera position itself, the dynamic lights gathered through the adopted service, and the
      * immediate path's fog state.
      */
+    /**
+     * Wave 15: captures Lane 1 terrain prepare/cull (once per frame) + pass draw into the active
+     * DeferredFramePacket on the MC thread with zero Vulkan recording calls.
+     */
+    private boolean facet$captureDeferredLane1(
+            int layerOrdinal, float[] projection, float[] modelView,
+            double cameraX, double cameraY, double cameraZ) {
+        if (this.lane4Enabled
+                || org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive()
+                || PortalRingTrace.ENABLED
+                || this.funnel.selectionMatrixDump != null) {
+            return false;
+        }
+        if (this.funnel.deferredMainPreClear != null) {
+            this.funnel.deferredMainPreClear = null;
+            this.funnel.deferredDepthClearsDroppedBeforeLane1++;
+        }
+        if (this.lane1PreparedFrame != this.frameCoordinator.frameId) {
+            refreshTextures();
+            if (this.atlasTexture == null || this.funnel.lightmapTexture == null
+                    || this.atlasTexture.view() == 0L || this.funnel.lightmapTexture.view() == 0L) {
+                this.lane1GuardViews++;
+                org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                        org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_VIEWS);
+                return true;
+            }
+            FullFrameRenderThread.Op prepOp = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_LANE1_PREPARE_AND_CULL);
+            prepOp.projection = java.util.Arrays.copyOf(projection, 16);
+            prepOp.modelView = java.util.Arrays.copyOf(modelView, 16);
+            prepOp.cameraX = cameraX;
+            prepOp.cameraY = cameraY;
+            prepOp.cameraZ = cameraZ;
+            boolean fogEnabled = this.funnel.fog.enabled();
+            this.funnel.fog.noteLatchRead(fogEnabled);
+            float[] fogColor = this.funnel.fog.getFogColor();
+            prepOp.fogR = fogColor[0];
+            prepOp.fogG = fogColor[1];
+            prepOp.fogB = fogColor[2];
+            prepOp.fogStart = this.funnel.fog.getFogStart();
+            prepOp.fogEnd = this.funnel.fog.getFogEnd();
+            prepOp.fogDensity = this.funnel.fog.getFogDensity();
+            prepOp.fogEnabled = fogEnabled;
+            java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> gatheredLights =
+                    new java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>(8);
+            DynamicLightService service = this.dynamicLightService;
+            if (service != null) {
+                float[] gathered = this.prepareGathered;
+                int count = service.gatherLights(gathered, cameraX, cameraY, cameraZ);
+                for (int i = 0; i < count; i++) {
+                    float level = gathered[i * 4 + 3];
+                    if (level <= 0.0f) {
+                        continue;
+                    }
+                    float strength = level / 15.0f;
+                    gatheredLights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
+                            cameraX + gathered[i * 4], cameraY + gathered[i * 4 + 1],
+                            cameraZ + gathered[i * 4 + 2], level + 2.0f,
+                            1.0f, 0.92f, 0.78f, strength * strength));
+                }
+            }
+            int coloredCount = this.coloredLightCount;
+            if (coloredCount > 0) {
+                float[] colored = this.coloredLightSources;
+                for (int i = 0; i < coloredCount; i++) {
+                    int base = i * COLORED_LIGHT_FLOATS;
+                    float radius = colored[base + 3];
+                    if (radius <= 0.0f) {
+                        continue;
+                    }
+                    gatheredLights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
+                            colored[base], colored[base + 1], colored[base + 2], radius,
+                            colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]));
+                }
+            }
+            prepOp.lights = gatheredLights;
+            prepOp.atlasTexture = this.atlasTexture;
+            prepOp.lightmapTexture = this.funnel.lightmapTexture;
+            this.frameCoordinator.activeDeferredPacket.addOp(prepOp);
+            this.lane1PreparedFrame = this.frameCoordinator.frameId;
+            this.lane1CullDispatchedFrame = this.frameCoordinator.frameId;
+        }
+        if (this.atlasTexture == null || this.funnel.lightmapTexture == null
+                || this.atlasTexture.view() == 0L || this.funnel.lightmapTexture.view() == 0L) {
+            this.lane1GuardViews++;
+            org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
+                    org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_VIEWS);
+            return true;
+        }
+        FullFrameRenderThread.Op passOp = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_LANE1_PASS);
+        passOp.terrainKind = TERRAIN_PASS_KINDS[layerOrdinal];
+        passOp.layerOrdinal = layerOrdinal;
+        passOp.atlasTexture = this.atlasTexture;
+        passOp.lightmapTexture = this.funnel.lightmapTexture;
+        passOp.targetWidth = this.funnel.targetWidth;
+        passOp.targetHeight = this.funnel.targetHeight;
+        this.frameCoordinator.activeDeferredPacket.addOp(passOp);
+        return true;
+    }
+
+    private static final String CULL_SPAN_NAME = "S1_cull_lightgrid";
+
+    private void facet$recordLane1CullTimed(
+            org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend frontend) {
+        int cullSlot = this.funnel.facet$beginNamedPassTimestamp();
+        try {
+            frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
+        } finally {
+            this.funnel.facet$closeNamedPassTimestamp(cullSlot, CULL_SPAN_NAME);
+        }
+    }
+
+    /** Wave 15: replays Lane 1 prepareFrame + GPU compute cull dispatch on FullFrameRenderThread. */
+    void facet$replayLane1PrepareAndCull(FullFrameRenderThread.Op op, long packetFrameId) {
+        org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend frontend = facet$lane1();
+        if (frontend == null || !this.frameCoordinator.commandState.recording()) {
+            return;
+        }
+        this.frameCoordinator.markStage(FrameCoordinator.Stage.CULL_LIGHTGRID);
+        Matrix4f proj = this.prepareProj.set(
+                op.projection[0], op.projection[1], op.projection[2], op.projection[3],
+                op.projection[4], op.projection[5], op.projection[6], op.projection[7],
+                op.projection[8], op.projection[9], op.projection[10], op.projection[11],
+                op.projection[12], op.projection[13], op.projection[14], op.projection[15]);
+        Matrix4f mv = this.prepareMv.set(
+                op.modelView[0], op.modelView[1], op.modelView[2], op.modelView[3],
+                op.modelView[4], op.modelView[5], op.modelView[6], op.modelView[7],
+                op.modelView[8], op.modelView[9], op.modelView[10], op.modelView[11],
+                op.modelView[12], op.modelView[13], op.modelView[14], op.modelView[15]);
+        Matrix4f mvZero = this.prepareMvZero.set(mv);
+        mvZero.m30(0.0f);
+        mvZero.m31(0.0f);
+        mvZero.m32(0.0f);
+        org.soutalab.facet.core.frame.CameraPose pose = new org.soutalab.facet.core.frame.CameraPose(
+                op.cameraX, op.cameraY, op.cameraZ, 0.0f, 0.0f);
+        org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.View frameView =
+                org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.extract(
+                        pose,
+                        this.funnel.vulkanProjection(proj), mvZero,
+                        org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConvention
+                                .VULKAN_ZERO_TO_ONE);
+        float[] fogColor = new float[] { op.fogR, op.fogG, op.fogB, 1.0f };
+        frontend.prepareFrame(frameView, op.lights,
+                fogColor, op.fogStart, op.fogEnd, op.fogDensity,
+                terrainFogMode(op.fogEnabled), packetFrameId);
+        frontend.collectCompleted(
+                this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
+        this.frameCoordinator.closeMainCoalescedPassIfOpen();
+        facet$recordLane1CullTimed(frontend);
+    }
+
+    /** Wave 15: replays one Lane 1 terrain pass on FullFrameRenderThread (reusing open mainCoalescedPass). */
+    void facet$replayLane1Pass(FullFrameRenderThread.Op op, long packetFrameId) {
+        org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend frontend = facet$lane1();
+        if (frontend == null || !this.frameCoordinator.commandState.recording()) {
+            return;
+        }
+        if (op.atlasTexture == null || op.lightmapTexture == null
+                || op.atlasTexture.view() == 0L || op.lightmapTexture.view() == 0L) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            GllessFrameTarget lane1Target = this.funnel.frameTarget instanceof GllessFrameTarget target
+                    ? target : null;
+            int colorFormat = this.context.facet$frameColorFormat();
+            int depthFormat = VulkanDepthFormat.chosen();
+            long colorView = this.funnel.frameTarget.colorView();
+            long depthView = this.funnel.frameTarget.depthStencilView();
+            boolean reuseMainPass = FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                    && lane1Target != null
+                    && !lane1Target.frameImageAcquireNeeded()
+                    && this.frameCoordinator.canReuseMainCoalescedPass(
+                            colorView, depthView, colorFormat, depthFormat,
+                            op.targetWidth, op.targetHeight, 1);
+            boolean keepMainPassOpen = false;
+            if (!reuseMainPass) {
+                this.frameCoordinator.closeMainCoalescedPassIfOpen();
+                long maskedBeforeLane1Acquire = lane1Target == null ? 0L
+                        : lane1Target.facet$maskedClearDraw().maskedDraws();
+                this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
+                if (lane1Target != null) {
+                    this.funnel.facet$resetTrackersIfMaskedClearRecorded(lane1Target, maskedBeforeLane1Acquire);
+                }
+            } else {
+                this.frameCoordinator.mainCoalescedHits++;
+            }
+            org.soutalab.facet.core.frame.ActiveRenderTargets targets = this.cachedTargets;
+            if (targets == null || this.cachedColorView != colorView || this.cachedColorFormat != colorFormat
+                    || this.cachedDepthView != depthView || this.cachedDepthFormat != depthFormat
+                    || this.cachedTargetWidth != op.targetWidth
+                    || this.cachedTargetHeight != op.targetHeight) {
+                targets = new org.soutalab.facet.core.frame.ActiveRenderTargets(
+                        java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                colorView, colorFormat,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
+                        new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                depthView, depthFormat,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
+                        op.targetWidth, op.targetHeight);
+                this.cachedTargets = targets;
+                this.cachedColorView = colorView;
+                this.cachedColorFormat = colorFormat;
+                this.cachedDepthView = depthView;
+                this.cachedDepthFormat = depthFormat;
+                this.cachedTargetWidth = op.targetWidth;
+                this.cachedTargetHeight = op.targetHeight;
+            }
+            int passSlot = this.funnel.facet$beginNamedPassTimestamp();
+            String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(op.terrainKind);
+            if (!reuseMainPass) {
+                org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
+                        this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
+                        VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                        VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                        VulkanDepthFormat.hasStencil(depthFormat),
+                        false);
+                long mainId = this.funnel.targetRegistry.mainIdentity();
+                if (mainId != Long.MIN_VALUE) {
+                    this.funnel.activeImmediateTarget = mainId;
+                }
+                this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
+                if (FrameCoordinator.MAIN_PASS_COALESCE_ENABLED
+                        && this.frameCoordinator.frameBufferOpen
+                        && lane1Target != null) {
+                    keepMainPassOpen = true;
+                    this.frameCoordinator.noteMainCoalescedPassOpened(
+                            colorView, depthView, colorFormat, depthFormat,
+                            op.targetWidth, op.targetHeight, 1);
+                    lane1Target.deferReleaseBarriers(true);
+                }
+            }
+            int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
+            try {
+                this.funnel.setViewportAndScissor(stack, op.targetWidth, op.targetHeight,
+                        facet$mainTargetPresentBorrowLive());
+                this.lane1RecordPasses++;
+                if (this.lane1LayerRecordPasses == null) {
+                    this.lane1LayerRecordPasses = new long[3];
+                }
+                this.lane1LayerRecordPasses[op.layerOrdinal]++;
+                org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteRecord(op.layerOrdinal,
+                        this.funnel.frameTarget.colorImage(), colorView);
+                frontend.recordPass(
+                        op.terrainKind,
+                        this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
+                        this.frameCoordinator.frameSlot,
+                        op.atlasTexture.view(), op.lightmapTexture.view(),
+                        op.atlasTexture.width(), op.atlasTexture.height(), op.atlasTexture.samplerMaxLod(),
+                        op.atlasTexture.key(), op.atlasTexture.effectiveAnisotropy(),
+                        op.lightmapTexture.key());
+            } finally {
+                this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
+                if (!reuseMainPass && !keepMainPassOpen) {
+                    org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
+                    this.frameCoordinator.commandState.endPass();
+                }
+                this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(op.terrainKind));
+            }
+        }
+    }
+
     void facet$lane1PrepareFrame(
             org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend frontend,
             float[] projection, float[] modelView, double cameraX, double cameraY, double cameraZ) {
@@ -2002,6 +2270,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     int[] facet$readImageRectangle(long image, int x, int y, int width, int height) {
+        this.frameCoordinator.flushDeferredFrameAndAwaitIdle("readImageRectangle");
         return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height);
     }
 

@@ -1304,7 +1304,7 @@ public final class VulkanContext {
     }
 
     /** {@link #facet$flushTextureUploads()} under another gate. */
-    private void facet$flushTextureUploads(TextureUploadService.DeferralGate gate) {
+    private synchronized void facet$flushTextureUploads(TextureUploadService.DeferralGate gate) {
         TextureUploadService service = this.textureUploadService;
         if (service == null || this.textureFlushDriving) {
             return;
@@ -1427,12 +1427,14 @@ public final class VulkanContext {
 
     /** Drains the texture queue completely: nothing queued and no staging slice in flight. */
     public void facet$drainTextureUploads() {
+        synchronized (this) {
         TextureUploadService service = this.textureUploadService;
         if (service == null) {
             return;
         }
         facet$drainTextureUploads(() -> service.pendingRequests() == 0
                 && !service.stagingPool().hasOutstanding());
+            }
     }
 
     /**
@@ -1458,6 +1460,7 @@ public final class VulkanContext {
      * the deferral would read a buffer the caller no longer owns.
      */
     public void facet$enqueueTextureUpload(TextureUploadService.UploadRequest request) {
+        synchronized (this) {
         TextureUploadService service = facet$textureUploadService();
         service.enqueue(request);
         facet$flushTextureUploads();
@@ -1467,6 +1470,7 @@ public final class VulkanContext {
                     + " could not be snapshotted; refusing to defer against a caller-owned"
                     + " source buffer");
         }
+            }
     }
 
     /**
@@ -2002,6 +2006,7 @@ public final class VulkanContext {
      * this is the bootstrap submit path, not a reusable frame command buffer.
      */
     public VkCommandBuffer beginCommands() {
+        synchronized (this) {
         requireUsable();
         // Loading a large atlas can submit thousands of texture patches without presenting a frame. Frame-boundary
         // polling therefore cannot bound the number of command buffers (and their driver-side state) retained here.
@@ -2057,6 +2062,7 @@ public final class VulkanContext {
         // the frame recording and one-shot buffers several times a frame.
         VulkanGlTexture.beginLayoutRecording(commandBuffer);
         return commandBuffer;
+            }
     }
 
     /**
@@ -4272,7 +4278,7 @@ public final class VulkanContext {
      * @param sourceAddress     native address to copy from
      * @param length            number of bytes to copy; zero performs no work
      */
-    public void uploadToBuffer(long destination, long destinationOffset, long sourceAddress, long length) {
+    public synchronized void uploadToBuffer(long destination, long destinationOffset, long sourceAddress, long length) {
         if (sourceAddress == 0L) {
             throw new IllegalArgumentException("sourceAddress must be a non-null native address");
         }
@@ -4315,7 +4321,7 @@ public final class VulkanContext {
      * measured 0.68 ms/frame of the frame's 1.18 ms upload phase and the only existing total could not say whether
      * that is the terrain or the immediate path - a 15 GB/run volume with two possible owners.
      */
-    public void uploadToBuffer(VulkanBuffer target, long destinationOffset, long sourceAddress, long length,
+    public synchronized void uploadToBuffer(VulkanBuffer target, long destinationOffset, long sourceAddress, long length,
             int kind) {
         if (target == null) {
             throw new IllegalArgumentException("target must not be null");
@@ -4384,7 +4390,7 @@ public final class VulkanContext {
     }
 
     /** The heap-buffer half, tagged with its producer like the native-address form. */
-    public void uploadToBuffer(VulkanBuffer target, long destinationOffset, ByteBuffer source, int kind) {
+    public synchronized void uploadToBuffer(VulkanBuffer target, long destinationOffset, ByteBuffer source, int kind) {
         if (target == null) {
             throw new IllegalArgumentException("target must not be null");
         }
@@ -4494,7 +4500,7 @@ public final class VulkanContext {
      * Render thread only. The same 4-byte padding contract as
      * {@link #uploadToBuffer(long, long, long, long)} applies to the destination range.
      */
-    public void uploadToBuffer(long destination, long destinationOffset, ByteBuffer source) {
+    public synchronized void uploadToBuffer(long destination, long destinationOffset, ByteBuffer source) {
         if (source == null) {
             throw new IllegalArgumentException("source must not be null");
         }
@@ -7743,7 +7749,7 @@ public final class VulkanContext {
      * wait for the copies to complete: a copy recorded into a frame buffer that has not been submitted yet
      * cannot be waited on by the settle, so that path always takes the standalone submit.
      */
-    private void facet$flushUploads(boolean allowFramePrelude) {
+    private synchronized void facet$flushUploads(boolean allowFramePrelude) {
         if (this.pendingUploads.isEmpty()) {
             // Nothing to copy, so no ring slot is needed here. The poll below used to run anyway, on every frame
             // command submission: vkGetFenceStatus is a kernel ioctl on RADV, and in the warm window of the
@@ -8941,8 +8947,10 @@ public final class VulkanContext {
      * buffer has not - its callers (buffer growth, readbacks) need the completion this method promises.
      */
     public void settleUploads() {
+        synchronized (this) {
         facet$flushUploads(false);
         facet$settleDeferredSubmits();
+            }
     }
 
     /**
