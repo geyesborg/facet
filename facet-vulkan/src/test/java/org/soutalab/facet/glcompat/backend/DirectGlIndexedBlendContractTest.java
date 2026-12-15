@@ -65,6 +65,57 @@ final class DirectGlIndexedBlendContractTest {
     }
 
     @Test
+    void bufferZeroOnlyBlendExceptionIsNotADeviation() {
+        DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
+        tracker.enablei(GL_BLEND, 0);
+        assertTrue(tracker.perAttachmentBlend().isEmpty(),
+                "an indexed exception for buffer 0 alone is the uniform state");
+        tracker.enablei(GL_BLEND, 2);
+        assertEquals(8, tracker.perAttachmentBlend().size(),
+                "an indexed exception beyond buffer 0 raises the form");
+        // The unindexed form broadcasts and ends the deviation.
+        tracker.enable(GL_BLEND);
+        assertTrue(tracker.perAttachmentBlend().isEmpty());
+        tracker.disablei(GL_BLEND, 1);
+        assertEquals(8, tracker.perAttachmentBlend().size());
+        tracker.disable(GL_BLEND);
+        assertTrue(tracker.perAttachmentBlend().isEmpty());
+    }
+
+    @Test
+    void uniformPerAttachmentAnswerAllocatesNothingPerDraw() {
+        // pushExtendedState asks perAttachmentBlend() on every direct-GL
+        // draw. Building two stream pipelines over the (usually empty)
+        // indexed-exception sets allocated per draw even when the answer
+        // was the uniform empty form.
+        java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
+                "per-thread allocation accounting needs the com.sun.management bean");
+        com.sun.management.ThreadMXBean accounting = (com.sun.management.ThreadMXBean) threads;
+        org.junit.jupiter.api.Assumptions.assumeTrue(accounting.isThreadAllocatedMemorySupported()
+                && accounting.isThreadAllocatedMemoryEnabled(), "per-thread allocation accounting is off");
+
+        DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
+        tracker.enable(GL_BLEND);
+        tracker.blendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+        long thread = Thread.currentThread().threadId();
+        int draws = 100_000;
+        long empty = 0;
+        for (int i = 0; i < draws; i++) {
+            empty += tracker.perAttachmentBlend().isEmpty() ? 1 : 0;
+        }
+        long before = accounting.getThreadAllocatedBytes(thread);
+        for (int i = 0; i < draws; i++) {
+            empty += tracker.perAttachmentBlend().isEmpty() ? 1 : 0;
+        }
+        long allocated = accounting.getThreadAllocatedBytes(thread) - before;
+
+        assertEquals(2L * draws, empty);
+        assertTrue(allocated < 64 * 1024,
+                "uniform perAttachmentBlend allocated " + allocated + " bytes over " + draws + " draws");
+    }
+
+    @Test
     void perBufferDeviationReachesTheSinkFormResolvedPerSlot() {
         DirectGlStateTracker tracker = new DirectGlStateTracker(new DirectGlRuntime());
         tracker.enable(GL_BLEND);
