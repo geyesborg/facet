@@ -261,8 +261,15 @@ final class DirectGlRecords {
          */
         TextureDim[] samplerDims;
         int uniformBlockBindingPoint = -1;
-        /** Guest binding points by uniform block index, as glUniformBlockBinding assigned them. */
-        final Map<Integer, Integer> uniformBlockBindingPoints = new HashMap<>();
+        /**
+         * Guest binding points by uniform block index, as glUniformBlockBinding assigned
+         * them. Primitive: {@code DirectGlBlockBuffers.resolve} reads this ledger once per
+         * uniform block on every draw/dispatch, and block indices and binding points past
+         * the Integer cache made the boxed form allocate per lookup. Absence is read
+         * through {@code containsKey}: the primitive {@code get} answers 0 for an absent
+         * index, and binding point 0 is a real assignment, so the two must not be conflated.
+         */
+        final Int2IntOpenHashMap uniformBlockBindingPoints = new Int2IntOpenHashMap();
     }
 
     static final class Attrib {
