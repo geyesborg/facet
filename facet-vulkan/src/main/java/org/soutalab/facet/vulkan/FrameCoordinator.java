@@ -3160,6 +3160,20 @@ public void setLastFrameReachedQueue(boolean reached) {
     long worldEndHiZInlineBuilds;
     long worldEndHiZAsyncBuilds;
     long preHandHiZCalls;
+    // S3 discrimination census (#1748, facet-s3disc-1215): the world-end seat's
+    // compound early return at the head of facet$recordWorldPassHiZBuild used to
+    // be silent - no counter, and it does not set worldEndHiZSkippedThisFrame -
+    // so a leg could not tell which of its four conditions kept the vanilla
+    // Hi-Z gate (shouldBuild) from being reached on a frame. Each condition now
+    // files its own counter, in the return's original priority order.
+    long worldEndHiZSilentBuiltAlready;
+    long worldEndHiZSilentPackExecutor;
+    long worldEndHiZSilentPackWindow;
+    long worldEndHiZSilentExclusiveCapture;
+    /** FFRT replay dropped OP_PRE_HAND_HIZ because the frame buffer was not open/recording. */
+    long preHandHiZReplayDrops;
+    /** World-end seat entered directly (client thread) while a deferred FFRT frame was active. */
+    long worldEndHiZClientCallsDuringDeferred;
 
     /**
      * The host seat for the fixed template's S3 stage (FrameCoordinator calls this at its
@@ -3230,9 +3244,20 @@ public void setLastFrameReachedQueue(boolean reached) {
         // whenever the pack window or exclusive capture is active (before promoteToPackTemplate()
         // flips frameTemplate to PACK_EXECUTOR), eliminating redundant async-compute submits on
         // the empty main target.
-        if (this.vanillaHiZBuiltThisFrame || this.frameTemplate == FrameTemplate.PACK_EXECUTOR
-                || this.packWindowOpen
-                || (this.captureSession != null && this.captureSession.exclusiveCapture())) {
+        if (this.vanillaHiZBuiltThisFrame) {
+            this.worldEndHiZSilentBuiltAlready++;
+            return;
+        }
+        if (this.frameTemplate == FrameTemplate.PACK_EXECUTOR) {
+            this.worldEndHiZSilentPackExecutor++;
+            return;
+        }
+        if (this.packWindowOpen) {
+            this.worldEndHiZSilentPackWindow++;
+            return;
+        }
+        if (this.captureSession != null && this.captureSession.exclusiveCapture()) {
+            this.worldEndHiZSilentExclusiveCapture++;
             return;
         }
         // #1121 R1: every guard skip is counted with its reason. A silent skip used
@@ -3707,6 +3732,8 @@ public void setLastFrameReachedQueue(boolean reached) {
                     case FullFrameRenderThread.OP_PRE_HAND_HIZ -> {
                         if (this.frameBufferOpen && this.commandState.recording()) {
                             this.facet$recordWorldPassHiZBuild();
+                        } else {
+                            this.preHandHiZReplayDrops++;
                         }
                     }
                     case FullFrameRenderThread.OP_HUD_COMPOSITE -> {

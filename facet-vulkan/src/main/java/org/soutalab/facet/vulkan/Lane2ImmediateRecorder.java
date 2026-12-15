@@ -11178,6 +11178,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.frame.commandBuffer != null) {
             DirectGlFrameBridge.closeConverterRendering(this.frame.commandBuffer);
         }
+        if (this.frame.deferredFrameActive) {
+            this.frame.worldEndHiZClientCallsDuringDeferred++;
+        }
         this.frame.facet$recordWorldPassHiZBuild();
     }
 
@@ -11238,6 +11241,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // setupOverlayRendering() clears depth and before HUD/GuiIngameMenu draw into
         // the frame target.
         if (this.frame != null) {
+            if (this.frame.deferredFrameActive) {
+                this.frame.worldEndHiZClientCallsDuringDeferred++;
+            }
             this.frame.facet$recordWorldPassHiZBuild();
         }
     }
