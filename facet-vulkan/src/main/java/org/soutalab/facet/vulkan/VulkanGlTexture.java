@@ -531,43 +531,6 @@ public final class VulkanGlTexture {
     private static final int DEPTH_WORKING_ACCESS = VK_ACCESS_SHADER_READ_BIT
             | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
 
-    /** Layout handshakes recorded and skipped for shared images, so a run says whether the caller's calls arrived. */
-    private static long foreignLayoutTransitions;
-    /** Monotonic epoch incremented on every foreign layout recording, commit, abandon, declare, or release (prodscan18). */
-    private static volatile long foreignLayoutEpoch;
-    private static long foreignLayoutSkips;
-    /**
-     * Skips answered from the shared fact alone, without reading the ledger.
-     * <p>
-     * Counted apart from {@link #foreignLayoutSkips} because the two say different things: a ledger skip means the
-     * image was already in the layout in this recording, a fast skip means nothing had asked for another layout at
-     * all. The published-name walk is the caller that reaches this hundreds of times a frame.
-     */
-    private static long foreignLayoutFastSkips;
-    /** Recordings whose submission was accepted, and recordings that were dropped with their transitions rolled back. */
-    private static long foreignLayoutCommits;
-    private static long foreignLayoutAbandons;
-    private static long foreignLayoutDroppedTransitions;
-    /**
-     * Transitions recorded with no submission token open for their command buffer.
-     * <p>
-     * The pre-N05 fallback: nothing can confirm such a recording, so the fact is taken as soon as the barrier is
-     * recorded. A run that reports this above zero is running without the token binding, which is exactly the state
-     * the audit describes - the number is what says whether the fix is in effect.
-     */
-    private static long foreignLayoutUnbound;
-    /** Wrappers of one image that declared a layout contradicting the shared fact; the recorded handshake wins. */
-    private static long foreignLayoutDeclaredMismatches;
-    /**
-     * How many handshake lines a run prints. The order matters more than the count: a hand-back recorded after the
-     * chain's forward transition and before the pass that samples the image is exactly the sequence that leaves a
-     * sampled image in GENERAL, and it is visible only as lines in sequence. Bounded so a per-frame handshake cannot
-     * flood a log, with a periodic line afterwards so a long run still shows the counters.
-     */
-    private static final int SHARED_LAYOUT_LOGS = 24;
-    private static final int SHARED_LAYOUT_PERIODIC = 200;
-    private static int sharedLayoutLogs;
-
     /**
      * One foreign image's layout fact, shared by every wrapper that stands for that image (audit N05).
      * <p>
@@ -599,240 +562,44 @@ public final class VulkanGlTexture {
         }
     }
 
-    private static final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<ForeignLayoutState> FOREIGN_STATES =
-            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<ForeignLayoutState>();
-
-    /**
-     * The transitions recorded into one command buffer and not yet accepted by the queue.
-     * <p>
-     * A recording is one command-buffer recording session: {@link #beginLayoutRecording(VkCommandBuffer)} opens it,
-     * {@link #commitLayoutRecording(VkCommandBuffer)} makes its transitions fact, and abandoning it - explicitly, or
-     * implicitly when the next recording opens on the same handle - drops them. Within a recording, a second
-     * transition for the same image chains from the first one's target ({@link #pending}), which is valid because
-     * both barriers execute in the same submission, in order.
-     */
-    private static final class LayoutRecording {
-        final long commandBuffer;
-        final long id;
-        /**
-         * Per image: {@code {oldLayout, newLayout}} of the last transition recorded for it, where {@code oldLayout} is
-         * the layout the image is in at the start of the recording and {@code newLayout} the layout the recording
-         * leaves it in. {@code newLayout} is what a later transition in the same recording must name as its
-         * {@code oldLayout}.
-         */
-        final it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<int[]> pending =
-                new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<int[]>();
-        /** True for the fallback recording opened when the caller never declared one; see {@link #foreignLayoutUnbound}. */
-        final boolean unbound;
-
-        LayoutRecording(long commandBuffer, long id, boolean unbound) {
-            this.commandBuffer = commandBuffer;
-            this.id = id;
-            this.unbound = unbound;
-        }
-    }
-
-    private static final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<LayoutRecording> RECORDINGS =
-            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<LayoutRecording>();
-    private static long layoutRecordingIds;
-
     /** {@return one line with the shared-image layout handshake counters}, for the run's report. */
     public static String foreignLayoutSummary() {
-        synchronized (VulkanGlTexture.class) {
-            return "transitions=" + foreignLayoutTransitions + " skips=" + foreignLayoutSkips
-                    + " fastSkips=" + foreignLayoutFastSkips
-                    + " commits=" + foreignLayoutCommits + " abandons=" + foreignLayoutAbandons
-                    + " dropped=" + foreignLayoutDroppedTransitions + " open=" + RECORDINGS.size()
-                    + " unbound=" + foreignLayoutUnbound + " declaredMismatches=" + foreignLayoutDeclaredMismatches;
-        }
+        return VulkanForeignLayoutLedger.foreignLayoutSummary();
     }
 
-    /**
-     * Opens a layout recording for a command buffer, so the transitions recorded into it become fact only when the
-     * submission that carries them is accepted (audit N05).
-     * <p>
-     * Call this from the recording entry point of the command buffer the handshake is recorded into, and
-     * {@link #commitLayoutRecording(VkCommandBuffer)} once {@code vkQueueSubmit} has returned success. A recording
-     * that is abandoned rather than committed - the submit was refused, the buffer was reset, or the next recording
-     * opened first - drops its transitions, and the next {@link #ensureSampledLayout} or
-     * {@link #ensureGeneralLayout} re-records the barrier that never executed.
-     * <p>
-     * Opening a recording on a handle that already has an uncommitted one abandons the previous one, counted as
-     * {@code abandons} in {@link #foreignLayoutSummary()}. It is safe to call this per frame, and it is the only way
-     * the wrapper can distinguish "the previous submission carried my barrier" from "the previous recording was
-     * thrown away": both leave the same command buffer handle behind.
-     */
+    /** Opens a layout recording for a command buffer; see {@link VulkanForeignLayoutLedger}. */
     public static void beginLayoutRecording(VkCommandBuffer commandBuffer) {
-        if (commandBuffer == null || commandBuffer.address() == 0L) {
-            throw new IllegalArgumentException("A layout recording needs a live command buffer");
-        }
-        beginLayoutRecording(commandBuffer.address(), "frame recording");
+        VulkanForeignLayoutLedger.beginLayoutRecording(commandBuffer);
     }
 
-    /**
-     * Device-free form of {@link #beginLayoutRecording(VkCommandBuffer)}, so the rollback rule can be exercised
-     * without a GPU.
-     *
-     * @param commandBuffer the command buffer address the recording belongs to
-     * @param label         what opened the recording, printed by the abandon line
-     */
+    /** Device-free form of {@link #beginLayoutRecording(VkCommandBuffer)}. */
     static void beginLayoutRecording(long commandBuffer, String label) {
-        synchronized (VulkanGlTexture.class) {
-            LayoutRecording previous = RECORDINGS.remove(commandBuffer);
-            if (previous != null && !previous.pending.isEmpty()) {
-                // The previous recording was never confirmed. Its barriers may never have executed, so its
-                // transitions are dropped and the layouts stay where the last accepted submission left them.
-                foreignLayoutDroppedTransitions += previous.pending.size();
-                foreignLayoutAbandons++;
-                foreignLayoutEpoch++;
-                // The dropped barriers leave no pending transition behind, so the images they named may trust the
-                // shared fact again (see ForeignLayoutState.openPending).
-                for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
-                        : previous.pending.long2ObjectEntrySet()) {
-                    ForeignLayoutState state = FOREIGN_STATES.get(entry.getLongKey());
-                    if (state != null && state.openPending > 0) {
-                        state.openPending--;
-                    }
-                }
-                System.out.println("[Facet] FACET_SHARED_LAYOUT_ABANDON cmd=0x" + Long.toHexString(commandBuffer)
-                        + " token=" + previous.id + " dropped=" + previous.pending.size()
-                        + " reason=[a new recording began before this one was confirmed: " + label + "]"
-                        + " abandons=" + foreignLayoutAbandons);
-            }
-            RECORDINGS.put(commandBuffer,
-                    new LayoutRecording(commandBuffer, ++layoutRecordingIds, false));
-        }
+        VulkanForeignLayoutLedger.beginLayoutRecording(commandBuffer, label);
     }
 
-    /**
-     * Makes every transition recorded into this command buffer fact: the submission that carries them was accepted by
-     * the queue.
-     * <p>
-     * Call this immediately after {@code vkQueueSubmit} returned success - not before it, and not for a recovery
-     * submission that re-records the buffer, because the transitions were in the recording that was discarded.
-     */
+    /** Makes every transition recorded into this command buffer fact; see {@link VulkanForeignLayoutLedger}. */
     public static void commitLayoutRecording(VkCommandBuffer commandBuffer) {
-        if (commandBuffer != null) {
-            commitLayoutRecording(commandBuffer.address());
-        }
+        VulkanForeignLayoutLedger.commitLayoutRecording(commandBuffer);
     }
 
-    /** Device-free form of {@link #commitLayoutRecording(VkCommandBuffer)}, so the ledger can be tested without a GPU. */
+    /** Device-free form of {@link #commitLayoutRecording(VkCommandBuffer)}. */
     static void commitLayoutRecording(long address) {
-        if (address == 0L) {
-            return;
-        }
-        synchronized (VulkanGlTexture.class) {
-            LayoutRecording recording = RECORDINGS.remove(address);
-            if (recording == null) {
-                return;
-            }
-            int applied = 0;
-            for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
-                    : recording.pending.long2ObjectEntrySet()) {
-                ForeignLayoutState state = FOREIGN_STATES.get(entry.getLongKey());
-                if (state == null) {
-                    // The last wrapper of this image was deleted between recording and commit; the image is retired,
-                    // so there is no fact left to move.
-                    continue;
-                }
-                state.confirmed = entry.getValue()[1];
-                if (state.openPending > 0) {
-                    state.openPending--;
-                }
-                applied++;
-            }
-            foreignLayoutCommits++;
-            if (applied > 0) {
-                foreignLayoutEpoch++;
-            }
-            if (applied > 0 && (sharedLayoutLogs < SHARED_LAYOUT_LOGS
-                    || foreignLayoutCommits % SHARED_LAYOUT_PERIODIC == 0)) {
-                sharedLayoutLogs++;
-                System.out.println("[Facet] FACET_SHARED_LAYOUT_COMMIT cmd=0x" + Long.toHexString(address)
-                        + " token=" + recording.id + " applied=" + applied + " commits=" + foreignLayoutCommits);
-            }
-        }
+        VulkanForeignLayoutLedger.commitLayoutRecording(address);
     }
 
-    /**
-     * Drops the transitions recorded into a command buffer without applying them, because the submission that would
-     * have carried them was refused or its recording thrown away. The reason is printed once so a failed run says
-     * which path abandoned the recording.
-     */
+    /** Drops the transitions recorded into a command buffer; see {@link VulkanForeignLayoutLedger}. */
     public static void abandonLayoutRecording(VkCommandBuffer commandBuffer, String reason) {
-        if (commandBuffer != null) {
-            abandonLayoutRecording(commandBuffer.address(), reason);
-        }
+        VulkanForeignLayoutLedger.abandonLayoutRecording(commandBuffer, reason);
     }
 
     /** Device-free form of {@link #abandonLayoutRecording(VkCommandBuffer, String)}. */
     static void abandonLayoutRecording(long address, String reason) {
-        if (address == 0L) {
-            return;
-        }
-        synchronized (VulkanGlTexture.class) {
-            LayoutRecording recording = RECORDINGS.remove(address);
-            if (recording == null) {
-                return;
-            }
-            foreignLayoutAbandons++;
-            if (!recording.pending.isEmpty()) {
-                foreignLayoutDroppedTransitions += recording.pending.size();
-                foreignLayoutEpoch++;
-                // The dropped barriers never execute, so the images they named have no pending transition left: the
-                // fast path in transitionForeignLayout may trust `confirmed` for them again.
-                for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
-                        : recording.pending.long2ObjectEntrySet()) {
-                    ForeignLayoutState state = FOREIGN_STATES.get(entry.getLongKey());
-                    if (state != null && state.openPending > 0) {
-                        state.openPending--;
-                    }
-                }
-            }
-            System.out.println("[Facet] FACET_SHARED_LAYOUT_ABANDON cmd=0x" + Long.toHexString(address)
-                    + " token=" + recording.id + " dropped=" + recording.pending.size()
-                    + " reason=[" + reason + "] abandons=" + foreignLayoutAbandons);
-        }
+        VulkanForeignLayoutLedger.abandonLayoutRecording(address, reason);
     }
 
-    /**
-     * Declares the layout a foreign image is in and returns the fact all its wrappers share.
-     * <p>
-     * The first wrapper of an image establishes the fact from the owner's declaration. A later wrapper of the same
-     * image does not get a second, private belief: it shares this one, and a declaration that contradicts it is
-     * counted and printed rather than silently adopted, because two wrappers disagreeing about their barrier's
-     * {@code oldLayout} is the class of fault this exists to remove. Only the recorded handshake moves the fact.
-     */
+    /** Declares the layout a foreign image is in; see {@link VulkanForeignLayoutLedger}. */
     static ForeignLayoutState declareForeignImage(long image, int declaredLayout) {
-        synchronized (VulkanGlTexture.class) {
-            long key = image;
-            ForeignLayoutState state = FOREIGN_STATES.get(key);
-            if (state == null) {
-                state = new ForeignLayoutState(image, declaredLayout);
-                // A handle can be reused once the image it named was destroyed, and a recording opened before this
-                // declaration may still hold a pending transition for that handle. Counting those here keeps
-                // openPending exact, so the fast path in transitionForeignLayout cannot skip a barrier the ledger
-                // would record. Only the first declaration of an image pays for the scan.
-                for (LayoutRecording recording : RECORDINGS.values()) {
-                    if (recording.pending.containsKey(key)) {
-                        state.openPending++;
-                    }
-                }
-                FOREIGN_STATES.put(key, state);
-                foreignLayoutEpoch++;
-            } else if (state.confirmed != declaredLayout) {
-                foreignLayoutDeclaredMismatches++;
-                if (foreignLayoutDeclaredMismatches <= 4) {
-                    System.out.println("[Facet] FACET_SHARED_LAYOUT_DECLARED image=0x" + Long.toHexString(image)
-                            + " declared=" + layoutName(declaredLayout) + " known=" + layoutName(state.confirmed)
-                            + " (the wrappers of one image share one layout fact and the recorded handshake wins)"
-                            + " mismatches=" + foreignLayoutDeclaredMismatches);
-                }
-            }
-            state.wrappers++;
-            return state;
-        }
+        return VulkanForeignLayoutLedger.declareForeignImage(image, declaredLayout);
     }
 
     /** Drops one wrapper's reference to its image's shared fact, removing the fact with the last wrapper. */
@@ -840,200 +607,54 @@ public final class VulkanGlTexture {
         if (this.foreignState == null) {
             return;
         }
-        synchronized (VulkanGlTexture.class) {
-            ForeignLayoutState state = this.foreignState;
-            this.foreignState = null;
-            state.wrappers--;
-            if (state.wrappers <= 0) {
-                FOREIGN_STATES.remove(state.image);
-                foreignLayoutEpoch++;
-            }
-        }
+        ForeignLayoutState state = this.foreignState;
+        this.foreignState = null;
+        VulkanForeignLayoutLedger.releaseForeignImage(state);
     }
 
     /** {@return the confirmed layout of a foreign image, or {@code UNDEFINED} when nothing has declared it}. */
     static int foreignLayoutOf(long image) {
-        synchronized (VulkanGlTexture.class) {
-            ForeignLayoutState state = FOREIGN_STATES.get(image);
-            return state == null ? VK_IMAGE_LAYOUT_UNDEFINED : state.confirmed;
-        }
+        return VulkanForeignLayoutLedger.foreignLayoutOf(image);
     }
 
-    /**
-     * {@return the layout the image will be in once the open recording for this command buffer executes}, falling
-     * back to the confirmed layout when no transition for it is pending there.
-     */
+    /** {@return the layout the open recording for this command buffer leaves the image in, or the confirmed layout}. */
     static int recordingLayoutOf(long commandBuffer, long image) {
-        synchronized (VulkanGlTexture.class) {
-            LayoutRecording recording = RECORDINGS.get(commandBuffer);
-            if (recording != null) {
-                int[] pending = recording.pending.get(image);
-                if (pending != null) {
-                    return pending[1];
-                }
-            }
-            ForeignLayoutState state = FOREIGN_STATES.get(image);
-            return state == null ? VK_IMAGE_LAYOUT_UNDEFINED : state.confirmed;
-        }
+        return VulkanForeignLayoutLedger.recordingLayoutOf(commandBuffer, image);
     }
 
-    /**
-     * Records a layout transition that an image's owner (such as {@link GllessFrameTarget} on the frame colour
-     * image or a shared depth image) recorded directly into {@code commandBuffer}, so published wrappers over the
-     * same {@code VkImage} stay in step and do not emit a stale {@code oldLayout} barrier
-     * ({@code VUID-VkImageMemoryBarrier-oldLayout-01197}) or skip a needed sampling transition
-     * ({@code VUID-vkCmdDrawIndexed-imageLayout-00344}).
-     */
+    /** Records an owner-side layout transition into the ledger; see {@link VulkanForeignLayoutLedger}. */
     static void noteExternalForeignLayout(VkCommandBuffer commandBuffer, long image, int newLayout) {
-        if (commandBuffer == null) {
-            return;
-        }
-        noteExternalForeignLayout(commandBuffer.address(), image, newLayout);
+        VulkanForeignLayoutLedger.noteExternalForeignLayout(commandBuffer, image, newLayout);
     }
 
-    /**
-     * Command-address form of {@link #noteExternalForeignLayout(VkCommandBuffer, long, int)}, device-free so
-     * unit tests can drive the owner-to-ledger sync directly without a native {@code VkCommandBuffer}.
-     */
+    /** Command-address form of {@link #noteExternalForeignLayout(VkCommandBuffer, long, int)}. */
     static void noteExternalForeignLayout(long commandBuffer, long image, int newLayout) {
-        if (commandBuffer == 0L || image == 0L) {
-            return;
-        }
-        synchronized (VulkanGlTexture.class) {
-            if (!FOREIGN_STATES.containsKey(image)) {
-                return;
-            }
-            int oldLayout = recordingLayoutOf(commandBuffer, image);
-            if (oldLayout == newLayout) {
-                return;
-            }
-            noteForeignTransition(commandBuffer, image, oldLayout, newLayout);
-        }
+        VulkanForeignLayoutLedger.noteExternalForeignLayout(commandBuffer, image, newLayout);
     }
 
-    /**
-     * Records a confirmed layout transition that already reached the queue outside an open layout recording
-     * (for example a pre-recorded composed-present blit returning the frame colour image to
-     * {@link GllessFrameTarget#COLOR_RENDER_LAYOUT}), so published wrappers see the image's true resting layout
-     * on the next frame instead of a stale {@code SHADER_READ_ONLY_OPTIMAL}.
-     */
+    /** Records a confirmed layout transition that reached the queue outside an open recording. */
     static void noteExternalConfirmedForeignLayout(long image, int newLayout) {
-        if (image == 0L) {
-            return;
-        }
-        synchronized (VulkanGlTexture.class) {
-            ForeignLayoutState state = FOREIGN_STATES.get(image);
-            if (state == null || state.confirmed == newLayout) {
-                return;
-            }
-            state.confirmed = newLayout;
-            foreignLayoutEpoch++;
-        }
+        VulkanForeignLayoutLedger.noteExternalConfirmedForeignLayout(image, newLayout);
     }
 
-    /**
-     * Whether the shared fact alone answers "the image is already in {@code wanted}".
-     * <p>
-     * True only when the accepted layout is {@code wanted} <em>and</em> no open recording holds a pending transition
-     * for the image: a pending entry means some command buffer has asked for a different layout, and that request wins
-     * when its submission is accepted, so the ledger still has to be read. The two facts are read without the class
-     * monitor - {@code confirmed} is written under it and {@code openPending} is volatile - which is what makes this
-     * the cheap form of {@link #foreignTransitionFrom} for a caller that only needs the skip decision.
-     * <p>
-     * Device-free and package-private so the rule can be tested without a GPU, like the rest of the ledger.
-     */
+    /** Whether the shared fact alone answers "the image is already in {@code wanted}"; see the ledger. */
     static boolean facet$layoutSettled(ForeignLayoutState state, int wanted) {
-        return state != null && state.openPending == 0 && state.confirmed == wanted;
+        return VulkanForeignLayoutLedger.facet$layoutSettled(state, wanted);
     }
 
-    /**
-     * Decides the {@code oldLayout} of a barrier that must leave a foreign image in {@code wanted}.
-     * <p>
-     * Pure: it changes nothing, so a barrier whose recording then fails leaves the ledger exactly as it was and the
-     * retry declares the same source layout. The transition is registered by {@link #noteForeignTransition} once the
-     * barrier is actually in the command buffer.
-     *
-     * @return the layout the barrier must declare as its source, or {@code -1} when the image is already (or will
-     *         already be, through a barrier recorded earlier in this same command buffer) in {@code wanted}
-     */
+    /** Decides the {@code oldLayout} of a barrier that must leave a foreign image in {@code wanted}. */
     static int foreignTransitionFrom(long commandBuffer, long image, int wanted) {
-        synchronized (VulkanGlTexture.class) {
-            long key = image;
-            LayoutRecording recording = RECORDINGS.get(commandBuffer);
-            int current = confirmedOf(key);
-            if (recording != null) {
-                int[] pending = recording.pending.get(key);
-                if (pending != null) {
-                    current = pending[1];
-                }
-            }
-            return current == wanted ? -1 : current;
-        }
+        return VulkanForeignLayoutLedger.foreignTransitionFrom(commandBuffer, image, wanted);
     }
 
-    /**
-     * Registers a barrier that was just recorded: the image will be in {@code to} if the submission carrying this
-     * command buffer is accepted, and this is the layout a later transition in the same recording must chain from.
-     * <p>
-     * With no recording open for the command buffer one is opened as {@code unbound} and the fact is applied
-     * immediately - the pre-N05 contract, kept so a caller that has not adopted the token API still works, and
-     * counted in {@link #foreignLayoutSummary()} so a run says the binding is not in effect.
-     *
-     * @param from       the layout the barrier declared as its source
-     * @param to         the layout the barrier leaves the image in
-     * @param unboundOut receives whether the recording was unbound, for the caller's log line; may be {@code null}
-     */
+    /** Registers a barrier that was just recorded; see {@link VulkanForeignLayoutLedger}. */
     static void noteForeignTransition(long commandBuffer, long image, int from, int to, boolean[] unboundOut) {
-        boolean unbound = noteForeignTransition(commandBuffer, image, from, to);
-        if (unboundOut != null) {
-            unboundOut[0] = unbound;
-        }
+        VulkanForeignLayoutLedger.noteForeignTransition(commandBuffer, image, from, to, unboundOut);
     }
 
+    /** Registers a barrier that was just recorded; see {@link VulkanForeignLayoutLedger}. */
     static boolean noteForeignTransition(long commandBuffer, long image, int from, int to) {
-        synchronized (VulkanGlTexture.class) {
-            long key = image;
-            long address = commandBuffer;
-            LayoutRecording recording = RECORDINGS.get(address);
-            if (recording == null) {
-                recording = new LayoutRecording(commandBuffer, ++layoutRecordingIds, true);
-                RECORDINGS.put(address, recording);
-                foreignLayoutUnbound++;
-                if (foreignLayoutUnbound <= 3 || foreignLayoutUnbound % 500 == 0) {
-                    System.out.println("[Facet] FACET_SHARED_LAYOUT_UNBOUND cmd=0x"
-                            + Long.toHexString(commandBuffer) + " image=0x" + Long.toHexString(image)
-                            + " (no submission token is open for this command buffer, so a recorded transition is"
-                            + " treated as accepted at recording time; call VulkanGlTexture.beginLayoutRecording /"
-                            + " commitLayoutRecording around the submission to bind it) count=" + foreignLayoutUnbound);
-                }
-            }
-            int[] existing = recording.pending.get(key);
-            if (existing != null) {
-                existing[0] = from;
-                existing[1] = to;
-            } else {
-                recording.pending.put(key, new int[] {from, to});
-                ForeignLayoutState state = FOREIGN_STATES.get(key);
-                if (state != null) {
-                    // A second transition for the same image in one recording replaces the entry rather than adding one:
-                    // the pair of barriers executes in order, so only the last one decides the layout the recording leaves.
-                    state.openPending++;
-                }
-            }
-            if (recording.unbound) {
-                ForeignLayoutState state = FOREIGN_STATES.get(key);
-                if (state != null) {
-                    state.confirmed = to;
-                }
-            }
-            foreignLayoutEpoch++;
-            return recording.unbound;
-        }
-    }
-
-    private static int confirmedOf(long image) {
-        ForeignLayoutState state = FOREIGN_STATES.get(image);
-        return state == null ? VK_IMAGE_LAYOUT_UNDEFINED : state.confirmed;
+        return VulkanForeignLayoutLedger.noteForeignTransition(commandBuffer, image, from, to);
     }
 
     private final VulkanContext context;
@@ -1053,7 +674,7 @@ public final class VulkanGlTexture {
      * The layout fact this wrapper shares with every other wrapper of the same foreign image.
      * <p>
      * Only meaningful while {@link #ownsImage} is false; an owned mirror keeps its per-level bookkeeping in
-     * {@link #levelLayouts} instead. The fact lives in {@link #FOREIGN_STATES}, keyed by the {@code VkImage} handle,
+     * {@link #levelLayouts} instead. The fact lives in {@code VulkanForeignLayoutLedger.FOREIGN_STATES}, keyed by the {@code VkImage} handle,
      * so a published image and a second wrapper built for it (an adopted target, a second GL name) can never hold two
      * different beliefs about the layout their barrier will declare as {@code oldLayout} (audit N05).
      */
@@ -1471,7 +1092,7 @@ public final class VulkanGlTexture {
      * transitions, so no extra synchronisation is taken for the read.
      */
     static long foreignLayoutTransitionCount() {
-        return foreignLayoutTransitions;
+        return VulkanForeignLayoutLedger.foreignLayoutTransitions;
     }
 
     /**
@@ -1481,7 +1102,7 @@ public final class VulkanGlTexture {
      * to skip redundant sampling-side published-name walks within the same command buffer.
      */
     static long foreignLayoutEpoch() {
-        return foreignLayoutEpoch;
+        return VulkanForeignLayoutLedger.foreignLayoutEpoch;
     }
 
     /**
@@ -1530,19 +1151,19 @@ public final class VulkanGlTexture {
             // answer is "skip" without the two map lookups and the monitor. This is the path the published-name walk
             // takes 500-odd times a frame: every name it visits is already in the layout the walk wants, and the
             // walk's cost was the ledger read, not the decision.
-            foreignLayoutFastSkips++;
+            VulkanForeignLayoutLedger.foreignLayoutFastSkips++;
             return;
         }
         final long address = commandBuffer.address();
         final int oldLayout = foreignTransitionFrom(address, this.foreignState.image, newLayout);
         if (oldLayout < 0) {
-            synchronized (VulkanGlTexture.class) {
-                foreignLayoutSkips++;
-                if (sharedLayoutLogs < SHARED_LAYOUT_LOGS) {
-                    sharedLayoutLogs++;
+            synchronized (VulkanForeignLayoutLedger.class) {
+                VulkanForeignLayoutLedger.foreignLayoutSkips++;
+                if (VulkanForeignLayoutLedger.sharedLayoutLogs < VulkanForeignLayoutLedger.SHARED_LAYOUT_LOGS) {
+                    VulkanForeignLayoutLedger.sharedLayoutLogs++;
                     System.out.println("[Facet] FACET_SHARED_LAYOUT image=0x" + Long.toHexString(this.image)
-                            + " keep=" + layoutName(newLayout) + " skip#" + foreignLayoutSkips
-                            + " transitions=" + foreignLayoutTransitions);
+                            + " keep=" + layoutName(newLayout) + " skip#" + VulkanForeignLayoutLedger.foreignLayoutSkips
+                            + " transitions=" + VulkanForeignLayoutLedger.foreignLayoutTransitions);
                 }
             }
             return;
@@ -1572,19 +1193,19 @@ public final class VulkanGlTexture {
         // ledger before the barrier existed, so a recording failure needs no rollback - the next call re-decides from
         // the same source layout.
         boolean unbound = noteForeignTransition(address, this.foreignState.image, oldLayout, newLayout);
-        synchronized (VulkanGlTexture.class) {
-            foreignLayoutTransitions++;
+        synchronized (VulkanForeignLayoutLedger.class) {
+            VulkanForeignLayoutLedger.foreignLayoutTransitions++;
             // The order of these lines against the owner's own recording is the measurement: a hand-back printed
             // after the chain's forward transition and before the pass that samples the image is exactly the
             // sequence that leaves a sampled image in GENERAL.
-            if (sharedLayoutLogs < SHARED_LAYOUT_LOGS
-                    || foreignLayoutTransitions % SHARED_LAYOUT_PERIODIC == 0) {
-                sharedLayoutLogs++;
+            if (VulkanForeignLayoutLedger.sharedLayoutLogs < VulkanForeignLayoutLedger.SHARED_LAYOUT_LOGS
+                    || VulkanForeignLayoutLedger.foreignLayoutTransitions % VulkanForeignLayoutLedger.SHARED_LAYOUT_PERIODIC == 0) {
+                VulkanForeignLayoutLedger.sharedLayoutLogs++;
                 System.out.println("[Facet] FACET_SHARED_LAYOUT image=0x" + Long.toHexString(this.image)
                         + " view=0x" + Long.toHexString(this.view) + " " + layoutName(oldLayout) + " -> "
                         + layoutName(newLayout) + " cmd=0x" + Long.toHexString(address)
                         + " token=" + (unbound ? "unbound" : "pending")
-                        + " transition#" + foreignLayoutTransitions);
+                        + " transition#" + VulkanForeignLayoutLedger.foreignLayoutTransitions);
             }
         }
     }
