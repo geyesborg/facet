@@ -9,7 +9,6 @@ import org.soutalab.facet.vulkan.NativeTextureBindings;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * The excursion seed's texture unit (q-0957: a recorded display list - Flan's
@@ -90,7 +89,7 @@ class DirectGlTextureSeedUnitContractTest {
         assertEquals(116, runtime.resourceStore.boundTextures.get(
                 DirectGlStateTracker.textureKey(2, GL_TEXTURE_2D)),
                 "the bound texture must be filed under the dual-route ledger's unit");
-        assertNull(runtime.resourceStore.boundTextures.get(
+        assertFalse(runtime.resourceStore.boundTextures.containsKey(
                 DirectGlStateTracker.textureKey(5, GL_TEXTURE_2D)),
                 "the stale register key's unit must not receive the bound texture");
 
@@ -141,7 +140,7 @@ class DirectGlTextureSeedUnitContractTest {
                 DirectGlStateTracker.textureKey(7, GL_TEXTURE_2D)));
         assertEquals(1515, runtime.resourceStore.boundTextures.get(
                 DirectGlStateTracker.textureKey(15, GL_TEXTURE_2D)));
-        assertNull(runtime.resourceStore.boundTextures.get(
+        assertFalse(runtime.resourceStore.boundTextures.containsKey(
                 DirectGlStateTracker.textureKey(16, GL_TEXTURE_2D)),
                 "units outside the register key's 0..15 range are not seeded");
     }
@@ -154,9 +153,9 @@ class DirectGlTextureSeedUnitContractTest {
 
         DirectGlRuntime runtime = new DirectGlRuntime();
         // Pre-populate stale leftovers from a previous excursion on units 0, 3, and 15.
-        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(0, GL_TEXTURE_2D), Integer.valueOf(900));
-        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(3, GL_TEXTURE_2D), Integer.valueOf(903));
-        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(15, GL_TEXTURE_2D), Integer.valueOf(915));
+        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(0, GL_TEXTURE_2D), 900);
+        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(3, GL_TEXTURE_2D), 903);
+        runtime.resourceStore.boundTextures.put(DirectGlStateTracker.textureKey(15, GL_TEXTURE_2D), 915);
 
         try (LightStateRegister register = new LightStateRegister()) {
             register.setKey(RenderStateKey.builder().activeTextureUnit(3).build());
@@ -191,7 +190,7 @@ class DirectGlTextureSeedUnitContractTest {
             assertEquals(444, runtime.resourceStore.boundTextures.get(
                     DirectGlStateTracker.textureKey(4, GL_TEXTURE_2D)),
                     "the register's bound name is filed under the seeded (dual-route) unit, overriding the ledger");
-            assertNull(runtime.resourceStore.boundTextures.get(
+            assertFalse(runtime.resourceStore.boundTextures.containsKey(
                     DirectGlStateTracker.textureKey(1, GL_TEXTURE_2D)),
                     "the stale register key unit is untouched");
 

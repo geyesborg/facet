@@ -439,9 +439,8 @@ final class TransformerTextureBindContractTest {
     }
 
     private int converterBinding(int unit) throws Exception {
-        Integer name = runtime().resourceStore.boundTextures.get(
-                DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D));
-        return name == null ? 0 : name;
+        return runtime().resourceStore.boundTextures.getOrDefault(
+                DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D), 0);
     }
 
     private static DirectGlRuntime runtime() throws Exception {
