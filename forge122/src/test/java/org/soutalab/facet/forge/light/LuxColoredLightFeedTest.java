@@ -3,6 +3,8 @@ package org.soutalab.facet.forge.light;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Pins the Lux feed's packing shape (q-facet-v041-0062): records are
@@ -71,6 +73,44 @@ class LuxColoredLightFeedTest {
         float[] small = record(0f, 0f, 0f, 9f, 0f, 0f, 0f);
         LuxColoredLightFeed.applyTinted(small);
         assertEquals(9f, small[3], 0.0f, "a radius inside the scale keeps its value as the level");
+    }
+
+    @Test
+    void snapshotReusesTheScratchAndAllocatesNothingPerFrame() {
+        // publish snapshots Lux's list once per frame; a fresh toArray()
+        // allocated an Object[] every frame despite the reused publish
+        // scratch around it.
+        java.util.List<Object> lights = new java.util.ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+            lights.add(new Object());
+        }
+        assertEquals(64, LuxColoredLightFeed.snapshotInto(lights));
+        Object[] scratch = LuxColoredLightFeed.snapshotScratchForTest();
+        assertSame(lights.get(0), scratch[0]);
+        assertSame(lights.get(63), scratch[63]);
+
+        java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
+        org.junit.jupiter.api.Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
+                "per-thread allocation accounting needs the com.sun.management bean");
+        com.sun.management.ThreadMXBean accounting = (com.sun.management.ThreadMXBean) threads;
+        org.junit.jupiter.api.Assumptions.assumeTrue(accounting.isThreadAllocatedMemorySupported()
+                && accounting.isThreadAllocatedMemoryEnabled(), "per-thread allocation accounting is off");
+        long thread = Thread.currentThread().threadId();
+        int frames = 100_000;
+        long copied = 0;
+        for (int i = 0; i < frames; i++) {
+            copied += LuxColoredLightFeed.snapshotInto(lights);
+        }
+        long before = accounting.getThreadAllocatedBytes(thread);
+        for (int i = 0; i < frames; i++) {
+            copied += LuxColoredLightFeed.snapshotInto(lights);
+        }
+        long allocated = accounting.getThreadAllocatedBytes(thread) - before;
+        assertEquals(2L * frames * 64, copied);
+        assertSame(scratch, LuxColoredLightFeed.snapshotScratchForTest(),
+                "the same scratch array serves every frame");
+        assertTrue(allocated < 64 * 1024, "the snapshot allocated " + allocated + " bytes over "
+                + frames + " frames");
     }
 
     @Test
