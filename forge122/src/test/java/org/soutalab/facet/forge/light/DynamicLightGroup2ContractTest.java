@@ -20,6 +20,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.ICapabilityProvider;
 import net.minecraftforge.fluids.Fluid;
+import net.minecraftforge.fluids.FluidRegistry;
 import net.minecraftforge.fluids.FluidStack;
 import net.minecraftforge.fluids.FluidUtil;
 import net.minecraftforge.fluids.capability.CapabilityFluidHandler;
@@ -148,6 +149,10 @@ class DynamicLightGroup2ContractTest {
     void fluidContainersShineAtTheFluidsLuminosity() {
         Fluid hot = new Fluid("facet_test_hot", new net.minecraft.util.ResourceLocation("minecraft", "water"),
                 new net.minecraft.util.ResourceLocation("minecraft", "water")).setLuminosity(13);
+        // FluidStack refuses unregistered fluids, so the test fluid enters the registry first.
+        if (!FluidRegistry.isFluidRegistered(hot)) {
+            FluidRegistry.registerFluid(hot);
+        }
         ItemStack tank = new ItemStack(new TestFluidContainer(new FluidStack(hot, 1000)));
         assertEquals(13, MinecraftDynamicLightService.stackLight(tank),
                 "a stack holding a luminous fluid shines at the fluid's luminosity");
@@ -201,7 +206,9 @@ class DynamicLightGroup2ContractTest {
         EntityItemFrame frame = new EntityItemFrame(null, new BlockPos(0, 0, 0), EnumFacing.NORTH);
         assertEquals(0, MinecraftDynamicLightService.lightLevel(frame),
                 "an empty item frame gives no light");
-        frame.setDisplayedItem(new ItemStack(Blocks.GLOWSTONE));
+        // The no-update variant: setDisplayedItem's change notification touches the
+        // frame's world, which this world-less frame does not have.
+        frame.setDisplayedItemWithUpdate(new ItemStack(Blocks.GLOWSTONE), false);
         assertEquals(15, MinecraftDynamicLightService.lightLevel(frame),
                 "an item frame displaying a glowing block shines at that block's light");
     }
