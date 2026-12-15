@@ -142,6 +142,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] faceCell;          // [state * 6 + dir]
     private final int[] faceTintIndices;      // [state * 6 + dir]
     private final byte[] faceAlpha;        // [state * 6 + dir] baked vertex-colour alpha of the axis face
+    private final int[] faceOverlayTexture;     // [state * 6 + dir] baked 2nd-quad overlay texture, or -1
+    private final int[] faceOverlayCell;        // [state * 6 + dir] packed atlas cell of overlay
+    private final int[] faceOverlayTintIndices; // [state * 6 + dir] tint index of overlay, or -1
+    private final byte[] faceOverlayAlpha;      // [state * 6 + dir] baked alpha of overlay
     private final byte[] faceVariantClass; // [state * 6 + dir] FaceVariants class of the axis face
     private final FaceLook[][] faceLooks;  // [state * 6 + dir] other position-picked looks, or null
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
@@ -272,6 +276,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.faceCell = tables.faceCell;
         this.faceTintIndices = tables.faceTintIndices;
         this.faceAlpha = tables.faceAlpha;
+        this.faceOverlayTexture = tables.faceOverlayTexture;
+        this.faceOverlayCell = tables.faceOverlayCell;
+        this.faceOverlayTintIndices = tables.faceOverlayTintIndices;
+        this.faceOverlayAlpha = tables.faceOverlayAlpha;
         this.faceVariantClass = tables.faceVariantClass;
         this.faceLooks = tables.faceLooks;
         this.faceGeneral = tables.faceGeneral;
@@ -731,6 +739,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             tables.faceCell[faceBase + dir] = 0;
             tables.faceTintIndices[faceBase + dir] = -1;
             tables.faceAlpha[faceBase + dir] = (byte) 0xFF;
+            tables.faceOverlayTexture[faceBase + dir] = -1;
+            tables.faceOverlayCell[faceBase + dir] = 0;
+            tables.faceOverlayTintIndices[faceBase + dir] = -1;
+            tables.faceOverlayAlpha[faceBase + dir] = (byte) 0xFF;
             tables.faceVariantClass[faceBase + dir] = 0;
             tables.faceLooks[faceBase + dir] = null;
             tables.faceGeneral[faceBase + dir] = false;
@@ -801,6 +813,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (tables.fullCube[id]) {
             for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
                 addTintIndex(rowTintScratch, tables.faceTintIndices[faceBase + dir]);
+                addTintIndex(rowTintScratch, tables.faceOverlayTintIndices[faceBase + dir]);
             }
         }
         if (builtQuads != null) {
@@ -1810,6 +1823,24 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     t.faceAlpha[id * 6 + dir] = (byte) bakedAlphaByte(quad);
                     t.faceVariantClass[id * 6 + dir] = (byte) variantClass;
                     t.faceLooks[id * 6 + dir] = looks == ONE_LOOK ? null : looks;
+                } else if (faceRoutesToAxisWithOverlayInGrid(quads, dir, sprites)
+                        && !ctmNeedsGeneral(t, block, quads.get(0), dir)
+                        && !ctmNeedsGeneral(t, block, quads.get(1), dir)
+                        && allVariantsMatchAxisOverlay(t, sprites, model, state, block, dir, variants, quads)) {
+                    BakedQuad base = quads.get(0);
+                    BakedQuad ov = quads.get(1);
+                    TextureAtlasSprite baseSprite = base.getSprite();
+                    TextureAtlasSprite ovSprite = ov.getSprite();
+                    t.faceTexture[id * 6 + dir] = sprites.indexFor(baseSprite);
+                    t.faceCell[id * 6 + dir] = sprites.cellFor(baseSprite);
+                    t.faceTintIndices[id * 6 + dir] = base.getTintIndex();
+                    t.faceAlpha[id * 6 + dir] = (byte) bakedAlphaByte(base);
+                    t.faceVariantClass[id * 6 + dir] = (byte) FaceVariants.NONE;
+                    t.faceLooks[id * 6 + dir] = null;
+                    t.faceOverlayTexture[id * 6 + dir] = sprites.indexFor(ovSprite);
+                    t.faceOverlayCell[id * 6 + dir] = sprites.cellFor(ovSprite);
+                    t.faceOverlayTintIndices[id * 6 + dir] = ov.getTintIndex();
+                    t.faceOverlayAlpha[id * 6 + dir] = (byte) bakedAlphaByte(ov);
                 } else {
                     // Routing invariant (ruling section 5.3): a face whose UVs are a partial
                     // rectangle or rotated/flipped - or which has several quads - must not be
@@ -2011,6 +2042,67 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             axisCellEscapeSamples.add(sprite.getIconName());
         }
         return false;
+    }
+
+    /**
+     * Two-quad canonical overlay gate (Wave 24): promotes full-cube faces baked as a canonical
+     * base quad plus a canonical overlay quad (e.g. vanilla {@code grass_side} +
+     * {@code grass_side_overlay}) onto the packed axis path instead of escaping both quads to
+     * the 84-byte/quad unculled general pool. Requires both quads to be canonical full-sprite
+     * faces with standard diffuse lighting whose sprites fit the packed axis cell grid.
+     */
+    static boolean faceRoutesToAxisWithOverlayInGrid(List<BakedQuad> quads, int dir, AtlasSpriteIndex sprites) {
+        if (quads.size() != 2) {
+            return false;
+        }
+        BakedQuad base = quads.get(0);
+        BakedQuad overlay = quads.get(1);
+        if (!base.shouldApplyDiffuseLighting() || !overlay.shouldApplyDiffuseLighting()) {
+            return false;
+        }
+        if (!hasCanonicalFullSpriteUv(base, dir) || !hasCanonicalFullSpriteUv(overlay, dir)) {
+            return false;
+        }
+        return sprites.fitsAxisCell(base.getSprite()) && sprites.fitsAxisCell(overlay.getSprite());
+    }
+
+    /**
+     * When a full-cube block has multiple random-position variants (e.g. {@code Blocks.GRASS}
+     * with 4 Y-rotated variants), verifies that every variant produces the exact same canonical
+     * base + overlay sprites, tint indices, and alpha on {@code dir} so the face can still be
+     * promoted to the packed axis path.
+     */
+    static boolean allVariantsMatchAxisOverlay(Tables t, AtlasSpriteIndex sprites, IBakedModel model,
+                                               IBlockState state, Block block, int dir, int variants,
+                                               List<BakedQuad> firstQuads) {
+        if (variants <= 1) {
+            return true;
+        }
+        BakedQuad base0 = firstQuads.get(0);
+        BakedQuad ov0 = firstQuads.get(1);
+        TextureAtlasSprite baseSprite = base0.getSprite();
+        TextureAtlasSprite ovSprite = ov0.getSprite();
+        int baseTint = base0.getTintIndex();
+        int ovTint = ov0.getTintIndex();
+        int baseAlpha = bakedAlphaByte(base0);
+        int ovAlpha = bakedAlphaByte(ov0);
+        for (int k = 0; k < variants; k++) {
+            List<BakedQuad> vq = safeQuads(model, state, EnumFacing.VALUES[dir], (long) k << 16);
+            if (vq.size() != 2) {
+                return false;
+            }
+            BakedQuad b = vq.get(0);
+            BakedQuad o = vq.get(1);
+            if (b.getSprite() != baseSprite || o.getSprite() != ovSprite
+                    || b.getTintIndex() != baseTint || o.getTintIndex() != ovTint
+                    || bakedAlphaByte(b) != baseAlpha || bakedAlphaByte(o) != ovAlpha
+                    || !b.shouldApplyDiffuseLighting() || !o.shouldApplyDiffuseLighting()
+                    || !hasCanonicalFullSpriteUv(b, dir) || !hasCanonicalFullSpriteUv(o, dir)
+                    || ctmNeedsGeneral(t, block, b, dir) || ctmNeedsGeneral(t, block, o, dir)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -3019,6 +3111,26 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public int faceOverlayTexture(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceOverlayTexture[state * 6 + dir] : -1;
+    }
+
+    @Override
+    public int faceOverlayCell(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceOverlayCell[state * 6 + dir] : 0;
+    }
+
+    @Override
+    public int faceOverlayTintIndex(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceOverlayTintIndices[state * 6 + dir] : -1;
+    }
+
+    @Override
+    public int faceOverlayAlpha(int state, int dir) {
+        return state >= 0 && state < stateCount ? faceOverlayAlpha[state * 6 + dir] & 0xFF : 255;
+    }
+
+    @Override
     public int faceVariantClass(int state, int dir) {
         return state >= 0 && state < stateCount ? faceVariantClass[state * 6 + dir] : 0;
     }
@@ -3901,6 +4013,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int[] faceCell;
         int[] faceTintIndices;
         byte[] faceAlpha;
+        int[] faceOverlayTexture;
+        int[] faceOverlayCell;
+        int[] faceOverlayTintIndices;
+        byte[] faceOverlayAlpha;
         byte[] faceVariantClass;
         FaceLook[][] faceLooks;
         boolean[] faceGeneral;
@@ -3953,6 +4069,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             java.util.Arrays.fill(faceTintIndices, -1);
             faceAlpha = new byte[size * 6];
             java.util.Arrays.fill(faceAlpha, (byte) 0xFF);
+            faceOverlayTexture = new int[size * 6];
+            java.util.Arrays.fill(faceOverlayTexture, -1);
+            faceOverlayCell = new int[size * 6];
+            faceOverlayTintIndices = new int[size * 6];
+            java.util.Arrays.fill(faceOverlayTintIndices, -1);
+            faceOverlayAlpha = new byte[size * 6];
+            java.util.Arrays.fill(faceOverlayAlpha, (byte) 0xFF);
             faceVariantClass = new byte[size * 6];
             faceLooks = new FaceLook[size * 6][];
             faceGeneral = new boolean[size * 6];

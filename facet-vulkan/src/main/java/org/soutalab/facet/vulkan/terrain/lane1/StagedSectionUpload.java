@@ -85,7 +85,7 @@ public final class StagedSectionUpload {
         for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
             totalAxisQuads += axisCounts[layer];
         }
-        this.precomputedClusterBounds = totalAxisQuads > 0
+        this.precomputedClusterBounds = (ClusterBoundsPacker.CLUSTER_CULL_ENABLED && totalAxisQuads > 0)
                 ? ClusterBoundsPacker.packSectionToArray(axisReadbackSegment(), totalAxisQuads)
                 : null;
     }

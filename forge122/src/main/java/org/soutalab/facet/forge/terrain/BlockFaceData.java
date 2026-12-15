@@ -102,6 +102,30 @@ public interface BlockFaceData {
     }
 
     /**
+     * Baked canonical overlay texture index for two-quad full-cube faces (e.g. vanilla grass
+     * side = opaque dirt base + tinted grass overlay), or {@code -1} when the face has no baked
+     * axis overlay.
+     */
+    default int faceOverlayTexture(int state, int dir) {
+        return -1;
+    }
+
+    /** Packed atlas cell of {@link #faceOverlayTexture}, or 0 when absent. */
+    default int faceOverlayCell(int state, int dir) {
+        return 0;
+    }
+
+    /** Baked tint index of {@link #faceOverlayTexture}, or {@code -1} when untinted. */
+    default int faceOverlayTintIndex(int state, int dir) {
+        return -1;
+    }
+
+    /** Baked vertex-colour alpha byte (0..255) of {@link #faceOverlayTexture}. */
+    default int faceOverlayAlpha(int state, int dir) {
+        return 255;
+    }
+
+    /**
      * The {@link org.soutalab.facet.core.geometry.FaceVariants} class of this face: which list of
      * position-picked orientations its sprite follows, or 0 when the face always looks the same.
      */

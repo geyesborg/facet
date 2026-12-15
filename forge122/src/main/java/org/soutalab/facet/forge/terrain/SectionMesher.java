@@ -102,6 +102,8 @@ public final class SectionMesher {
     private final long[] gridKeyB = new long[256];
     private final long[] gridKeyC = new long[256];
     private final int[] gridOverlay = new int[256];
+    private final int[] gridBakedOverlay = new int[256];
+    private final int[] gridBakedOverlayTint = new int[256];
     private final boolean[] gridFilled = new boolean[256];
     private final boolean[] gridUsed = new boolean[256];
 
@@ -598,6 +600,8 @@ public final class SectionMesher {
                     long keyB = gridKeyB[g];
                     long keyC = gridKeyC[g];
                     int overlay = gridOverlay[g];
+                    int bakedOverlay = gridBakedOverlay[g];
+                    int bakedOverlayTint = gridBakedOverlayTint[g];
                     int f00 = (int) (keyC & 0xFFFFL);
                     int f10 = (int) ((keyC >>> 16) & 0xFFFFL);
                     int f01 = (int) ((keyC >>> 32) & 0xFFFFL);
@@ -610,7 +614,9 @@ public final class SectionMesher {
                         while (u + width < WorldSectionSnapshot.INNER) {
                             int n = v * 16 + u + width;
                             if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                    || gridKeyC[n] != keyC || gridOverlay[n] != overlay) {
+                                    || gridKeyC[n] != keyC || gridOverlay[n] != overlay
+                                    || gridBakedOverlay[n] != bakedOverlay
+                                    || gridBakedOverlayTint[n] != bakedOverlayTint) {
                                 break;
                             }
                             width++;
@@ -620,7 +626,9 @@ public final class SectionMesher {
                             for (int du = 0; du < width; du++) {
                                 int n = (v + height) * 16 + u + du;
                                 if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                        || gridKeyC[n] != keyC || gridOverlay[n] != overlay) {
+                                        || gridKeyC[n] != keyC || gridOverlay[n] != overlay
+                                        || gridBakedOverlay[n] != bakedOverlay
+                                        || gridBakedOverlayTint[n] != bakedOverlayTint) {
                                     break growFlat;
                                 }
                             }
@@ -648,6 +656,8 @@ public final class SectionMesher {
                                 int n = v * 16 + u + width;
                                 if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
                                         || gridOverlay[n] != overlay
+                                        || gridBakedOverlay[n] != bakedOverlay
+                                        || gridBakedOverlayTint[n] != bakedOverlayTint
                                         || !matchesAffineCell(gridKeyC[n], b00, s00, a00,
                                                 duB, duS, duA, dvB, dvS, dvA, width, 0)) {
                                     break;
@@ -660,6 +670,8 @@ public final class SectionMesher {
                                     int n = (v + height) * 16 + u + du;
                                     if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
                                             || gridOverlay[n] != overlay
+                                            || gridBakedOverlay[n] != bakedOverlay
+                                            || gridBakedOverlayTint[n] != bakedOverlayTint
                                             || !matchesAffineCell(gridKeyC[n], b00, s00, a00,
                                                     duB, duS, duA, dvB, dvS, dvA, du, height)) {
                                         break growAffine;
@@ -755,6 +767,12 @@ public final class SectionMesher {
                     cellKey = tile.cell();
                     orientation = 0;
                 }
+                int bakedOverlayTex = (tile == null || tile.cell() < 0)
+                        ? data.faceOverlayTexture(state, dir) : -1;
+                gridBakedOverlay[g] = bakedOverlayTex;
+                gridBakedOverlayTint[g] = bakedOverlayTex >= 0
+                        ? snapshot.tintAt(i, data.faceOverlayTintIndex(state, dir))
+                        : WorldSectionSnapshot.NO_TINT;
                 int variantClass = cellKey == data.faceCell(state, dir) ? data.faceVariantClass(state, dir) : 0;
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
                 // Per-corner smooth light/AO is checked via exact integer affine continuity in
@@ -921,6 +939,34 @@ public final class SectionMesher {
         int lightHi = (int) (light >>> 32);
         out.addAxisQuadWords(emitLayer, w0, w1, w2, w3, texture, aux,
                 lightLo, lightHi, midU, midV, midBlockFields);
+        // Wave 24: baked 2nd-quad canonical axis overlay (e.g. grass_side_overlay).
+        int bakedOverlayTex = (tile == null || tile.cell() < 0)
+                ? data.faceOverlayTexture(state, dir) : -1;
+        if (bakedOverlayTex >= 0) {
+            int ovCell = data.faceOverlayCell(state, dir);
+            int ovCellU = PackedAxisQuad.cellU(ovCell);
+            int ovCellV = PackedAxisQuad.cellV(ovCell);
+            int ovAlpha = data.faceOverlayAlpha(state, dir);
+            int ovTint = snapshot.tintAt(snapIndex, data.faceOverlayTintIndex(state, dir));
+            int ovFlags = ovTint != WorldSectionSnapshot.NO_TINT ? PackedAxisQuad.FLAG_TINT_PRESENT : 0;
+            int ovTintR = ovTint != WorldSectionSnapshot.NO_TINT ? (ovTint >>> 16) & 0xFF : 0;
+            int ovTintG = ovTint != WorldSectionSnapshot.NO_TINT ? (ovTint >>> 8) & 0xFF : 0;
+            int ovTintB = ovTint != WorldSectionSnapshot.NO_TINT ? ovTint & 0xFF : 0;
+            int bw0 = PackedAxisQuad.packWord0(cornerX, cornerY, cornerZ, axis, negativeFacing,
+                    ovCellU, ovCellV, ovAlpha);
+            int bw1 = PackedAxisQuad.packWord1(extentU, extentV, bakedOverlayTex);
+            int bw2 = PackedAxisQuad.packWord2(ovCellU, ovCellV, skyLight, blockLight, shade);
+            int bw3 = PackedAxisQuad.packWord3(ovTintR, ovTintG, ovTintB, ovFlags, ovAlpha);
+            float ovMidU = 0.0f;
+            float ovMidV = 0.0f;
+            if (options.requirements().midTexCoord()) {
+                data.spriteRect(bakedOverlayTex, spriteRect);
+                ovMidU = spriteRect[0] + spriteRect[2] * 0.5f;
+                ovMidV = spriteRect[1] + spriteRect[3] * 0.5f;
+            }
+            out.addAxisQuadWords(TerrainLayer.CUTOUT.ordinal(), bw0, bw1, bw2, bw3, bakedOverlayTex, aux,
+                    lightLo, lightHi, ovMidU, ovMidV, midBlockFields);
+        }
         // Built-in terrain draws CUTOUT after SOLID with an equal-depth test.
         if (overlay != null) {
             int overlayCell = overlay.cell();

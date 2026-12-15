@@ -104,7 +104,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // (leaves, cutout, non-cube) lands there). General gets the headroom; axis keeps 2x.
     private static final long AXIS_SLAB_BYTES = 96L * 1024L * 1024L;
     /** Step 4 (Cluster GPU Culling): default-on 64-quad cluster AABB frustum/Hi-Z culling. */
-    private static final boolean CLUSTER_CULL_ENABLED = !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.disableClusterCull");
+    public static final boolean CLUSTER_CULL_ENABLED = ClusterBoundsPacker.CLUSTER_CULL_ENABLED;
     private static final int CLUSTER_BOUNDS_COUNT =
             (int) (AXIS_SLAB_BYTES / ClusterBoundsPacker.CLUSTER_ALIGNMENT_BYTES);
     private static final long CLUSTER_BOUNDS_BYTES =
@@ -5295,6 +5295,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         boolean buildNoLight = !captureFamilyArmed();
         int[] noLightAxisWords = buildNoLight
                 ? words(ModShaderCompiler.compile(Lane1Shaders.AXIS_VERTEX_NO_DYNLIGHT, true)) : axisWords;
+        int[] noLightAxisSolidWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.AXIS_VERTEX_OPAQUE_NO_DYNLIGHT, true)) : noLightAxisWords;
+        int[] noLightAxisCutoutWords = buildNoLight
+                ? words(ModShaderCompiler.compile(Lane1Shaders.AXIS_VERTEX_CUTOUT_NO_DYNLIGHT, true)) : noLightAxisWords;
         int[] noLightGeneralWords = buildNoLight
                 ? words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_VERTEX_NO_DYNLIGHT, true)) : generalWords;
         int[] noLightFragmentWords = buildNoLight
@@ -5341,7 +5345,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     alphaCutoff(kind), !translucent, true, plan);
             axisNoLightPrograms[kind] = buildNoLight
                     ? new TerrainStageProgram(passKind,
-                            SpirvModuleBundle.of(noLightAxisWords,
+                            SpirvModuleBundle.of(
+                                    solid ? noLightAxisSolidWords : cutout ? noLightAxisCutoutWords : noLightAxisWords,
                                     solid ? noLightSolidFragmentWords : cutout ? noLightCutoutFragmentWords : noLightFragmentWords),
                             formats, blend, alphaCutoff(kind), !translucent, true, plan)
                     : axisPrograms[kind];
