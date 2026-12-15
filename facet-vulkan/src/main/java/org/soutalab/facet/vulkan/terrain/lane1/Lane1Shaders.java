@@ -353,6 +353,7 @@ public final class Lane1Shaders {
                 uint cursor = axisBase;
                 uint runStart = axisBase;
                 uint runQuads = 0u;
+                uint gapQuads = 0u;
                 if (fullInside && !hizActive) {
                     for (uint face = 0u; face < 6u; face++) {
                         uint quads = faceCounts[slot * 12u + faceBase + face];
@@ -371,7 +372,8 @@ public final class Lane1Shaders {
                 }
                 // Step 4: 64-quad cluster frustum + Hi-Z culling with coalesced indirect emission
                 // and a conservative command-buffer headroom guard (never overflow regionStride * 3).
-                bool canSplit = counts[region] + 4096u < 3u * pc.regionStride;
+                // #1748 S2: canSplit is re-read per splittable face below (atomic read,
+                // never a plain load - emitCommand atomicAdds the same word).
                 for (uint face = 0u; face < 6u; face++) {
                     uint quads = faceCounts[slot * 12u + faceBase + face];
                     if (quads == 0u) continue;
@@ -379,13 +381,16 @@ public final class Lane1Shaders {
                         if (runQuads > 0u) {
                             emitCommand(region, runQuads, runStart, slot);
                             runQuads = 0u;
+                            gapQuads = 0u;
                         }
                         cursor += quads;
                         continue;
                     }
+                    bool canSplit = atomicAdd(counts[region], 0u) + 4096u < 3u * pc.regionStride;
                     if (!canSplit || quads < 64u) {
                         if (runQuads == 0u) runStart = cursor;
-                        runQuads += quads;
+                        runQuads += gapQuads + quads;
+                        gapQuads = 0u;
                         cursor += quads;
                         continue;
                     }
@@ -408,10 +413,18 @@ public final class Lane1Shaders {
                         }
                         if (visible) {
                             if (runQuads == 0u) runStart = cur;
-                            runQuads += span;
+                            // #1748 S2: absorb one held culled cluster (<= 64 quads,
+                            // conservatively drawn) instead of splitting the run.
+                            runQuads += gapQuads + span;
+                            gapQuads = 0u;
                         } else if (runQuads > 0u) {
-                            emitCommand(region, runQuads, runStart, slot);
-                            runQuads = 0u;
+                            if (gapQuads == 0u) {
+                                gapQuads = span;
+                            } else {
+                                emitCommand(region, runQuads, runStart, slot);
+                                runQuads = 0u;
+                                gapQuads = 0u;
+                            }
                         }
                         cur = clusterEnd;
                     }
@@ -677,6 +690,7 @@ public final class Lane1Shaders {
                 uint cursor = axisBase;
                 uint runStart = axisBase;
                 uint runQuads = 0u;
+                uint gapQuads = 0u;
                 if (shadowInside && sweptInside && silInside) {
                     for (uint face = 0u; face < 6u; face++) {
                         uint quads = faceCounts[slot * 12u + faceBase + face];
@@ -695,7 +709,8 @@ public final class Lane1Shaders {
                 }
                 // Wave 13: 64-quad cluster shadow frustum + swept main frustum + silhouette culling
                 // with coalesced indirect emission and headroom guard (never overflow regionStride * 3).
-                bool canSplit = counts[region] + 4096u < 3u * pc.regionStride;
+                // #1748 S2: canSplit is re-read per splittable face below (atomic read,
+                // never a plain load - emitCommand atomicAdds the same word).
                 for (uint face = 0u; face < 6u; face++) {
                     uint quads = faceCounts[slot * 12u + faceBase + face];
                     if (quads == 0u) continue;
@@ -703,13 +718,16 @@ public final class Lane1Shaders {
                         if (runQuads > 0u) {
                             emitCommand(region, runQuads, runStart, slot);
                             runQuads = 0u;
+                            gapQuads = 0u;
                         }
                         cursor += quads;
                         continue;
                     }
+                    bool canSplit = atomicAdd(counts[region], 0u) + 4096u < 3u * pc.regionStride;
                     if (!canSplit || quads < 64u) {
                         if (runQuads == 0u) runStart = cursor;
-                        runQuads += quads;
+                        runQuads += gapQuads + quads;
+                        gapQuads = 0u;
                         cursor += quads;
                         continue;
                     }
@@ -734,10 +752,18 @@ public final class Lane1Shaders {
                         }
                         if (visible) {
                             if (runQuads == 0u) runStart = cur;
-                            runQuads += span;
+                            // #1748 S2: absorb one held culled cluster (<= 64 quads,
+                            // conservatively drawn) instead of splitting the run.
+                            runQuads += gapQuads + span;
+                            gapQuads = 0u;
                         } else if (runQuads > 0u) {
-                            emitCommand(region, runQuads, runStart, slot);
-                            runQuads = 0u;
+                            if (gapQuads == 0u) {
+                                gapQuads = span;
+                            } else {
+                                emitCommand(region, runQuads, runStart, slot);
+                                runQuads = 0u;
+                                gapQuads = 0u;
+                            }
                         }
                         cur = clusterEnd;
                     }
