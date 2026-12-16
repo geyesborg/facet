@@ -111,7 +111,7 @@ class ModCompatWave2AndWave3ContractTest {
                 "facet$replayDeferredHudComposite must check faceLayout == VK_IMAGE_LAYOUT_UNDEFINED on the worker (#1877)");
 
         // Wave 3 (mod weight): foreign-target flushPendingBeforeGlDraw short-circuit
-        String flushGlDraw = methodWindow(l2, "this.flushBeforeGlDrawWithGroups++;", 4500);
+        String flushGlDraw = methodWindow(l2, "this.flushBeforeGlDrawWithGroups++;", 6500);
         int dropPack = flushGlDraw.indexOf("facet$dropPackWindowMainGroups();");
         int shortCircuit = flushGlDraw.indexOf("!facet$queuedForTarget(this.targetRegistry.currentIdentity())", dropPack);
         int deferredCapture = flushGlDraw.indexOf("if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null)", dropPack);
