@@ -2289,7 +2289,7 @@ final class PresentSwapchain {
                             publishedImageHandleValue, walkTarget.facet$ownedColorImage(),
                             walkHasCommandState, walkRecording, walkInRenderPass,
                             walkCanMaterialize, walkMaterialized, !walkMaterialized,
-                            frame.commandBuffer);
+                            frame.commandBuffer.address());
                     if (!walkMaterialized) {
                         funnel.mainColorSampledBorrowClosedFrame = frame.frameId;
                         continue;
