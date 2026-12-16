@@ -7335,7 +7335,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /** The depth-only main clear deferred onto the next main group (item 29 (a)), or null. */
-    QueuedClear deferredMainPreClear;
+    volatile QueuedClear deferredMainPreClear;
     long deferredDepthClearsDroppedAtFrameBegin;
     long deferredDepthClearsDroppedBeforeLane1;
     long lightmapCoordSplits;
@@ -17852,8 +17852,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // are the game's own world draws over the pack's final and are dropped here,
         // before the exemption below can hold them for a later window of this frame.
         facet$dropPackWindowMainGroups();
-        if (!(this.frame.commandState != null && this.frame.commandState.inRenderPass())
-                && (this.pendingRawWrites == null || this.pendingRawWrites.isEmpty())
+        if (!this.frame.deferredFrameActive
+                && this.frame.commandState != null && this.frame.commandState.inRenderPass()) {
+            if (this.deferredMainPreClear == null
+                    && !facet$queuedForTarget(this.activeImmediateTarget)) {
+                return;
+            }
+        } else if ((this.pendingRawWrites == null || this.pendingRawWrites.isEmpty())
                 && !facet$queuedForTarget(this.targetRegistry.currentIdentity())) {
             return;
         }
@@ -19936,15 +19941,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * that way, and every later depth-tested draw of the screen (slot items, labels) failed against 0.0.
      */
     void facet$attachDeferredMainPreClear(ImmediateGroup group) {
-        if (this.deferredMainPreClear == null
+        QueuedClear pending = this.deferredMainPreClear;
+        if (pending == null
                 || (group.target != this.targetRegistry.mainIdentity() && group.target != 0L)) {
             return;
         }
+        this.deferredMainPreClear = null;
         if (group.preClears == null) {
             group.preClears = new java.util.ArrayList<QueuedClear>(1);
         }
-        group.preClears.add(this.deferredMainPreClear);
-        this.deferredMainPreClear = null;
+        group.preClears.add(pending);
         Lane3ArmCensus.noteDeferredClearConsumed(FrameCoordinator.currentFrameIdAny(), "lane2");
     }
 
@@ -22672,6 +22678,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // one-off submission carrying vkCmdClearColorImage/vkCmdClearDepthStencilImage - GL's own ordering for a
         // clear issued after the draws it covers, which is the fixture's clear-order phase (the blue quad was
         // submitted by the flush and then survived the latched clear that only ran at the next pass-begin).
+        facet$drainDeferredForGameClear(identity);
         boolean asyncWorkerActive = this.frame.fullFrameRenderThread != null
                 && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
                 && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle());
@@ -22746,6 +22753,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$noteGameClearRoute(drawFbo, mask, "latch", identity);
     }
 
+
+    /** Drain any active deferred worker recording before gameClear touches frame.commandBuffer. */
+    private void facet$drainDeferredForGameClear(long identity) {
+        if (this.frame.fullFrameRenderThread != null
+                && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle())) {
+            GllessFrameTarget pendingPairOwner = offTargetTarget();
+            if (this.activeImmediateTarget == identity
+                    || (pendingPairOwner != null && pendingPairOwner.chainPairColorImage(identity) != 0L)) {
+                this.frame.flushDeferredFrameAndAwaitIdle("game-clear");
+            }
+        }
+    }
 
     /** Bounded route log for {@link #facet$gameClear}: which arm each non-main clear took. */
     void facet$noteGameClearRoute(int drawFbo, int mask, String route, long identity) {
@@ -22970,6 +22989,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // info set, ~350 B) from the stack, the list length is game-driven and uncapped, and
         // vkCmd* copies the structs by value at record time, so popping between clears is safe.
         for (QueuedClear clear : clears) {
+            if (clear == null) {
+                continue;
+            }
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 boolean colorBit = (clear.mask & 0x4000) != 0;
                 boolean depthBit = (clear.mask & 0x0100) != 0;

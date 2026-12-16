@@ -1455,23 +1455,68 @@ public final class TextureCaptureStore {
         return dims != null && dims.length > 2 ? dims[2] : 0;
     }
 
+    private static int uploadBytesPerPixel(int format, int type) {
+        if (type == GL_UNSIGNED_BYTE) {
+            return switch (format) {
+                case GL_RGBA, GL_BGRA -> 4;
+                case GL_RGB, 0x80E0 /* GL_BGR */ -> 3;
+                case 0x190A /* GL_LUMINANCE_ALPHA */, 0x8227 /* GL_RG */ -> 2;
+                case 0x1909 /* GL_LUMINANCE */, 0x1903 /* GL_RED */, 0x1906 /* GL_ALPHA */ -> 1;
+                default -> 0;
+            };
+        }
+        if ((type == GL_UNSIGNED_INT_8_8_8_8_REV || type == GL_UNSIGNED_INT_8_8_8_8)
+                && (format == GL_RGBA || format == GL_BGRA)) {
+            return 4;
+        }
+        if (type == 0x1406 /* GL_FLOAT */) {
+            return switch (format) {
+                case GL_RGBA -> 16;
+                case GL_RGB -> 12;
+                default -> 0;
+            };
+        }
+        return 0;
+    }
+
+    private static int clampFloatToByte(float v) {
+        if (!(v > 0.0f)) {
+            return 0;
+        }
+        if (v >= 1.0f) {
+            return 255;
+        }
+        return Math.round(v * 255.0f);
+    }
+
     private ByteBuffer convertUploadToRgba8(TextureUploadContext stub, int width, int height, int format, int type, long pixels) {
+        int bpp = uploadBytesPerPixel(format, type);
+        int rowPixels = stub.unpackRowLength() > 0 ? stub.unpackRowLength() : width;
+        int skipPixels = stub.unpackSkipPixels();
+        int skipRows = stub.unpackSkipRows();
+        int alignment = Math.max(1, stub.unpackAlignment());
         if (stub.pixelUnpackBuffer() > 0) {
             // With an unpack buffer bound, pixels is an offset into it. The buffer's storage is this stub's own block,
             // so the offset is resolved to an address inside it - bounds-checked against the buffer's logical size.
             ByteBuffer storage = stub.pixelUnpackStorage();
             int logicalSize = storage == null ? 0
                     : stub.logicalSizeOf(stub.pixelUnpackBuffer(), storage.capacity());
-            if (storage != null && width > 0 && height > 0
-                    && (long) width * (long) height <= logicalSize / 4L
-                    && mapRangeOffset(pixels, (long) width * (long) height * 4L, logicalSize) >= 0L) {
-                pixels = memAddress(storage) + pixels;
-                int bound = stub.pixelUnpackBuffer();
-                stub.pixelUnpackBuffer(0);
-                try {
-                    return this.convertUploadToRgba8(stub, width, height, format, type, pixels);
-                } finally {
-                    stub.pixelUnpackBuffer(bound);
+            if (storage != null && width > 0 && height > 0 && bpp > 0
+                    && skipPixels >= 0 && skipRows >= 0 && rowPixels > 0) {
+                long rowBytesLong = (long) rowPixels * bpp;
+                long strideLong = (rowBytesLong + alignment - 1L) & ~(alignment - 1L);
+                long startOffset = (long) skipRows * strideLong + (long) skipPixels * bpp;
+                long requiredSpan = startOffset + (long) (height - 1) * strideLong + (long) width * bpp;
+                if (requiredSpan > 0L && requiredSpan <= logicalSize
+                        && mapRangeOffset(pixels, requiredSpan, logicalSize) >= 0L) {
+                    pixels = memAddress(storage) + pixels;
+                    int bound = stub.pixelUnpackBuffer();
+                    stub.pixelUnpackBuffer(0);
+                    try {
+                        return this.convertUploadToRgba8(stub, width, height, format, type, pixels);
+                    } finally {
+                        stub.pixelUnpackBuffer(bound);
+                    }
                 }
             }
         }
@@ -1482,36 +1527,33 @@ public final class TextureCaptureStore {
             }
             return null;
         }
-        if (pixels == 0L || width <= 0 || height <= 0) {
+        if (pixels == 0L || width <= 0 || height <= 0 || bpp == 0) {
             return null;
         }
-        if ((stub.unpackRowLength() != 0 && stub.unpackRowLength() != width)
-                || stub.unpackSkipPixels() != 0 || stub.unpackSkipRows() != 0) {
+        if (skipPixels < 0 || skipRows < 0 || rowPixels <= 0) {
             return null;
         }
         long bytes = (long) width * (long) height * 4L;
         if (bytes > MAX_CAPTURE_BYTES) {
             return null;
         }
+        long rowBytesLong = (long) rowPixels * bpp;
+        long stride = (rowBytesLong + alignment - 1L) & ~(alignment - 1L);
+        long srcBase = pixels + (long) skipRows * stride + (long) skipPixels * bpp;
+        long outRowBytes = (long) width * 4L;
         boolean bgra = format == GL_BGRA;
         if (type == GL_UNSIGNED_BYTE && (format == GL_RGBA || bgra)) {
-            int rowBytes = width * 4;
-            int stride = aligned(rowBytes, stub.unpackAlignment());
-            ByteBuffer source = MemoryUtil.memByteBuffer(pixels, (int) ((long) (height - 1) * stride + rowBytes));
             ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
             long outAddress = memAddress(out);
             for (int row = 0; row < height; row++) {
-                int base = row * stride;
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
                 if (!bgra) {
-                    // Absolute on both sides: the row's source offset and the record's offset move together, and no
-                    // buffer position has to be legal at any intermediate point.
-                    out.put(row * rowBytes, source, base, rowBytes);
+                    MemoryUtil.memCopy(from, to, outRowBytes);
                 } else {
                     // One word per texel: four checked get/put pairs per pixel were the top of the client thread while
                     // a world was entered (JFR leg entry-jfr2: Buffer.nextPutIndex under uploadToRgba8).
-                    long from = pixels + base;
-                    long to = outAddress + (long) row * rowBytes;
-                    for (int i = 0; i < rowBytes; i += 4) {
+                    for (int i = 0; i < width * 4; i += 4) {
                         int bgraWord = MemoryUtil.memGetInt(from + i);
                         MemoryUtil.memPutInt(to + i, swapRedBlue(bgraWord));
                     }
@@ -1520,18 +1562,61 @@ public final class TextureCaptureStore {
             out.clear();
             return out;
         }
-        if (type == GL_UNSIGNED_BYTE && format == GL_RGB) {
-            // Three bytes per pixel, expanded with an opaque alpha; the source rows carry GL's alignment padding.
-            int rowBytes = width * 3;
-            int stride = aligned(rowBytes, stub.unpackAlignment());
-            ByteBuffer source = MemoryUtil.memByteBuffer(pixels, (int) ((long) (height - 1) * stride + rowBytes));
+        if (type == GL_UNSIGNED_BYTE && (format == GL_RGB || format == 0x80E0 /* GL_BGR */)) {
+            boolean bgr = format == 0x80E0;
             ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
+            long outAddress = memAddress(out);
             for (int row = 0; row < height; row++) {
-                int base = row * stride;
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
                 for (int x = 0; x < width; x++) {
-                    int pixel = base + x * 3;
-                    out.put(source.get(pixel)).put(source.get(pixel + 1))
-                            .put(source.get(pixel + 2)).put((byte) 0xFF);
+                    long px = from + (long) x * 3L;
+                    int c0 = MemoryUtil.memGetByte(px) & 0xFF;
+                    int c1 = MemoryUtil.memGetByte(px + 1L) & 0xFF;
+                    int c2 = MemoryUtil.memGetByte(px + 2L) & 0xFF;
+                    int r = bgr ? c2 : c0;
+                    int b = bgr ? c0 : c2;
+                    MemoryUtil.memPutInt(to + (long) x * 4L, r | (c1 << 8) | (b << 16) | 0xFF000000);
+                }
+            }
+            out.clear();
+            return out;
+        }
+        if (type == GL_UNSIGNED_BYTE && (format == 0x190A /* GL_LUMINANCE_ALPHA */ || format == 0x8227 /* GL_RG */)) {
+            boolean lumAlpha = format == 0x190A;
+            ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
+            long outAddress = memAddress(out);
+            for (int row = 0; row < height; row++) {
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
+                for (int x = 0; x < width; x++) {
+                    long px = from + (long) x * 2L;
+                    int c0 = MemoryUtil.memGetByte(px) & 0xFF;
+                    int c1 = MemoryUtil.memGetByte(px + 1L) & 0xFF;
+                    int word = lumAlpha
+                            ? (c0 | (c0 << 8) | (c0 << 16) | (c1 << 24))
+                            : (c0 | (c1 << 8) | 0xFF000000);
+                    MemoryUtil.memPutInt(to + (long) x * 4L, word);
+                }
+            }
+            out.clear();
+            return out;
+        }
+        if (type == GL_UNSIGNED_BYTE
+                && (format == 0x1909 /* GL_LUMINANCE */ || format == 0x1903 /* GL_RED */ || format == 0x1906 /* GL_ALPHA */)) {
+            ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
+            long outAddress = memAddress(out);
+            for (int row = 0; row < height; row++) {
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
+                for (int x = 0; x < width; x++) {
+                    int v = MemoryUtil.memGetByte(from + x) & 0xFF;
+                    int word = switch (format) {
+                        case 0x1909 -> v | (v << 8) | (v << 16) | 0xFF000000; // GL_LUMINANCE -> (L,L,L,1)
+                        case 0x1906 -> v << 24;                               // GL_ALPHA     -> (0,0,0,A)
+                        default -> v | 0xFF000000;                            // GL_RED       -> (R,0,0,1)
+                    };
+                    MemoryUtil.memPutInt(to + (long) x * 4L, word);
                 }
             }
             out.clear();
@@ -1542,15 +1627,12 @@ public final class TextureCaptureStore {
             // The packed forms read the 32-bit word in host order. _REV puts the first component in the least
             // significant bits - for GL_BGRA that is the game's own 0xAARRGGBB int - and the plain form puts it in the
             // most significant bits (Xaero's Minimap uploads its tiles as GL_BGRA/GL_UNSIGNED_INT_8_8_8_8).
-            int stride = aligned(width * 4, stub.unpackAlignment());
-            ByteBuffer source = MemoryUtil.memByteBuffer(pixels, (height - 1) * stride + width * 4)
-                    .order(java.nio.ByteOrder.nativeOrder());
             ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
             long outAddress = memAddress(out);
             boolean nativeLittle = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
             for (int row = 0; row < height; row++) {
-                long from = pixels + (long) row * stride;
-                long to = outAddress + (long) row * width * 4L;
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
                 for (int x = 0; x < width; x++) {
                     int packed = MemoryUtil.memGetInt(from + x * 4L);
                     if (!reversed) {
@@ -1560,6 +1642,25 @@ public final class TextureCaptureStore {
                     // on a little-endian host is the word with R in the low byte.
                     int rgba = bgra ? swapRedBlue(packed) : packed;
                     MemoryUtil.memPutInt(to + x * 4L, nativeLittle ? rgba : Integer.reverseBytes(rgba));
+                }
+            }
+            out.clear();
+            return out;
+        }
+        if (type == 0x1406 /* GL_FLOAT */ && (format == GL_RGBA || format == GL_RGB)) {
+            boolean hasAlpha = format == GL_RGBA;
+            ByteBuffer out = ByteBuffer.allocateDirect((int) bytes);
+            long outAddress = memAddress(out);
+            for (int row = 0; row < height; row++) {
+                long from = srcBase + (long) row * stride;
+                long to = outAddress + (long) row * outRowBytes;
+                for (int x = 0; x < width; x++) {
+                    long px = from + (long) x * bpp;
+                    int r = clampFloatToByte(MemoryUtil.memGetFloat(px));
+                    int g = clampFloatToByte(MemoryUtil.memGetFloat(px + 4L));
+                    int b = clampFloatToByte(MemoryUtil.memGetFloat(px + 8L));
+                    int a = hasAlpha ? clampFloatToByte(MemoryUtil.memGetFloat(px + 12L)) : 255;
+                    MemoryUtil.memPutInt(to + (long) x * 4L, r | (g << 8) | (b << 16) | (a << 24));
                 }
             }
             out.clear();
