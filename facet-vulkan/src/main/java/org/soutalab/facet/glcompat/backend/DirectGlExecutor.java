@@ -154,6 +154,10 @@ public final class DirectGlExecutor {
         // (DirectGlCaptureEntry) does not pass here and writes the ledger itself.
         if (cap == DirectGlRuntime.GL_STENCIL_TEST) {
             org.soutalab.facet.vulkan.NativeRasterState.current().stencilTestEnabled(true);
+        } else if (cap == DirectGlRuntime.GL_COLOR_LOGIC_OP) {
+            // The GL_COLOR_LOGIC_OP twin (#1822): GLSM's colorLogicOpState reaches only this
+            // seat on the GLSM front, display-list replay and the attrib stack's restore.
+            org.soutalab.facet.vulkan.NativeRasterState.current().logicOpEnabled(true);
         }
     }
 
@@ -165,6 +169,8 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.disable(cap);
         if (cap == DirectGlRuntime.GL_STENCIL_TEST) { // Lane 2 ledger mirror, see enable (#1822)
             org.soutalab.facet.vulkan.NativeRasterState.current().stencilTestEnabled(false);
+        } else if (cap == DirectGlRuntime.GL_COLOR_LOGIC_OP) { // likewise (#1822)
+            org.soutalab.facet.vulkan.NativeRasterState.current().logicOpEnabled(false);
         }
     }
 
@@ -286,12 +292,6 @@ public final class DirectGlExecutor {
 
     public void depthRange(double nearVal, double farVal) {
         this.runtime.stateTracker.depthRange(nearVal, farVal);
-        // Lane 2 ledger mirror (#1822), the blendColor precedent above: every scalar route - the
-        // GLSM setter (raw glDepthRange/glDepthRangef through FacetGllessHint, the GlStateManager
-        // face, glDepthRangeIndexed index 0) and the attrib-stack and GLStateManager restores -
-        // passes here, and Lane 2's group capture reads the range from NativeRasterState alone.
-        // The ledger clamps to [0,1]; the tracker keeps the raw values Lane 3 has always issued.
-        org.soutalab.facet.vulkan.NativeRasterState.current().depthRange(nearVal, farVal);
     }
 
     public void scissor(int x, int y, int width, int height) {
@@ -343,6 +343,11 @@ public final class DirectGlExecutor {
 
     public void logicOp(int opcode) {
         this.runtime.stateTracker.logicOp(opcode);
+        // Lane 2 ledger mirror (#1822), the blendColor precedent above: every glLogicOp route -
+        // the GLSM front (which forwards even on a cache hit), the raw stub, display-list replay
+        // and the attrib-stack restore - reaches this seat, and Lane 2's group capture reads the
+        // opcode from NativeRasterState alone. Value-guarded in the ledger.
+        org.soutalab.facet.vulkan.NativeRasterState.current().logicOp(opcode);
     }
 
     public void hint(int target, int mode) {
