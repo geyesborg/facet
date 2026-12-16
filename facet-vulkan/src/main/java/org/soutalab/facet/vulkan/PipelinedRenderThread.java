@@ -151,6 +151,10 @@ final class PipelinedRenderThread {
         int[] stateDepthCompareOp = new int[16];
         float[] stateBiasC = new float[16];
         float[] stateBiasS = new float[16];
+        float[] stateBlendColorR = new float[16];
+        float[] stateBlendColorG = new float[16];
+        float[] stateBlendColorB = new float[16];
+        float[] stateBlendColorA = new float[16];
         float[] stateLineWidth = new float[16];
 
         void captureRecordsSlice(InstanceDataStore drawRecords) {
@@ -212,6 +216,10 @@ final class PipelinedRenderThread {
             this.stateDepthCompareOp = new int[cap];
             this.stateBiasC = new float[cap];
             this.stateBiasS = new float[cap];
+            this.stateBlendColorR = new float[cap];
+            this.stateBlendColorG = new float[cap];
+            this.stateBlendColorB = new float[cap];
+            this.stateBlendColorA = new float[cap];
             this.stateLineWidth = new float[cap];
         }
     }
@@ -606,6 +614,8 @@ final class PipelinedRenderThread {
             int curScX = 0, curScY = 0, curScW = baseW, curScH = baseH;
             int curCull = -1, curFront = -1, curDepthTest = -1, curDepthWrite = -1, curCompare = -1;
             float curBiasC = Float.NaN, curBiasS = Float.NaN, curLineWidth = Float.NaN;
+            float curBlendR = Float.NaN, curBlendG = Float.NaN;
+            float curBlendB = Float.NaN, curBlendA = Float.NaN;
 
             int entries = p.entryCount;
             for (int i = 0; i < entries; i++) {
@@ -758,6 +768,24 @@ final class PipelinedRenderThread {
                         vkCmdSetDepthBias(cmd, bc, 0.0F, bs);
                         curBiasC = bc;
                         curBiasS = bs;
+                    }
+                    // #1822: the state's blend constants, on the bias's terms - every
+                    // immediate pipeline declares them dynamic, so the first state of
+                    // the buffer issues (NaN trackers) and a colour change re-issues.
+                    float br = p.stateBlendColorR[sk];
+                    float bg = p.stateBlendColorG[sk];
+                    float bb = p.stateBlendColorB[sk];
+                    float ba = p.stateBlendColorA[sk];
+                    if (br != curBlendR || bg != curBlendG || bb != curBlendB || ba != curBlendA) {
+                        try (org.lwjgl.system.MemoryStack blendStack =
+                                org.lwjgl.system.MemoryStack.stackPush()) {
+                            org.lwjgl.vulkan.VK10.vkCmdSetBlendConstants(cmd,
+                                    blendStack.floats(br, bg, bb, ba));
+                        }
+                        curBlendR = br;
+                        curBlendG = bg;
+                        curBlendB = bb;
+                        curBlendA = ba;
                     }
                     if (isLines) {
                         float lw = p.stateLineWidth[sk];
