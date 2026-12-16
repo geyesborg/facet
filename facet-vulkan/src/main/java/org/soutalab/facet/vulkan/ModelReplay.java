@@ -825,6 +825,7 @@ final class ModelReplay {
                 && open.blendColorG == b.rasterState.blendColorG()
                 && open.blendColorB == b.rasterState.blendColorB()
                 && open.blendColorA == b.rasterState.blendColorA()
+                && !Lane2StencilState.splits(open.stencil, b.rasterState.stencilCapture())
                 && java.util.Arrays.equals(open.projection, projection) && !b.fog.movedFrom(open.fog)
                 && open.modelRun.pipeline.targetKey == targetKey
                 && java.util.Arrays.equals(open.viewportValues, viewport)
@@ -851,6 +852,9 @@ final class ModelReplay {
             group.blendColorG = b.rasterState.blendColorG();
             group.blendColorB = b.rasterState.blendColorB();
             group.blendColorA = b.rasterState.blendColorA();
+            // ... and the stencil state (#1822), on the colour's terms: a run extends only
+            // while the capture holds (a disabled test is DISABLED on both sides).
+            group.stencil = b.rasterState.stencilCapture();
             group.fog = b.fog.snapshot();
             group.viewportValues = viewport;
             group.stamp = GroupStamp.obtain(b.frame.frameId, (int) b.targetRegistry.generation(), true, b.worldEpoch);
@@ -982,6 +986,7 @@ final class ModelReplay {
                 || open.blendColorG != b.rasterState.blendColorG()
                 || open.blendColorB != b.rasterState.blendColorB()
                 || open.blendColorA != b.rasterState.blendColorA()
+                || Lane2StencilState.splits(open.stencil, b.rasterState.stencilCapture())
                 || open.target != target
                 || open.modelRun == null
                 || open.modelRun.pipeline.targetKey != cached.targetKey
@@ -1131,6 +1136,7 @@ final class ModelReplay {
                 && b.pendingModelBlendColorG == group.blendColorG
                 && b.pendingModelBlendColorB == group.blendColorB
                 && b.pendingModelBlendColorA == group.blendColorA
+                && !Lane2StencilState.splits(b.pendingModelStencil, group.stencil)
                 && java.util.Arrays.equals(b.pendingModelFog, group.fog)) {
             b.pendingModelRun.count += run.count;
             b.modelRunsMerged++;
@@ -1149,6 +1155,7 @@ final class ModelReplay {
             b.pendingModelBlendColorG = group.blendColorG;
             b.pendingModelBlendColorB = group.blendColorB;
             b.pendingModelBlendColorA = group.blendColorA;
+            b.pendingModelStencil = group.stencil;
         }
         java.util.Arrays.fill(b.immediateBindCache, -1L);
         VulkanPushCache.SHARED.invalidate();
