@@ -440,7 +440,7 @@ final class ModelReplayFastPath {
         }
         last.pipelineKey = pipelineKeyOf(now.signature);
         copyResidual(now.signature, last.keyResidual);
-        System.arraycopy(now.state, 0, last.state, 0, 16);
+        System.arraycopy(now.state, 0, last.state, 0, Math.min(now.state.length, last.state.length));
         System.arraycopy(projection, 0, last.projection, 0, 16);
         System.arraycopy(now.colour, 0, last.colour, 0, 4);
         System.arraycopy(now.affine, 0, last.affine, 0, 6);

@@ -1056,7 +1056,7 @@ final class ModelReplay {
         probe.textureIndex = textureIndex;
         probe.lightmapIndex = lightmapIndex;
         probe.stateKey = key;
-        System.arraycopy(state, 0, probe.state, 0, 16);
+        System.arraycopy(state, 0, probe.state, 0, Math.min(state.length, probe.state.length));
         b.facet$stateSignature(probe.signature);
         probe.colourValid = colour != null;
         if (probe.colourValid) {
