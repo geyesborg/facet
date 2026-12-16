@@ -82,13 +82,15 @@ public final class NativeRasterState {
     // group capture reads the front (VulkanPolygonModeState: the front governs, Lane 3's rule).
     private int polygonModeFront = VulkanPolygonModeState.GL_FILL;
     private int polygonModeBack = VulkanPolygonModeState.GL_FILL;
-    // glDepthRange's near/far (#1822): Lane 2 had no field at all and every viewport it issued
-    // hardcoded minDepth 0 / maxDepth 1, so a batch drawn under glDepthRange(0, 0.1) wrote the
-    // full range. GL's initial range is [0,1], as in the GLSM ViewportState and the Lane 3
-    // tracker. Held clamped (see depthRange): the values reach a VkViewport, which rejects
-    // anything outside [0,1] without VK_EXT_depth_range_unrestricted.
-    private float depthRangeNear;
-    private float depthRangeFar = 1.0f;
+    // The colour logic op (#1822): the GL_COLOR_LOGIC_OP enable and the glLogicOp opcode. Lane 2
+    // had neither - the enable reached only the register key's bit 5 and the opcode only the
+    // GLSM cache and the Lane 3 tracker - and every immediate pipeline hardcoded logicOpEnable
+    // false, so an XOR overlay batch drew as a plain colour write. GL's initial state: off,
+    // GL_COPY, as in the GLSM cache and the Lane 3 tracker. The executor's enable/disable and
+    // logicOp mirrors write these (GLSM front, raw stub, display-list replay, attrib restore),
+    // and the raw capability route writes the enable.
+    private boolean logicOpEnabled;
+    private int logicOp = VulkanLogicOpState.GL_COPY;
     private boolean scissorEnabled;
     private boolean scissorCalled;
     private int scissorX, scissorY, scissorWidth = 1280, scissorHeight = 720;
@@ -411,32 +413,25 @@ public final class NativeRasterState {
         // signature cache and the model replay compare has to see it move.
         this.version++;
     }
-    public float depthRangeNear() { return this.depthRangeNear; }
-    public float depthRangeFar() { return this.depthRangeFar; }
-    /**
-     * One {@code glDepthRange} write (#1822). Each end is clamped to [0,1] as GL specifies; there is no
-     * ordering rule, so a reversed range (near > far) is legal GL and is kept as given, the way the Lane 3
-     * viewport issues it. A NaN end has no GL-defined clamp, so it takes that end's GL initial value
-     * (near 0, far 1) rather than reach the VkViewport, where NaN depth bounds are invalid.
-     */
-    public void depthRange(double near, double far) {
-        float clampedNear = clampDepthRangeEnd(near, 0.0f);
-        float clampedFar = clampDepthRangeEnd(far, 1.0f);
-        if (this.depthRangeNear == clampedNear && this.depthRangeFar == clampedFar) return;
+    public boolean logicOpEnabled() { return this.logicOpEnabled; }
+    public void logicOpEnabled(boolean enabled) {
+        if (this.logicOpEnabled == enabled) return;
         changing();
-        this.depthRangeNear = clampedNear;
-        this.depthRangeFar = clampedFar;
-        // A model replay's tuple carries the range (it decides the viewport its run is issued under),
-        // so the version the replay compares has to see it move.
+        this.logicOpEnabled = enabled;
+        // The enable decides a pipeline now (see VulkanLogicOpState), so the version the
+        // signature cache and the model replay compare has to see it move.
         this.version++;
     }
-
-    /** GL's [0,1] clamp for one depth-range end; NaN takes {@code nanValue}. -0.0 clamps to +0.0. */
-    public static float clampDepthRangeEnd(double value, float nanValue) {
-        if (Double.isNaN(value)) {
-            return nanValue;
-        }
-        return value <= 0.0 ? 0.0f : value >= 1.0 ? 1.0f : (float) value;
+    /** {@return the {@code glLogicOp} opcode}, a GL enum; inert while {@link #logicOpEnabled()} is off. */
+    public int logicOp() { return this.logicOp; }
+    public void logicOp(int opcode) {
+        if (this.logicOp == opcode) return;
+        changing();
+        this.logicOp = opcode;
+        // Versioned even while the enable is off: the signature carries the raw opcode, and a
+        // version that did not move would let the signature cache serve the old one once the
+        // enable comes on (the encoding, not the version, is what keeps a disabled change inert).
+        this.version++;
     }
     public int frontFace() { return this.frontFace; }
     public void frontFace(int face) {
