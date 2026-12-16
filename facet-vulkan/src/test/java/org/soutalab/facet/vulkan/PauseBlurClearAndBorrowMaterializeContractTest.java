@@ -146,6 +146,39 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
                 "facet$publishFrameTexture must classify the owned colour image as frameImage even while a borrow is live");
     }
 
+    @Test
+    void walkOwnedUnderLiveBorrowPredicateDecisionTable() {
+        assertTrue(PresentSwapchain.facet$walkSamplesOwnedUnderLiveBorrow(7L, 7L, true),
+                "published name over the owned image with a live borrow -> guard applies");
+        assertFalse(PresentSwapchain.facet$walkSamplesOwnedUnderLiveBorrow(7L, 7L, false),
+                "no live borrow -> owned image holds real draws, no guard");
+        assertFalse(PresentSwapchain.facet$walkSamplesOwnedUnderLiveBorrow(9L, 7L, true),
+                "published name over a different image -> no guard");
+        assertFalse(PresentSwapchain.facet$walkSamplesOwnedUnderLiveBorrow(0L, 7L, true),
+                "no published image -> no guard");
+        assertFalse(PresentSwapchain.facet$walkSamplesOwnedUnderLiveBorrow(7L, 0L, true),
+                "no owned image -> no guard");
+    }
+
+    // Source-shape check (allowed per AGENTS.md: the route itself is the contract - the
+    // sampling walk must attempt the materialize before its sampling transition and must
+    // skip the transition when materialization is unavailable, mirroring the publish route).
+    @Test
+    void samplingWalkMaterializesOwnedUnderLiveBorrowBeforeTransition() throws IOException {
+        String presentSrc = readRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java");
+        String walkBody = methodWindow(presentSrc,
+                "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,",
+                17500);
+        int guard = walkBody.indexOf("facet$walkSamplesOwnedUnderLiveBorrow(publishedImageHandleValue,");
+        int materialize = walkBody.indexOf("walkTarget.materializeBorrowedColorToOwned(frame.commandBuffer)");
+        int latch = walkBody.indexOf("funnel.mainColorSampledBorrowClosedFrame = frame.frameId;");
+        int transition = walkBody.indexOf("entryValue.ensureSampledLayout(frame.commandBuffer);");
+        assertTrue(guard >= 0 && materialize > guard && latch > materialize && transition > latch,
+                "sampling walk must guard owned-under-borrow, attempt materialize, latch on failure, "
+                        + "and only then record the sampling transition");
+    }
+
     // Windows checkouts use CRLF (only *.md is pinned to LF in .gitattributes), which
     // breaks multi-line signature matches; normalize so the contract is OS-independent.
     private static String normalizeLineEndings(String source) {

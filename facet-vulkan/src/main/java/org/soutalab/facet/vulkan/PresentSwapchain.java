@@ -1944,6 +1944,16 @@ final class PresentSwapchain {
      * stands for it ({@code hasFrameImage}), so direct-present swapchain rotation does not trigger
      * a false miss on frames where only chain-pair or shared-depth names are published.
      */
+    /**
+     * Pure predicate for the sampling-side walk (#1494): a published name stands for the frame
+     * target's owned colour image while a present borrow is live. The owned image receives no
+     * draws while borrowed, so sampling it as-is presents its bootstrap clear (pure black).
+     */
+    static boolean facet$walkSamplesOwnedUnderLiveBorrow(
+            long publishedImage, long ownedImage, boolean borrowLive) {
+        return borrowLive && publishedImage != 0L && ownedImage != 0L && publishedImage == ownedImage;
+    }
+
     static boolean facet$publishedCacheNeedsRebuild(
             long publications, long cachedVersion,
             long pairs, long cachedPairs,
@@ -2213,6 +2223,27 @@ final class PresentSwapchain {
                             Discrim1957Probe.logContentProbe(
                                     discrimTarget.facet$ownedColorImage(), -1.0f);
                         }
+                    }
+                }
+                // #1494: a name over the owned frame image sampled while a present borrow is
+                // live reads an image no draw has reached since the borrow began - its content
+                // is still the bootstrap clear, so the sampling frame presents pure black (the
+                // pause-open black frame PR #1863's publish-route guard cannot see, because
+                // this walk never re-enters that route). Materialize the borrowed image into
+                // the owned one first, exactly as the publish route does; when that is not
+                // possible on this buffer, skip this name's transition and latch the sampling
+                // demand so the borrow is bypassed from the next frame instead.
+                if (funnel.frameTarget instanceof GllessFrameTarget walkTarget
+                        && facet$walkSamplesOwnedUnderLiveBorrow(publishedImageHandleValue,
+                                walkTarget.facet$ownedColorImage(), walkTarget.hasLivePresentBorrow())) {
+                    funnel.mainColorSampled = true;
+                    boolean walkMaterialized = frame.commandState != null
+                            && walkTarget.canMaterializeBorrowToOwned(frame.commandState.recording(),
+                                    frame.commandState.inRenderPass())
+                            && walkTarget.materializeBorrowedColorToOwned(frame.commandBuffer);
+                    if (!walkMaterialized) {
+                        funnel.mainColorSampledBorrowClosedFrame = frame.frameId;
+                        continue;
                     }
                 }
                 entryValue.ensureSampledLayout(frame.commandBuffer);
