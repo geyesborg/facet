@@ -48,6 +48,9 @@ final class DirectGlExecutorCoreRefusalsTest {
     private static final int GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
     private static final int GL_SIGNALED = 0x9119;
 
+    private static final int GL_POLYGON_OFFSET_FACTOR = 0x8038;
+    private static final int GL_POLYGON_OFFSET_UNITS = 0x2A00;
+
     @Test
     void queryObjectsAreNamedAndDeletedWithoutThrowing() {
         DirectGlExecutor executor = new DirectGlExecutor();
@@ -194,6 +197,14 @@ final class DirectGlExecutorCoreRefusalsTest {
         long before = DirectGlRefusalCensus.count(Reason.UNSUPPORTED_FEATURE);
         assertDoesNotThrow(() -> executor.polygonOffsetClamp(1.0f, 2.0f, 0.5f));
         assertEquals(before + 1, DirectGlRefusalCensus.count(Reason.UNSUPPORTED_FEATURE));
+        assertEquals(1.0f, executor.getFloat(GL_POLYGON_OFFSET_FACTOR));
+        assertEquals(2.0f, executor.getFloat(GL_POLYGON_OFFSET_UNITS));
+
+        // Attrib-stack restore shape: a second clamp call must update factor/units again.
+        assertDoesNotThrow(() -> executor.polygonOffsetClamp(-3.0f, 4.0f, 0.25f));
+        assertEquals(before + 2, DirectGlRefusalCensus.count(Reason.UNSUPPORTED_FEATURE));
+        assertEquals(-3.0f, executor.getFloat(GL_POLYGON_OFFSET_FACTOR));
+        assertEquals(4.0f, executor.getFloat(GL_POLYGON_OFFSET_UNITS));
     }
 
     @Test
