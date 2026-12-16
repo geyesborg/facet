@@ -636,6 +636,17 @@ public final class VulkanGlTexture {
         return VulkanForeignLayoutLedger.syncConfirmedFromOwner(image, ownerLayout);
     }
 
+    /**
+     * Reconciles the confirmed layout of the registered owned frame image from its owner's record
+     * at the barrier choke point; see {@link VulkanForeignLayoutLedger#reconcileOwnedFrameFromOwner(long)}
+     * (#1494 / 01197 redesign).
+     *
+     * @return whether the confirmed layout changed
+     */
+    static boolean reconcileOwnedFrameFromOwner(long image) {
+        return VulkanForeignLayoutLedger.reconcileOwnedFrameFromOwner(image);
+    }
+
     /** Whether the shared fact alone answers "the image is already in {@code wanted}"; see the ledger. */
     static boolean facet$layoutSettled(ForeignLayoutState state, int wanted) {
         return VulkanForeignLayoutLedger.facet$layoutSettled(state, wanted);
@@ -1145,6 +1156,15 @@ public final class VulkanGlTexture {
         if (commandBuffer == null || commandBuffer.address() == 0L) {
             throw new IllegalArgumentException("A shared image layout transition needs a command buffer");
         }
+        // #1494 / 01197 redesign: every barrier on a foreign image is recorded here, whichever
+        // caller asked for it (the published-name walk, the chain output's sampling transition, the
+        // DirectGL external-sampler preparation, a side-rendering hand-back). For the one image
+        // whose owner record is authoritative - the frame target's owned colour image - reconcile
+        // the ledger's confirmed fact from that record before the settled fast path and the
+        // oldLayout decision below read it. PR #1894's reconcile lived only in the walk's
+        // sampling-side branch, and the 1995-recipe leg still recorded one 01197 per run from a
+        // barrier this method recorded outside that branch's coverage.
+        reconcileOwnedFrameFromOwner(this.foreignState.image);
         if (facet$layoutSettled(this.foreignState, newLayout)) {
             // The accepted layout is the wanted one and no open recording has asked for another, so the ledger's
             // answer is "skip" without the two map lookups and the monitor. This is the path the published-name walk
