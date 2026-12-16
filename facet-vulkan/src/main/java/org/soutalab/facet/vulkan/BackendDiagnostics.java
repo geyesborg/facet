@@ -486,7 +486,7 @@ final class BackendDiagnostics {
                 + " stateSkipsDepthBias=" + funnel.immediateStatistics.stateSkipsDepthBias()
                 + " cullEnabledGroups=" + funnel.immediateStatistics.cullEnabledGroups()
                 + " cullDisabledGroups=" + funnel.immediateStatistics.cullDisabledGroups()
-                // The signature cache's hit rate: the capture it replaces is twenty-one inputs and two hash lookups on
+                // The signature cache's hit rate: the capture it replaces is twenty-two inputs and two hash lookups on
                 // every offer, so "how often the versions answered for it" is the number that says whether the cache
                 // is doing anything on this scene. hits/misses, printed rather than inferred.
                 + " stateSignatureCache=" + funnel.facet$signatureCacheSummary()
