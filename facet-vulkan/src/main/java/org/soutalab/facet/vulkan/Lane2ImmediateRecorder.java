@@ -4062,6 +4062,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || this.targetWidth <= 0 || this.targetHeight <= 0) {
             return;
         }
+        if (this.frame.fullFrameRenderThread != null
+                && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle())) {
+            this.frame.flushDeferredFrameAndAwaitIdle("native-passes");
+        }
+        this.frame.closeMainCoalescedPassIfOpen();
         long[] bindCache = new long[6];
         try {
             if (this.frame.frameBufferOpen && this.frame.commandState.recording()) {
@@ -5643,6 +5649,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // transparent - measured as a light map whose row 0 held the noon gradient and whose rows 1..15 were black,
         // which is the black terrain this replaces.
         this.textureStats.noteAnnouncedDynamicTexture();
+        facet$awaitFullFrameWorkerIdleIfActive("announce-dynamic-texture");
         FramePassTimings.begin("dynMirror");
         try {
             if (this.textureRegistry.announceFullPixels(glTextureId, new int[][] { pixels }, width, height, 0, 0)) {
@@ -6042,6 +6049,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$noteDirectSupply(what, glTextureId, image, "announcement-skip");
             return true;
         }
+        facet$awaitFullFrameWorkerIdleIfActive("establish-atlas");
         boolean supplied;
         try {
             supplied = image.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D, true);
@@ -9720,8 +9728,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || hudTarget == null || !hudTarget.allocated()) {
             return;
         }
-        if (hudTarget.faceImage(frontFace) == 0L || hudTarget.faceView(frontFace) == 0L
-                || hudTarget.faceLayout(frontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
+        if (hudTarget.faceImage(frontFace) == 0L || hudTarget.faceView(frontFace) == 0L) {
             return;
         }
         if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null) {
@@ -9735,6 +9742,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 return;
             }
             this.frame.flushDeferredFrameAndAwaitIdle("hud-composite-fallback");
+        }
+        if (hudTarget.faceLayout(frontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return;
         }
         facet$hudFrontFaceReadbackFront(hudTarget, frontFace);
         GllessFrameTarget coalesceTarget = this.frameTarget instanceof GllessFrameTarget
@@ -9905,6 +9915,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (this.frame.gpuStalled || this.immediateWindowBusy || this.frameTarget == null) {
             return;
         }
+        if (this.frame.fullFrameRenderThread != null
+                && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle())) {
+            this.frame.flushDeferredFrameAndAwaitIdle("panorama-composite");
+        }
+        this.frame.closeMainCoalescedPassIfOpen();
         if (this.frame.commandState.inRenderPass()
                 || (this.frame.commandState.recording() && !this.frame.frameBufferOpen)) {
             return;
@@ -10539,6 +10555,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             boolean materializedBorrow = false;
             if (this.frameTarget instanceof GllessFrameTarget gllessTarget
                     && gllessTarget.hasLivePresentBorrow()) {
+                if (this.frame.fullFrameRenderThread != null
+                        && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                        && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle())) {
+                    this.frame.flushDeferredFrameAndAwaitIdle("materialize-borrow");
+                }
+                this.frame.closeMainCoalescedPassIfOpen();
                 if (this.frame.commandBuffer != null
                         && gllessTarget.canMaterializeBorrowToOwned(
                                 this.frame.commandState.recording(),
@@ -10940,16 +10962,26 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         long image = offTarget.chainPairColorImageAt(identity, slot);
         long view = offTarget.chainPairColorViewAt(identity, slot);
-        if (image != 0L && view != 0L && this.frame.commandBuffer != null && !this.frame.commandState.inRenderPass()) {
+        boolean asyncWorkerActive = this.frame.fullFrameRenderThread != null
+                && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle());
+        if (image != 0L && view != 0L && !asyncWorkerActive
+                && this.frame.commandBuffer != null && !this.frame.commandState.inRenderPass()) {
             // Registered (allocated) but possibly never written: the pair declares GENERAL, so an UNDEFINED slot
             // sampled by a later pass (shadowcolor1) trips VUID-vkCmdDraw-None-09600.
             offTarget.initializeExtraColorIfUndefined(identity, slot, this.frame.commandBuffer);
         } else if (image != 0L && view != 0L) {
-            // No recording seat here (mid-pass, or no command buffer yet): the in-buffer initialization above
-            // cannot run, but a slot a pair recreation left UNDEFINED trips the same VUID when the publication
-            // below hands it to a sampler - the bootstrap completes in its own submission instead, and is a
-            // no-op for a slot that was already transitioned.
+            // No recording seat here (mid-pass, async worker active, or no command buffer yet): the in-buffer
+            // initialization above cannot run, but a slot a pair recreation left UNDEFINED trips the same VUID
+            // when the publication below hands it to a sampler - the bootstrap completes in its own submission
+            // instead, and is a no-op for a slot that was already transitioned.
             offTarget.initializeChainPairColorForSampling(identity, slot);
+        }
+        if (image == 0L || view == 0L) {
+            if (asyncWorkerActive) {
+                this.frame.flushDeferredFrameAndAwaitIdle("extra-color-alloc");
+                this.frame.closeMainCoalescedPassIfOpen();
+            }
         }
         if ((image == 0L || view == 0L) && this.frame.commandBuffer != null && !this.frame.commandState.inRenderPass()) {
             int allocWidth = width > 0 ? width
@@ -16591,6 +16623,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.pendingRawWrites.put(texture, new PendingRawWrite(mirror));
             return true;
         }
+        facet$awaitFullFrameWorkerIdleIfActive("raw-write-direct");
         try {
             mirror.uploadFromGlTexture(texture, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D);
             this.rawWriteRefreshes++;
@@ -17819,6 +17852,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // are the game's own world draws over the pack's final and are dropped here,
         // before the exemption below can hold them for a later window of this frame.
         facet$dropPackWindowMainGroups();
+        if (!(this.frame.commandState != null && this.frame.commandState.inRenderPass())
+                && (this.pendingRawWrites == null || this.pendingRawWrites.isEmpty())
+                && !facet$queuedForTarget(this.targetRegistry.currentIdentity())) {
+            return;
+        }
         if (this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null) {
             if (facet$captureDeferredGroupsOp(false, windowTrigger)) {
                 return;
@@ -18754,6 +18792,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // Bounded stage marker. Leg gv-cohort-lm3 showed valid inputs (id=18, size=256x256) and still left the
             // mirror null with no failure recorded, so the question is which of these four calls is where it stops -
             // the report's counters are a single early heartbeat and cannot say.
+            facet$awaitFullFrameWorkerIdleIfActive("supply-lightmap");
             facet$lightmapStage("imageFor");
             org.soutalab.facet.vulkan.VulkanGlTexture established =
                     this.owner.facet$registry().imageFor(this.lightmapGlId, size[0], size[1], false);
@@ -21123,6 +21162,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // a caller that reaches here before the registry exists fails exactly as the imageFor below it would.
             boolean entryPreExisted = existing != null;
             VulkanGlTexture created = null;
+            facet$awaitFullFrameWorkerIdleIfActive("supply-mirror");
             try {
                 entryPreExisted |= this.textureRegistry.hasMirrorEntry(glTextureId);
                 created = this.textureRegistry.imageFor(glTextureId, size[0], size[1], true);
@@ -22614,7 +22654,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // one-off submission carrying vkCmdClearColorImage/vkCmdClearDepthStencilImage - GL's own ordering for a
         // clear issued after the draws it covers, which is the fixture's clear-order phase (the blue quad was
         // submitted by the flush and then survived the latched clear that only ran at the next pass-begin).
-        if (this.frame.commandState.inRenderPass() && this.activeImmediateTarget == identity) {
+        boolean asyncWorkerActive = this.frame.fullFrameRenderThread != null
+                && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle());
+        if (!asyncWorkerActive && this.frame.commandState.inRenderPass() && this.activeImmediateTarget == identity) {
             java.util.List<QueuedClear> single =
                     java.util.Collections.singletonList(new QueuedClear(mask, rgba, depth, channelMask));
             facet$recordQueuedClearsInPass(single, identity);
@@ -22627,19 +22670,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // frame buffer may still be mid-pass for a different target: only a fresh buffer or an open frame buffer
         // between passes may carry the image-level clear. An in-pass clear for another target's pass latches as
         // before (rare: the clear-order flush draws for the pass's own target, which the in-pass arm above covers).
-        if (!this.immediateWindowBusy && !this.frame.commandState.inRenderPass()
+        boolean deferForAsyncFrame = this.frame.deferredFrameActive && this.frame.activeDeferredPacket != null;
+        if (!this.immediateWindowBusy && !asyncWorkerActive && !deferForAsyncFrame
+                && !this.frame.commandState.inRenderPass()
                 && (!this.frame.commandState.recording() || this.frame.frameBufferOpen)) {
             GllessFrameTarget pairOwner = offTargetTarget();
             if (pairOwner != null && pairOwner.chainPairColorImage(identity) != 0L) {
                 boolean submitted = false;
                 try {
                     this.frame.beginFrame(false);
-                    // Close any Lane 3 main dynamic rendering pass held on this buffer before
-                    // recording image-level clear barriers/clears (#1494 Blur pause-phase VUIDs).
+                    // Close open coalesced/Lane 3 passes before image-level clears (#1494, #1878).
+                    this.frame.closeMainCoalescedPassIfOpen();
                     DirectGlFrameBridge.closeConverterRendering(this.frame.commandBuffer);
                     // Outside a render pass by construction: vkCmdClearColorImage/vkCmdClearDepthStencilImage plus
                     // the pair's own acquire/clear-attachment barriers.
-                    if (pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth,
+                    if (!this.frame.commandState.inRenderPass()
+                            && pairOwner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, rgba, depth,
                             channelMask)) {
                         // A mid-frame ordering point: the recording is accepted and stays open until the
                         // frame boundary submits it, exactly as submitOpenFrameBuffer's rule says.
@@ -26930,6 +26976,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     private QueuedClear replayExplicitPreClear;
     private FullFrameRenderThread.Op replayHudBackFaceOp;
 
+    /** Mod Wave 2 (#1878): drains FullFrameRenderThread before Client-thread texture uploads touch VulkanContext. */
+    private void facet$awaitFullFrameWorkerIdleIfActive(String reason) {
+        if (this.frame.fullFrameRenderThread != null
+                && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
+                && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle())) {
+            this.frame.flushDeferredFrameAndAwaitIdle(reason);
+        }
+    }
+
     /** Wave 15: captures pending main-target groups + clear state into the active DeferredFramePacket on MC thread. */
     boolean facet$captureDeferredGroupsOp(boolean isPreflush, int windowTrigger) {
         if (this.immediateWindowBusy || this.frame.gpuStalled
@@ -27094,7 +27149,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Wave 15: replays a captured OP_HUD_COMPOSITE on FullFrameRenderThread. */
     void facet$replayDeferredHudComposite(FullFrameRenderThread.Op op) {
-        if (this.frame.gpuStalled || this.frameTarget == null || op.hudTarget == null || !op.hudTarget.allocated()) {
+        if (this.frame.gpuStalled || this.frameTarget == null || op.hudTarget == null || !op.hudTarget.allocated()
+                || op.hudTarget.faceImage(op.hudFrontFace) == 0L || op.hudTarget.faceView(op.hudFrontFace) == 0L
+                || op.hudTarget.faceLayout(op.hudFrontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
             return;
         }
         GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget

@@ -1291,8 +1291,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // OPT-08's ownership half: a recording takes the next frame slot, and only that slot's submission has to have
         // completed - the other slots may still be executing, which is the overlap the pipelined step needs. With one
         // buffer there was no such choice: the previous submission always had to finish first.
-        this.frameSlot = this.nextFrameSlot;
-        this.nextFrameSlot = (this.nextFrameSlot + 1) % FRAME_SLOTS;
+        this.frameSlot = this.workerExpectedSlot >= 0 ? this.workerExpectedSlot : this.nextFrameSlot;
+        this.nextFrameSlot = (this.frameSlot + 1) % FRAME_SLOTS;
         this.slotAuxUsed[this.frameSlot] = 0;
         this.mainCoalescedPassOpen = false;
         this.commandBuffer = this.slotCommandBuffers[this.frameSlot];
@@ -3569,6 +3569,7 @@ public void setLastFrameReachedQueue(boolean reached) {
     boolean deferredFrameActive;
     int deferredProducerSlot;
     int nextProducerSlot;
+    private int workerExpectedSlot = -1;
     FullFrameRenderThread.DeferredFramePacket activeDeferredPacket;
     volatile boolean workerDetectedSwapchainRebuild;
 
@@ -3688,6 +3689,15 @@ public void setLastFrameReachedQueue(boolean reached) {
                     if (timelineValue > 0L && timeline.completedValue() < timelineValue) {
                         timeline.awaitValue(timelineValue, IDLE_TIMEOUT_NANOS);
                     }
+                    if (timelineValue > 0L && timeline.completedValue() >= timelineValue
+                            && this.scheduler.isPending(slot)) {
+                        // Issue #1877: confirm & reset the completed slot's FrameLinearRing while
+                        // the worker is idle and before the client takes new holds on `slot`.
+                        this.fullFrameRenderThread.awaitIdle();
+                        if (this.scheduler.isPending(slot)) {
+                            facet$noteSlotConfirmed(slot, false);
+                        }
+                    }
                 } else {
                     this.fullFrameRenderThread.awaitIdle();
                 }
@@ -3737,6 +3747,7 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     void executeDeferredPacket(FullFrameRenderThread.DeferredFramePacket packet) {
         this.workerRecordingFrameId = packet.frameId;
+        this.workerExpectedSlot = packet.slot;
         try {
             if (packet.slot >= 0 && this.presentSwapchain != null && !this.frameBufferOpen) {
                 this.presentSwapchain.facet$ensureBorrowedFrameImage();
@@ -3790,6 +3801,9 @@ public void setLastFrameReachedQueue(boolean reached) {
                         }
                     }
                     case FullFrameRenderThread.OP_HUD_COMPOSITE -> {
+                        if (!this.frameBufferOpen) {
+                            this.funnel.facet$ensureFrameRecording();
+                        }
                         if (this.frameBufferOpen && this.commandState.recording()) {
                             this.funnel.facet$replayDeferredHudComposite(op);
                         }
@@ -3818,7 +3832,11 @@ public void setLastFrameReachedQueue(boolean reached) {
                     }
                 }
             }
+            if (packet.slot >= 0 && this.submissionPending && !this.frameBufferOpen) {
+                facet$pollCompletedSlots();
+            }
         } finally {
+            this.workerExpectedSlot = -1;
             this.workerRecordingFrameId = -1L;
         }
     }
