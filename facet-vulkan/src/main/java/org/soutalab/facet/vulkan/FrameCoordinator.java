@@ -1561,6 +1561,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // The reset above leaves every piece of dynamic state undefined, so the dedup trackers go to their never-
         // matching sentinels: the first group in this buffer emits whatever it needs, whatever it is.
         this.funnel.passVpX = this.funnel.passVpY = this.funnel.passVpW = this.funnel.passVpH = -1;
+        this.funnel.passVpMinDepth = this.funnel.passVpMaxDepth = Float.NaN;
         this.funnel.passScX = this.funnel.passScY = this.funnel.passScW = this.funnel.passScH = -1;
         this.funnel.passBiasC = this.funnel.passBiasS = Float.NaN;
         // The blend constants and the stencil state (#1822), forgotten together.
