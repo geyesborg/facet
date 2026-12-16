@@ -3242,7 +3242,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 // list and zeroed indirect args (stage 1 grows them; a frame whose region
                 // cull never ran would dispatch zero section workgroups, never stale ones).
                 VK10.vkCmdFillBuffer(commandBuffer, cullSurvivors[slot].buffer(), 0,
-                        SURVIVOR_BYTES, 0);
+                        Integer.BYTES, 0);
                 VK10.vkCmdFillBuffer(commandBuffer, cullDispatchArgs[slot].buffer(), 0,
                         DISPATCH_ARGS_BYTES, 0);
             }
@@ -3266,7 +3266,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
             }
             if (twoStage) {
-                bufferBarrier2(reset.get(resetIdx++), cullSurvivors[slot].buffer(), SURVIVOR_BYTES,
+                bufferBarrier2(reset.get(resetIdx++), cullSurvivors[slot].buffer(), Integer.BYTES,
                         VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
                         VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                         VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
@@ -5293,6 +5293,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 ? generalFragmentWords
                 : words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE, false));
         boolean buildNoLight = !captureFamilyArmed();
+        boolean fp16NoLight = buildNoLight && context.shaderFloat16Enabled();
         int[] noLightAxisWords = buildNoLight
                 ? words(ModShaderCompiler.compile(Lane1Shaders.AXIS_VERTEX_NO_DYNLIGHT, true)) : axisWords;
         int[] noLightAxisSolidWords = buildNoLight
@@ -5302,15 +5303,25 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int[] noLightGeneralWords = buildNoLight
                 ? words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_VERTEX_NO_DYNLIGHT, true)) : generalWords;
         int[] noLightFragmentWords = buildNoLight
-                ? words(ModShaderCompiler.compile(Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT, false)) : fragmentWords;
+                ? words(ModShaderCompiler.compile(fp16NoLight
+                        ? Lane1Shaders.fp16NoDynLightFragment(Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT)
+                        : Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT, false)) : fragmentWords;
         int[] noLightCutoutFragmentWords = buildNoLight
-                ? words(ModShaderCompiler.compile(Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT, false)) : cutoutFragmentWords;
+                ? words(ModShaderCompiler.compile(fp16NoLight
+                        ? Lane1Shaders.fp16NoDynLightFragment(Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT)
+                        : Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT, false)) : cutoutFragmentWords;
         int[] noLightGeneralFragmentWords = buildNoLight
-                ? words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT, false)) : generalFragmentWords;
+                ? words(ModShaderCompiler.compile(fp16NoLight
+                        ? Lane1Shaders.fp16NoDynLightFragment(Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT)
+                        : Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT, false)) : generalFragmentWords;
         int[] noLightSolidFragmentWords = buildNoLight
-                ? words(ModShaderCompiler.compile(Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT, false)) : solidFragmentWords;
+                ? words(ModShaderCompiler.compile(fp16NoLight
+                        ? Lane1Shaders.fp16NoDynLightFragment(Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT)
+                        : Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT, false)) : solidFragmentWords;
         int[] noLightSolidGeneralFragmentWords = buildNoLight
-                ? words(ModShaderCompiler.compile(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT, false)) : solidGeneralFragmentWords;
+                ? words(ModShaderCompiler.compile(fp16NoLight
+                        ? Lane1Shaders.fp16NoDynLightFragment(Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT)
+                        : Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT, false)) : solidGeneralFragmentWords;
         AttachmentFormatKey formats = AttachmentFormatKey.of(
                 new int[]{context.facet$frameColorFormat()}, VulkanFormatDepth(), 0);
         DescriptorBindingPlan plan = captureFamilyArmed() ? captureBindingPlan(sampleCaptureArmed, vertexCaptureArmed, fragmentCaptureArmed) : bindingPlan();

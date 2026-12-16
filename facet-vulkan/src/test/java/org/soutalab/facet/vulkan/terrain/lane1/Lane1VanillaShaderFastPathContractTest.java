@@ -180,4 +180,23 @@ class Lane1VanillaShaderFastPathContractTest {
         }
         throw new IllegalStateException("cannot locate " + repoRelative);
     }
+
+    @Test
+    void fp16NoDynLightVariantsCompileWithoutStorageInputOutput16() {
+        assertTrue(ModShaderCompiler.available(),
+                "shaderc must be available in test runtime: " + ModShaderCompiler.unavailableReason());
+        for (String frag : new String[]{
+                Lane1Shaders.TERRAIN_FRAGMENT_NO_DYNLIGHT,
+                Lane1Shaders.TERRAIN_FRAGMENT_CUTOUT_NO_DYNLIGHT,
+                Lane1Shaders.TERRAIN_FRAGMENT_OPAQUE_NO_DYNLIGHT,
+                Lane1Shaders.GENERAL_FRAGMENT_NO_DYNLIGHT,
+                Lane1Shaders.GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT
+        }) {
+            String fp16 = Lane1Shaders.fp16NoDynLightFragment(frag);
+            assertTrue(fp16.contains("GL_EXT_shader_explicit_arithmetic_types_float16"));
+            assertTrue(fp16.contains("f16vec3 rgb"));
+            assertFalse(fp16.contains("in f16vec"), "stage inputs stay 32-bit so StorageInputOutput16 is not required");
+            assertValidSpirv(ModShaderCompiler.compile(fp16, false));
+        }
+    }
 }

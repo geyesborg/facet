@@ -280,7 +280,8 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
             layout(std430, set = 0, binding = 8) readonly buffer VisMask { uint visMask[]; };
             """ + (regions ? REGION_RECORDS_MAIN_GLSL : "") + (twoStage ? SURVIVOR_DATA_MAIN_GLSL : "")
-            + clusterBoundsBinding + """
+            + clusterBoundsBinding + "            const bool CLUSTER_CULL_ACTIVE = "
+            + ClusterBoundsPacker.CLUSTER_CULL_ENABLED + ";\n" + """
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -355,7 +356,7 @@ public final class Lane1Shaders {
                 uint runStart = axisBase;
                 uint runQuads = 0u;
                 uint gapQuads = 0u;
-                if (fullInside && !hizActive) {
+                if (!CLUSTER_CULL_ACTIVE || (fullInside && !hizActive)) {
                     for (uint face = 0u; face < 6u; face++) {
                         uint quads = faceCounts[slot * 12u + faceBase + face];
                         if (quads == 0u) continue;
@@ -2263,6 +2264,39 @@ public final class Lane1Shaders {
 
     /** No-dynamic-light Early-Z opaque general stream fragment stage (kind == 0 when {@code lightCount == 0}). */
     public static final String GENERAL_FRAGMENT_OPAQUE_NO_DYNLIGHT = opaqueFragment(GENERAL_FRAGMENT_NO_DYNLIGHT);
+
+    /**
+     * Converts a {@code NO_DYNLIGHT} fragment shader to execute texture-color modulation and fog
+     * blending in 16-bit floating point ({@code f16vec3}/{@code f16vec4}/{@code float16_t}) while
+     * keeping stage {@code in}/{@code out} interfaces 32-bit so {@code StorageInputOutput16} is
+     * not required.
+     */
+    public static String fp16NoDynLightFragment(String source) {
+        return source
+                .replace("#version 450\n",
+                        "#version 450\n#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require\n")
+                .replace("vec4 texel;", "f16vec4 texel;")
+                .replace("texel = textureGrad(", "texel = f16vec4(textureGrad(")
+                .replace("dFdy(fragLocalUv) * fog.invAtlasCells);",
+                        "dFdy(fragLocalUv) * fog.invAtlasCells));")
+                .replace("dFdy(fragAtlasUv) * fragSpriteRect.zw);",
+                        "dFdy(fragAtlasUv) * fragSpriteRect.zw));")
+                .replace("gradX * flip, gradY * flip);", "gradX * flip, gradY * flip));")
+                .replace("texel = texture(atlas, uv);", "texel = f16vec4(texture(atlas, uv));")
+                .replace("texel = texture(atlas, fragLocalUv);", "texel = f16vec4(texture(atlas, fragLocalUv));")
+                .replace("texel = texture(atlas, fragAtlasUv);", "texel = f16vec4(texture(atlas, fragAtlasUv));")
+                .replace("if (texel.a < fog.alphaCutoff) discard;",
+                        "if (texel.a < float16_t(fog.alphaCutoff)) discard;")
+                .replace("vec3 rgb = texel.rgb * fragColor.rgb;",
+                        "f16vec3 rgb = texel.rgb * f16vec3(fragColor.rgb);")
+                .replace("vec3 rgb = texel.rgb * fragColor;",
+                        "f16vec3 rgb = texel.rgb * f16vec3(fragColor);")
+                .replace("rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));",
+                        "rgb = mix(rgb, f16vec3(fog.fogColor.rgb), clamp(float16_t(fragFogFactor), float16_t(0.0), float16_t(1.0)));")
+                .replace("outColor = vec4(rgb, 1.0);", "outColor = vec4(vec3(rgb), 1.0);")
+                .replace("outColor = vec4(rgb, texel.a * fragColor.a);",
+                        "outColor = vec4(vec3(rgb), float(texel.a) * fragColor.a);");
+    }
 
     private static String opaqueFragment(String source) {
         return source.replace("#version 450\n", "#version 450\nlayout(early_fragment_tests) in;\n")
