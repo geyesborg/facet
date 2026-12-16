@@ -154,7 +154,7 @@ class HudP0FitWiringTest {
     @Test
     void theOrderingFlushPairsByProvenanceNotByTheLiveBracket() throws IOException {
         String backend = Files.readString(findRepoFile(MAIN + "Lane2ImmediateRecorder.java"));
-        String flush = methodSlice(backend, "void flushPendingBeforeGlDraw() {", 12000);
+        String flush = methodSlice(backend, "void flushPendingBeforeGlDraw() {", 14000);
         assertFalse(flush.contains("HUD_P0_FRAMES > 0 && guiFlush ? System.nanoTime()"),
                 "the bracket-at-flush-time gate is the defect and must not come back");
         assertTrue(flush.contains("HudP0Census.guiClosedGroups(this.immediateGroups)"),

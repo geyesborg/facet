@@ -17760,6 +17760,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         facet$preflushBeforeTerrain();
     }
 
+    /**
+     * Whether the bound off-target framebuffer's queued groups must be served now, by closing the
+     * coalesced main pass, instead of at the frame boundary (issue #1880). Only the coalesced-main
+     * shape defers them past the composite that samples the target; every other shape already
+     * opens the bound target's window or draws it in pass.
+     */
+    static boolean facet$serveBoundOffTargetBeforeSample(boolean deferredFrameActive, boolean inRenderPass,
+            boolean mainCoalescedPassOpen, boolean queuedForBound, boolean boundIsActive) {
+        return !deferredFrameActive && inRenderPass && mainCoalescedPassOpen && queuedForBound && !boundIsActive;
+    }
+
     void flushPendingBeforeGlDraw() {
         // H1 switch-over (q-facet-v040-0899): the GUI window's end is this funnel - the
         // last flush before the frame's remaining draws and the present. Replay the fast
@@ -17852,13 +17863,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // are the game's own world draws over the pack's final and are dropped here,
         // before the exemption below can hold them for a later window of this frame.
         facet$dropPackWindowMainGroups();
-        if (!this.frame.deferredFrameActive
+        // Issue #1880 (Xaero minimap/World Map black): while the coalesced main pass is open, groups
+        // queued for the bound off-target framebuffer got no window at the mod's own binds - the
+        // short-circuit below returned when nothing was queued for the active (main) target, and the
+        // in-pass branch draws only the active target - so they were served at the frame boundary,
+        // after the composite that samples that framebuffer had already drawn. GL completes draws
+        // into an FBO before it is sampled, so close the coalesced pass and take the window branch
+        // for the bound target instead. Measured FACET_1880B: skip-inpass with coalesced=true and
+        // COMBINE4 tiles queued for the bound target, composite ownerQueued=19-21.
+        boolean serveBoundOffTarget = facet$serveBoundOffTargetBeforeSample(
+                this.frame.deferredFrameActive,
+                this.frame.commandState != null && this.frame.commandState.inRenderPass(),
+                this.frame.mainCoalescedPassOpen,
+                facet$queuedForTarget(this.targetRegistry.currentIdentity()),
+                this.targetRegistry.currentIdentity() == this.activeImmediateTarget);
+        if (serveBoundOffTarget) {
+            this.frame.closeMainCoalescedPassIfOpen();
+        }
+        if (!serveBoundOffTarget && !this.frame.deferredFrameActive
                 && this.frame.commandState != null && this.frame.commandState.inRenderPass()) {
             if (this.deferredMainPreClear == null
                     && !facet$queuedForTarget(this.activeImmediateTarget)) {
                 return;
             }
-        } else if ((this.pendingRawWrites == null || this.pendingRawWrites.isEmpty())
+        } else if (!serveBoundOffTarget && (this.pendingRawWrites == null || this.pendingRawWrites.isEmpty())
                 && !facet$queuedForTarget(this.targetRegistry.currentIdentity())) {
             return;
         }
@@ -17868,7 +17896,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             this.frame.flushDeferredFrameAndAwaitIdle("flush-fallback");
         }
-        if (!(this.frame.commandState != null && this.frame.commandState.inRenderPass())
+        if (!serveBoundOffTarget
+                && !(this.frame.commandState != null && this.frame.commandState.inRenderPass())
                 && facet$glDrawExemptApplies()) {
             // The E2 exemption: this boundary does not need the ordering, so no window opens and the
             // groups stay queued for the next window of their own target. The open group was already
