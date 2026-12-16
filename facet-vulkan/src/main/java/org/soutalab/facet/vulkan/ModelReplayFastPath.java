@@ -45,7 +45,7 @@ final class ModelReplayFastPath {
      * light-map lookups and the sixteen stores the state capture performs, and it is exactly as strong: every one of
      * the sixteen captured values reads only these.
      */
-    static final int SIGNATURE = 21;
+    static final int SIGNATURE = 22;
 
     /**
      * The signature inputs {@link #pipelineKeyOf(int[])} does not determine exactly, kept as raw values beside the
@@ -61,7 +61,11 @@ final class ModelReplayFastPath {
     static final int RESIDUAL_DEPTH_FUNC = 2;
     static final int RESIDUAL_ENV_MODE = 3;
     static final int RESIDUAL_ENV_RGB = 4;
-    static final int KEY_RESIDUAL = 5;
+    // The polygon mode (#1822) is not a PipelineStateKey field either, and the state now carries
+    // it in its polygon slot: kept raw beside the key so a tuple recorded under GL_FILL is refused
+    // under GL_LINE instead of serving its filled pipeline.
+    static final int RESIDUAL_POLYGON_MODE = 5;
+    static final int KEY_RESIDUAL = 6;
 
     /**
      * The pipeline key of one signature: {@link PipelineStateKey}'s own packing, driven by the raw inputs the
@@ -108,6 +112,7 @@ final class ModelReplayFastPath {
         residual[RESIDUAL_DEPTH_FUNC] = signature[Lane2ImmediateRecorder.SIGNATURE_DEPTH_FUNC];
         residual[RESIDUAL_ENV_MODE] = signature[Lane2ImmediateRecorder.SIGNATURE_ENV_MODE];
         residual[RESIDUAL_ENV_RGB] = signature[Lane2ImmediateRecorder.SIGNATURE_ENV_RGB];
+        residual[RESIDUAL_POLYGON_MODE] = signature[Lane2ImmediateRecorder.SIGNATURE_POLYGON_MODE];
     }
 
     /** {@return whether a live signature's residual inputs are the tuple's}. */
@@ -116,7 +121,8 @@ final class ModelReplayFastPath {
                 && signature[Lane2ImmediateRecorder.SIGNATURE_ALPHA_FUNC] == residual[RESIDUAL_ALPHA_FUNC]
                 && signature[Lane2ImmediateRecorder.SIGNATURE_DEPTH_FUNC] == residual[RESIDUAL_DEPTH_FUNC]
                 && signature[Lane2ImmediateRecorder.SIGNATURE_ENV_MODE] == residual[RESIDUAL_ENV_MODE]
-                && signature[Lane2ImmediateRecorder.SIGNATURE_ENV_RGB] == residual[RESIDUAL_ENV_RGB];
+                && signature[Lane2ImmediateRecorder.SIGNATURE_ENV_RGB] == residual[RESIDUAL_ENV_RGB]
+                && signature[Lane2ImmediateRecorder.SIGNATURE_POLYGON_MODE] == residual[RESIDUAL_POLYGON_MODE];
     }
 
     /**
@@ -140,7 +146,7 @@ final class ModelReplayFastPath {
         long pipelineKey;
         /** The signature inputs the key does not determine exactly, in {@code RESIDUAL_*} order. */
         final int[] keyResidual = new int[KEY_RESIDUAL];
-        final int[] state = new int[16];
+        final int[] state = new int[17];
         /** The tuple's sixteen projection floats; written by {@link #note}, compared against the live array. */
         final float[] projection = new float[16];
         final float[] colour = new float[4];
