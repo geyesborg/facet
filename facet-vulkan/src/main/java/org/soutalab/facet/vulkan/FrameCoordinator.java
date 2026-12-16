@@ -1563,6 +1563,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.funnel.passVpX = this.funnel.passVpY = this.funnel.passVpW = this.funnel.passVpH = -1;
         this.funnel.passScX = this.funnel.passScY = this.funnel.passScW = this.funnel.passScH = -1;
         this.funnel.passBiasC = this.funnel.passBiasS = Float.NaN;
+        this.funnel.passBlendColorR = this.funnel.passBlendColorG
+                = this.funnel.passBlendColorB = this.funnel.passBlendColorA = Float.NaN;
         this.funnel.passFrontFace = -1;
         this.funnel.passCullMode = -1;
         this.funnel.passDepthTest = -1;
