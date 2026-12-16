@@ -3469,6 +3469,7 @@ public final class VulkanSwapchain {
         BackendCallCounters.noteBarrier();
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null,
                 barrier);
+        Discrim1957Probe.logOwner("presentBlitSourceBack", image, target, false, commands.address());
     }
 
     /** Moves the source image to the layout a blit reads from, from wherever the frame left it. */
@@ -3489,6 +3490,8 @@ public final class VulkanSwapchain {
         BackendCallCounters.noteBarrier();
         vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null,
                 barrier);
+        Discrim1957Probe.logOwner("presentBlitSource", image,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false, commands.address());
     }
 
     /**
