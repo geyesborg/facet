@@ -45,6 +45,7 @@ public final class MapAtlasWiring {
     private final Map<Integer, Integer> textureByMap = new HashMap<>();
     private int[] atlasPixels;
     private MapAtlasUploadScheduler scheduler;
+    private MapAtlasDrawConsumer drawConsumer;
 
     public MapAtlasWiring(MapAtlas atlas) {
         this.atlas = atlas;
@@ -62,6 +63,14 @@ public final class MapAtlasWiring {
     public synchronized int slotForTexture(int glTextureId) {
         int mapId = mapOfTexture(glTextureId);
         return mapId < 0 ? -1 : atlas.slotOf(mapId);
+    }
+
+    /** The draw-side consumer that tracks which plan tiles were executed. */
+    public synchronized MapAtlasDrawConsumer drawConsumer() {
+        if (drawConsumer == null) {
+            drawConsumer = new MapAtlasDrawConsumer(atlas);
+        }
+        return drawConsumer;
     }
 
     public MapAtlas atlas() {
@@ -183,5 +192,6 @@ public final class MapAtlasWiring {
         atlas.clear();
         atlasPixels = null;
         scheduler = null;
+        drawConsumer = null;
     }
 }

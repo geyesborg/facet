@@ -46,4 +46,41 @@ class MapItemRendererMapAtlasMixinContractTest {
                 "the injector handler is a member the mixin introduces and must be private");
         assertEquals(void.class, handler.getReturnType());
     }
+
+    @Test
+    void drawSideRedirectHandlersMatchTheirTargetDescriptors() throws Exception {
+        // The bind redirect replaces the TextureManager.bindTexture call
+        // inside renderMap, so its descriptor is (TextureManager,
+        // ResourceLocation) -> void; the UV redirect replaces
+        // BufferBuilder.tex, so its descriptor is (BufferBuilder, double,
+        // double) -> BufferBuilder. A drift in either is a startup refusal
+        // of the same kind the scheduling pin above guards against.
+        Method bind;
+        try {
+            bind = mixinClass().getDeclaredMethod("facet$bindMapAtlasTexture",
+                    net.minecraft.client.renderer.texture.TextureManager.class,
+                    net.minecraft.util.ResourceLocation.class);
+        } catch (NoSuchMethodException wrongDescriptor) {
+            fail("facet$bindMapAtlasTexture must declare (TextureManager, "
+                    + "ResourceLocation) — the descriptor of the bindTexture "
+                    + "call it redirects inside MapItemRenderer.renderMap");
+            return;
+        }
+        assertTrue(Modifier.isPrivate(bind.getModifiers()));
+        assertEquals(void.class, bind.getReturnType());
+
+        Method tex;
+        try {
+            tex = mixinClass().getDeclaredMethod("facet$remapMapAtlasUv",
+                    net.minecraft.client.renderer.BufferBuilder.class,
+                    double.class, double.class);
+        } catch (NoSuchMethodException wrongDescriptor) {
+            fail("facet$remapMapAtlasUv must declare (BufferBuilder, double, "
+                    + "double) — the descriptor of the BufferBuilder.tex call "
+                    + "it redirects inside MapItemRenderer.renderMap");
+            return;
+        }
+        assertTrue(Modifier.isPrivate(tex.getModifiers()));
+        assertEquals(net.minecraft.client.renderer.BufferBuilder.class, tex.getReturnType());
+    }
 }
