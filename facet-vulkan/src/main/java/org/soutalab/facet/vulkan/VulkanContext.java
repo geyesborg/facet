@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan;
 
 import org.lwjgl.PointerBuffer;
 import org.soutalab.facet.core.DebugProps;
+import org.soutalab.facet.core.EarlyGpuDevicePreference;
 import org.soutalab.facet.harness.HarnessConfig;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.vulkan.batch.SharedQuadIndexBuffer;
@@ -103,6 +104,11 @@ public final class VulkanContext {
      * (issue #1881): "auto", "discrete", "integrated", a device-name substring, or a device
      * UUID. Read once by matchPhysicalDevice on the GL-less path; changing it needs a restart.
      * Null clears back to "auto".
+     * <p>
+     * The push seat alone is too late (issue #1892): the GL-less backend chooses the device
+     * before FacetMod's config push runs, so the coremod also seats the value read straight
+     * from the config file in {@link EarlyGpuDevicePreference}, and selection falls back to
+     * that seat while nothing was pushed. A pushed value always wins.
      */
     private static volatile String gpuDevicePreference;
 
@@ -111,7 +117,7 @@ public final class VulkanContext {
     }
 
     static String gpuDevicePreference() {
-        return gpuDevicePreference;
+        return EarlyGpuDevicePreference.resolve(gpuDevicePreference);
     }
 
     /** {@return whether the Khronos validation layer should be enabled at instance creation}. */
@@ -5718,7 +5724,7 @@ public final class VulkanContext {
                 break;
             }
             if (this.physicalDevice == null && !glLessCandidates.isEmpty()) {
-                String preference = gpuDevicePreference;
+                String preference = gpuDevicePreference();
                 java.util.List<DeviceSelection.Candidate> ranked =
                         DeviceSelection.rank(preference, glLessDescriptors);
                 DeviceSelection.Candidate chosen = ranked.get(0);
