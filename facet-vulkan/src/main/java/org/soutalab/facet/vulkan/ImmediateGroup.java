@@ -299,6 +299,13 @@ public final class ImmediateGroup {
      * opened with the test off, which is also every group that never captured.
      */
     public Lane2StencilState stencil = Lane2StencilState.DISABLED;
+    /**
+     * GL's depth range ({@code glDepthRange}, clamped to [0,1] by the ledger), captured when this group
+     * was opened (#1822), on the blend colour's terms: the draw seats issue it as the viewport's
+     * minDepth/maxDepth. GL's initial [0,1] for a group that never captured.
+     */
+    public float depthRangeNear;
+    public float depthRangeFar = 1.0f;
     /** Frame and target-generation stamp: groups of a destroyed frame target must be retired, not drawn. */
     public GroupStamp stamp;
     /**
