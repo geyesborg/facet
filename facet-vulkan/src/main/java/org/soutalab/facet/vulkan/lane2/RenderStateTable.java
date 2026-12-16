@@ -845,6 +845,13 @@ public final class RenderStateTable {
         if (cullBits < 0) {
             return -1L;
         }
+        // An enabled colour logic op (#1822) is the uncommon case these bits do not carry: the
+        // state's logic-op slot discriminates it, so it takes the full signature path rather
+        // than a packed hit recorded under a plain colour write. Disabled encodes to the one
+        // slot value whatever the opcode, so the common case keeps its packed hits.
+        if (NativeRasterState.current().logicOpEnabled()) {
+            return -1L;
+        }
         long tableBits;
         if (this.packedKeyVersion == this.keyVersion) {
             tableBits = this.packedKeyBits;

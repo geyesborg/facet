@@ -85,6 +85,7 @@ class StateCompletenessContractTest {
         raster.polygonOffset(this.savedPolygonOffset[0], this.savedPolygonOffset[1]);
         DirectGlCaptureEntry.setCapability(GL_STENCIL_TEST, false);
         DirectGlCaptureEntry.setCapability(GL_COLOR_LOGIC_OP, false);
+        raster.logicOp(0x1503); // GL_COPY, the #1822 ledger opcode's GL default
         this.mirror.reset();
     }
 
@@ -203,6 +204,22 @@ class StateCompletenessContractTest {
         assertEquals(GL_CCW, raster.frontFace());
         assertEquals(0.5f, raster.polygonOffsetFactor());
         assertEquals(0.25f, raster.polygonOffsetUnits());
+    }
+
+    // -- #1822: the logic op's write-back keeps the ledger Lane 2 captures from ------
+
+    @Test
+    void excursionWritesBackTheOpcodeButNotAStaleEnable() {
+        NativeRasterState raster = NativeRasterState.current();
+        // A GLSM-route enable outside an excursion reaches the ledger (the executor mirror)
+        // but not the register key the excursion seeds from.
+        raster.logicOpEnabled(true);
+        DirectGlStateTracker tracker = new DirectGlRuntime().stateTracker;
+        tracker.syncFromRegister(this.mirror.register());
+        tracker.logicOp(0x1506); // GL_XOR, written on the tracker alone
+        tracker.syncToRegister(this.mirror.register());
+        assertEquals(0x1506, raster.logicOp(), "the excursion's opcode is written back");
+        assertTrue(raster.logicOpEnabled(), "the stale key bit does not overwrite the ledger enable");
     }
 
     // -- B-7: raw stencil / logic-op enables reach the register key -----------------

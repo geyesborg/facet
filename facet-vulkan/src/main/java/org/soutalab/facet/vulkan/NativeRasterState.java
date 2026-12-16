@@ -89,6 +89,15 @@ public final class NativeRasterState {
     // anything outside [0,1] without VK_EXT_depth_range_unrestricted.
     private float depthRangeNear;
     private float depthRangeFar = 1.0f;
+    // The colour logic op (#1822): the GL_COLOR_LOGIC_OP enable and the glLogicOp opcode. Lane 2
+    // had neither - the enable reached only the register key's bit 5 and the opcode only the
+    // GLSM cache and the Lane 3 tracker - and every immediate pipeline hardcoded logicOpEnable
+    // false, so an XOR overlay batch drew as a plain colour write. GL's initial state: off,
+    // GL_COPY, as in the GLSM cache and the Lane 3 tracker. The executor's enable/disable and
+    // logicOp mirrors write these (GLSM front, raw stub, display-list replay, attrib restore),
+    // and the raw capability route writes the enable.
+    private boolean logicOpEnabled;
+    private int logicOp = VulkanLogicOpState.GL_COPY;
     private boolean scissorEnabled;
     private boolean scissorCalled;
     private int scissorX, scissorY, scissorWidth = 1280, scissorHeight = 720;
@@ -437,6 +446,26 @@ public final class NativeRasterState {
             return nanValue;
         }
         return value <= 0.0 ? 0.0f : value >= 1.0 ? 1.0f : (float) value;
+    }
+    public boolean logicOpEnabled() { return this.logicOpEnabled; }
+    public void logicOpEnabled(boolean enabled) {
+        if (this.logicOpEnabled == enabled) return;
+        changing();
+        this.logicOpEnabled = enabled;
+        // The enable decides a pipeline now (see VulkanLogicOpState), so the version the
+        // signature cache and the model replay compare has to see it move.
+        this.version++;
+    }
+    /** {@return the {@code glLogicOp} opcode}, a GL enum; inert while {@link #logicOpEnabled()} is off. */
+    public int logicOp() { return this.logicOp; }
+    public void logicOp(int opcode) {
+        if (this.logicOp == opcode) return;
+        changing();
+        this.logicOp = opcode;
+        // Versioned even while the enable is off: the signature carries the raw opcode, and a
+        // version that did not move would let the signature cache serve the old one once the
+        // enable comes on (the encoding, not the version, is what keeps a disabled change inert).
+        this.version++;
     }
     public int frontFace() { return this.frontFace; }
     public void frontFace(int face) {

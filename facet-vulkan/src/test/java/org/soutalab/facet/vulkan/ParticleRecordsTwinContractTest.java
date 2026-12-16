@@ -263,7 +263,7 @@ class ParticleRecordsTwinContractTest {
                 "the dedicated accessor exists on the records host (the stage-6 relocation, performed)");
         assertTrue(host.contains("facet$immediateBranchKey(format, key, targetKey)"),
                 "the accessor derives its cache key through the pass-keyed branch fold (R-06)");
-        assertTrue(host.contains("true, false, VulkanCullState.NONE, polygonMode, depthCompareOp,"),
+        assertTrue(host.contains("true, false, VulkanCullState.NONE, polygonMode, logicOp, depthCompareOp,"),
                 "depth test on, depth writes off, no culling: the family's asserted constants");
         assertTrue(host.contains("b.drawRecords.descriptorSetLayout(), colorAttachments);"),
                 "the twin is built against the record store's layout with the pass's colour count");
@@ -380,7 +380,7 @@ class ParticleRecordsTwinContractTest {
         IllegalArgumentException noContext = assertThrows(IllegalArgumentException.class,
                 () -> VulkanImmediateParticleRecordsPipeline.create(null, 44, 126,
                         VulkanColorBlendState.legacy(), true, false, VulkanCullState.NONE,
-                        VulkanPolygonModeState.FILL, VK10.VK_COMPARE_OP_LESS_OR_EQUAL, 1L));
+                        VulkanPolygonModeState.FILL, VulkanLogicOpState.DISABLED, VK10.VK_COMPARE_OP_LESS_OR_EQUAL, 1L));
         assertEquals("context and color format must be set", noContext.getMessage());
         IllegalArgumentException noSource = assertThrows(IllegalArgumentException.class,
                 () -> VulkanImmediateParticleRecordsPipeline.createArrayLike(null, 1L));

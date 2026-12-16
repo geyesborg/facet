@@ -588,6 +588,9 @@ final class VulkanModelInstances {
         // The polygon slot (#1822) bakes into this pipeline's rasterization, so it is part of
         // the identity; a pre-slot array reads as FILL, as facet$polygonMode answers.
         key = key * 31 + Lane2ImmediateRecorder.facet$polygonMode(state);
+        // The logic-op slot (#1822) bakes into this pipeline's colour blend state likewise; a
+        // pre-slot array reads as DISABLED, as facet$logicOp answers.
+        key = key * 31 + Lane2ImmediateRecorder.facet$logicOp(state);
         return key;
     }
 
@@ -604,7 +607,8 @@ final class VulkanModelInstances {
         Pipeline pipeline = this.pipelines.get(key);
         if (pipeline == null) {
             pipeline = new Pipeline(createPipeline(targetKey, blend, depthTest, depthWrite, cull,
-                    Lane2ImmediateRecorder.facet$polygonMode(state), depthCompareOp, noDiscard),
+                    Lane2ImmediateRecorder.facet$polygonMode(state), Lane2ImmediateRecorder.facet$logicOp(state),
+                    depthCompareOp, noDiscard),
                     targetKey, VulkanCullState.vkFrontFace(cull));
             this.pipelines.put(key, pipeline);
         }
@@ -891,7 +895,7 @@ final class VulkanModelInstances {
     }
 
     private long createPipeline(long targetKey, VulkanColorBlendState colorBlend, boolean depthTest,
-            boolean depthWrite, int cull, int polygonMode, int depthCompareOp, boolean noDiscard) {
+            boolean depthWrite, int cull, int polygonMode, int logicOp, int depthCompareOp, boolean noDiscard) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             boolean depthOnly = noDiscard && colorBlend.writeMask() == 0;
             ByteBuffer vertexCode = SpirvShaders.load(SpirvShaders.MODEL_INSTANCE_VERTEX);
@@ -957,7 +961,9 @@ final class VulkanModelInstances {
                             .colorWriteMask(colorBlend.writeMask());
                 }
                 VkPipelineColorBlendStateCreateInfo blend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
-                        .sType$Default().logicOpEnable(false).pAttachments(blendAttachment);
+                        .sType$Default().logicOpEnable(VulkanLogicOpState.vkLogicOpEnable(logicOp,
+                                this.context.logicOpEnabled()))
+                        .logicOp(VulkanLogicOpState.vkLogicOp(logicOp)).pAttachments(blendAttachment);
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack).sType$Default()
                         .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                                 VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_BLEND_CONSTANTS,

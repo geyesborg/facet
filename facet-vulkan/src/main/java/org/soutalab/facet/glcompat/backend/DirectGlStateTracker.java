@@ -554,6 +554,13 @@ public final class DirectGlStateTracker {
             // through the GLSM face leaves its outcome in the ledger Lane 2 captures from. The
             // ledger clamps (an out-of-range raw value stays raw here) and is value-guarded.
             raster.depthRange(this.depthRange[0], this.depthRange[1]);
+            // The logic opcode's write-back sibling (#1822). Every glLogicOp already reaches the
+            // ledger through DirectGlExecutor.logicOp, so this is the idempotent repair the stencil
+            // func above makes, value-guarded in the ledger. The ENABLE is not written back, the
+            // stencil enable's reasoning: this tracker seeds it from the register key at entry,
+            // and a GLSM-route enable outside an excursion writes the ledger, not the key, so a
+            // write-back here could replace a fresh ledger enable with a stale key bit.
+            raster.logicOp(this.logicOp);
             // #1541 / #1130: Write back lighting enable toggles left by a Lane 3 excursion so
             // subsequent Lane 2 draws see the exact lighting state the mod left behind.
             Lane2ImmediateState immediateOut = mirror.immediate();
@@ -833,7 +840,8 @@ public final class DirectGlStateTracker {
         };
     }
 
-    static int logicOpVk(int gl) {
+    /** GL logic op -> Vulkan; public because Lane 2's logic-op slot (#1822) maps through this one table. */
+    public static int logicOpVk(int gl) {
         return switch (gl) {
             case 0x1500 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_CLEAR;
             case 0x1501 -> org.lwjgl.vulkan.VK10.VK_LOGIC_OP_AND;

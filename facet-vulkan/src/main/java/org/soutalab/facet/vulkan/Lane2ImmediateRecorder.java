@@ -11727,7 +11727,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD, org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD,
                                 VulkanColorBlendState.allChannels()),
                         this.currentGroupPreTransformed && !this.facet$axisAlignedModelView(), false, VulkanCullState.NONE,
-                        VulkanPolygonModeState.FILL,
+                        VulkanPolygonModeState.FILL, VulkanLogicOpState.DISABLED,
                         org.lwjgl.vulkan.VK10.VK_COMPARE_OP_LESS_OR_EQUAL,
                         this.drawRecords.descriptorSetLayout());
             }
@@ -15515,11 +15515,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     static final int SIGNATURE_POLYGON_MODE = 21;
 
+    /**
+     * The {@code GL_COLOR_LOGIC_OP} enable and the {@code glLogicOp} opcode, appended so the state's logic-op
+     * slot can carry them (#1822). The pipelines bake the logic op now; both are raw here (the opcode as its GL
+     * enum, even while the enable is off) and the state slot erases the opcode while disabled
+     * ({@link VulkanLogicOpState#encode}).
+     */
+    static final int SIGNATURE_LOGIC_OP = 22;
+
+    static final int SIGNATURE_LOGIC_OPCODE = 23;
+
 
     /**
      * The last signature captured, and the three versions that decide whether it can be reused.
      * <p>
-     * The capture reads twenty-two inputs, two of them through a hash map, and it runs on every offer (~220 a frame).
+     * The capture reads twenty-four inputs, two of them through a hash map, and it runs on every offer (~220 a frame).
      * Every one of those inputs is owned by a version that moves when it moves: {@link Lane2ImmediateState#stateVersion()}
      * folds the wrapper's own fields and the raster mirror, {@link NativeTextureEnvironment#version()} covers the two
      * environment parameters, and the window-target bit is the identity the registry already tracks. So "all three
@@ -15636,6 +15646,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         out[SIGNATURE_CULL_FACE] = this.immediateState.cullFace();
         out[SIGNATURE_FRONT_FACE] = this.immediateState.frontFace();
         out[SIGNATURE_POLYGON_MODE] = this.immediateState.polygonModeFront();
+        out[SIGNATURE_LOGIC_OP] = this.immediateState.logicOpEnabled() ? 1 : 0;
+        out[SIGNATURE_LOGIC_OPCODE] = this.immediateState.logicOp();
         out[SIGNATURE_DEPTH_TEST] = this.immediateState.depthTestEnabled() ? 1 : 0;
         out[SIGNATURE_DEPTH_WRITE] = this.immediateState.depthMask() ? 1 : 0;
         out[SIGNATURE_DEPTH_FUNC] = this.immediateState.depthFunc();
@@ -15733,6 +15745,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             state[16] = VulkanPolygonModeState.encode(
                     signature.length > SIGNATURE_POLYGON_MODE ? signature[SIGNATURE_POLYGON_MODE] : 0);
         }
+        // The logic-op slot (#1822): the encoded enable and Vulkan opcode the pipelines bake
+        // (VulkanLogicOpState), DISABLED whatever the opcode while the enable is off. Guarded
+        // like the polygon slot, so a seventeen-slot synthetic state maps exactly as it did.
+        if (state.length > 17) {
+            state[17] = signature.length > SIGNATURE_LOGIC_OPCODE
+                    ? VulkanLogicOpState.encode(signature[SIGNATURE_LOGIC_OP] != 0, signature[SIGNATURE_LOGIC_OPCODE])
+                    : VulkanLogicOpState.DISABLED;
+        }
     }
 
 
@@ -15780,7 +15800,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int[] facet$stateSignature = new int[ModelReplayFastPath.SIGNATURE];
 
     /** The captured state's scratch: shared, so anything that keeps the values past the next offer must clone it. */
-    final int[] facet$stateScratch = new int[17];
+    final int[] facet$stateScratch = new int[18];
 
     /**
      * The bound texture's recorded extent, {width, height}, filled by one stub lookup per offer.
@@ -16139,6 +16159,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** {@return the encoded polygon mode a captured state carries}, FILL for a pre-slot array. */
     static int facet$polygonMode(int[] state) {
         return state.length > 16 ? state[16] : VulkanPolygonModeState.FILL;
+    }
+
+    /** {@return the encoded logic op a captured state carries}, DISABLED for a pre-slot array (#1822). */
+    static int facet$logicOp(int[] state) {
+        return state.length > 17 ? state[17] : VulkanLogicOpState.DISABLED;
     }
 
     static VulkanColorBlendState facet$blendState(int[] state) {
@@ -17245,7 +17270,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         signature[SIGNATURE_LIGHTING] = lit ? 1 : 0;
         signature[SIGNATURE_ENV_MODE] = NativeTextureEnvironment.MODULATE;
         signature[SIGNATURE_WINDOW_TARGET] = 1;
-        int[] state = new int[17];
+        int[] state = new int[18];
         facet$stateFromSignature(signature, state);
         return state;
     }
