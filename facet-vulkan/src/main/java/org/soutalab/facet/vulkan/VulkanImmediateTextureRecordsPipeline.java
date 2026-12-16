@@ -2102,6 +2102,8 @@ public final class VulkanImmediateTextureRecordsPipeline {
                                 .depthTestEnable(this.depthTest)
                                 .depthWriteEnable(this.depthWrite)
                                 .depthCompareOp(this.depthCompareOp);
+                // #1822: GL's stencil defaults baked, the stencil states declared dynamic below.
+                Lane2StencilState.bakeGlDefaults(depth);
                 // One blend state per colour attachment of the pass this pipeline is built against: GL
                 // has one blend state for all draw buffers unless a mod sets the per-buffer form, which
                 // the capture does not hold, so the batch's state is replicated - the same form
@@ -2131,7 +2133,13 @@ public final class VulkanImmediateTextureRecordsPipeline {
                                 org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_CULL_MODE,
                                 org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
                                 org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
-                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_COMPARE_OP));
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+                                // #1822: the five stencil states - the draw seats issue each
+                                // group's GL stencil state (Lane2StencilState).
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_STENCIL_OP,
+                                VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+                                VK_DYNAMIC_STATE_STENCIL_REFERENCE));
 
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default()
