@@ -41,6 +41,7 @@ layout(location = 8) flat out vec4 v_FogParams;
 layout(location = 9) flat out int v_TextureIndex;
 // The alpha reference a combine marker in u_AlphaColour.x displaced: record offset 104 (u_TexPad.z).
 layout(location = 10) flat out float v_CombineAlphaRef;
+layout(location = 11) flat out float v_AlphaFunc;   // record u_TexPad.y: raw GL alpha-function enum, 0 = disabled
 
 float facetFogDistance(in DrawRecord record, vec3 position) {
     vec3 eye = vec3(dot(position, record.u_FogRow0.xyz) + record.u_FogRow0.w,
@@ -65,6 +66,7 @@ void main() {
             : vec4(record.u_AlphaColour.yzw, record.u_TexPad.x);
     v_AlphaColour = record.u_AlphaColour;
     v_CombineAlphaRef = record.u_TexPad.z;
+    v_AlphaFunc = record.u_TexPad.y;
     v_Combine = record.u_TexB.w;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;

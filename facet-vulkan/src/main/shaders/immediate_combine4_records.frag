@@ -28,6 +28,7 @@ layout(location = 6) flat in float v_Combine;
 layout(location = 7) flat in vec4 v_FogColour;
 layout(location = 8) flat in vec4 v_FogParams;
 layout(location = 9) flat in float v_CombineAlphaRef;
+layout(location = 10) flat in float v_AlphaFunc;
 layout(location = 0) out vec4 fragColor;
 
 /** How much fog this fragment gets: 0 for none, 1 for the fog colour entirely. Mode 0 is "fog off for this batch". */
@@ -47,6 +48,17 @@ float facetFogAmount(float distance) {
         weight = clamp((v_FogParams.z - distance) / span, 0.0, 1.0);
     }
     return (1.0 - weight) * v_FogColour.a;
+}
+
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
 }
 
 void main() {
@@ -75,8 +87,12 @@ void main() {
         // sits in the colour slots and its alpha is the mix factor. Alpha comes through unchanged - the combine setup
         // leaves it on unit 0's result.
         colour.rgb = mix(colour.rgb, v_AlphaColour.yzw, -v_AlphaColour.x);
-    } else if (v_AlphaColour.x > 0.0 && colour.a < v_AlphaColour.x) {
-        discard;
+    } else {
+        // The game's own comparison (BH-03), forwarded from the record's u_TexPad.y; 0 is a disabled test.
+        int alphaFunc = int(v_AlphaFunc + 0.5);
+        if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, v_AlphaColour.x)) {
+            discard;
+        }
     }
     colour.rgb = mix(colour.rgb, v_FogColour.rgb, facetFogAmount(v_FogDistance));
     fragColor = colour;
