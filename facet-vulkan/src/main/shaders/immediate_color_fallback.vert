@@ -38,6 +38,8 @@ layout(location = 1) out float v_FogDistance;
 layout(location = 2) flat out vec4 v_AlphaColour;
 layout(location = 3) flat out vec4 v_FogColour;
 layout(location = 4) flat out vec4 v_FogParams;
+// The alpha-test selector (raw GL enum, 0 = disabled), the value the push form's fragment reads at offset 100.
+layout(location = 5) flat out float v_AlphaFunc;
 
 /**
  * The fog coordinate, in eye space: {@code M * position} for this batch's own model view.
@@ -61,6 +63,7 @@ void main() {
     v_AlphaColour = record.u_AlphaColour;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;
+    v_AlphaFunc = record.u_MvColumn2.y;
     gl_Position = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
     // The point-list variant of this family's pipeline rasterizes points at this size; every
     // other topology ignores the value. The size is the one the batch asked OpenGL for, supplied

@@ -11,6 +11,7 @@ layout(location = 1) in float v_FogDistance;
 layout(location = 2) flat in vec4 v_AlphaColour;   // x alpha reference, yzw the current glColor's rgb
 layout(location = 3) flat in vec4 v_FogColour;
 layout(location = 4) flat in vec4 v_FogParams;
+layout(location = 5) flat in float v_AlphaFunc;    // the record's u_MvColumn2.y: the push form's offset 100
 layout(location = 0) out vec4 fragColor;
 
 /** How much fog this fragment gets: 0 for none, 1 for the fog colour entirely. Mode 0 is "fog off for this batch". */
@@ -32,9 +33,26 @@ float facetFogAmount(float distance) {
     return (1.0 - weight) * v_FogColour.a;
 }
 
+/**
+ * BH-03: the GL alpha comparison, as immediate_color.frag evaluates it. The selector is the raw GL enum, with 0 meaning
+ * "the test is disabled".
+ */
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
     vec4 colour = v_Color;
-    if (v_AlphaColour.x > 0.0 && colour.a < v_AlphaColour.x) {
+    // A negative reference still skips the test, as in the push form.
+    int alphaFunc = int(v_AlphaFunc + 0.5);
+    if (v_AlphaColour.x >= 0.0 && alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, v_AlphaColour.x)) {
         discard;
     }
     colour.rgb = mix(colour.rgb, v_FogColour.rgb, facetFogAmount(v_FogDistance));
