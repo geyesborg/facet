@@ -490,6 +490,11 @@ public final class DirectGlStateTracker {
             NativeRasterState raster = NativeRasterState.current();
             raster.blendFunc(this.blendSrcRgb, this.blendDstRgb, this.blendSrcAlpha, this.blendDstAlpha);
             raster.blendEquation(this.blendEquationRgb, this.blendEquationAlpha);
+            // The blend colour's write-back sibling (#1822): an excursion that moved
+            // glBlendColor through the GLSM face leaves its outcome in the ledger Lane 2
+            // captures from, like the factors above. Value-guarded in the ledger.
+            raster.blendColor(this.blendColor[0], this.blendColor[1],
+                    this.blendColor[2], this.blendColor[3]);
             raster.scissorTest(this.enabledCaps.contains(GL_SCISSOR_TEST));
             raster.polygonOffsetFillEnabled(this.enabledCaps.contains(GL_POLYGON_OFFSET_FILL));
             if (raster.polygonOffsetFactor() != this.polygonOffsetFactor

@@ -3779,6 +3779,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     float currentGroupPolygonOffsetUnits;
 
+    /** GL's blend colour captured with the open group (#1822), beside the polygon offset. */
+    float currentGroupBlendColorR;
+
+    float currentGroupBlendColorG;
+
+    float currentGroupBlendColorB;
+
+    float currentGroupBlendColorA;
+
     /** The colour GL had current when a position-only batch was offered; null for every other format. */
     float[] currentGroupColor;
 
@@ -12441,6 +12450,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 : org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA,
                         this.immediateStatistics.blendObserved() ? this.observedBlendDst
                                 : org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                        this.rasterState.blendColorR(), this.rasterState.blendColorG(),
+                        this.rasterState.blendColorB(), this.rasterState.blendColorA(),
                         1.0f, 1.0f,
                         this.targetRegistry.currentIdentity(), this.currentViewportKey,
                         currentViewport(), preTransformed);
@@ -12555,6 +12566,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupLightmapCoords = snapshot.lightmapCoords;
         this.currentGroupBlendSrc = snapshot.blendSrc;
         this.currentGroupBlendDst = snapshot.blendDst;
+        this.currentGroupBlendColorR = snapshot.blendColorR;
+        this.currentGroupBlendColorG = snapshot.blendColorG;
+        this.currentGroupBlendColorB = snapshot.blendColorB;
+        this.currentGroupBlendColorA = snapshot.blendColorA;
         this.currentGroupDrawMode = drawMode;
         this.currentGroupPointSize = snapshot.pointSize;
         this.currentGroupLineWidth = snapshot.lineWidth;
@@ -12969,6 +12984,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     + ") mode=" + drawMode + " format=" + formatId
                     + " - drawn rather than refused, because a refusal draws nothing under GL-less");
         }
+    }
+
+    /**
+     * The group-open capture of the clip rectangle, polygon offset and blend colour the batch was
+     * offered under, split out of {@link #submitImmediateBatchBody}: the #1822 blend-colour capture
+     * at this seat pushed that method to 8031 bytes of bytecode, 31 bytes over HotSpot's 8000-byte
+     * HugeMethodLimit (PR #1899, CI run 49862421119). Each value is captured at group open rather
+     * than read at flush time for the same reason: the game brackets scissor, polygon offset and
+     * glBlendColor around the draws that ask for them, so the live state at flush time is a later
+     * batch's (BH-09/OPT-10, BH-11, #1822).
+     */
+    private void facet$captureOfferClipOffsetBlend() {
+        int[] liveScissor = this.rasterState.scissorBoxScratch();
+        this.currentGroupScissor = liveScissor == null ? null : facet$shareScissor(liveScissor);
+        this.currentGroupScissorEnabled = liveScissor != null
+                && this.rasterState.scissorTest();
+        this.currentGroupPolygonOffsetEnabled = this.rasterState.polygonOffsetCalled()
+                && this.rasterState.polygonOffsetFillEnabled();
+        this.currentGroupPolygonOffsetFactor = this.rasterState.polygonOffsetFactor();
+        this.currentGroupPolygonOffsetUnits = this.rasterState.polygonOffsetUnits();
+        this.currentGroupBlendColorR = this.rasterState.blendColorR();
+        this.currentGroupBlendColorG = this.rasterState.blendColorG();
+        this.currentGroupBlendColorB = this.rasterState.blendColorB();
+        this.currentGroupBlendColorA = this.rasterState.blendColorA();
     }
 
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
@@ -13814,6 +13853,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     || this.groupChange.facet$fogMoved()
                     || !java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     || lightParamsMoved
+                    || facet$blendColorMoved()
                     || facet$openGroupLightmapMoved()
                     // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
                     // batch offered to a group that already holds a batch starts a new group, so a group's
@@ -13881,6 +13921,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.currentGroupPolygonOffsetEnabled = false;
                 this.currentGroupPolygonOffsetFactor = 0.0F;
                 this.currentGroupPolygonOffsetUnits = 0.0F;
+                this.currentGroupBlendColorR = 0.0F;
+                this.currentGroupBlendColorG = 0.0F;
+                this.currentGroupBlendColorB = 0.0F;
+                this.currentGroupBlendColorA = 0.0F;
                 this.currentGroupBatches = 0;
                 this.currentGroupDrawMode = drawMode;
                 this.currentGroupPointSize = offerPointSize;
@@ -14011,16 +14055,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // BH-09/OPT-10: the clip rectangle the batch was offered under, captured here rather than read at
                 // flush time. Reading it live applied the last rectangle of a scissor change to every batch in the
                 // group, which is the same "state must reach the group" rule the fog and the state follow.
-                int[] liveScissor = this.rasterState.scissorBoxScratch();
-                this.currentGroupScissor = liveScissor == null ? null : facet$shareScissor(liveScissor);
-                this.currentGroupScissorEnabled = liveScissor != null
-                        && this.rasterState.scissorTest();
-                // BH-11: the polygon offset the batch was offered under, captured here for the same reason - vanilla
-                // brackets the break overlay's draws with enable/disable, so reading it at draw time loses it.
-                this.currentGroupPolygonOffsetEnabled = this.rasterState.polygonOffsetCalled()
-                        && this.rasterState.polygonOffsetFillEnabled();
-                this.currentGroupPolygonOffsetFactor = this.rasterState.polygonOffsetFactor();
-                this.currentGroupPolygonOffsetUnits = this.rasterState.polygonOffsetUnits();
+                this.facet$captureOfferClipOffsetBlend();
                 // BH-05: the lighting belongs to the batch that opened the group, so it is read from the state saved
                 // two lines above while that state is still the live one. Reading it at close time instead let a later
                 // light change shade vertices that had already been accepted.
@@ -15343,6 +15378,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // and not this one, so consecutive texgen batches that differ only in the rows (the end portal's
         // parallax layers are the named population) fast-merged and drew with the first batch's rows.
         if (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved()) {
+            return false;
+        }
+        // #1822: a moved blend colour splits only a group whose factors read it - the
+        // factors are in the state key already, and a colour no factor names cannot
+        // change the draw (the light-payload rule below, same shape).
+        if (facet$blendColorMoved()) {
             return false;
         }
         // BH-05: a moved light payload splits only a lit group - the enable is in the state key already.
@@ -21531,6 +21572,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             group.polygonOffsetEnabled = this.currentGroupPolygonOffsetEnabled;
             group.polygonOffsetFactor = this.currentGroupPolygonOffsetFactor;
             group.polygonOffsetUnits = this.currentGroupPolygonOffsetUnits;
+            group.blendColorR = this.currentGroupBlendColorR;
+            group.blendColorG = this.currentGroupBlendColorG;
+            group.blendColorB = this.currentGroupBlendColorB;
+            group.blendColorA = this.currentGroupBlendColorA;
             facet$noteFogCaptureDrift(group);
             group.geometryLease = this.currentGeometryLease;
             this.currentGeometryLease = null;
@@ -23100,6 +23145,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.passDepthWrite = -1;
                     this.passDepthCompareOp = -1;
                     this.passBiasC = this.passBiasS = Float.NaN;
+                    this.passBlendColorR = this.passBlendColorG
+                            = this.passBlendColorB = this.passBlendColorA = Float.NaN;
                     if (depthBit || stencilBit) {
                         facet$recordNativeQueuedClear(stack, clear, false, depthBit, stencilBit, rx, ry, rw, rh);
                     }
@@ -25009,6 +25056,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     boolean pendingModelScissorEnabled;
 
+    float pendingModelBlendColorR, pendingModelBlendColorG;
+    float pendingModelBlendColorB, pendingModelBlendColorA;
+
     boolean pendingModelActive;
 
     /** Model runs drawn and how many of those absorbed a following run; the ratio is the merge rate. */
@@ -25056,6 +25106,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.passBiasC = 0.0F;
             this.passBiasS = 0.0F;
         }
+        // #1822: the run's own blend constants, re-issued at the deferred draw on the
+        // viewport's terms - a segment flushed in between issued its donor's colour.
+        facet$issueBlendConstants(this.pendingModelBlendColorR, this.pendingModelBlendColorG,
+                this.pendingModelBlendColorB, this.pendingModelBlendColorA);
         this.modelRunsDrawn++;
         facet$issueFrontFace(run.pipeline.frontFace);
         // The cached form is only sound while the immediately preceding draw in this command buffer was a
@@ -25425,6 +25479,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             boolean offsetEnabled = donor.polygonOffsetEnabled;
             p.stateBiasC[s] = offsetEnabled ? donor.polygonOffsetUnits : 0.0F;
             p.stateBiasS[s] = offsetEnabled ? donor.polygonOffsetFactor : 0.0F;
+            p.stateBlendColorR[s] = donor.blendColorR;
+            p.stateBlendColorG[s] = donor.blendColorG;
+            p.stateBlendColorB[s] = donor.blendColorB;
+            p.stateBlendColorA[s] = donor.blendColorA;
             p.stateLineWidth[s] = donor.lineWidth;
         }
 
@@ -26186,6 +26244,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && a.polygonOffsetEnabled == b.polygonOffsetEnabled
                 && a.polygonOffsetFactor == b.polygonOffsetFactor
                 && a.polygonOffsetUnits == b.polygonOffsetUnits
+                // #1822: the blend constants are command state the key names (bindState
+                // and the offload packet issue them), on the line width's terms below.
+                && a.blendColorR == b.blendColorR
+                && a.blendColorG == b.blendColorG
+                && a.blendColorB == b.blendColorB
+                && a.blendColorA == b.blendColorA
                 && facet$sameDynamicRasterState(a, b)
                 // R-155: the line width is command state the key names (bindState issues it), so two
                 // groups the executor would draw at different widths must not share a state key - a
@@ -26703,6 +26767,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
         this.passScX = this.passScY = this.passScW = this.passScH = -1;
         this.passBiasC = this.passBiasS = Float.NaN;
+        this.passBlendColorR = this.passBlendColorG
+                = this.passBlendColorB = this.passBlendColorA = Float.NaN;
     }
 
 
@@ -26721,6 +26787,59 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+
+    /** Whether one Vulkan blend factor reads the blend constants. */
+    static boolean facet$blendFactorUsesConstant(int vkFactor) {
+        return vkFactor == org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_COLOR
+                || vkFactor == org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR
+                || vkFactor == org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA
+                || vkFactor == org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+    }
+
+    /**
+     * Whether the open group's captured state blends against the constant colour and
+     * the live ledger colour has moved since the group opened (#1822) - the merge
+     * predicates' term. A group whose factors name no constant is never split by a
+     * colour change: the colour cannot reach its draw. The state slots are the
+     * captured array's (0 blend, 1/2 RGB factors, 9/10 alpha factors, Vulkan values).
+     */
+    boolean facet$blendColorMoved() {
+        int[] st = this.currentGroupState;
+        if (st == null || st.length <= 10 || st[0] == 0) {
+            return false;
+        }
+        if (!facet$blendFactorUsesConstant(st[1]) && !facet$blendFactorUsesConstant(st[2])
+                && !facet$blendFactorUsesConstant(st[9]) && !facet$blendFactorUsesConstant(st[10])) {
+            return false;
+        }
+        return this.rasterState.blendColorR() != this.currentGroupBlendColorR
+                || this.rasterState.blendColorG() != this.currentGroupBlendColorG
+                || this.rasterState.blendColorB() != this.currentGroupBlendColorB
+                || this.rasterState.blendColorA() != this.currentGroupBlendColorA;
+    }
+
+    /**
+     * Issues one group's blend constants (#1822), deduped against the pass tracker on
+     * the depth bias's terms: every immediate pipeline declares
+     * {@code VK_DYNAMIC_STATE_BLEND_CONSTANTS}, so a draw whose command buffer never
+     * saw {@code vkCmdSetBlendConstants} reads undefined constants - the NaN tracker
+     * makes the first group of a buffer always emit, and a foreign pipeline bind
+     * (masked clear, model run, another pass) resets the tracker with the rest.
+     */
+    void facet$issueBlendConstants(float red, float green, float blue, float alpha) {
+        if (red == this.passBlendColorR && green == this.passBlendColorG
+                && blue == this.passBlendColorB && alpha == this.passBlendColorA) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VK10.vkCmdSetBlendConstants(this.frame.commandBuffer,
+                    stack.floats(red, green, blue, alpha));
+        }
+        this.passBlendColorR = red;
+        this.passBlendColorG = green;
+        this.passBlendColorB = blue;
+        this.passBlendColorA = alpha;
+    }
 
     void facet$issueGroupDepthBias(ImmediateGroup group) {
         boolean offsetEnabled = group.polygonOffsetEnabled;
@@ -27068,6 +27187,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 passBiasC = constantFactor;
                 passBiasS = slopeFactor;
             }
+            // #1822: the state's blend constants, on the bias's terms - part of the
+            // state tuple the key names (facet$sameBatchState compares them), issued
+            // at the state change so no entry reads a previous state's colour. Every
+            // immediate pipeline declares the state dynamic, so the issue is ungated.
+            facet$issueBlendConstants(donor.blendColorR, donor.blendColorG,
+                    donor.blendColorB, donor.blendColorA);
             // R-155: the state's line width, on the bias's terms - the width is part of the state
             // tuple the key names (facet$sameBatchState compares it), so a state change is where a
             // new width takes effect. The issue is gated on the bound twin being the line variant:
@@ -27391,6 +27516,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // with biased immediate groups). Forcing NaN here makes this segment's first group re-emit; the immediate
         // pipelines all declare the state, so nothing inside the loop below can invalidate it again.
         this.passBiasC = this.passBiasS = Float.NaN;
+        this.passBlendColorR = this.passBlendColorG
+                = this.passBlendColorB = this.passBlendColorA = Float.NaN;
         // Wave 8A: same foreign-pipeline invalidation as DEPTH_BIAS above - non-immediate pipelines
         // (terrain, model instances, pack passes) do not declare CULL_MODE / DEPTH_* dynamic, so any
         // bind between drawPendingImmediateForTarget segments invalidates them (VUID-07840/07845).
@@ -28094,6 +28221,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // disabled state and draw the overlay with no bias at all (measured: 62 glPolygonOffset calls, the
                     // overlay in the frame, and immediateDepthBiasedGroups=0).
                     facet$issueGroupDepthBias(group);
+                    // #1822: the group's blend constants, beside the bias - every
+                    // immediate pipeline declares them dynamic, so the first group of
+                    // a buffer must issue (the NaN tracker) and a group whose colour
+                    // moved re-issues; a batch-captured group is re-issued by the
+                    // segment's bindState at its state change.
+                    facet$issueBlendConstants(group.blendColorR, group.blendColorG,
+                            group.blendColorB, group.blendColorA);
                     // R-155: the group's line width, beside the bias - the line pipeline declares it
                     // dynamic, and the direct draws below run under the state issued here.
                     facet$issueGroupLineWidth(group, prepared);
@@ -28125,6 +28259,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             // below, are issued again so the draw reads its own state, not the segment's.
                             facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
                             facet$issueGroupDepthBias(group);
+                            facet$issueBlendConstants(group.blendColorR, group.blendColorG,
+                                    group.blendColorB, group.blendColorA);
                             facet$issueGroupLineWidth(group, prepared);
                         }
                         if (prepared.pipeline instanceof VulkanImmediateParticleRecordsPipeline) {
@@ -28501,6 +28637,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int passScX, passScY, passScW, passScH;
 
     float passBiasC = Float.NaN, passBiasS = Float.NaN;
+
+    /** The blend constants last issued in this command buffer (#1822); NaN = never issued. */
+    float passBlendColorR = Float.NaN, passBlendColorG = Float.NaN;
+    float passBlendColorB = Float.NaN, passBlendColorA = Float.NaN;
 
     /**
      * The dynamic front face this command buffer was last issued (P21): the immediate pipelines

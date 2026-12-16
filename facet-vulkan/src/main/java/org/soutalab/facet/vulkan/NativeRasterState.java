@@ -45,6 +45,12 @@ public final class NativeRasterState {
     private int blendDstAlpha = Lane2ImmediateState.BLEND_ZERO;
     private int blendEquationRgb = Lane2ImmediateState.BLEND_FUNC_ADD;
     private int blendEquationAlpha = Lane2ImmediateState.BLEND_FUNC_ADD;
+    // GL's initial blend colour is (0,0,0,0) in every seat (GLSM BlendState, Lane 3 tracker).
+    // Lane 2 had no field at all (#1822): its factors map GL_CONSTANT_COLOR/ALPHA onto the
+    // Vulkan constant factors, but the pipelines declared no BLEND_CONSTANTS dynamic state
+    // and nothing issued the colour, so such a batch blended against the calloc (0,0,0,0)
+    // whatever glBlendColor had set. This ledger is what the group capture reads.
+    private float blendColorR, blendColorG, blendColorB, blendColorA;
     private int colorMask = 0xF;
     // Front glStencilMask write mask (q-1167): Lane 2's clear seats read it through
     // FramebufferClearState.effectiveClearMask; before this field the live mask lived only
@@ -146,10 +152,13 @@ public final class NativeRasterState {
         org.soutalab.facet.glcompat.GLSMRasterizer.glSampleCoverage(value, invert);
     }
     public static void glBlendColor(float red, float green, float blue, float alpha) {
-        // No raster-seat field: the constant colour lives in the GLSM blend state and the
-        // Lane 3 tracker (vkCmdSetBlendConstants), both written by GLSMBlend. This door
-        // exists so the transformer's raw route reaches them instead of vanishing (q-1174).
+        // GLSMBlend writes the GLSM blend state and, through the executor, the Lane 3
+        // tracker and this ledger (the executor mirror is the one seat every route -
+        // raw, capture, display-list replay, attrib restore - passes through).
         org.soutalab.facet.glcompat.GLSMBlend.glBlendColor(red, green, blue, alpha);
+        // GLSMBlend forwards to the executor only on a change against its own cache;
+        // the ledger write here is idempotent and keeps this seat exact regardless.
+        current().blendColor(red, green, blue, alpha);
     }
 
     public static void glProvokingVertex(int mode) {
@@ -200,6 +209,18 @@ public final class NativeRasterState {
         changing();
         this.blendSrcRgb = srcRgb; this.blendDstRgb = dstRgb;
         this.blendSrcAlpha = srcAlpha; this.blendDstAlpha = dstAlpha;
+        this.version++;
+    }
+    public float blendColorR() { return this.blendColorR; }
+    public float blendColorG() { return this.blendColorG; }
+    public float blendColorB() { return this.blendColorB; }
+    public float blendColorA() { return this.blendColorA; }
+    public void blendColor(float red, float green, float blue, float alpha) {
+        if (this.blendColorR == red && this.blendColorG == green
+                && this.blendColorB == blue && this.blendColorA == alpha) return;
+        changing();
+        this.blendColorR = red; this.blendColorG = green;
+        this.blendColorB = blue; this.blendColorA = alpha;
         this.version++;
     }
     public int blendEquationRgb() { return this.blendEquationRgb; }

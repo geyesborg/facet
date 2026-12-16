@@ -187,6 +187,10 @@ public final class DirectGlExecutor {
 
     public void blendColor(float red, float green, float blue, float alpha) {
         this.runtime.stateTracker.blendColor(red, green, blue, alpha);
+        // Lane 2 ledger mirror (#1822), the stencilMask precedent below: attrib-stack
+        // restores call the executor directly, bypassing the GLSM setters, and Lane 2's
+        // group capture reads the colour from NativeRasterState alone.
+        org.soutalab.facet.vulkan.NativeRasterState.current().blendColor(red, green, blue, alpha);
     }
 
     public void depthFunc(int func) {
