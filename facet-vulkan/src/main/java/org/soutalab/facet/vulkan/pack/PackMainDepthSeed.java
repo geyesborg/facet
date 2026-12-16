@@ -206,6 +206,7 @@ final class PackMainDepthSeed implements AutoCloseable {
                     .sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
                     .dstSet(descriptorSet)
                     .dstBinding(0)
+                    .descriptorCount(1)
                     .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                     .pImageInfo(imgInfo);
             vkUpdateDescriptorSets(context.device(), write, null);
