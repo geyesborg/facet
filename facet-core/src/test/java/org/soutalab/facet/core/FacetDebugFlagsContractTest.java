@@ -126,6 +126,15 @@ final class FacetDebugFlagsContractTest {
     }
 
     @Test
+    void bloomCensusKeyIsARegisteredDirectProperty() {
+        // q-facet-v040-1952: the #1560 bloom census arming key is a direct property
+        // read with DebugProps.bool in VulkanDirectGlSink / Lane2ImmediateRecorder /
+        // PresentSwapchain, following the sampler-resolve precedent (q-facet-v040-1084).
+        assertTrue(FacetDebugFlags.REGISTERED_PROPERTIES.contains("facet.debug.bloomCensus"),
+                "facet.debug.bloomCensus must be registered");
+    }
+
+    @Test
     void samplerResolveKeyIsARegisteredDirectProperty() {
         // q-facet-v040-1084: the sampler-resolve readout's arming key is a direct
         // property read with DebugProps.bool in GlProbeSamplerResolveLog, while its

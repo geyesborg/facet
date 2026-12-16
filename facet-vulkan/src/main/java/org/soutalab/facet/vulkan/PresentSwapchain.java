@@ -527,6 +527,9 @@ final class PresentSwapchain {
     /** Bounded FACET_BORROW_BYPASS lines per reason; the bypasses themselves are not bounded. */
     private int borrowBypassLines;
 
+    /** Bounded FACET_BLOOM_CENSUS lines (issue #1560 diagnostic, q-facet-v040-1952). */
+    private int BLOOM_CENSUS_LINES;
+
     /** Prints why a borrow was bypassed, a bounded number of times per run (see the conditions above). */
     private void facet$noteBorrowBypass(String reason) {
         if (this.borrowBypassLines < 4) {
@@ -615,6 +618,16 @@ final class PresentSwapchain {
         //    one frame the demand first arrives on can still hold a borrow taken before it existed; that
         //    frame is closed at the publication entry instead (the backend refuses the one publication,
         //    and ModPrograms refuses that frame's blend-off pass into main).
+        // Diagnostic census (issue #1560, q-facet-v040-1952): H2 asks whether, once the
+        // main-sampled demand latch stands, the frame target keeps drawing into its owned
+        // image while the present side stays on the borrow chain. Name the latch and the
+        // target's colour image per borrow decision. Default OFF; bounded.
+        if (org.soutalab.facet.core.DebugProps.bool("facet.debug.bloomCensus")
+                && BLOOM_CENSUS_LINES++ < 1024) {
+            System.out.println("[Facet] FACET_BLOOM_CENSUS src=borrow"
+                    + " mainColorSampled=" + funnel.mainColorSampled
+                    + " targetColor=0x" + Long.toHexString(target.colorImage()));
+        }
         if (funnel.mainColorSampled) {
             facet$noteBorrowBypass("main-sampled");
             return;
