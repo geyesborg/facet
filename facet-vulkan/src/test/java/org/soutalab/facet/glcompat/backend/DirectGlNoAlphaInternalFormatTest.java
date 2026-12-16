@@ -48,7 +48,8 @@ class DirectGlNoAlphaInternalFormatTest {
         byte[] source = {10, 20, 30, 0, 40, 50, 60, 0};
         ByteBuffer out = runtime.resourceStore.toRgba(2, 1, GL_BGRA,
                 GL_UNSIGNED_INT_8_8_8_8, directBytes(source), GL_RGBA);
-        assertEquals(0, out.get(3) & 0xFF);
-        assertEquals(0, out.get(7) & 0xFF);
+        // BGRA/8888 memory order is A,R,G,B: the uploaded alpha is the first byte.
+        assertEquals(10, out.get(3) & 0xFF);
+        assertEquals(40, out.get(7) & 0xFF);
     }
 }
