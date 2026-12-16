@@ -42,6 +42,7 @@ layout(location = 6) flat out int v_TextureIndex;
 // The alpha reference a combine marker in u_AlphaColour.x displaced: record offset 104 (u_TexPad.z),
 // the same slot the unlit array form forwards - immediate_position_tex_array.frag reads it at location 7.
 layout(location = 7) flat out float v_CombineAlphaRef;
+layout(location = 8) flat out float v_AlphaFunc;   // record u_TexPad.y: raw GL alpha-function enum, 0 = disabled
 
 float facetFogDistance(vec4 clip, DrawRecord record) {
     float sx = record.u_Light0Dir.w;
@@ -70,6 +71,7 @@ void main() {
     v_Color = vec4(clamp(base.rgb * lit, 0.0, 1.0) * lightmap, base.a);
     v_Matte = record.u_AlphaColour;
     v_CombineAlphaRef = record.u_TexPad.z;
+    v_AlphaFunc = record.u_TexPad.y;
     vec4 clip = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(clip, record);
     v_FogColour = record.u_FogColor;

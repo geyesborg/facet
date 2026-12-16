@@ -18,6 +18,8 @@ layout(push_constant) uniform PushConstants {
     layout(offset = 96) float u_ColorA;
     // 104: the alpha reference a combine marker at 112 displaced; declared here so both stages describe the same
     // block - the fragment stage reads it.
+    // 100: BH-03's alpha-function selector - the raw GL enum as a float, 0 = test disabled, written for every group.
+    layout(offset = 100) float u_AlphaFunc;
     layout(offset = 104) float u_CombineAlphaRef;
     layout(offset = 112) float u_AlphaRef;
     layout(offset = 116) float u_ColorR;

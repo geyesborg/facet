@@ -19,9 +19,8 @@ layout(location = 1) in vec4 v_Color;
 layout(location = 2) in float v_FogDistance;
 layout(location = 0) out vec4 fragColor;
 
-// The alpha test, at offset 112 of the push-constant block: Minecraft runs it through glAlphaFunc and cutout content
-// depends on the discard. A threshold of exactly 0 leaves every fragment in, which is what a batch drawn with the
-// test disabled gets.
+// The alpha test, at offset 112 of the push-constant block with its comparison function at 100: Minecraft runs it
+// through glAlphaFunc and cutout content depends on the discard.
 layout(push_constant) uniform PushConstants {
     mat4 u_ProjectionMatrix;
     // The model view is affine, so only its three rotation/translation columns are passed and the shader rebuilds the
@@ -35,6 +34,8 @@ layout(push_constant) uniform PushConstants {
     layout(offset = 96) float u_ColorA;
     // 104: the alpha reference a combine marker at 112 displaced (the writer puts it here, in the third dead
     // column's z, whenever it writes a negative reference at 112; 0 for a non-combine group).
+    // 100: BH-03's alpha-function selector - the raw GL enum as a float, 0 = test disabled, written for every group.
+    layout(offset = 100) float u_AlphaFunc;
     layout(offset = 104) float u_CombineAlphaRef;
     layout(offset = 112) float u_AlphaRef;
     layout(offset = 116) float u_ColorR;
@@ -68,6 +69,17 @@ float facetFogAmount(float distance) {
     return (1.0 - weight) * facet.u_FogColor.a;
 }
 
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
     vec4 colour = texture(u_Texture, v_TexCoord) * v_Color;
     if (facet.u_AlphaRef < 0.0) {
@@ -82,8 +94,13 @@ void main() {
         // sits in the colour slots and its alpha is the mix factor. Alpha comes through unchanged - the combine setup
         // leaves it on unit 0's result.
         colour.rgb = mix(colour.rgb, vec3(facet.u_ColorR, facet.u_ColorG, facet.u_ColorB), -facet.u_AlphaRef);
-    } else if (facet.u_AlphaRef > 0.0 && colour.a < facet.u_AlphaRef) {
-        discard;
+    } else {
+        // The game's own comparison (BH-03), as in immediate_tex_color.frag: 0 is a disabled test, so a reference of
+        // 0 is no longer conflated with one.
+        int alphaFunc = int(facet.u_AlphaFunc + 0.5);
+        if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, facet.u_AlphaRef)) {
+            discard;
+        }
     }
     colour.rgb = mix(colour.rgb, facet.u_FogColor.rgb, facetFogAmount(v_FogDistance));
     fragColor = colour;

@@ -32,6 +32,7 @@ layout(location = 5) flat out vec4 v_FogParams;
 // The alpha reference a combine marker in u_AlphaColour.x displaced: record offset 104 (u_TexPad.z), the slot the
 // writer fills next to the marker - the same slot immediate_tex_color_records.vert reads into its v_Matte.y.
 layout(location = 6) flat out float v_CombineAlphaRef;
+layout(location = 7) flat out float v_AlphaFunc;   // record u_TexPad.y: raw GL alpha-function enum, 0 = disabled
 
 float facetFogDistance(in DrawRecord record, vec3 position) {
     vec3 eye = vec3(dot(position, record.u_FogRow0.xyz) + record.u_FogRow0.w,
@@ -52,6 +53,7 @@ void main() {
     v_Color = vec4(record.u_AlphaColour.yzw, record.u_TexPad.x);
     v_Matte = record.u_AlphaColour;
     v_CombineAlphaRef = record.u_TexPad.z;
+    v_AlphaFunc = record.u_TexPad.y;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);
