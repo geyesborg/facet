@@ -821,6 +821,10 @@ final class ModelReplay {
                 && b.immediateGroups.get(b.immediateGroups.size() - 1) == open
                 && b.currentImmediateMesh == null
                 && open.stateKey == key && open.target == target
+                && open.blendColorR == b.rasterState.blendColorR()
+                && open.blendColorG == b.rasterState.blendColorG()
+                && open.blendColorB == b.rasterState.blendColorB()
+                && open.blendColorA == b.rasterState.blendColorA()
                 && java.util.Arrays.equals(open.projection, projection) && !b.fog.movedFrom(open.fog)
                 && open.modelRun.pipeline.targetKey == targetKey
                 && java.util.Arrays.equals(open.viewportValues, viewport)
@@ -842,6 +846,11 @@ final class ModelReplay {
                     modelView.clone(), VulkanImmediateFormats.ITEM,
                     texture, key, state, target);
             group.modelRun = instances.openRun(pipeline);
+            // #1822: the blend colour this run was offered under, issued at its flush.
+            group.blendColorR = b.rasterState.blendColorR();
+            group.blendColorG = b.rasterState.blendColorG();
+            group.blendColorB = b.rasterState.blendColorB();
+            group.blendColorA = b.rasterState.blendColorA();
             group.fog = b.fog.snapshot();
             group.viewportValues = viewport;
             group.stamp = GroupStamp.obtain(b.frame.frameId, (int) b.targetRegistry.generation(), true, b.worldEpoch);
@@ -969,6 +978,10 @@ final class ModelReplay {
                 || b.immediateGroups.get(b.immediateGroups.size() - 1) != open
                 || b.currentImmediateMesh != null
                 || open.stateKey != cached.stateKey
+                || open.blendColorR != b.rasterState.blendColorR()
+                || open.blendColorG != b.rasterState.blendColorG()
+                || open.blendColorB != b.rasterState.blendColorB()
+                || open.blendColorA != b.rasterState.blendColorA()
                 || open.target != target
                 || open.modelRun == null
                 || open.modelRun.pipeline.targetKey != cached.targetKey
@@ -1114,6 +1127,10 @@ final class ModelReplay {
                 && run.firstCommand == b.pendingModelRun.firstCommand + b.pendingModelRun.count
                 && b.pendingModelViewportHash == group.viewportHash()
                 && java.util.Arrays.equals(b.pendingModelProjection, group.projection)
+                && b.pendingModelBlendColorR == group.blendColorR
+                && b.pendingModelBlendColorG == group.blendColorG
+                && b.pendingModelBlendColorB == group.blendColorB
+                && b.pendingModelBlendColorA == group.blendColorA
                 && java.util.Arrays.equals(b.pendingModelFog, group.fog)) {
             b.pendingModelRun.count += run.count;
             b.modelRunsMerged++;
@@ -1128,6 +1145,10 @@ final class ModelReplay {
             b.pendingModelViewportValues = group.viewportValues;
             b.pendingModelScissorBox = group.scissorBox;
             b.pendingModelScissorEnabled = group.scissorEnabled;
+            b.pendingModelBlendColorR = group.blendColorR;
+            b.pendingModelBlendColorG = group.blendColorG;
+            b.pendingModelBlendColorB = group.blendColorB;
+            b.pendingModelBlendColorA = group.blendColorA;
         }
         java.util.Arrays.fill(b.immediateBindCache, -1L);
         VulkanPushCache.SHARED.invalidate();
