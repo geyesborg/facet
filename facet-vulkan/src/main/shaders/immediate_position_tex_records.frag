@@ -8,6 +8,7 @@ layout(location = 3) flat in vec4 v_Matte;
 layout(location = 4) flat in vec4 v_FogColour;
 layout(location = 5) flat in vec4 v_FogParams;
 layout(location = 6) flat in float v_CombineAlphaRef;
+layout(location = 7) flat in float v_AlphaFunc;
 layout(location = 0) out vec4 fragColor;
 float facetFogAmount(float distance) {
     int mode = int(v_FogParams.w + 0.5) & 7;
@@ -19,6 +20,17 @@ float facetFogAmount(float distance) {
            weight = clamp((v_FogParams.z - distance) / span, 0.0, 1.0); }
     return (1.0 - weight) * v_FogColour.a;
 }
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
     vec4 colour = texture(u_Texture, v_TexCoord) * v_Color;
     if (v_Matte.x < 0.0) {
@@ -28,8 +40,12 @@ void main() {
             discard;
         }
         colour.rgb = mix(colour.rgb, v_Matte.yzw, -v_Matte.x);
-    } else if (v_Matte.x > 0.0 && colour.a < v_Matte.x) {
-        discard;
+    } else {
+        // The game's own comparison (BH-03), forwarded from the record's u_TexPad.y; 0 is a disabled test.
+        int alphaFunc = int(v_AlphaFunc + 0.5);
+        if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, v_Matte.x)) {
+            discard;
+        }
     }
     colour.rgb = mix(colour.rgb, v_FogColour.rgb, facetFogAmount(v_FogDistance));
     fragColor = colour;
