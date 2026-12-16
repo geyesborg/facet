@@ -1005,8 +1005,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     lane1Target.deferReleaseBarriers(true);
                 }
             }
-            int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
+            int statsQuery = -1;
             try {
+                // #1773 Component B: beginTerrainStatistics sits inside the try whose finally
+                // guarantees endPass, so a throw here cannot strand the tracker in RENDER_PASS.
+                statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
                 // Neon §3-2 (ii): this pass always attaches the frame's main target, so its flip
                 // predicate is the main target's own live present borrow - the same source the
                 // terrain frontend's front-face seat reads (mainTargetBorrowedAny) - not
@@ -1092,10 +1095,19 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             } finally {
                 FramePassTimings.begin("terrainEnd");
                 try {
-                    this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
-                    if (!reuseMainPass && !keepMainPassOpen) {
-                        org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
-                        this.frameCoordinator.commandState.endPass();
+                    // #1773 Component B: endPass is guaranteed independently - a throw from
+                    // endTerrainStatistics or native endRendering must not strand the tracker
+                    // in RENDER_PASS (the frame-boundary end() then throws the B signature).
+                    try {
+                        this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
+                    } finally {
+                        if (!reuseMainPass && !keepMainPassOpen) {
+                            try {
+                                org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
+                            } finally {
+                                this.frameCoordinator.commandState.endPass();
+                            }
+                        }
                     }
                     this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
                 } finally {
@@ -1375,8 +1387,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     lane1Target.deferReleaseBarriers(true);
                 }
             }
-            int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
+            int statsQuery = -1;
             try {
+                // #1773 Component B: beginTerrainStatistics sits inside the try whose finally
+                // guarantees endPass, so a throw here cannot strand the tracker in RENDER_PASS.
+                statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
                 if (!useTerrainWorker) {
                     this.funnel.setViewportAndScissor(stack, op.targetWidth, op.targetHeight,
                             facet$mainTargetPresentBorrowLive());
@@ -1404,10 +1419,17 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                             op.lightmapTexture.key());
                 }
             } finally {
-                this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
-                if (!reuseMainPass && !keepMainPassOpen) {
-                    org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
-                    this.frameCoordinator.commandState.endPass();
+                // #1773 Component B: same independent endPass guarantee as the inline seat.
+                try {
+                    this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
+                } finally {
+                    if (!reuseMainPass && !keepMainPassOpen) {
+                        try {
+                            org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
+                        } finally {
+                            this.frameCoordinator.commandState.endPass();
+                        }
+                    }
                 }
                 this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(op.terrainKind));
             }

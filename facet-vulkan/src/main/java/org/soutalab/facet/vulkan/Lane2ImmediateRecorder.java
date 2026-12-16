@@ -20920,8 +20920,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // pass states a different area, and it states its own.
         this.passAreaWidth = this.targetWidth;
         this.passAreaHeight = this.targetHeight;
+        // #1773 Component B: everything from beginPass to the pass close below runs under a
+        // try-finally whose finally closes the pass if it is still open and was not delegated
+        // to the coalesced-pass closer, so an exception in the draw loop cannot strand the
+        // tracker in RENDER_PASS.
+        boolean immediatePassCloseDelegated = false;
         this.frame.commandState.beginPass(this.activeImmediateTarget);
         org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
+        try {
         setViewportAndScissor(stack, this.passAreaWidth, this.passAreaHeight);
         // A measured marker, not a mode. The loading screen's frame image is uniform white, and on an image that is
         // already white "the composite wrote the white it sampled" and "nothing in the frame's pass wrote at all" are
@@ -20970,6 +20976,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && !org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive();
         FramePassTimings.begin("winPassEnd");
         if (keepMainPassOpen) {
+            immediatePassCloseDelegated = true;
             this.frame.noteMainCoalescedPassOpened(
                     passColorViews.get(0), passDepthView,
                     passColorFormat, passDepthFormat,
@@ -20991,6 +20998,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.frame.immediatePassTimed = true;
         }
         this.passHudBackFace = false;
+        } finally {
+            if (!immediatePassCloseDelegated && this.frame.commandState.inRenderPass()) {
+                try {
+                    VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
+                } finally {
+                    this.frame.commandState.endPass();
+                    facet$resetOpenPassFormats();
+                    org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
+                }
+            }
+        }
     }
 
 
@@ -25116,6 +25134,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      *
      * @return {@code true} if offloaded asynchronously; {@code false} to execute inline.
      */
+    /** #1773 Component B: closes a reopened pass whose setup failed, so the tracker never stays in RENDER_PASS. */
+    private void facet$closePassAfterFailedReopen(org.lwjgl.vulkan.VkCommandBuffer cb) {
+        if (this.frame.commandState.inRenderPass()) {
+            try {
+                VulkanDynamicRendering.endRendering(cb);
+            } finally {
+                this.frame.commandState.endPass();
+                org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
+            }
+        }
+    }
+
     private boolean facet$tryOffloadBatchSegment(org.soutalab.facet.vulkan.batch.BatchPlan plan) {
         if (!PipelinedRenderThread.ENABLED || plan == null
                 || (plan.entryCount() < PipelinedRenderThread.MIN_OFFLOAD_ENTRIES
@@ -25317,6 +25347,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 VK13.vkCmdBeginRendering(this.frame.commandBuffer, resume);
                 this.frame.commandState.beginPass(this.activeImmediateTarget);
                 org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
+                try {
                 if (wasMainCoalesced) {
                     this.frame.noteMainCoalescedPassOpened(colorView, depthView, colorFormat, depthFormat,
                             renderWidth, renderHeight, 1);
@@ -25332,6 +25363,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.openPassDiscardDepth = false;
                 facet$resetDynamicStateTrackers();
                 setViewportAndScissor(stack, areaW, areaH);
+                } catch (RuntimeException | Error reopenFailure) {
+                    // #1773 Component B: a failed reopen must not strand the tracker in RENDER_PASS.
+                    facet$closePassAfterFailedReopen(this.frame.commandBuffer);
+                    throw reopenFailure;
+                }
             }
             return false;
         }
@@ -25347,6 +25383,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             VK13.vkCmdBeginRendering(next, resume);
             this.frame.commandState.beginPass(this.activeImmediateTarget);
             org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
+            try {
             if (wasMainCoalesced) {
                 this.frame.noteMainCoalescedPassOpened(colorView, depthView, colorFormat, depthFormat,
                         renderWidth, renderHeight, 1);
@@ -25362,6 +25399,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.openPassDiscardDepth = false;
             facet$resetDynamicStateTrackers();
             setViewportAndScissor(stack, areaW, areaH);
+            } catch (RuntimeException | Error reopenFailure) {
+                // #1773 Component B: a failed reopen must not strand the tracker in RENDER_PASS.
+                facet$closePassAfterFailedReopen(next);
+                throw reopenFailure;
+            }
         }
         return true;
     }
