@@ -105,7 +105,7 @@ class Bh09LateScissorRemovalContractTest {
         int seat = recorder.indexOf("void facet$setGroupViewport(");
         assertTrue(seat >= 0, "the group viewport seat is present");
         String window = recorder.substring(seat,
-                recorder.indexOf("facet$issueViewportScissor(rect);", seat));
+                recorder.indexOf("facet$issueViewportScissor(rect, ", seat));
         assertTrue(window.contains("int[] clip = group.scissorBox;"),
                 "the draw reads the group's captured rectangle");
         assertTrue(window.contains("boolean clipEnabled = group.scissorEnabled;"),

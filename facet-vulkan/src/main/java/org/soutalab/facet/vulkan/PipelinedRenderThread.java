@@ -157,6 +157,9 @@ final class PipelinedRenderThread {
         float[] stateBlendColorA = new float[16];
         /** Each state's stencil (#1822), already resolved for the packet's pass depth format. */
         Lane2StencilState[] stateStencil = new Lane2StencilState[16];
+        /** Each state's depth range (#1822), issued as its viewport's minDepth/maxDepth. */
+        float[] stateDepthRangeNear = new float[16];
+        float[] stateDepthRangeFar = new float[16];
         float[] stateLineWidth = new float[16];
 
         void captureRecordsSlice(InstanceDataStore drawRecords) {
@@ -223,6 +226,8 @@ final class PipelinedRenderThread {
             this.stateBlendColorB = new float[cap];
             this.stateBlendColorA = new float[cap];
             this.stateStencil = new Lane2StencilState[cap];
+            this.stateDepthRangeNear = new float[cap];
+            this.stateDepthRangeFar = new float[cap];
             this.stateLineWidth = new float[cap];
         }
     }
@@ -614,6 +619,8 @@ final class PipelinedRenderThread {
 
             // Dynamic state dedup trackers (fresh per primary CB).
             int curVpX = 0, curVpY = baseVpY, curVpW = baseW, curVpH = baseVpH;
+            // The baseline viewport above is GL's initial [0,1] depth range (#1822).
+            float curVpMinDepth = 0.0F, curVpMaxDepth = 1.0F;
             int curScX = 0, curScY = 0, curScW = baseW, curScH = baseH;
             int curCull = -1, curFront = -1, curDepthTest = -1, curDepthWrite = -1, curCompare = -1;
             float curBiasC = Float.NaN, curBiasS = Float.NaN, curLineWidth = Float.NaN;
@@ -726,12 +733,18 @@ final class PipelinedRenderThread {
                 if (sk != boundStateKey) {
                     flushIndirectRun(cmd, indirectBufHandle);
                     boundStateKey = sk;
+                    // #1822: the depth range rides the viewport command, as on the recorder's
+                    // inline path (facet$issueViewportScissor); a state without a viewport
+                    // inherits the last viewport command whole, rectangle and range alike.
                     if (p.stateHasViewport[sk]) {
                         int vx = p.stateVpX[sk], vy = p.stateVpY[sk], vw = p.stateVpW[sk], vh = p.stateVpH[sk];
-                        if (vx != curVpX || vy != curVpY || vw != curVpW || vh != curVpH) {
-                            vpBuf.get(0).x(vx).y(vy).width(vw).height(vh).minDepth(0.0F).maxDepth(1.0F);
+                        float dn = p.stateDepthRangeNear[sk], df = p.stateDepthRangeFar[sk];
+                        if (vx != curVpX || vy != curVpY || vw != curVpW || vh != curVpH
+                                || dn != curVpMinDepth || df != curVpMaxDepth) {
+                            vpBuf.get(0).x(vx).y(vy).width(vw).height(vh).minDepth(dn).maxDepth(df);
                             vkCmdSetViewport(cmd, 0, vpBuf);
                             curVpX = vx; curVpY = vy; curVpW = vw; curVpH = vh;
+                            curVpMinDepth = dn; curVpMaxDepth = df;
                         }
                         int sx = p.stateScX[sk], sy = p.stateScY[sk], sw = p.stateScW[sk], sh = p.stateScH[sk];
                         if (sx != curScX || sy != curScY || sw != curScW || sh != curScH) {

@@ -48,7 +48,7 @@ class PresentFlipViewportOriginContractTest {
     @Test
     void groupViewportOriginIsTheFarEdgeAndScissorKeepsFlipY() throws IOException {
         String flipBlock = slice(recorderSource(),
-                "void facet$issueViewportScissor(int[] rect)",
+                "void facet$issueViewportScissor(int[] rect, float minDepth, float maxDepth)",
                 "scissorY = PresentFlip.flipY(frameHeight, scissorY, scissorHeight);");
         assertTrue(flipBlock.contains("y = PresentFlip.flipViewportY(frameHeight, y);"),
                 "the flipped group viewport origin must be flipViewportY(frameHeight, y)");

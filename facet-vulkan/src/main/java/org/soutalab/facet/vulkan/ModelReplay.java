@@ -826,6 +826,8 @@ final class ModelReplay {
                 && open.blendColorB == b.rasterState.blendColorB()
                 && open.blendColorA == b.rasterState.blendColorA()
                 && !Lane2StencilState.splits(open.stencil, b.rasterState.stencilCapture())
+                && open.depthRangeNear == b.rasterState.depthRangeNear()
+                && open.depthRangeFar == b.rasterState.depthRangeFar()
                 && java.util.Arrays.equals(open.projection, projection) && !b.fog.movedFrom(open.fog)
                 && open.modelRun.pipeline.targetKey == targetKey
                 && java.util.Arrays.equals(open.viewportValues, viewport)
@@ -855,6 +857,9 @@ final class ModelReplay {
             // ... and the stencil state (#1822), on the colour's terms: a run extends only
             // while the capture holds (a disabled test is DISABLED on both sides).
             group.stencil = b.rasterState.stencilCapture();
+            // ... and the depth range (#1822), which the run's viewport carries; ungated.
+            group.depthRangeNear = b.rasterState.depthRangeNear();
+            group.depthRangeFar = b.rasterState.depthRangeFar();
             group.fog = b.fog.snapshot();
             group.viewportValues = viewport;
             group.stamp = GroupStamp.obtain(b.frame.frameId, (int) b.targetRegistry.generation(), true, b.worldEpoch);
@@ -987,6 +992,8 @@ final class ModelReplay {
                 || open.blendColorB != b.rasterState.blendColorB()
                 || open.blendColorA != b.rasterState.blendColorA()
                 || Lane2StencilState.splits(open.stencil, b.rasterState.stencilCapture())
+                || open.depthRangeNear != b.rasterState.depthRangeNear()
+                || open.depthRangeFar != b.rasterState.depthRangeFar()
                 || open.target != target
                 || open.modelRun == null
                 || open.modelRun.pipeline.targetKey != cached.targetKey
@@ -1137,6 +1144,8 @@ final class ModelReplay {
                 && b.pendingModelBlendColorB == group.blendColorB
                 && b.pendingModelBlendColorA == group.blendColorA
                 && !Lane2StencilState.splits(b.pendingModelStencil, group.stencil)
+                && b.pendingModelDepthRangeNear == group.depthRangeNear
+                && b.pendingModelDepthRangeFar == group.depthRangeFar
                 && java.util.Arrays.equals(b.pendingModelFog, group.fog)) {
             b.pendingModelRun.count += run.count;
             b.modelRunsMerged++;
@@ -1156,6 +1165,9 @@ final class ModelReplay {
             b.pendingModelBlendColorB = group.blendColorB;
             b.pendingModelBlendColorA = group.blendColorA;
             b.pendingModelStencil = group.stencil;
+            // #1822: the run's depth range, issued with its viewport at the flush.
+            b.pendingModelDepthRangeNear = group.depthRangeNear;
+            b.pendingModelDepthRangeFar = group.depthRangeFar;
         }
         java.util.Arrays.fill(b.immediateBindCache, -1L);
         VulkanPushCache.SHARED.invalidate();

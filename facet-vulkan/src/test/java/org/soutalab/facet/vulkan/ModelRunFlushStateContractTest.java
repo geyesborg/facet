@@ -149,8 +149,14 @@ class ModelRunFlushStateContractTest {
         assertTrue(recorder.contains(
                 "facet$viewportScissorRect(this.pendingModelViewportValues"), 
                 "the deferred flush must recompute the pending run's rectangle from its captured values");
-        // Issued from exactly two seats: the group path and the deferred model-run flush.
-        assertEquals(2, occurrences(recorder, "facet$issueViewportScissor(rect);"));
+        // Issued from exactly two seats: the group path and the deferred model-run flush, each
+        // with its own captured depth range (#1822).
+        assertEquals(2, occurrences(recorder, "facet$issueViewportScissor(rect, "));
+        assertTrue(recorder.contains("facet$issueViewportScissor(rect, group.depthRangeNear, group.depthRangeFar);"),
+                "the group path issues the group's captured depth range");
+        assertTrue(recorder.contains("facet$issueViewportScissor(rect, this.pendingModelDepthRangeNear,"
+                        + " this.pendingModelDepthRangeFar);"),
+                "the deferred flush issues the pending run's depth range");
         // And the depth bias drawModelRun zeroed at queue time is re-zeroed at the flush, after any
         // intervening batch segment re-issued its donor's bias.
         int flushAt = recorder.indexOf("void facet$flushPendingModelRun()");
