@@ -265,11 +265,13 @@ public final class VulkanImmediateItemRecordsPipeline {
     private final boolean depthTest;
     private final boolean depthWrite;
     private final int cull;
+    /** The encoded polygon mode this pipeline baked (#1822); see {@link VulkanPolygonModeState}. */
+    private final int polygonMode;
     /** The Vulkan compare op the mirrored {@code glDepthFunc} mapped to. */
     private final int depthCompareOp;
 
     private VulkanImmediateItemRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
-                                           boolean depthTest, boolean depthWrite, int cull,
+                                           boolean depthTest, boolean depthWrite, int cull, int polygonMode,
                                            int depthCompareOp, boolean lit, boolean lightmapOnly, long recordsSetLayout) {
         this.context = context;
         this.colorFormat = colorFormat;
@@ -278,6 +280,7 @@ public final class VulkanImmediateItemRecordsPipeline {
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
         this.cull = cull;
+        this.polygonMode = polygonMode;
         this.depthCompareOp = depthCompareOp;
         this.lit = lit;
         this.lightmapOnly = lightmapOnly;
@@ -296,7 +299,7 @@ public final class VulkanImmediateItemRecordsPipeline {
      * directions, ambient and diffuse. The unlit variant is the same layout without the eval.
      */
     public static VulkanImmediateItemRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
-                            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+                            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int polygonMode,
                             int depthCompareOp, boolean lit, boolean lightmapOnly, long recordsSetLayout, int colorAttachments) {
         if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
             throw new IllegalArgumentException("context and color format must be set");
@@ -308,7 +311,7 @@ public final class VulkanImmediateItemRecordsPipeline {
             throw new IllegalStateException("the records pipeline needs the records set layout");
         }
         VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(context, colorFormat, depthFormat,
-                colorBlend, depthTest, depthWrite, cull, depthCompareOp, lit, lightmapOnly, recordsSetLayout);
+                colorBlend, depthTest, depthWrite, cull, polygonMode, depthCompareOp, lit, lightmapOnly, recordsSetLayout);
         result.colorAttachments = Math.max(1, colorAttachments);
         // BH-20: same transaction as the textured family - a failure in the pipeline stage used to leave the
         // descriptor set layout and the pipeline layout behind, since the half-built object is never returned and
@@ -333,11 +336,11 @@ public final class VulkanImmediateItemRecordsPipeline {
      */
     static VulkanImmediateItemRecordsPipeline create(
             VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
-            boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, boolean lit,
+            boolean depthTest, boolean depthWrite, int cull, int polygonMode, int depthCompareOp, boolean lit,
             boolean lightmapOnly, long recordsSetLayout, int colorAttachments, boolean noDiscard) {
         VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(
                 context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite,
-                cull, depthCompareOp, lit, lightmapOnly, recordsSetLayout);
+                cull, polygonMode, depthCompareOp, lit, lightmapOnly, recordsSetLayout);
         result.colorAttachments = Math.max(1, colorAttachments);
         result.noDiscard = noDiscard;
         try {
@@ -358,7 +361,7 @@ public final class VulkanImmediateItemRecordsPipeline {
         }
         VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(
                 like.context, like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite,
-                like.cull, like.depthCompareOp, like.lit, like.lightmapOnly, like.recordsLayout);
+                like.cull, like.polygonMode, like.depthCompareOp, like.lit, like.lightmapOnly, like.recordsLayout);
         result.colorAttachments = like.colorAttachments;
         result.noDiscard = like.noDiscard;
         result.arrayRecords = true;
@@ -1054,7 +1057,8 @@ public final class VulkanImmediateItemRecordsPipeline {
                                 .viewportCount(1).scissorCount(1);
                 VkPipelineRasterizationStateCreateInfo raster =
                         VkPipelineRasterizationStateCreateInfo.calloc(stack).sType$Default()
-                                .polygonMode(VK_POLYGON_MODE_FILL)
+                                .polygonMode(VulkanPolygonModeState.vkPolygonMode(this.polygonMode,
+                                        this.context.fillModeNonSolidEnabled()))
                                 // BH-11: the depth bias is command state (vkCmdSetDepthBias) so one pipeline serves every
                                 // polygon offset the game sets; the enable bit is what has to be declared here, and it is a
                                 // rasterization field - the multisample state next door has no such member.
