@@ -688,7 +688,10 @@ final class BackendDiagnostics {
                 + ",inPassArm=" + funnel.gameClearsInPassArm
                 + ",appliedInPass=" + funnel.gameClearsAppliedInPass
                 + ",standaloneSubmits=" + funnel.gameClearsSubmittedStandalone
-                + ",latchedForPairs=" + funnel.gameClearsLatchedForPairs + "]"
+                + ",latchedForPairs=" + funnel.gameClearsLatchedForPairs
+                + ",scissoredInPass=" + funnel.gameClearsScissoredInPass
+                + ",scissorEmptyInPass=" + funnel.gameClearsScissorEmptyInPass
+                + ",scissorRefused=" + funnel.gameClearsScissorRefused + "]"
                 + " otherTargetGroups=[atMainFlush=" + funnel.targetStatistics.otherTargetGroupsAtMainFlush()
                 + ",discarded=" + seatOwner.otherTargetGroupsDiscarded
                 + ",windowFlush=" + funnel.otherTargetGroupsFlushedByWindow
