@@ -585,6 +585,9 @@ final class VulkanModelInstances {
         key = key * 31 + state[4];
         key = key * 31 + state[5];
         key = key * 31 + state[7];
+        // The polygon slot (#1822) bakes into this pipeline's rasterization, so it is part of
+        // the identity; a pre-slot array reads as FILL, as facet$polygonMode answers.
+        key = key * 31 + Lane2ImmediateRecorder.facet$polygonMode(state);
         return key;
     }
 
@@ -600,7 +603,8 @@ final class VulkanModelInstances {
         PipelineKey key = new PipelineKey(facet$pipelineStateKey(state), targetKey);
         Pipeline pipeline = this.pipelines.get(key);
         if (pipeline == null) {
-            pipeline = new Pipeline(createPipeline(targetKey, blend, depthTest, depthWrite, cull, depthCompareOp, noDiscard),
+            pipeline = new Pipeline(createPipeline(targetKey, blend, depthTest, depthWrite, cull,
+                    Lane2ImmediateRecorder.facet$polygonMode(state), depthCompareOp, noDiscard),
                     targetKey, VulkanCullState.vkFrontFace(cull));
             this.pipelines.put(key, pipeline);
         }
@@ -887,7 +891,7 @@ final class VulkanModelInstances {
     }
 
     private long createPipeline(long targetKey, VulkanColorBlendState colorBlend, boolean depthTest,
-            boolean depthWrite, int cull, int depthCompareOp, boolean noDiscard) {
+            boolean depthWrite, int cull, int polygonMode, int depthCompareOp, boolean noDiscard) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             boolean depthOnly = noDiscard && colorBlend.writeMask() == 0;
             ByteBuffer vertexCode = SpirvShaders.load(SpirvShaders.MODEL_INSTANCE_VERTEX);
@@ -929,7 +933,8 @@ final class VulkanModelInstances {
                 VkPipelineViewportStateCreateInfo viewport = VkPipelineViewportStateCreateInfo.calloc(stack)
                         .sType$Default().viewportCount(1).scissorCount(1);
                 VkPipelineRasterizationStateCreateInfo raster = VkPipelineRasterizationStateCreateInfo.calloc(stack)
-                        .sType$Default().polygonMode(VK_POLYGON_MODE_FILL).depthBiasEnable(true)
+                        .sType$Default().polygonMode(VulkanPolygonModeState.vkPolygonMode(polygonMode,
+                                this.context.fillModeNonSolidEnabled())).depthBiasEnable(true)
                         .cullMode(VulkanCullState.vkCullMode(cull))
                         .frontFace(VulkanCullState.vkFrontFace(cull)).lineWidth(1.0f);
                 VkPipelineMultisampleStateCreateInfo multisample = VkPipelineMultisampleStateCreateInfo.calloc(stack)

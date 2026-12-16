@@ -214,7 +214,8 @@ final class ImmediateRecordsPipelines {
             }
             return facet$recordsParticlePipeline(format, key, targetKey,
                     Lane2ImmediateRecorder.facet$blendState(state),
-                    Lane2ImmediateRecorder.facet$vkCompareOp(state[7]));
+                    Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
+                    Lane2ImmediateRecorder.facet$polygonMode(state));
         }
         // Every family's only form reads the draw records now, so the store is ensured for all
         // of them, where the per-group forms needed it only for their twins.
@@ -234,21 +235,21 @@ final class ImmediateRecordsPipelines {
             boolean itemNoDiscard = state.length > 14 && (state[14] == 0 || state[14] == 0x0207);
             return VulkanImmediateItemRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
-                    state[3] != 0, state[4] != 0, state[5],
+                    state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state),
                     Lane2ImmediateRecorder.facet$vkCompareOp(state[7]), itemLit, itemLightmapOnly,
                     recordsLayout, targetColors, itemNoDiscard);
         }
         if (format == VulkanImmediateFormats.BLOCK) {
             return VulkanImmediateBlockRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
-                    state[3] != 0, state[4] != 0, state[5],
+                    state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state),
                     Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                     recordsLayout, targetColors);
         }
         if (format == VulkanImmediateFormats.POSITION_COLOR_TEXGEN) {
             return VulkanImmediateTextureRecordsPipeline.createForTexGen(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
-                    state[3] != 0, state[4] != 0, state[5],
+                    state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state),
                     Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                     recordsLayout, targetColors);
         }
@@ -267,36 +268,36 @@ final class ImmediateRecordsPipelines {
             VulkanColorBlendState colorBlend = Lane2ImmediateRecorder.facet$blendState(state);
             return format == VulkanImmediateFormats.COMBINE4
                     ? VulkanImmediateTextureRecordsPipeline.createForCombine4(
-                    b.context, colorFormat, depthFormat, colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp,
+                    b.context, colorFormat, depthFormat, colorBlend, state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp,
                     recordsLayout, targetColors)
                     : format == VulkanImmediateFormats.POSITION_TEX_NORMAL_FLOAT
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionTexNormalFloat(b.context,
-                    colorFormat, depthFormat, colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout,
+                    colorFormat, depthFormat, colorBlend, state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp, recordsLayout,
                     targetColors, state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_NORMAL
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionNormal(b.context, colorFormat, depthFormat,
-                    colorBlend, positionNormalDepthTest, state[4] != 0, state[5], compareOp, recordsLayout,
+                    colorBlend, positionNormalDepthTest, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp, recordsLayout,
                     targetColors, state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_TEX_NORMAL
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionTexNormal(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp, recordsLayout, targetColors,
                     state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_TEX_COLOR_NORMAL
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionTexColorNormal(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp, recordsLayout, targetColors,
                     state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION
                     ? VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp, recordsLayout, targetColors,
                     false, true, false, 0, 0,
                     state.length > 14 && (state[14] == 0 || state[14] == 0x0207))
                     : format == VulkanImmediateFormats.POSITION_TEX
                     ? VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp, recordsLayout, targetColors,
                     true, false, false, 0, 0,
                     state.length > 14 && (state[14] == 0 || state[14] == 0x0207))
                     : VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state), compareOp, recordsLayout, targetColors,
                     false, false, false, 0, 0,
                     state.length > 14 && (state[14] == 0 || state[14] == 0x0207));
         }
@@ -305,16 +306,16 @@ final class ImmediateRecordsPipelines {
         VulkanColorBlendState colorBlend = Lane2ImmediateRecorder.facet$blendState(state);
         return pointBatch
                 ? VulkanImmediateColourRecordsPipeline.createForPoints(b.context, colorFormat, depthFormat, colorBlend,
-                        state[3] != 0, state[4] != 0, state[5],
+                        state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state),
                         Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                         recordsLayout, targetColors)
                 : lineBatch
                 ? VulkanImmediateColourRecordsPipeline.createForLines(b.context, colorFormat, depthFormat, colorBlend,
-                        state[3] != 0, state[4] != 0, state[5],
+                        state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state),
                         Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                         recordsLayout, targetColors)
                 : VulkanImmediateColourRecordsPipeline.create(b.context, colorFormat, depthFormat, colorBlend,
-                        state[3] != 0, state[4] != 0, state[5],
+                        state[3] != 0, state[4] != 0, state[5], Lane2ImmediateRecorder.facet$polygonMode(state),
                         Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                         recordsLayout, targetColors);
     }
@@ -334,7 +335,7 @@ final class ImmediateRecordsPipelines {
      * and the colour count with it.
      */
     VulkanImmediateParticleRecordsPipeline facet$recordsParticlePipeline(int format, long key, long targetKey,
-            VulkanColorBlendState colorBlend, int depthCompareOp) {
+            VulkanColorBlendState colorBlend, int depthCompareOp, int polygonMode) {
         long branchKey = Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, targetKey);
         VulkanImmediateParticleRecordsPipeline twin =
                 this.particlePipelines.get(Long.valueOf(branchKey));
@@ -346,7 +347,7 @@ final class ImmediateRecordsPipelines {
             int depthFormat = Lane2ImmediateRecorder.facet$targetDepthFormat(targetKey);
             int colorAttachments = Lane2ImmediateRecorder.facet$targetColorCount(targetKey);
             twin = VulkanImmediateParticleRecordsPipeline.create(b.context, colorFormat, depthFormat, colorBlend,
-                    true, false, VulkanCullState.NONE, depthCompareOp,
+                    true, false, VulkanCullState.NONE, polygonMode, depthCompareOp,
                     b.drawRecords.descriptorSetLayout(), colorAttachments);
             this.particlePipelines.put(Long.valueOf(branchKey), twin);
         }

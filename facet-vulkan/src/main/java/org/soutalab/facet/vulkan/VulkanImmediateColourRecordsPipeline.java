@@ -77,6 +77,8 @@ public final class VulkanImmediateColourRecordsPipeline {
     private final boolean depthTest;
     private final boolean depthWrite;
     private final int cull;
+    /** The encoded polygon mode this pipeline baked (#1822); see {@link VulkanPolygonModeState}. */
+    private final int polygonMode;
     /** Draw line lists instead of triangles: the selection outline and other line batches. */
     private final boolean lines;
     /** Draw point lists instead of triangles: {@code GL_POINTS} batches. */
@@ -85,7 +87,7 @@ public final class VulkanImmediateColourRecordsPipeline {
     private final int depthCompareOp;
 
     private VulkanImmediateColourRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat,
-            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int polygonMode,
             boolean lines, boolean points, int depthCompareOp, long recordsSetLayout,
             int colorAttachments) {
         this.context = context;
@@ -95,6 +97,7 @@ public final class VulkanImmediateColourRecordsPipeline {
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
         this.cull = cull;
+        this.polygonMode = polygonMode;
         this.lines = lines;
         this.points = points;
         this.depthCompareOp = depthCompareOp;
@@ -108,10 +111,10 @@ public final class VulkanImmediateColourRecordsPipeline {
      * write mask, and face culling, read from the draw records at draw time.
      */
     public static VulkanImmediateColourRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
-            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int polygonMode,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
         return build(new VulkanImmediateColourRecordsPipeline(context, colorFormat, depthFormat, colorBlend,
-                depthTest, depthWrite, cull, false, false, depthCompareOp, recordsSetLayout,
+                depthTest, depthWrite, cull, polygonMode, false, false, depthCompareOp, recordsSetLayout,
                 colorAttachments));
     }
 
@@ -127,10 +130,10 @@ public final class VulkanImmediateColourRecordsPipeline {
      * {@code vkCmdSetLineWidth} before the group's draw.
      */
     public static VulkanImmediateColourRecordsPipeline createForLines(VulkanContext context, int colorFormat, int depthFormat,
-            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int polygonMode,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
         return build(new VulkanImmediateColourRecordsPipeline(context, colorFormat, depthFormat, colorBlend,
-                depthTest, depthWrite, cull, true, false, depthCompareOp, recordsSetLayout,
+                depthTest, depthWrite, cull, polygonMode, true, false, depthCompareOp, recordsSetLayout,
                 colorAttachments));
     }
 
@@ -144,10 +147,10 @@ public final class VulkanImmediateColourRecordsPipeline {
      * (pointBatchesNarrowed), on the line width's terms.
      */
     public static VulkanImmediateColourRecordsPipeline createForPoints(VulkanContext context, int colorFormat, int depthFormat,
-            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int polygonMode,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
         return build(new VulkanImmediateColourRecordsPipeline(context, colorFormat, depthFormat, colorBlend,
-                depthTest, depthWrite, cull, false, true, depthCompareOp, recordsSetLayout,
+                depthTest, depthWrite, cull, polygonMode, false, true, depthCompareOp, recordsSetLayout,
                 colorAttachments));
     }
 
@@ -372,7 +375,8 @@ public final class VulkanImmediateColourRecordsPipeline {
                                 .viewportCount(1).scissorCount(1);
                 VkPipelineRasterizationStateCreateInfo raster =
                         VkPipelineRasterizationStateCreateInfo.calloc(stack).sType$Default()
-                                .polygonMode(VK_POLYGON_MODE_FILL)
+                                .polygonMode(VulkanPolygonModeState.vkPolygonMode(this.polygonMode,
+                                        this.context.fillModeNonSolidEnabled()))
                                 // BH-11: the depth bias is command state (vkCmdSetDepthBias) so one pipeline serves every
                                 // polygon offset the game sets; the enable bit is what has to be declared here, and it is a
                                 // rasterization field - the multisample state next door has no such member.

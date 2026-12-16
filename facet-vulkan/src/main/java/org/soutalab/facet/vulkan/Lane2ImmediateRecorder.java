@@ -11718,6 +11718,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD, org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD,
                                 VulkanColorBlendState.allChannels()),
                         this.currentGroupPreTransformed && !this.facet$axisAlignedModelView(), false, VulkanCullState.NONE,
+                        VulkanPolygonModeState.FILL,
                         org.lwjgl.vulkan.VK10.VK_COMPARE_OP_LESS_OR_EQUAL,
                         this.drawRecords.descriptorSetLayout());
             }
@@ -15490,11 +15491,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     static final int SIGNATURE_FRONT_FACE = 20;
 
+    /**
+     * {@code glPolygonMode}'s front mode, appended so the state's polygon slot can carry it (#1822).
+     * The pipelines bake the mode now; a value the signature does not read would be a change the
+     * signature cache and the replay guard cannot see, and the batch would keep the filled pipeline.
+     */
+    static final int SIGNATURE_POLYGON_MODE = 21;
+
 
     /**
      * The last signature captured, and the three versions that decide whether it can be reused.
      * <p>
-     * The capture reads twenty-one inputs, two of them through a hash map, and it runs on every offer (~220 a frame).
+     * The capture reads twenty-two inputs, two of them through a hash map, and it runs on every offer (~220 a frame).
      * Every one of those inputs is owned by a version that moves when it moves: {@link Lane2ImmediateState#stateVersion()}
      * folds the wrapper's own fields and the raster mirror, {@link NativeTextureEnvironment#version()} covers the two
      * environment parameters, and the window-target bit is the identity the registry already tracks. So "all three
@@ -15610,6 +15618,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         out[SIGNATURE_CULL] = this.immediateState.cullEnabled() ? 1 : 0;
         out[SIGNATURE_CULL_FACE] = this.immediateState.cullFace();
         out[SIGNATURE_FRONT_FACE] = this.immediateState.frontFace();
+        out[SIGNATURE_POLYGON_MODE] = this.immediateState.polygonModeFront();
         out[SIGNATURE_DEPTH_TEST] = this.immediateState.depthTestEnabled() ? 1 : 0;
         out[SIGNATURE_DEPTH_WRITE] = this.immediateState.depthMask() ? 1 : 0;
         out[SIGNATURE_DEPTH_FUNC] = this.immediateState.depthFunc();
@@ -15700,6 +15709,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // combined tile and a plain one never share a group.
         state[15] = signature[SIGNATURE_ENV_MODE] == NativeTextureEnvironment.COMBINE
                 && signature[SIGNATURE_ENV_RGB] == 0x84E7 ? 1 : 0;
+        // The polygon slot (#1822): the encoded front mode the pipelines bake
+        // (VulkanPolygonModeState). Guarded so a pre-existing sixteen-slot array - a synthetic
+        // state a caller built before this slot - keeps mapping exactly as it did.
+        if (state.length > 16) {
+            state[16] = VulkanPolygonModeState.encode(
+                    signature.length > SIGNATURE_POLYGON_MODE ? signature[SIGNATURE_POLYGON_MODE] : 0);
+        }
     }
 
 
@@ -15747,7 +15763,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int[] facet$stateSignature = new int[ModelReplayFastPath.SIGNATURE];
 
     /** The captured state's scratch: shared, so anything that keeps the values past the next offer must clone it. */
-    final int[] facet$stateScratch = new int[16];
+    final int[] facet$stateScratch = new int[17];
 
     /**
      * The bound texture's recorded extent, {width, height}, filled by one stub lookup per offer.
@@ -16103,6 +16119,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * One place owns the GL-to-Vulkan mapping for the whole immediate path, and the pipeline factories take the result
      * rather than nine loose integers that can be passed in the wrong order.
      */
+    /** {@return the encoded polygon mode a captured state carries}, FILL for a pre-slot array. */
+    static int facet$polygonMode(int[] state) {
+        return state.length > 16 ? state[16] : VulkanPolygonModeState.FILL;
+    }
+
     static VulkanColorBlendState facet$blendState(int[] state) {
         boolean blend = state[0] != 0;
         return VulkanColorBlendState.of(blend,
@@ -17207,7 +17228,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         signature[SIGNATURE_LIGHTING] = lit ? 1 : 0;
         signature[SIGNATURE_ENV_MODE] = NativeTextureEnvironment.MODULATE;
         signature[SIGNATURE_WINDOW_TARGET] = 1;
-        int[] state = new int[16];
+        int[] state = new int[17];
         facet$stateFromSignature(signature, state);
         return state;
     }

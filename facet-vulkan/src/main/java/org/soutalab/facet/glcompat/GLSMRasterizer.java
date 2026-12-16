@@ -237,6 +237,10 @@ public final class GLSMRasterizer {
                 mod(ctx().polygonState).setBackMode(polygonMode);
             }
         }
+        // Lane 2 ledger dual-write (#1822), unconditional and face-exact: the executor forward
+        // below collapses to GL_FRONT_AND_BACK and is skipped on a GLSM cache hit, either of
+        // which would leave the ledger Lane 2 captures from diverged from the cache.
+        org.soutalab.facet.vulkan.NativeRasterState.current().polygonMode(face, polygonMode);
         if (needsUpdate) {
             beforeUncapturedStateChange();
             EXECUTOR.polygonMode(GL11.GL_FRONT_AND_BACK, polygonMode);

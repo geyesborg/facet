@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The version contract the per-offer state-signature cache depends on, checked input by input.
  * <p>
- * {@code Lane2ImmediateRecorder.facet$stateSignature} reads twenty-one inputs on every offer and now skips the
+ * {@code Lane2ImmediateRecorder.facet$stateSignature} reads twenty-two inputs on every offer and now skips the
  * capture when three versions are the ones the cached signature was taken under:
  * {@link Lane2ImmediateState#stateVersion()} (the wrapper's own fields plus the raster mirror),
  * {@link NativeTextureEnvironment#version()} (the two environment parameters) and the window-target bit. That is only
@@ -103,6 +103,11 @@ class StateSignatureVersionContractTest {
         before = state.stateVersion();
         state.lightingEnabled(!state.lightingEnabled());
         assertMoved("lighting enable", before, state.stateVersion());
+
+        // SIGNATURE_POLYGON_MODE
+        before = state.stateVersion();
+        state.polygonMode(0x0404, 0x1B01);
+        assertMoved("polygon mode", before, state.stateVersion());
     }
 
     /**

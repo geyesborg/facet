@@ -76,6 +76,12 @@ public final class NativeRasterState {
     private boolean cullEnabled;
     private int cullFace = Lane2ImmediateState.CULL_BACK;
     private int frontFace = 0x0901;
+    // glPolygonMode's front/back modes (#1822): Lane 2 had no field at all and every immediate
+    // pipeline hardcoded VK_POLYGON_MODE_FILL, so a wireframe/point batch rendered filled. GL's
+    // initial mode is GL_FILL for both faces, as in the GLSM cache and the Lane 3 tracker. The
+    // group capture reads the front (VulkanPolygonModeState: the front governs, Lane 3's rule).
+    private int polygonModeFront = VulkanPolygonModeState.GL_FILL;
+    private int polygonModeBack = VulkanPolygonModeState.GL_FILL;
     private boolean scissorEnabled;
     private boolean scissorCalled;
     private int scissorX, scissorY, scissorWidth = 1280, scissorHeight = 720;
@@ -198,6 +204,13 @@ public final class NativeRasterState {
     public static void glFrontFace(int face) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glFrontFace(face);
         current().frontFace(face);
+    }
+    public static void glPolygonMode(int face, int mode) {
+        // GLSMRasterizer writes the GLSM cache and, through the executor, the Lane 3 tracker and
+        // this ledger; the ledger write here is idempotent and keeps this seat exact on the
+        // GLSM cache-hit path, where the executor is not called (the glBlendColor shape).
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonMode(face, mode);
+        current().polygonMode(face, mode);
     }
     public static void glPolygonOffset(float factor, float units) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonOffset(factor, units);
@@ -376,6 +389,20 @@ public final class NativeRasterState {
         // mirror and every glGet answered the new one.
         this.version++;
         cullChanged();
+    }
+    public int polygonModeFront() { return this.polygonModeFront; }
+    public int polygonModeBack() { return this.polygonModeBack; }
+    /** Routes one {@code glPolygonMode} write by face, as the Lane 3 tracker does. */
+    public void polygonMode(int face, int mode) {
+        int front = face == VulkanPolygonModeState.GL_BACK ? this.polygonModeFront : mode;
+        int back = face == VulkanPolygonModeState.GL_FRONT ? this.polygonModeBack : mode;
+        if (this.polygonModeFront == front && this.polygonModeBack == back) return;
+        changing();
+        this.polygonModeFront = front;
+        this.polygonModeBack = back;
+        // The front mode decides a pipeline now (see VulkanPolygonModeState), so the version the
+        // signature cache and the model replay compare has to see it move.
+        this.version++;
     }
     public int frontFace() { return this.frontFace; }
     public void frontFace(int face) {
