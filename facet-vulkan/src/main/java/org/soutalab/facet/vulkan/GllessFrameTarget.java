@@ -361,6 +361,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
             // surface's format, whatever a mod's own framebuffer asked for.
             AllocatedImage color = target.allocateImage(true, width, height, target.frameFormatClass, false);
             target.colorImage = color.image;
+            // #1494 / 01197 redesign: register the owned colour image and this target's owner
+            // layout record with the foreign-layout ledger, so the choke-point reconcile in
+            // VulkanGlTexture's transition recording drives every barrier on this image from the
+            // owner's fact (the saved owned layout while a present borrow is live, the live tracked
+            // layout otherwise), not only the published-name walk's sampling-side branch.
+            VulkanForeignLayoutLedger.registerOwnedFrameImage(target.colorImage,
+                    () -> target.hasLivePresentBorrow()
+                            ? target.facet$ownedColorImageLayout()
+                            : target.colorImageLayout());
             target.colorAllocation = color.allocation;
             target.colorView = color.view;
             AllocatedImage depth = target.allocateImage(false, width, height, TargetFormatClass.RGBA8_UNORM,
@@ -5641,6 +5650,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             return;
         }
         this.deleted = true;
+        VulkanForeignLayoutLedger.clearOwnedFrameImage(this.colorImage);
         VkDevice device = this.context.device();
         if (this.presentBorrow != null) {
             // The target dies holding an unpresented borrow. The image itself is the lender's and stays

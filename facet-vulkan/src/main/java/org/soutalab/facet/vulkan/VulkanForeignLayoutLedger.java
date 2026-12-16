@@ -397,6 +397,108 @@ final class VulkanForeignLayoutLedger {
         }
     }
 
+    // -- The owned frame image's choke-point reconcile (#1494, 01197 redesign, facet-01197redesign-1217) --
+    //
+    // PR #1894 put the owner reconcile in exactly one place: the published-name walk's sampling-side
+    // branch in PresentSwapchain, reached only when a published name over the owned image is visited
+    // there, is not pair-backed, and is not diverted to the hand-back or attach-skip branches. The
+    // 1995-recipe acceptance leg (facet-01197leg-1217, 2026-12-17) still recorded one 01197 per run at
+    // pause open, as transition #1 of the run, from VulkanGlTexture.transitionForeignLayout - the one
+    // method every ensure*Layout call on a foreign wrapper funnels through, including callers outside
+    // the walk (Lane2ImmediateRecorder's publishedChainOutput sampling, VulkanDirectGlSink's external
+    // sampler preparation and side-rendering hand-backs). A reconcile that lives in one walk branch
+    // cannot cover a barrier recorded by any other caller, and the walk's own divergence instrument
+    // could not see it either: Discrim1957Probe is gated on -Dfacet.debug.probes containing
+    // discrim1957, which the leg recipe does not set, and logOwnedDivergence also suppresses the
+    // ledger==owner case even when both records are stale against the image's true resting layout.
+    //
+    // The redesign therefore moves the reconcile to the choke point: GllessFrameTarget registers its
+    // owned colour image and a live source for its owner layout record (the saved owned layout while
+    // a present borrow is live, the live tracked layout otherwise - the same definition the walk
+    // used), and transitionForeignLayout reconciles the ledger's confirmed fact from that source
+    // before it decides any barrier's oldLayout, whichever caller recorded it. The reconcile is
+    // reported on this class's own bounded log channel (FACET_OWNED_LAYOUT_RECONCILE), not on the
+    // probe-gated instrument, so a leg that never enables discrim1957 still shows every divergence
+    // the choke point repaired.
+
+    /** The frame target's owned colour image, registered by {@link GllessFrameTarget}; 0 when none is live. */
+    static long ownedFrameImage;
+    /** Live read of the owned image's owner layout record; see {@link #registerOwnedFrameImage}. */
+    static java.util.function.IntSupplier ownedFrameLayoutSource;
+    /** Choke-point reconciles that changed the confirmed fact (the divergence count a leg can read). */
+    static long ownedFrameReconciles;
+    private static int ownedFrameReconcileLogs;
+
+    /**
+     * Registers the frame target's owned colour image and the live source of its owner's layout
+     * record, so {@link #reconcileOwnedFrameFromOwner(long)} can drive every barrier recorded on
+     * that image from the owner's fact. Called by {@link GllessFrameTarget#create} for the live
+     * target; a later registration replaces an earlier one (the frame target is recreated on resize).
+     */
+    static void registerOwnedFrameImage(long image, java.util.function.IntSupplier ownerLayoutSource) {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            ownedFrameImage = image;
+            ownedFrameLayoutSource = ownerLayoutSource;
+        }
+    }
+
+    /** Drops the registration when the target that owned {@code image} is deleted. */
+    static void clearOwnedFrameImage(long image) {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            if (ownedFrameImage == image) {
+                ownedFrameImage = 0L;
+                ownedFrameLayoutSource = null;
+            }
+        }
+    }
+
+    /** {@return the registered owned frame image, or 0 when none is registered} (device-free, for contracts). */
+    static long registeredOwnedFrameImage() {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            return ownedFrameImage;
+        }
+    }
+
+    /**
+     * Reconciles the confirmed layout of the registered owned frame image from its owner's record,
+     * at the one point every foreign-layout barrier on it passes through
+     * ({@link VulkanGlTexture}'s transition recording). A no-op for any other image, when no owner
+     * source is registered, or when the owner has no fact ({@code UNDEFINED}). The owner's record
+     * is read outside the ledger monitor (it is the frame target's own field read), the confirmed
+     * fact is then repaired under it through {@link #syncConfirmedFromOwner}.
+     *
+     * @return whether the confirmed layout changed
+     */
+    static boolean reconcileOwnedFrameFromOwner(long image) {
+        java.util.function.IntSupplier source;
+        synchronized (VulkanForeignLayoutLedger.class) {
+            if (image == 0L || image != ownedFrameImage || ownedFrameLayoutSource == null) {
+                return false;
+            }
+            source = ownedFrameLayoutSource;
+        }
+        int ownerLayout = source.getAsInt();
+        if (ownerLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return false;
+        }
+        int ledgerWas = foreignLayoutOf(image);
+        boolean changed = syncConfirmedFromOwner(image, ownerLayout);
+        if (changed) {
+            synchronized (VulkanForeignLayoutLedger.class) {
+                ownedFrameReconciles++;
+                if (ownedFrameReconcileLogs < SHARED_LAYOUT_LOGS
+                        || ownedFrameReconciles % SHARED_LAYOUT_PERIODIC == 0) {
+                    ownedFrameReconcileLogs++;
+                    System.out.println("[Facet] FACET_OWNED_LAYOUT_RECONCILE image=0x"
+                            + Long.toHexString(image)
+                            + " ledgerWas=" + ledgerWas + " owner=" + ownerLayout
+                            + " count=" + ownedFrameReconciles);
+                }
+            }
+        }
+        return changed;
+    }
+
     /**
      * Whether the shared fact alone answers "the image is already in {@code wanted}".
      * <p>
