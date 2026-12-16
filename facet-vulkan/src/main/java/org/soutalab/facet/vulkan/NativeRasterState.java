@@ -56,6 +56,23 @@ public final class NativeRasterState {
     // FramebufferClearState.effectiveClearMask; before this field the live mask lived only
     // in the GLSM cache and the Lane 3 tracker, neither readable from Lane 2. Full by default.
     private int stencilWriteMask = 0xFFFFFFFF;
+    // The rest of GL's stencil state, front and back (#1822). Lane 2 held only the front write
+    // mask above, so a batch drawn under GL_STENCIL_TEST was neither clipped nor wrote stencil:
+    // nothing on the Lane 2 side knew the test was on. GL's initial values: test off, func
+    // ALWAYS, ref 0, value mask all-ones, ops KEEP, write masks all-ones - the GLSM StencilState
+    // and the Lane 3 tracker start at the same values. The executor's stencil mirrors and its
+    // GL_STENCIL_TEST enable/disable write these (every route - raw, capture, display-list
+    // replay, attrib restore - passes it), and the raw capability route writes the enable.
+    private boolean stencilTestEnabled;
+    private int stencilFunc = Lane2StencilState.GL_ALWAYS, stencilRef, stencilCompareMask = 0xFFFFFFFF;
+    private int stencilFail = Lane2StencilState.GL_KEEP, stencilZFail = Lane2StencilState.GL_KEEP;
+    private int stencilZPass = Lane2StencilState.GL_KEEP;
+    private int stencilBackFunc = Lane2StencilState.GL_ALWAYS, stencilBackRef;
+    private int stencilBackCompareMask = 0xFFFFFFFF, stencilBackWriteMask = 0xFFFFFFFF;
+    private int stencilBackFail = Lane2StencilState.GL_KEEP, stencilBackZFail = Lane2StencilState.GL_KEEP;
+    private int stencilBackZPass = Lane2StencilState.GL_KEEP;
+    /** The enabled-state snapshot {@link #stencilCapture} hands out; null after any stencil write. */
+    private Lane2StencilState stencilSnapshot;
     private boolean cullEnabled;
     private int cullFace = Lane2ImmediateState.CULL_BACK;
     private int frontFace = 0x0901;
@@ -231,12 +248,107 @@ public final class NativeRasterState {
         this.blendEquationRgb = rgb; this.blendEquationAlpha = alpha;
         this.version++;
     }
+    /** The FRONT write mask - the one the clear seats read (q-1167); see {@link #stencilBackWriteMask}. */
     public int stencilWriteMask() { return this.stencilWriteMask; }
+    /** Writes the front write mask only (the clear seats' q-1167 door); the face form writes either face. */
     public void stencilWriteMask(int mask) {
         if (this.stencilWriteMask == mask) return;
         changing();
         this.stencilWriteMask = mask;
+        this.stencilSnapshot = null;
         this.version++;
+    }
+    public int stencilBackWriteMask() { return this.stencilBackWriteMask; }
+    /** {@code glStencilMaskSeparate}'s shape: {@code face} is GL_FRONT, GL_BACK or GL_FRONT_AND_BACK. */
+    public void stencilWriteMask(int face, int mask) {
+        if (face != Lane2StencilState.GL_BACK) {
+            stencilWriteMask(mask);
+        }
+        if (face != Lane2StencilState.GL_FRONT && this.stencilBackWriteMask != mask) {
+            changing();
+            this.stencilBackWriteMask = mask;
+            this.stencilSnapshot = null;
+            this.version++;
+        }
+    }
+    public boolean stencilTestEnabled() { return this.stencilTestEnabled; }
+    public void stencilTestEnabled(boolean enabled) {
+        if (this.stencilTestEnabled == enabled) return;
+        changing();
+        this.stencilTestEnabled = enabled;
+        this.version++;
+    }
+    public int stencilFunc() { return this.stencilFunc; }
+    public int stencilRef() { return this.stencilRef; }
+    public int stencilCompareMask() { return this.stencilCompareMask; }
+    public int stencilBackFunc() { return this.stencilBackFunc; }
+    public int stencilBackRef() { return this.stencilBackRef; }
+    public int stencilBackCompareMask() { return this.stencilBackCompareMask; }
+    /** {@code glStencilFuncSeparate}'s shape; GL_FRONT_AND_BACK (the unseparated form) writes both faces. */
+    public void stencilFunc(int face, int func, int ref, int mask) {
+        boolean front = face != Lane2StencilState.GL_BACK;
+        boolean back = face != Lane2StencilState.GL_FRONT;
+        if ((!front || (this.stencilFunc == func && this.stencilRef == ref && this.stencilCompareMask == mask))
+                && (!back || (this.stencilBackFunc == func && this.stencilBackRef == ref
+                        && this.stencilBackCompareMask == mask))) {
+            return;
+        }
+        changing();
+        if (front) {
+            this.stencilFunc = func; this.stencilRef = ref; this.stencilCompareMask = mask;
+        }
+        if (back) {
+            this.stencilBackFunc = func; this.stencilBackRef = ref; this.stencilBackCompareMask = mask;
+        }
+        this.stencilSnapshot = null;
+        this.version++;
+    }
+    public int stencilFail() { return this.stencilFail; }
+    public int stencilZFail() { return this.stencilZFail; }
+    public int stencilZPass() { return this.stencilZPass; }
+    public int stencilBackFail() { return this.stencilBackFail; }
+    public int stencilBackZFail() { return this.stencilBackZFail; }
+    public int stencilBackZPass() { return this.stencilBackZPass; }
+    /** {@code glStencilOpSeparate}'s shape; GL_FRONT_AND_BACK (the unseparated form) writes both faces. */
+    public void stencilOp(int face, int fail, int zfail, int zpass) {
+        boolean front = face != Lane2StencilState.GL_BACK;
+        boolean back = face != Lane2StencilState.GL_FRONT;
+        if ((!front || (this.stencilFail == fail && this.stencilZFail == zfail && this.stencilZPass == zpass))
+                && (!back || (this.stencilBackFail == fail && this.stencilBackZFail == zfail
+                        && this.stencilBackZPass == zpass))) {
+            return;
+        }
+        changing();
+        if (front) {
+            this.stencilFail = fail; this.stencilZFail = zfail; this.stencilZPass = zpass;
+        }
+        if (back) {
+            this.stencilBackFail = fail; this.stencilBackZFail = zfail; this.stencilBackZPass = zpass;
+        }
+        this.stencilSnapshot = null;
+        this.version++;
+    }
+
+    /**
+     * {@return the stencil state a group opened now captures} (#1822): {@link Lane2StencilState#DISABLED}
+     * while the test is off - so a disabled-state write never splits a group - and otherwise one
+     * snapshot shared by every capture until the next stencil write, so the capture allocates only
+     * when the ledger actually moved.
+     */
+    public Lane2StencilState stencilCapture() {
+        if (!this.stencilTestEnabled) {
+            return Lane2StencilState.DISABLED;
+        }
+        Lane2StencilState snapshot = this.stencilSnapshot;
+        if (snapshot == null) {
+            snapshot = Lane2StencilState.enabledFromGl(
+                    this.stencilFunc, this.stencilRef, this.stencilCompareMask, this.stencilWriteMask,
+                    this.stencilFail, this.stencilZFail, this.stencilZPass,
+                    this.stencilBackFunc, this.stencilBackRef, this.stencilBackCompareMask, this.stencilBackWriteMask,
+                    this.stencilBackFail, this.stencilBackZFail, this.stencilBackZPass);
+            this.stencilSnapshot = snapshot;
+        }
+        return snapshot;
     }
     public int colorMask() { return this.colorMask; }
     public void colorMask(int mask) {
