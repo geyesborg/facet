@@ -27,13 +27,35 @@ layout(push_constant) uniform PushConstants {
     layout(offset = 124) float u_ColorB;
 } facet;
 
+/**
+ * The GL alpha comparison, as immediate_tex_color.frag evaluates it (BH-03): the selector arrives in the spare
+ * {@code u_MvColumn2.y} at offset 100 (the slot the vertex stage declares as {@code u_TexPad}) as the raw GL enum, with
+ * 0 meaning "the test is disabled" - no GL enum is 0, so a reference of 0 stays distinguishable from a disabled test,
+ * which the old {@code u_AlphaRef > 0.0} guard conflated (it implemented GEQUAL alone, whatever glAlphaFunc said).
+ */
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
 
     vec4 light = texture(u_Lightmap, v_Lightmap);
     vec4 colour = texture(u_Texture, v_TexCoord) * v_Color * light;
     colour.a = texture(u_Texture, v_TexCoord).a * v_Color.a;
-    if (facet.u_AlphaRef > 0.0 && colour.a < facet.u_AlphaRef) {
-        discard;
+    // A negative reference is the combine marker (immediate_tex_color.frag's mix path); this family never draws a
+    // combine and the old guard never discarded under a negative reference, so neither does this one.
+    if (facet.u_AlphaRef >= 0.0) {
+        int alphaFunc = int(facet.u_MvColumn2.y + 0.5);
+        if (alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, facet.u_AlphaRef)) {
+            discard;
+        }
     }
     fragColor = colour;
 }

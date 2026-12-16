@@ -35,6 +35,7 @@ layout(location = 2) out vec2 v_Lightmap;
 layout(location = 3) flat out float v_AlphaRef;
 layout(location = 4) flat out int v_TextureIndex;
 layout(location = 5) flat out int v_LightmapIndex;
+layout(location = 6) flat out float v_AlphaFunc;   // raw GL alpha-function enum from u_TexPad.y, 0 = test disabled
 
 void main() {
     DrawRecord record = records[gl_InstanceIndex];
@@ -47,6 +48,7 @@ void main() {
     }
     v_Lightmap = (vec2(a_LightCoord) + 8.0) / 256.0;
     v_AlphaRef = record.u_AlphaColour.x;
+    v_AlphaFunc = record.u_TexPad.y;
     v_TextureIndex = floatBitsToInt(record.u_RecordPad6.z);
     v_LightmapIndex = floatBitsToInt(record.u_RecordPad6.w);
     gl_Position = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
