@@ -3822,6 +3822,16 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * {@return the colour the identity's deferred chain-pair clear will apply, or null when no pair
+     * exists} (#1880 pair-clear audit instrument: the deferred clear executes from this snapshot, so
+     * logging it at defer time logs the applied rgba).
+     */
+    public float[] chainPairDeferredClearColour(long identity) {
+        Pair pair = existingChainPair(identity);
+        return pair == null ? null : pair.deferredClearColourCopy();
+    }
+
+    /**
      * Records the identity's deferred chain-pair clear inside the pass that has just begun.
      *
      * @return whether a clear was waiting
@@ -4690,6 +4700,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * state the depth is already in the attachment layout (the pass's own finalLayout leaves it there), so this
          * records nothing at all.
          */
+        /** {@return a copy of the colour snapshotted by {@link #deferClear} (#1880 pair-clear audit instrument)}. */
+        float[] deferredClearColourCopy() {
+            return this.deferredClearColour.clone();
+        }
+
         void deferClear(VkCommandBuffer command) {
             checkAlive();
             if (command == null || command.address() == 0L) {
