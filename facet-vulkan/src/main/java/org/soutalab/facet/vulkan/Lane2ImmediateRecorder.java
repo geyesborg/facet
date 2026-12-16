@@ -423,6 +423,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Loading-phase windows whose submission was marked as the frame the present may take (see the window close path). */
     int pairClearRefusalLogs;
+    int pairClearAuditLogs;
 
     /** Clears recorded per pair; the attribution counters are separate and name the pair per identity. */
     int defaultPairClears;
@@ -20576,6 +20577,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             }
                         }
                     }
+                    String pairClearAuditRoute = null;
+                    float[] pairClearAuditRgba = null;
                     if (!windowHandoffApplied && facet$pairClearNeeded(RenderTargetRegistry.ImageSlot.CHAIN_PAIR,
                             offTarget.chainPairAcquired(chainIdentityValue),
                             this.targetRegistry.chainPairClearContentIdentity(chainIdentityValue),
@@ -20583,6 +20586,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         if (windowSharedDepthUsed && windowDepthKey != 0L) {
                             // Shared-depth immediate pass: route through the shared-depth clear guard so a second
                             // member sharing depthtex0/shadowtex0 cannot wipe depth written earlier in the frame.
+                            pairClearAuditRoute = "routed-shared-depth";
                             facet$consumeRoutedTargetClear(offTarget, chainIdentityValue, windowDepthKey);
                             offTarget.recordChainPairAttachAcquire(chainIdentityValue, windowDepthKey,
                                     this.frame.commandBuffer);
@@ -20612,6 +20616,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                         RenderTargetRegistry.ImageSlot.CHAIN_PAIR,
                                         (latchedMask & 0x4000) != 0, true);
                                 long maskedBeforeLatched = offTarget.facet$maskedClearDraw().maskedDraws();
+                                pairClearAuditRoute = "latched";
+                                pairClearAuditRgba = latchedColour;
                                 offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
                                         latchedMask, latchedColour, latchedDepth, latched.channelMask);
                                 facet$resetTrackersIfMaskedClearRecorded(offTarget, maskedBeforeLatched);
@@ -20622,14 +20628,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 // begins - this method records it unconditionally after the routing - so the deferral has
                                 // exactly one consumer, and the fallback branch below records the ordinary clear if the
                                 // routing fails before that pass is begun.
+                                pairClearAuditRoute = "deferred";
+                                pairClearAuditRgba = offTarget.chainPairDeferredClearColour(chainIdentityValue);
                                 this.pendingChainPairClear = chainIdentityValue;
                                 this.pendingChainPairClearColors = windowColorCount;
                             } else {
+                                pairClearAuditRoute = "standalone-live";
+                                pairClearAuditRgba = new float[4];
+                                FramebufferClearState.current().clearColor(pairClearAuditRgba);
                                 offTarget.clearChainPair(chainIdentityValue, this.frame.commandBuffer);
                             }
                             this.targetRegistry.noteChainPairCleared(chainIdentityValue,
                                     facet$frameSerial(), chainIdentityValue);
                             this.chainPairClears++;
+                            if (PAIR_CLEAR_AUDIT && pairClearAuditRoute != null && this.pairClearAuditLogs < 20000) {
+                                this.pairClearAuditLogs++;
+                                System.out.println("[Facet] FACET_PAIR_CLEAR_AUDIT frame=" + this.frame.frameId
+                                        + " identity=" + chainIdentityValue
+                                        + " route=" + pairClearAuditRoute
+                                        + " rgba=" + (pairClearAuditRgba == null ? "?"
+                                                : pairClearAuditRgba[0] + "," + pairClearAuditRgba[1] + ","
+                                                        + pairClearAuditRgba[2] + "," + pairClearAuditRgba[3])
+                                        + " drawsSoFar=" + this.immediateStatistics.immediateGroupsDrawn()
+                                        + " windowsThisFrame=" + this.immediateStatistics.immediateWindowsThisFrame());
+                            }
                             // Order against the faces' own pass: the copy reads this pair and the faces drew into it, so
                             // a clear that lands after their DRAW_SITE is what leaves the copy white.
                             if (this.chainPairClearLogs < 6) {
@@ -21900,6 +21922,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * that samples it, never a mode.
      */
     static final boolean PAIR_PROBE_CLEAR = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.pairProbeClear");
+
+    /**
+     * #1880 pair-clear audit instrument: when armed ({@code -Dfacet.debug.probes=facet.vulkan.pairClearAudit}),
+     * every once-per-frame chain-pair clear logs its route and the rgba it applies
+     * ({@code FACET_PAIR_CLEAR_AUDIT}), so a black Xaero minimap frame can be correlated with the
+     * clear alpha its 512 pair received in the same frame.
+     */
+    static final boolean PAIR_CLEAR_AUDIT = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.pairClearAudit");
 
     long pairProbeClearFrame = -1L;
 
