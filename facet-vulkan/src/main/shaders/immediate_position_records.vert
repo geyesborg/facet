@@ -26,6 +26,7 @@ layout(location = 1) out float v_FogDistance;
 layout(location = 2) flat out vec4 v_Matte;
 layout(location = 3) flat out vec4 v_FogColour;
 layout(location = 4) flat out vec4 v_FogParams;
+layout(location = 5) flat out float v_AlphaFunc;   // record u_TexPad.y: raw GL alpha-function enum, 0 = disabled
 
 float facetFogDistance(in DrawRecord record, vec3 position) {
     vec3 eye = vec3(dot(position, record.u_FogRow0.xyz) + record.u_FogRow0.w,
@@ -39,6 +40,7 @@ void main() {
     DrawRecord record = records[gl_InstanceIndex];
     v_Color = vec4(record.u_AlphaColour.yzw, record.u_TexPad.x);
     v_Matte = record.u_AlphaColour;
+    v_AlphaFunc = record.u_TexPad.y;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);

@@ -25,6 +25,9 @@ layout(push_constant) uniform PushConstants {
     // 96: the current colour's alpha, which the vertex stage has already put into v_Color.a. Declared here so both
     // stages describe the same block; this stage reads the interpolated value, not the slot.
     layout(offset = 96) float u_ColorA;
+    // 100: the alpha comparison function as the raw GL enum, 0 = test disabled (see facetAlphaPass). The push writer
+    // puts it there for every group; the vertex stage does not declare it.
+    layout(offset = 100) float u_AlphaFunc;
     layout(offset = 112) float u_AlphaRef;
     layout(offset = 116) float u_ColorR;
     layout(offset = 120) float u_ColorG;
@@ -59,11 +62,30 @@ float facetFogAmount(float distance) {
     return (1.0 - weight) * facet.u_FogColor.a;
 }
 
+/**
+ * BH-03: the GL alpha comparison, so the fragment stops implementing GEQUAL alone. The selector arrives in the spare
+ * {@code u_AlphaFunc} at offset 100 as the raw GL enum, with 0 meaning "the test is disabled" - no GL enum is 0, so a
+ * reference of 0 stays distinguishable from a disabled test, which the old unguarded {@code alpha < ref} ignored.
+ */
+bool facetAlphaPass(int func, float alpha, float reference) {
+    if (func == 0x0200) return false;              // GL_NEVER
+    if (func == 0x0201) return alpha < reference;   // GL_LESS
+    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
+    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
+    if (func == 0x0204) return alpha > reference;   // GL_GREATER
+    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
+    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    return true;                                    // GL_ALWAYS
+}
+
 void main() {
-    if (v_Color.a < facet.u_AlphaRef) {
+    vec4 colour = v_Color;
+    // A negative reference is the textured families' combine marker; no POSITION group carries a combine, and the old
+    // test never discarded on one (alpha < negative is false), so a negative reference still skips the test here.
+    int alphaFunc = int(facet.u_AlphaFunc + 0.5);
+    if (facet.u_AlphaRef >= 0.0 && alphaFunc != 0 && !facetAlphaPass(alphaFunc, colour.a, facet.u_AlphaRef)) {
         discard;
     }
-    vec4 colour = v_Color;
     colour.rgb = mix(colour.rgb, facet.u_FogColor.rgb, facetFogAmount(v_FogDistance));
     o_Color = colour;
 }
