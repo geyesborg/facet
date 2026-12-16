@@ -100,6 +100,10 @@ public final class VanillaLane2FastPath {
         public final float polygonOffsetUnits;
         public final int blendSrc;
         public final int blendDst;
+        public final float blendColorR;
+        public final float blendColorG;
+        public final float blendColorB;
+        public final float blendColorA;
         public final float pointSize;
         public final float lineWidth;
         public final long target;
@@ -114,7 +118,8 @@ public final class VanillaLane2FastPath {
                 float[] unit1Tint, float[] lightParams, long lightGeneration,
                 float[] lightmapCoords, int[] scissorBox, boolean scissorEnabled,
                 boolean polygonOffsetEnabled, float polygonOffsetFactor, float polygonOffsetUnits,
-                int blendSrc, int blendDst, float pointSize, float lineWidth,
+                int blendSrc, int blendDst, float blendColorR, float blendColorG,
+                float blendColorB, float blendColorA, float pointSize, float lineWidth,
                 long target, long viewportKey, int[] viewportValues, boolean preTransformed) {
             this.stateKey = stateKey;
             this.state = state;
@@ -139,6 +144,10 @@ public final class VanillaLane2FastPath {
             this.polygonOffsetUnits = polygonOffsetUnits;
             this.blendSrc = blendSrc;
             this.blendDst = blendDst;
+            this.blendColorR = blendColorR;
+            this.blendColorG = blendColorG;
+            this.blendColorB = blendColorB;
+            this.blendColorA = blendColorA;
             this.pointSize = pointSize;
             this.lineWidth = lineWidth;
             this.target = target;
