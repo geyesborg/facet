@@ -305,6 +305,8 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "viewHeight", () -> (float) s.viewHeight);
         h.uniform1f(perFrame, "aspectRatio", s::aspectRatio);
         h.uniform1i(perFrame, "worldTime", () -> (int) (s.worldTime % 24000L));
+        h.uniform1f(perFrame, "worldTimeSmooth", s::worldTimeSmoothOrRaw);
+        h.uniform1f(perFrame, "worldAgeSmooth", s::worldAgeSmoothOrRaw);
         h.uniform1i(perFrame, "worldDay", () -> s.worldDay);
         h.uniform1i(perFrame, "moonPhase", () -> s.moonPhase);
         h.uniform1f(perFrame, "sunAngle", () -> s.sunAngle);
@@ -326,6 +328,16 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "cloudHeight", () -> s.cloudHeight);
         h.uniform1f(perFrame, "eyeAltitude", () -> (float) s.cameraPosition.y);
         h.uniform3d(perFrame, "cameraPosition", () -> new Vector3d(s.cameraPosition));
+        // The eye spellings (Euphoria S2 supply): eyePosition is the eye's
+        // absolute world position - in this host the eye is the camera - and
+        // relativeEyePosition is that position relative to the integer block
+        // origin the frame's relative coordinates hang off (cameraPositionInt),
+        // the same split the cameraPositionFract input carries.
+        h.uniform3d(perFrame, "eyePosition", () -> new Vector3d(s.cameraPosition));
+        h.uniform3d(perFrame, "relativeEyePosition", () -> new Vector3d(
+                s.cameraPosition.x - Math.floor(s.cameraPosition.x),
+                s.cameraPosition.y - Math.floor(s.cameraPosition.y),
+                s.cameraPosition.z - Math.floor(s.cameraPosition.z)));
         h.uniform3d(perFrame, "previousCameraPosition", () -> new Vector3d(s.previousCameraPosition));
         h.uniform3f(perFrame, "skyColor", s::skyColor);
         h.uniform3f(perFrame, "fogColor", s::fogColor);
@@ -653,6 +665,28 @@ public final class Std140UniformPacker {
         // pre-existing field keeps its offset.
         b.addInt("isRightHanded", (c, s) -> s.isRightHanded ? 1 : 0);
         b.addVec3("playerLookVector", (c, s) -> s.playerLookVector);
+        // The Euphoria S2 supplies (2026-12-16, seat map of the Euphoria
+        // Patches native-compat leg, q-facet-v040-1953): the generated
+        // Euphoria pack harvested these four members with no writer, so they
+        // read the zero writer's zeros. worldTimeSmooth / worldAgeSmooth are
+        // the Iris smoothed time supplies - float ticks eased by the feeder
+        // (see ShaderFrameState.smoothDayTimeTicks / smoothAgeTicks), falling
+        // back to the raw values on a state no feeder has filled. eyePosition
+        // is the eye's absolute world position, which in this host is the
+        // camera position; relativeEyePosition is that position relative to
+        // the integer block origin (cameraPositionInt), the render origin
+        // the frame's relative coordinates hang off - the value
+        // cameraPositionFract carries, under the name the packs declare.
+        // Until this registration, eyePosition and relativeEyePosition sat in
+        // the layout contract's named refusals (a dead declaration in base
+        // Complementary, a Voxy-origin name in BSL); the Euphoria pack reads
+        // both, so they are supplied. Appended last so every pre-existing
+        // field keeps its offset.
+        b.addFloat("worldTimeSmooth", (c, s) -> s.worldTimeSmoothOrRaw());
+        b.addFloat("worldAgeSmooth", (c, s) -> s.worldAgeSmoothOrRaw());
+        b.addVec3("eyePosition", (c, s) -> new org.joml.Vector3f(
+                (float) s.cameraPosition.x, (float) s.cameraPosition.y, (float) s.cameraPosition.z));
+        b.addVec3("relativeEyePosition", (c, s) -> fractOf(s.cameraPosition));
     }
 
     /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */

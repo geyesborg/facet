@@ -494,6 +494,51 @@ class PackUniformLayoutContractTest {
         }
     }
 
+    /**
+     * The Euphoria S2 supplies (2026-12-16): the four members the generated
+     * Euphoria pack harvested unsupplied now carry real writers. The eye pair
+     * derives from the frame's camera position (absolute, and relative to
+     * the integer block origin), and the smooth time pair writes the state's
+     * eased values - or the raw values on a state no feeder has filled, whose
+     * smooth fields are still NaN. A pack that declares the four names as
+     * harvested extras reports none of them unsupplied.
+     */
+    @Test
+    void euphoriaS2UniformsWriteRealValues() {
+        ShaderFrameState state = new ShaderFrameState();
+        state.cameraPosition.set(10.25, 64.5, -3.75);
+        state.worldTime = 45678L;
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        PackUniformLayout layout = packer.layout();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment ubo = arena.allocate(layout.blockSizeBytes());
+            packer.writeFrame(ubo, new FrameContext(1L, 0, 0.0f), state);
+            assertVec3(ubo, layout, "eyePosition", 10.25f, 64.5f, -3.75f);
+            assertVec3(ubo, layout, "relativeEyePosition", 0.25f, 0.5f, 0.25f);
+            // Unfilled smooth fields fall back to the raw supplies:
+            // 45678 % 24000 = 21678 for the day time, the total for the age.
+            assertEquals(21678.0f, floatAt(ubo, layout, "worldTimeSmooth"));
+            assertEquals(45678.0f, floatAt(ubo, layout, "worldAgeSmooth"));
+            state.worldTimeSmooth = 1234.5f;
+            state.worldAgeSmooth = 44999.25f;
+            packer.writeFrame(ubo, new FrameContext(2L, 0, 0.0f), state);
+            assertEquals(1234.5f, floatAt(ubo, layout, "worldTimeSmooth"));
+            assertEquals(44999.25f, floatAt(ubo, layout, "worldAgeSmooth"));
+        }
+        List<Std140UniformPacker.ExtraUniform> extras = List.of(
+                new Std140UniformPacker.ExtraUniform("worldTimeSmooth",
+                        PackUniformLayout.UniformType.FLOAT, 4, 4),
+                new Std140UniformPacker.ExtraUniform("worldAgeSmooth",
+                        PackUniformLayout.UniformType.FLOAT, 4, 4),
+                new Std140UniformPacker.ExtraUniform("eyePosition",
+                        PackUniformLayout.UniformType.VEC3, 16, 12),
+                new Std140UniformPacker.ExtraUniform("relativeEyePosition",
+                        PackUniformLayout.UniformType.VEC3, 16, 12));
+        Std140UniformPacker withExtras = Std140UniformPacker.buildStandard(
+                null, new ShaderFrameState(), extras);
+        assertEquals(List.of(), withExtras.unsuppliedUniforms());
+    }
+
     private static float floatAt(MemorySegment ubo, PackUniformLayout layout, String name) {
         return ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED,
                 layout.fieldNamed(name).orElseThrow().offsetBytes());
@@ -704,7 +749,10 @@ class PackUniformLayoutContractTest {
         assertEquals(0, bare.unsuppliedUniformCount());
     }
 
-    // bsl: census=78 writer=46 custom=17 refusal=15 initializer=0
+    // bsl: census=78 writer=47 custom=17 refusal=14 initializer=0
+    // (relativeEyePosition moved refusal -> writer-backed with the Euphoria
+    // S2 supply, 2026-12-16: the generated Euphoria pack reads the name, so
+    // the host supplies it - see the Complementary note below.)
     private static final Set<String> BSL_CENSUS = Set.of(
             "aspectRatio",
             "atlasSize",
@@ -820,6 +868,7 @@ class PackUniformLayoutContractTest {
             Map.entry("nightVision", 4),
             Map.entry("previousCameraPosition", 12),
             Map.entry("rainStrength", 4),
+            Map.entry("relativeEyePosition", 12),
             Map.entry("renderStage", 4),
             Map.entry("screenBrightness", 4),
             Map.entry("shadowModelView", 64),
@@ -873,8 +922,6 @@ class PackUniformLayoutContractTest {
                     "the host tracks no End-flash state to supply"),
             Map.entry("heightLimit",
                     "declared only by the DH/Voxy terrain program family, which is not compiled without DH/Voxy"),
-            Map.entry("relativeEyePosition",
-                    "the eye position relative to Voxy's render origin; Voxy is not integrated"),
             Map.entry("vxProj",
                     "Voxy supply; Voxy is not integrated, so no writer exists"),
             Map.entry("vxProjInv",
@@ -888,7 +935,13 @@ class PackUniformLayoutContractTest {
     // (deterministic scan of the extracted pack, PACK-UBO-FOLLOWUP-2026-11-30).
     private static final Map<String, InitializerDecl> BSL_INITIALIZER_DEFINED = Map.of();
 
-    // comp: census=95 writer=56 custom=22 refusal=15 initializer=2
+    // comp: census=95 writer=58 custom=22 refusal=13 initializer=2
+    // (eyePosition and relativeEyePosition moved refusal -> writer-backed
+    // with the Euphoria S2 supply, 2026-12-16: in base Complementary the
+    // first is a dead declaration and the second a Voxy-origin name, but the
+    // generated Euphoria pack reads both, so the host now supplies them -
+    // eyePosition as the camera's absolute world position and
+    // relativeEyePosition relative to the frame's integer block origin.)
     // (lightningBoltPosition moved refusal -> writer-backed with bundle L-H:
     // the feeder now tracks the live bolt, so the host does supply it.
     // isRightHanded (BSL) and playerLookVector (below) moved refusal ->
@@ -1008,6 +1061,7 @@ class PackUniformLayoutContractTest {
             Map.entry("entityId", 4),
             Map.entry("eyeAltitude", 4),
             Map.entry("eyeBrightness", 8),
+            Map.entry("eyePosition", 12),
             Map.entry("far", 4),
             Map.entry("fogColor", 12),
             Map.entry("frameCounter", 4),
@@ -1035,6 +1089,7 @@ class PackUniformLayoutContractTest {
             Map.entry("previousCameraPositionFract", 12),
             Map.entry("previousCameraPositionInt", 12),
             Map.entry("rainStrength", 4),
+            Map.entry("relativeEyePosition", 12),
             Map.entry("renderStage", 4),
             Map.entry("screenBrightness", 4),
             Map.entry("shadowModelView", 64),
@@ -1084,10 +1139,6 @@ class PackUniformLayoutContractTest {
                     "Distant Horizons supply; DH is not integrated, so no writer exists"),
             Map.entry("endFlashPosition",
                     "the host tracks no End-flash state to supply"),
-            Map.entry("eyePosition",
-                    "declared in the pack's central uniform file but never read by any program; the frame state carries no separate eye position"),
-            Map.entry("relativeEyePosition",
-                    "the eye position relative to Voxy's render origin; Voxy is not integrated"),
             Map.entry("velocity",
                     "declared in the pack's custom-uniform block but defined nowhere in the pack and never read as a uniform (the TAA reads of the name are locals)"),
             Map.entry("vxModelView",

@@ -39,6 +39,85 @@ public final class ShaderFrameState {
     public int worldDay = 0;
     public int moonPhase = 0;
     /**
+     * The smoothed day time in ticks, in [0, 24000): the value the packs'
+     * {@code worldTimeSmooth} uniform reads (Euphoria S2 supply, 2026-12-16).
+     * The feeder eases it toward the live day time along the shortest circular
+     * path (see {@link #smoothDayTimeTicks}), so a {@code /time set} jump or the
+     * midnight wrap does not snap the packs' time-of-day derivations the way
+     * the raw {@code worldTime % 24000} does. NaN until the feeder's first fill;
+     * the pack writers fall back to the raw day time while it is NaN, so a
+     * state no feeder ever touched still supplies the unsmoothed value.
+     */
+    public float worldTimeSmooth = Float.NaN;
+    /**
+     * The smoothed total world age in ticks: the packs' {@code worldAgeSmooth}
+     * uniform (Euphoria S2 supply, 2026-12-16). Eased toward
+     * {@code worldTime + partialTicks} by {@link #smoothAgeTicks} with no wrap;
+     * a discontinuity larger than a full day (a world switch, a large
+     * {@code /time add}) snaps instead of easing across the gap. NaN until the
+     * feeder's first fill, with the same raw-value fallback as
+     * {@link #worldTimeSmooth}.
+     */
+    public float worldAgeSmooth = Float.NaN;
+
+    /** Ticks in one Minecraft day; the wrap of the day-time cycle. */
+    public static final double DAY_TICKS = 24000.0;
+    /**
+     * The smoothing rate of the two smooth time supplies, per second: the
+     * eased value closes {@code 1 - exp(-rate * dt)} of the remaining gap per
+     * frame, a time constant of about a third of a second, so a time jump
+     * settles in roughly a second without a visible snap.
+     */
+    public static final double SMOOTH_TIME_RATE_PER_SECOND = 3.0;
+
+    /** The day time the {@code worldTimeSmooth} writer supplies: the eased value, or the raw day time while unfilled. */
+    public float worldTimeSmoothOrRaw() {
+        return Float.isNaN(worldTimeSmooth) ? (float) (worldTime % 24000L) : worldTimeSmooth;
+    }
+
+    /** The world age the {@code worldAgeSmooth} writer supplies: the eased value, or the raw total time while unfilled. */
+    public float worldAgeSmoothOrRaw() {
+        return Float.isNaN(worldAgeSmooth) ? (float) worldTime : worldAgeSmooth;
+    }
+
+    /**
+     * One smoothing step of the day time toward {@code targetTicks} (any real
+     * tick count; it is wrapped into the day first), along the shortest
+     * circular path: from 23990 toward 10 the value advances through the
+     * midnight wrap instead of sweeping backwards across the whole day. A NaN
+     * current value (never filled) or a non-positive dt snaps to the target.
+     */
+    public static float smoothDayTimeTicks(float current, double targetTicks, float dtSeconds) {
+        double target = ((targetTicks % DAY_TICKS) + DAY_TICKS) % DAY_TICKS;
+        if (Float.isNaN(current) || dtSeconds <= 0.0f) {
+            return (float) target;
+        }
+        double diff = target - current;
+        diff -= DAY_TICKS * Math.floor(diff / DAY_TICKS + 0.5);
+        double next = current + diff * smoothingAlpha(dtSeconds);
+        return (float) (((next % DAY_TICKS) + DAY_TICKS) % DAY_TICKS);
+    }
+
+    /**
+     * One smoothing step of the total world age toward {@code targetTicks},
+     * with no wrap. A gap larger than a full day is a discontinuity (a world
+     * switch or a large time jump), not a passage of time, and snaps.
+     */
+    public static float smoothAgeTicks(float current, double targetTicks, float dtSeconds) {
+        if (Float.isNaN(current) || dtSeconds <= 0.0f) {
+            return (float) targetTicks;
+        }
+        double diff = targetTicks - current;
+        if (Math.abs(diff) > DAY_TICKS) {
+            return (float) targetTicks;
+        }
+        return (float) (current + diff * smoothingAlpha(dtSeconds));
+    }
+
+    private static double smoothingAlpha(float dtSeconds) {
+        return 1.0 - Math.exp(-SMOOTH_TIME_RATE_PER_SECOND * dtSeconds);
+    }
+    /**
      * Numeric Minecraft dimension id of the live world (0 = overworld, -1 = nether, 1 = end,
      * modded ids). Not a pack uniform; carried so frame-level caches (e.g. S-4 shadow map
      * reuse) invalidate even across dimensions that share the same shaderpack folder.
@@ -313,6 +392,7 @@ public final class ShaderFrameState {
         c.viewWidth = viewWidth; c.viewHeight = viewHeight;
         c.atlasWidth = atlasWidth; c.atlasHeight = atlasHeight;
         c.worldTime = worldTime; c.worldDay = worldDay; c.moonPhase = moonPhase;
+        c.worldTimeSmooth = worldTimeSmooth; c.worldAgeSmooth = worldAgeSmooth;
         c.dimensionId = dimensionId;
         c.sunAngle = sunAngle; c.shadowAngle = shadowAngle; c.skyAngle = skyAngle;
         c.celestialAngle = celestialAngle;
