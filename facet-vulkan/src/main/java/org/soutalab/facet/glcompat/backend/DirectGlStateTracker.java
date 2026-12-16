@@ -522,6 +522,11 @@ public final class DirectGlStateTracker {
             // in the household ledger, like the blend and cull outcomes above.
             raster.frontFace(this.frontFaceMode);
             raster.polygonOffset(this.polygonOffsetFactor, this.polygonOffsetUnits);
+            // The polygon mode's write-back sibling (#1822): an excursion that moved
+            // glPolygonMode through the GLSM face leaves its outcome in the ledger Lane 2
+            // captures from, front and back apart. Value-guarded in the ledger.
+            raster.polygonMode(0x0404, this.polygonMode);
+            raster.polygonMode(0x0405, this.polygonModeBack);
             // #1541 / #1130: Write back lighting enable toggles left by a Lane 3 excursion so
             // subsequent Lane 2 draws see the exact lighting state the mod left behind.
             Lane2ImmediateState immediateOut = mirror.immediate();
