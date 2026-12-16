@@ -322,11 +322,52 @@ final class DirectGlResourceStore {
 
     /** Converts one level's pixels to the RGBA8 shape the sink's texture table carries. */
     ByteBuffer toRgba(int width, int height, int format, int type, ByteBuffer pixels) {
+        return toRgba(width, height, format, type, pixels, GL_RGBA);
+    }
+
+    /**
+     * As {@link #toRgba(int, int, int, int, ByteBuffer)}, with the texture's internal
+     * format: when that format has no alpha channel, GL samples alpha as 1.0 no matter
+     * what the upload's fourth byte holds, so the converted alpha is forced opaque.
+     * Before issue #1880 the conversion never saw the internal format and copied the
+     * upload's alpha byte verbatim on every path: a texture specified with a no-alpha
+     * internal format whose (four-component) upload left its alpha byte at ~0 - Xaero's
+     * map tiles, uploaded GL_BGRA / GL_UNSIGNED_INT_8_8_8_8 - landed in the RGBA8 mirror
+     * with alpha ~0 and blended to the black background, while real GL would have shown
+     * it fully opaque.
+     */
+    ByteBuffer toRgba(int width, int height, int format, int type, ByteBuffer pixels,
+                      int internalFormat) {
         if (pixels == null) {
             return null;
         }
         ByteBuffer src = unpackRows(pixels.duplicate(), width, height, format, type);
-        return convertToRgba8(width * height, format, type, src);
+        ByteBuffer rgba = convertToRgba8(width * height, format, type, src);
+        if (rgba != null && internalFormatHasNoAlpha(internalFormat)) {
+            forceOpaqueAlpha(rgba, width * height);
+        }
+        return rgba;
+    }
+
+    /** Whether a GL internal format carries no alpha channel (sampled alpha is 1.0). */
+    static boolean internalFormatHasNoAlpha(int internalFormat) {
+        return switch (internalFormat) {
+            case GL_RGB, GL_RED, GL_RG, 0x1909 /* GL_LUMINANCE */,
+                 0x8051 /* GL_RGB8 */, 0x8229 /* GL_R8 */, 0x822B /* GL_RG8 */,
+                 0x8C40 /* GL_SRGB */, 0x8C41 /* GL_SRGB8 */,
+                 0x881B /* GL_RGB16F */, 0x8815 /* GL_RGB32F */,
+                 0x8C3A /* GL_R11F_G11F_B10F */, 0x8D8F /* GL_RGB9_E5 */ -> true;
+            default -> false;
+        };
+    }
+
+    /** Sets every converted pixel's alpha byte to 0xFF, in place. */
+    private static void forceOpaqueAlpha(ByteBuffer rgba, int count) {
+        int base = rgba.position();
+        int limit = Math.min(rgba.limit(), base + count * 4);
+        for (int at = base + 3; at < limit; at += 4) {
+            rgba.put(at, (byte) 0xFF);
+        }
     }
 
     /**
@@ -335,16 +376,29 @@ final class DirectGlResourceStore {
      * once - the conversion is per-pixel, so a tightly packed volume converts exactly
      * like one tall image. A depth of 1 is the 2D path itself.
      */
+    /** The internal format the volume conversion in flight belongs to (issue #1880). */
+    private int volumeInternalFormat = GL_RGBA;
+
     ByteBuffer toRgbaVolume(int width, int height, int depth, int format, int type,
                             ByteBuffer pixels) {
+        return toRgbaVolume(width, height, depth, format, type, pixels, GL_RGBA);
+    }
+
+    ByteBuffer toRgbaVolume(int width, int height, int depth, int format, int type,
+                            ByteBuffer pixels, int internalFormat) {
         if (pixels == null) {
             return null;
         }
         if (depth <= 1) {
-            return toRgba(width, height, format, type, pixels);
+            return toRgba(width, height, format, type, pixels, internalFormat);
         }
+        this.volumeInternalFormat = internalFormat;
         ByteBuffer tight = unpackVolume(pixels.duplicate(), width, height, depth, format, type);
-        return convertToRgba8(width * height * depth, format, type, tight);
+        ByteBuffer rgba = convertToRgba8(width * height * depth, format, type, tight);
+        if (rgba != null && internalFormatHasNoAlpha(volumeInternalFormat)) {
+            forceOpaqueAlpha(rgba, width * height * depth);
+        }
+        return rgba;
     }
 
     /** The per-pixel conversion half of {@link #toRgba}: {@code src} is already tightly packed. */
@@ -455,7 +509,8 @@ final class DirectGlResourceStore {
             ensureSinkTextureShape(textureId, rec);
         }
         if (rec.sinkCreated && pixels != null) {
-            ByteBuffer rgba = toRgba(width, height, format, type, pixels);
+            ByteBuffer rgba = toRgba(width, height, format, type, pixels,
+                    level == 0 ? internalFormat : rec.internalFormat);
             if (rgba != null) {
                 this.shell.sink().textureOps().writeTexture(rec.sinkId, level, 0, 0, width, height,
                         MemorySegment.ofBuffer(rgba));
@@ -585,7 +640,7 @@ final class DirectGlResourceStore {
         if (rec == null || this.shell.sink() == null || !rec.sinkCreated || pixels == null) {
             return;
         }
-        ByteBuffer rgba = toRgba(width, height, format, type, pixels);
+        ByteBuffer rgba = toRgba(width, height, format, type, pixels, rec.internalFormat);
         if (rgba != null) {
             this.shell.sink().textureOps().writeTexture(rec.sinkId, level, x, y, width, height,
                     MemorySegment.ofBuffer(rgba));
@@ -823,7 +878,7 @@ final class DirectGlResourceStore {
                     + " does not exist is dropped");
             return;
         }
-        ByteBuffer rgba = toRgbaVolume(width, height, depth, format, type, pixels);
+        ByteBuffer rgba = toRgbaVolume(width, height, depth, format, type, pixels, rec.internalFormat);
         if (rgba != null) {
             this.shell.sink().textureOps().uploadTextureRegion(rec.sinkId,
                     new TextureRegion(level, 0, 0, 0, width, height, depth),
@@ -848,7 +903,7 @@ final class DirectGlResourceStore {
                     + " sampled image is dropped");
             return;
         }
-        ByteBuffer rgba = toRgbaVolume(width, height, depth, format, type, pixels);
+        ByteBuffer rgba = toRgbaVolume(width, height, depth, format, type, pixels, rec.internalFormat);
         if (rgba != null) {
             this.shell.sink().textureOps().uploadTextureRegion(rec.sinkId,
                     new TextureRegion(level, x, y, z, width, height, depth),
