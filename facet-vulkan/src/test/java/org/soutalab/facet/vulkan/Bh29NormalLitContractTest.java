@@ -118,7 +118,10 @@ class Bh29NormalLitContractTest {
     void standardStateLightingSeatIsStateIndexEight() {
         int[] lit = Lane2ImmediateRecorder.facet$immediateStandardState(1, true, false, false, true);
         int[] unlit = Lane2ImmediateRecorder.facet$immediateStandardState(1, true, false, false, false);
-        assertEquals(16, lit.length);
+        // Seventeen slots since #1822 appended the polygon-mode slot at index 16; the standard
+        // state's signature never sets it, so it encodes FILL for both the lit and unlit forms.
+        assertEquals(17, lit.length);
+        assertEquals(VulkanPolygonModeState.FILL, lit[16], "the standard state fills at state[16]");
         assertEquals(1, lit[8], "the lit standard carries lighting at state[8]");
         assertEquals(0, unlit[8]);
         for (int i = 0; i < lit.length; i++) {
