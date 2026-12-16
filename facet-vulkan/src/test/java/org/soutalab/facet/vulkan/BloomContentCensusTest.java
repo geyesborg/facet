@@ -57,6 +57,35 @@ class BloomContentCensusTest {
     }
 
     @Test
+    void latchIsConsumedOnceAndCarriesBothImages() {
+        BloomContentCensus.resetLatchForTest();
+        BloomContentCensus.latch(0xB100L, 512, 512, 0xAA11L, 1920, 1080);
+        BloomContentCensus.Latch taken = BloomContentCensus.takeLatch();
+        org.junit.jupiter.api.Assertions.assertNotNull(taken);
+        assertEquals(0xB100L, taken.bloomImage());
+        assertEquals(512, taken.bloomWidth());
+        assertEquals(0xAA11L, taken.mainImage());
+        assertEquals(1920, taken.mainWidth());
+        assertEquals(1080, taken.mainHeight());
+        assertNull(BloomContentCensus.takeLatch(), "a consumed latch must not be read twice");
+        BloomContentCensus.resetLatchForTest();
+    }
+
+    @Test
+    void latchBudgetCapsPairsAtHalfTheReadLimit() {
+        BloomContentCensus.resetLatchForTest();
+        int pairs = BloomContentCensus.DEFAULT_LIMIT / 2;
+        for (int i = 0; i < pairs; i++) {
+            BloomContentCensus.latch(0x1L, 64, 64, 0x2L, 64, 64);
+            org.junit.jupiter.api.Assertions.assertNotNull(BloomContentCensus.takeLatch(),
+                    "pair " + i + " is within budget");
+        }
+        BloomContentCensus.latch(0x1L, 64, 64, 0x2L, 64, 64);
+        assertNull(BloomContentCensus.takeLatch(), "budget exhausted: no further pair may be reserved");
+        BloomContentCensus.resetLatchForTest();
+    }
+
+    @Test
     void lineNamesSeatImageAndLitFraction() {
         BloomContentCensus.Census c = BloomContentCensus.compute(new int[] {0xFF804020});
         String line = BloomContentCensus.formatLine(7L, "bloom", 0x1234L, c);

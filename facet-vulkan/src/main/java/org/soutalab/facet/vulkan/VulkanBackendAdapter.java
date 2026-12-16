@@ -2287,7 +2287,55 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     public boolean facet$presentFrame() {
-        return this.presentSwapchain.facet$presentFrame();
+        boolean presented = this.presentSwapchain.facet$presentFrame();
+        if (presented) {
+            facet$bloomContentReadSeat();
+        }
+        return presented;
+    }
+
+    /**
+     * Content-census read seat (#1560 second stage, q-facet-v040-1980): after a
+     * successful present, consume the pair the sink seat latched and read the
+     * centre rectangle of each image through the frame-boundary readback,
+     * printing one FACET_BLOOM_CONTENT line per image. Every failure is
+     * recorded as a line of its own and never propagates into the present path.
+     * Flag OFF (or nothing latched) returns immediately.
+     */
+    private void facet$bloomContentReadSeat() {
+        if (!BloomContentCensus.isEnabled()) {
+            return;
+        }
+        BloomContentCensus.Latch latch = BloomContentCensus.takeLatch();
+        if (latch == null) {
+            return;
+        }
+        facet$bloomContentReadOne(latch, "bloom", latch.bloomImage(), latch.bloomWidth(), latch.bloomHeight());
+        facet$bloomContentReadOne(latch, "main", latch.mainImage(), latch.mainWidth(), latch.mainHeight());
+    }
+
+    private void facet$bloomContentReadOne(BloomContentCensus.Latch latch, String seat,
+            long image, int width, int height) {
+        BloomContentCensus.Census empty = BloomContentCensus.compute(null);
+        try {
+            int[] rect = BloomContentCensus.centreRect(width, height);
+            if (rect == null || image == 0L) {
+                System.out.println(BloomContentCensus.formatLine(latch.frame(), seat, image, empty)
+                        + " read=skipped-no-extent");
+                return;
+            }
+            int[] pixels = facet$readImageRectangle(image, rect[0], rect[1], rect[2], rect[3]);
+            if (pixels == null) {
+                System.out.println(BloomContentCensus.formatLine(latch.frame(), seat, image, empty)
+                        + " read=null");
+                return;
+            }
+            System.out.println(BloomContentCensus.formatLine(latch.frame(), seat, image,
+                    BloomContentCensus.compute(pixels)));
+        } catch (Throwable failure) {
+            System.out.println(BloomContentCensus.formatLine(latch.frame(), seat, image, empty)
+                    + " read=failed:" + failure.getClass().getSimpleName());
+        }
     }
 
     public void facet$pollEvents() {

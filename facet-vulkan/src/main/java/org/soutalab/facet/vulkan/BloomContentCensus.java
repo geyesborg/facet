@@ -59,6 +59,49 @@ public final class BloomContentCensus {
         return org.soutalab.facet.core.DebugProps.bool(PROPERTY);
     }
 
+    // ---- Latch: the sink seat records handles/extents mid-draw; the read seat
+    // consumes the pair at the next frame boundary. Static because the sink
+    // holds no adapter reference. Budget: each takeLatch reserves 2 of the
+    // DEFAULT_LIMIT reads (one per image); a latch that cannot be fully
+    // reserved is dropped rather than half-read.
+
+    private static Latch latched;
+    private static int readsReserved;
+    private static long latchFrames;
+
+    /** One latched image pair: the drawFboColor0 image and the main colour image, with extents. */
+    public record Latch(long frame, long bloomImage, int bloomWidth, int bloomHeight,
+                        long mainImage, int mainWidth, int mainHeight) {
+    }
+
+    /** Records the latest pair seen at the sink seat (last writer wins). */
+    public static synchronized void latch(long bloomImage, int bloomWidth, int bloomHeight,
+                                          long mainImage, int mainWidth, int mainHeight) {
+        latched = new Latch(0L, bloomImage, bloomWidth, bloomHeight, mainImage, mainWidth, mainHeight);
+    }
+
+    /**
+     * Consumes the latched pair, reserving 2 reads of the run budget.
+     * Returns null when nothing is latched or the budget cannot cover both reads.
+     */
+    public static synchronized Latch takeLatch() {
+        if (latched == null || readsReserved + 2 > DEFAULT_LIMIT) {
+            return null;
+        }
+        readsReserved += 2;
+        Latch taken = latched;
+        latched = null;
+        return new Latch(++latchFrames, taken.bloomImage(), taken.bloomWidth(), taken.bloomHeight(),
+                taken.mainImage(), taken.mainWidth(), taken.mainHeight());
+    }
+
+    /** Test-only reset of the latch state and budget. */
+    static synchronized void resetLatchForTest() {
+        latched = null;
+        readsReserved = 0;
+        latchFrames = 0L;
+    }
+
     /** Immutable census over one ARGB rectangle. */
     public static final class Census {
         public final int pixels;
