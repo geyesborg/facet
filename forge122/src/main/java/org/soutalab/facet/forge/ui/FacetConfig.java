@@ -309,6 +309,16 @@ public class FacetConfig {
          * the swapchain is created, through EngineSettingsBridge.
          */
         public int swapchainImages = 3;
+
+        /**
+         * Which physical GPU Facet renders on (issue #1881): "auto" (deterministic
+         * ranking: discrete before integrated, never enumeration order), "discrete",
+         * "integrated", a device-name substring, or a device UUID. Consumed by
+         * VulkanContext's device selection through EngineSettingsBridge; a change
+         * applies on the next start. An unmatched value falls back to "auto" with a
+         * warning in the log.
+         */
+        public String gpuDevice = "auto";
     }
 
     public static class TerrainSettings {
@@ -572,6 +582,9 @@ public class FacetConfig {
             config.presentation.presentMode = PresentMode.VSYNC;
         }
         config.presentation.swapchainImages = clamp(config.presentation.swapchainImages, 2, 4);
+        if (config.presentation.gpuDevice == null || config.presentation.gpuDevice.isBlank()) {
+            config.presentation.gpuDevice = "auto";
+        }
         if (config.advanced.uploadBudget == null) {
             config.advanced.uploadBudget = UploadBudget.AUTO;
         }

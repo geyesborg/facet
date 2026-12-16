@@ -32,6 +32,7 @@ public final class EngineSettingsBridge {
     public static void applyAll(FacetConfig config) {
         applyPresentMode(config);
         applySwapchainImages(config);
+        applyGpuDevice(config);
         applyUploadBudget(config);
         applyRecordsRing(config);
         applyPacing(config);
@@ -89,6 +90,11 @@ public final class EngineSettingsBridge {
             case UNSYNCED -> VulkanSwapchain.PRESENT_IMMEDIATE;
         };
         VulkanSwapchain.setPresentModeRequested(vkMode);
+    }
+
+    /** Physical-device preference (issue #1881): auto/discrete/integrated/name/UUID. */
+    public static void applyGpuDevice(FacetConfig config) {
+        VulkanContext.setGpuDevicePreference(config.presentation.gpuDevice);
     }
 
     /** Preferred swapchain image count. */
