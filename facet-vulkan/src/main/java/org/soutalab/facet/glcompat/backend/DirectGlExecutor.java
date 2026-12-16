@@ -1632,8 +1632,10 @@ public final class DirectGlExecutor {
     public void objectLabel(int identifier, int name, CharSequence label) {}
 
     public void polygonOffsetClamp(float factor, float units, float clamp) {
-        // EXT_polygon_offset_clamp: the clamp is accepted and ignored (the tracked
-        // polygon offset itself is unaffected), counted instead of thrown (#439).
+        // EXT_polygon_offset_clamp sets factor/units too; dropping them left the
+        // tracked offset stale while GLSM reported the new values (#1822). Forward
+        // factor/units; only the clamp is ignored, counted instead of thrown (#439).
+        this.runtime.stateTracker.polygonOffset(factor, units);
         DirectGlRefusalCensus.note(DirectGlRefusalCensus.Reason.UNSUPPORTED_FEATURE,
                 "polygonOffsetClamp ignored (offset clamp is not served)");
     }
