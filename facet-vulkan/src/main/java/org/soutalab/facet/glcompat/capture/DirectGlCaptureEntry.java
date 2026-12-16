@@ -1500,7 +1500,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // reads - this route never reaches the executor mirror the GLSM front writes it through.
             case 0x0B90: NativeRasterState.current().stencilTestEnabled(enabled);
                 Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
-            case 0x0BF2: Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
+            // #1822: GL_COLOR_LOGIC_OP also lands in the native record Lane 2's group capture
+            // reads, the GL_STENCIL_TEST dual-write above.
+            case 0x0BF2: NativeRasterState.current().logicOpEnabled(enabled);
+                Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
             case 0x0C11: NativeRasterState.current().noteScissorToggle();
                 NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
