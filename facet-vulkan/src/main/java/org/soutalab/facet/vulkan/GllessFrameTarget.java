@@ -1250,9 +1250,26 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * be applied to it - {@link #applyGameClears} records its clear in the attachment layout, so a window that skips
      * the acquire must not be one that carries a clear. The answer is read before the window records, because the
      * release has to make the same decision.
+     * <p>
+     * The waiting clear is not only the stub's: a main clear latched at a framebuffer change sits in the GLSM clear
+     * table with the stub already empty, and on the replay worker it is the installed override. Both are applied by
+     * the same {@link #applyGameClears}, so both keep the acquire - read through {@link #mainClearLatched()}, the
+     * same reading {@link #mainClearWaiting()} makes, so a waiting main clear always keeps the acquire. The stub term
+     * stays the whole pending mask, whoever owns it: this answer may be wider than {@link #mainClearWaiting()}, never
+     * narrower.
      */
     public boolean frameImageAcquireNeeded() {
-        return this.neverCleared || FramebufferClearState.current().hasPending();
+        return facet$frameImageAcquireNeeded(this.neverCleared, FramebufferClearState.current().hasPending(),
+                mainClearLatched());
+    }
+
+    /**
+     * {@return whether the acquire has to move the frame image}, from its three reasons: the image was never
+     * cleared, the stub holds a clear (of any framebuffer), or a main clear is latched for this image. Pure.
+     */
+    static boolean facet$frameImageAcquireNeeded(boolean neverCleared, boolean stubPending,
+                                                 boolean mainClearLatched) {
+        return neverCleared || stubPending || mainClearLatched;
     }
 
     private GlsmFrameState.PendingClear replayGlsmClearOverride;
@@ -1280,13 +1297,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     /** {@return whether a {@code glClear} of this image was issued, or latched, and not recorded yet}. */
     boolean mainClearWaiting() {
+        return this.neverCleared || FramebufferClearState.current().pendingBelongsToMain() || mainClearLatched();
+    }
+
+    /**
+     * {@return whether a main clear is latched for this image}: the override installed for the replay worker on the
+     * thread that installed it, the GLSM clear table's record under the frame identity everywhere else - the same
+     * source {@link #applyGameClears} takes the latch from on that thread.
+     */
+    private boolean mainClearLatched() {
         if (Thread.currentThread() == this.replayGlsmClearThread) {
-            return this.neverCleared || FramebufferClearState.current().pendingBelongsToMain()
-                    || this.replayGlsmClearOverride != null;
+            return this.replayGlsmClearOverride != null;
         }
-        return this.neverCleared || FramebufferClearState.current().pendingBelongsToMain()
-                || this.glsmFrameState != null
-                        && this.glsmFrameState.clearState().hasPending(this.glsmFrameIdentity.getAsLong());
+        return this.glsmFrameState != null
+                && this.glsmFrameState.clearState().hasPending(this.glsmFrameIdentity.getAsLong());
     }
 
     /**
