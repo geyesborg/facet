@@ -104,6 +104,8 @@ public final class VanillaLane2FastPath {
         public final float blendColorG;
         public final float blendColorB;
         public final float blendColorA;
+        /** The GL stencil state the batch was offered under (#1822), beside the blend colour. */
+        public final org.soutalab.facet.vulkan.Lane2StencilState stencil;
         public final float pointSize;
         public final float lineWidth;
         public final long target;
@@ -120,6 +122,27 @@ public final class VanillaLane2FastPath {
                 boolean polygonOffsetEnabled, float polygonOffsetFactor, float polygonOffsetUnits,
                 int blendSrc, int blendDst, float blendColorR, float blendColorG,
                 float blendColorB, float blendColorA, float pointSize, float lineWidth,
+                long target, long viewportKey, int[] viewportValues, boolean preTransformed) {
+            this(stateKey, state, texture, textureImage, projection, modelView, bakeModelView, clipDepthMode,
+                    fog, texMatrix, color, combineColor, unit1Tint, lightParams, lightGeneration,
+                    lightmapCoords, scissorBox, scissorEnabled,
+                    polygonOffsetEnabled, polygonOffsetFactor, polygonOffsetUnits,
+                    blendSrc, blendDst, blendColorR, blendColorG, blendColorB, blendColorA,
+                    org.soutalab.facet.vulkan.Lane2StencilState.DISABLED, pointSize, lineWidth,
+                    target, viewportKey, viewportValues, preTransformed);
+        }
+
+        /** The full form; the one above is a stencil-off capture (#1822). */
+        public StateSnapshot(long stateKey, int[] state, int texture,
+                org.soutalab.facet.vulkan.VulkanGlTexture textureImage,
+                float[] projection, float[] modelView, float[] bakeModelView, int clipDepthMode,
+                float[] fog, float[] texMatrix, float[] color, float[] combineColor,
+                float[] unit1Tint, float[] lightParams, long lightGeneration,
+                float[] lightmapCoords, int[] scissorBox, boolean scissorEnabled,
+                boolean polygonOffsetEnabled, float polygonOffsetFactor, float polygonOffsetUnits,
+                int blendSrc, int blendDst, float blendColorR, float blendColorG,
+                float blendColorB, float blendColorA,
+                org.soutalab.facet.vulkan.Lane2StencilState stencil, float pointSize, float lineWidth,
                 long target, long viewportKey, int[] viewportValues, boolean preTransformed) {
             this.stateKey = stateKey;
             this.state = state;
@@ -148,6 +171,7 @@ public final class VanillaLane2FastPath {
             this.blendColorG = blendColorG;
             this.blendColorB = blendColorB;
             this.blendColorA = blendColorA;
+            this.stencil = stencil;
             this.pointSize = pointSize;
             this.lineWidth = lineWidth;
             this.target = target;
