@@ -119,6 +119,9 @@ public final class VulkanSwapchain {
      * deleted on that path, so the flag cannot travel on it.
      */
     private boolean creationAwaitingSurfaceSize;
+    /** Whether the latest creation attempt met VK_ERROR_FORMAT_NOT_SUPPORTED from vkCreateSwapchainKHR (issue #1881). */
+    private boolean creationFormatNotSupported;
+
     /** Whether the latest creation attempt met VK_ERROR_SURFACE_LOST_KHR from vkCreateSwapchainKHR (issue #950). */
     private boolean creationSurfaceLost;
     /** What the surface reported at the last creation attempt, and how the request differs from it (BH-18). */
@@ -1089,6 +1092,15 @@ public final class VulkanSwapchain {
          * against re-read handles before letting it stand as a refusal.
          */
         public boolean presentUnsupported;
+        /**
+         * Set when vkCreateSwapchainKHR answered VK_ERROR_FORMAT_NOT_SUPPORTED (-11, issue #1881).
+         * Unlike the waits above this is a refusal, but a deterministic one: the selected device
+         * cannot create a swapchain for this surface with any offered format, so re-entering the
+         * identical creation on the same device can never land. The caller routes it to the
+         * escalation's short format bound instead of the general refusal run, so bring-up stops
+         * with the device named as the problem instead of retrying until the general limit.
+         */
+        public boolean formatNotSupported;
     }
 
     /**
@@ -1811,6 +1823,9 @@ public final class VulkanSwapchain {
                 }
                 if (swapchain.creationSurfaceLost) {
                     outcome.surfaceLost = true;
+                }
+                if (swapchain.creationFormatNotSupported) {
+                    outcome.formatNotSupported = true;
                 }
                 swapchain.delete();
                 return null;
@@ -4586,6 +4601,12 @@ public final class VulkanSwapchain {
                 // Issue #950: classified on the outcome so create() retries once from re-read
                 // native handles and the backend treats a repeat as a wait, not a refusal.
                 this.creationSurfaceLost = true;
+            }
+            if (result == VK_ERROR_FORMAT_NOT_SUPPORTED) {
+                // Issue #1881: classified on the outcome so the backend bounds this refusal
+                // separately - the answer is a property of the selected device and this surface,
+                // not a transient state the next present can outwait.
+                this.creationFormatNotSupported = true;
             }
             if (result != VK_SUCCESS) {
                 reasons.add("vkCreateSwapchainKHR returned " + result + " (formats " + availableFormats + ") ["

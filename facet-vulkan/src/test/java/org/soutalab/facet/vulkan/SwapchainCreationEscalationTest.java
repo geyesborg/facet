@@ -67,6 +67,55 @@ class SwapchainCreationEscalationTest {
     }
 
     @Test
+    void formatRefusalsReachTheEscalationAtTheShortBoundNotTheGeneralOne() {
+        // Issue #1881: a -11 answer is deterministic for the selected device and surface, so the
+        // run must stop after a few identical attempts - far below the general limit the incident
+        // burned through 188 times.
+        SwapchainCreationEscalation escalation = new SwapchainCreationEscalation();
+        for (int i = 0; i < SwapchainCreationEscalation.FORMAT_FAILURE_LIMIT - 1; i++) {
+            escalation.recordFormatRefusal("vkCreateSwapchainKHR returned -11, attempt " + i);
+        }
+        assertFalse(escalation.escalationDue());
+        assertFalse(escalation.formatEscalationDue());
+        escalation.recordFormatRefusal("vkCreateSwapchainKHR returned -11, final attempt");
+        assertEquals(SwapchainCreationEscalation.FORMAT_FAILURE_LIMIT, escalation.consecutiveFormatRefusals());
+        assertTrue(escalation.formatEscalationDue());
+        assertTrue(escalation.escalationDue());
+    }
+
+    @Test
+    void formatRefusalsDoNotInflateTheGeneralRun() {
+        SwapchainCreationEscalation escalation = new SwapchainCreationEscalation();
+        escalation.recordFormatRefusal("vkCreateSwapchainKHR returned -11");
+        assertEquals(0, escalation.consecutiveRefusals());
+        assertEquals(1, escalation.consecutiveFormatRefusals());
+        assertEquals("vkCreateSwapchainKHR returned -11", escalation.lastRefusal());
+    }
+
+    @Test
+    void aSuccessResetsTheFormatRunToo() {
+        SwapchainCreationEscalation escalation = new SwapchainCreationEscalation();
+        for (int i = 0; i < SwapchainCreationEscalation.FORMAT_FAILURE_LIMIT - 1; i++) {
+            escalation.recordFormatRefusal("vkCreateSwapchainKHR returned -11, run one " + i);
+        }
+        escalation.recordSuccess();
+        assertEquals(0, escalation.consecutiveFormatRefusals());
+        for (int i = 0; i < SwapchainCreationEscalation.FORMAT_FAILURE_LIMIT - 1; i++) {
+            escalation.recordFormatRefusal("vkCreateSwapchainKHR returned -11, run two " + i);
+        }
+        assertFalse(escalation.escalationDue());
+        escalation.recordFormatRefusal("vkCreateSwapchainKHR returned -11, run two completes");
+        assertTrue(escalation.formatEscalationDue());
+    }
+
+    @Test
+    void theFormatLimitIsThree() {
+        // The bound is the design's statement that an identical -11 cannot turn into a success by
+        // repetition; pin the constant so a silent retune cannot reopen the unbounded retry.
+        assertEquals(3, SwapchainCreationEscalation.FORMAT_FAILURE_LIMIT);
+    }
+
+    @Test
     void theLimitIsOneHundredTwenty() {
         // The number is the design's conversion of the renderer path's bounded retry window into
         // unthrottled per-present attempts; a silent retune would change when a black window becomes a

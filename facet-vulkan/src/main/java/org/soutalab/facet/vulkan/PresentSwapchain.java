@@ -463,7 +463,15 @@ final class PresentSwapchain {
             // size) attempted nothing, so they never reach the latch. The refusal is latched with its
             // reasons for the escalation the swap point polls; the recording is all that changes here -
             // the skip this returns for is counted and reported exactly as before.
-            funnel.swapchainCreationEscalation.recordRefusal(reasons.toString());
+            if (creationOutcome.formatNotSupported) {
+                // Issue #1881: a -11 refusal is deterministic for this device and surface, so it
+                // feeds the escalation's short format bound instead of the general run - bring-up
+                // stops after a few identical attempts with the device named, rather than retrying
+                // the same create-info until the general limit (188 retries in the incident).
+                funnel.swapchainCreationEscalation.recordFormatRefusal(reasons.toString());
+            } else {
+                funnel.swapchainCreationEscalation.recordRefusal(reasons.toString());
+            }
             if (!funnel.pendingPresentedDumps.isEmpty()) {
                 // Not dropped: the request stays held and is named, so the next creation attempt can still serve it and
                 // a leg can tell "no frame was presented" from "the request was thrown away".
@@ -501,6 +509,20 @@ final class PresentSwapchain {
     public String facet$swapchainCreationFailure() {
         if (!funnel.swapchainCreationEscalation.escalationDue()) {
             return null;
+        }
+        if (funnel.swapchainCreationEscalation.formatEscalationDue()) {
+            // Issue #1881: the -11 run gets its own line because the remedy is different - not a
+            // driver check in the abstract, but the device selection itself: the selected GPU
+            // refused every offered format for this window's surface, and retrying it cannot
+            // change that, so the user is pointed at the pin that overrides the selection.
+            return "Facet could not create the Vulkan swapchain on the selected graphics device: "
+                    + "vkCreateSwapchainKHR returned VK_ERROR_FORMAT_NOT_SUPPORTED (-11) on "
+                    + funnel.swapchainCreationEscalation.consecutiveFormatRefusals()
+                    + " consecutive bring-up attempts, and retrying the same device cannot change "
+                    + "that answer. Last failure: " + funnel.swapchainCreationEscalation.lastRefusal()
+                    + ". If this machine has more than one GPU, set presentation.gpu_device in the "
+                    + "Facet config to the GPU that drives this display (a restart is required), "
+                    + "or update the graphics driver.";
         }
         return "Facet could not create the Vulkan swapchain after "
                 + funnel.swapchainCreationEscalation.consecutiveRefusals()
