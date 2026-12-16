@@ -1906,16 +1906,17 @@ public final class VulkanTextureRegistry {
             out.position(0).limit(w * h * 4);
             return out;
         }
+        boolean opaqueIntRgb = false;
         if (dataBuffer instanceof java.awt.image.DataBufferInt intBuffer
                 && (image.getType() == java.awt.image.BufferedImage.TYPE_INT_ARGB
-                        || image.getType() == java.awt.image.BufferedImage.TYPE_INT_ARGB_PRE)
+                        || image.getType() == java.awt.image.BufferedImage.TYPE_INT_RGB)
                 && raster.getMinX() == 0 && raster.getMinY() == 0
                 && raster.getWidth() == w && raster.getHeight() == h) {
-            // The game's textures are TYPE_INT_ARGB, so their pixels are already an int[] of ARGB words and the AWT
-            // colour-model conversion is pure overhead: the JFR of the world window put BufferedImage.getRGB and
-            // DirectColorModel.getRGB at the top of the client thread (55 and 30 samples) - more than the terrain
-            // pass and the flush together. Reading the backing array is the same pixels without that conversion.
+            // TYPE_INT_ARGB holds straight non-premultiplied ARGB words and TYPE_INT_RGB holds opaque RGB words.
+            // TYPE_INT_ARGB_PRE is intentionally excluded so premultiplied mod images fall through to image.getRGB()
+            // and get un-premultiplied identically to vanilla TextureUtil.uploadTextureImageAllocate (#1879).
             pixels = intBuffer.getData();
+            opaqueIntRgb = image.getType() == java.awt.image.BufferedImage.TYPE_INT_RGB;
         } else {
             pixels = new int[w * h];
             image.getRGB(0, 0, w, h, pixels, 0, w);
@@ -1924,11 +1925,19 @@ public final class VulkanTextureRegistry {
         // 4096x4224 font atlas) or a DirectIntBufferU wrapper.
         long address = org.lwjgl.system.MemoryUtil.memAddress(out);
         int count = Math.min(w * h, pixels.length);
-        for (int pixel = 0; pixel < count; pixel++) {
-            int argb = pixels[pixel];
-            // Little-endian int order in memory is r,g,b,a, so the byte that lands first is the red one.
-            int rgbaWord = (argb & 0xFF00FF00) | ((argb >>> 16) & 0xFF) | ((argb & 0xFF) << 16);
-            org.lwjgl.system.MemoryUtil.memPutInt(address + (long) pixel * 4L, rgbaWord);
+        if (opaqueIntRgb) {
+            for (int pixel = 0; pixel < count; pixel++) {
+                int argb = pixels[pixel];
+                int rgbaWord = 0xFF000000 | (argb & 0x0000FF00) | ((argb >>> 16) & 0xFF) | ((argb & 0xFF) << 16);
+                org.lwjgl.system.MemoryUtil.memPutInt(address + (long) pixel * 4L, rgbaWord);
+            }
+        } else {
+            for (int pixel = 0; pixel < count; pixel++) {
+                int argb = pixels[pixel];
+                // Little-endian int order in memory is r,g,b,a, so the byte that lands first is the red one.
+                int rgbaWord = (argb & 0xFF00FF00) | ((argb >>> 16) & 0xFF) | ((argb & 0xFF) << 16);
+                org.lwjgl.system.MemoryUtil.memPutInt(address + (long) pixel * 4L, rgbaWord);
+            }
         }
         out.position(0).limit(w * h * 4);
         return out;

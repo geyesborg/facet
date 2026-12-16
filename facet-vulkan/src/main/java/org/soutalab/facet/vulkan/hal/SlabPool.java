@@ -206,12 +206,12 @@ public final class SlabPool {
     }
 
     /** Cumulative allocations served by slabs of the given band, cap-fallback serves included. */
-    public long bandServeCount(int band) {
+    public synchronized long bandServeCount(int band) {
         return this.bandServes[band];
     }
 
     /** The per-band serve counts as summary text: {@code small:N,medium:N,large:N,chunk:N}. */
-    public String bandServeSummary() {
+    public synchronized String bandServeSummary() {
         return "small:" + this.bandServes[BAND_SMALL]
                 + ",medium:" + this.bandServes[BAND_MEDIUM]
                 + ",large:" + this.bandServes[BAND_LARGE]
@@ -234,7 +234,7 @@ public final class SlabPool {
      * @return the allocation, or {@code null} when the request is larger than one slab or when every slab is too
      *         fragmented and the slab cap has been reached
      */
-    public Allocation allocate(long sizeBytes, long alignment) {
+    public synchronized Allocation allocate(long sizeBytes, long alignment) {
         if (sizeBytes <= 0L) {
             throw new IllegalArgumentException("sizeBytes must be positive, was " + sizeBytes);
         }
@@ -300,7 +300,7 @@ public final class SlabPool {
      *                               was never issued by this pool - a double free here would hand the same bytes to
      *                               two owners, so it is rejected rather than absorbed
      */
-    public void free(Allocation allocation) {
+    public synchronized void free(Allocation allocation) {
         requireLive(allocation, "free");
         if (this.deferredPending.contains(allocation)) {
             throw new IllegalStateException("This allocation is already pending a deferred release; freeing it "
@@ -316,7 +316,7 @@ public final class SlabPool {
      *
      * @throws IllegalStateException when the allocation was already freed or is already pending a deferred release
      */
-    public void freeDeferred(Allocation allocation, long timelineValue) {
+    public synchronized void freeDeferred(Allocation allocation, long timelineValue) {
         requireLive(allocation, "freeDeferred");
         if (!this.deferredPending.add(allocation)) {
             throw new IllegalStateException("This allocation is already pending a deferred release.");
@@ -330,7 +330,7 @@ public final class SlabPool {
      *
      * @return how many deferred allocations this call released
      */
-    public int collectCompleted(long completedTimelineValue) {
+    public synchronized int collectCompleted(long completedTimelineValue) {
         int released = 0;
         // Completed entries are removed by swapping the tail into their slot instead
         // of an iterator remove (an ArrayList remove shifts the tail per removal).
@@ -359,27 +359,27 @@ public final class SlabPool {
      * class documentation's growth paragraph). The owner sets this once, at construction; the value is
      * read only when an allocation is about to append a slab while deferred releases are pending.
      */
-    public void setCompletedValueSource(LongSupplier completedValueSource) {
+    public synchronized void setCompletedValueSource(LongSupplier completedValueSource) {
         this.completedValueSource = completedValueSource;
     }
 
     /** Number of slabs the pool currently holds; grows lazily up to {@link #maxSlabs()}. */
-    public int slabCount() {
+    public synchronized int slabCount() {
         return this.freeRunsBySlab.size();
     }
 
     /** Bytes held by live allocations, including allocations pending a deferred release. */
-    public long usedBytes() {
+    public synchronized long usedBytes() {
         return this.usedBytes;
     }
 
     /** Bytes not held by any live allocation, across all current slabs. */
-    public long freeBytes() {
+    public synchronized long freeBytes() {
         return this.slabSizeBytes * this.freeRunsBySlab.size() - this.usedBytes;
     }
 
     /** Length of the longest single free run in any slab; 0 when there are no slabs or no free bytes. */
-    public long largestFreeRun() {
+    public synchronized long largestFreeRun() {
         long largest = 0L;
         for (TreeMap<Long, Long> runs : this.freeRunsBySlab) {
             for (Long length : runs.values()) {
@@ -392,12 +392,12 @@ public final class SlabPool {
     }
 
     /** Allocations released through {@link #freeDeferred} that no {@link #collectCompleted} call has collected yet. */
-    public int pendingDeferredCount() {
+    public synchronized int pendingDeferredCount() {
         return this.deferredReleases.size();
     }
 
     /** Allocations not yet returned to a free run, including ones pending a deferred release. */
-    public int liveAllocationCount() {
+    public synchronized int liveAllocationCount() {
         return this.live.size();
     }
 
