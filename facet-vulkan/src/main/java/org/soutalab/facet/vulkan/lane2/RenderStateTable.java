@@ -5,6 +5,7 @@ import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.vulkan.ImmediateFogState;
 import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.NativeTextureBindings;
+import org.soutalab.facet.vulkan.VulkanPolygonModeState;
 
 /**
  * The single render-state table of the final form (NEON-FINALFORM-2026-12-08, convergence
@@ -837,7 +838,8 @@ public final class RenderStateTable {
 
     /**
      * Packs every key-relevant boolean/enum field owned by this table and {@link NativeRasterState}
-     * into a single 64-bit bitmask (bits 0..44), or {@code -1L} when an uncommon GL enum is active.
+     * into a single 64-bit bitmask (bits 0..44 and 46..47; {@link Lane2ImmediateState} owns bit 45),
+     * or {@code -1L} when an uncommon GL enum is active.
      * Cached against {@link #keyVersion} so repeated queries on unchanged table state are O(1).
      */
     public long packedKeyState() {
@@ -863,7 +865,12 @@ public final class RenderStateTable {
         if (tableBits < 0L) {
             return -1L;
         }
-        return tableBits | (((long) cullBits) << 41);
+        // The front polygon mode (#1822) rides bits 46-47: the state's polygon slot discriminates
+        // it, so without it a GL_LINE or GL_POINT offer whose other bits matched an earlier fill
+        // offer took that fill key from the packed cache and drew filled. FILL encodes to 0, so
+        // the common-case mask is the one it always was.
+        long polygonBits = VulkanPolygonModeState.encode(NativeRasterState.current().polygonModeFront());
+        return tableBits | (((long) cullBits) << 41) | (polygonBits << 46);
     }
 
     private long computePackedTableBits() {
