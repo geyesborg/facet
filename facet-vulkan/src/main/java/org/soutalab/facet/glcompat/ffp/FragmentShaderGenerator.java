@@ -359,27 +359,27 @@ public final class FragmentShaderGenerator {
         sb.append("  // Alpha test\n");
         final int func = FragmentKey.decodeAlphaFunc(key.alphaTestFunc());
 
-
+        // GL 2.1 section 4.1.4: the reference is converted to the same representation as the
+        // fragment's alpha, and for a fixed-point alpha both sides are rounded to the nearest
+        // integer per section 2.14.9 - so every comparison function, not just EQUAL/NOTEQUAL,
+        // compares the quantised qa against the quantised qr (issue #1822 policy ruling).
         sb.append("  float qa = round(color.a * 255.0);\n");
+        sb.append("  float qr = round(u_AlphaRef * 255.0);\n");
         switch (func) {
             case GL11.GL_NEVER ->
                 sb.append("  discard;\n");
             case GL11.GL_LESS ->
-                sb.append("  if (qa >= u_AlphaRef * 255.0) discard;\n");
-            case GL11.GL_EQUAL -> {
-                sb.append("  float qr = round(u_AlphaRef * 255.0);\n");
+                sb.append("  if (qa >= qr) discard;\n");
+            case GL11.GL_EQUAL ->
                 sb.append("  if (qa != qr) discard;\n");
-            }
             case GL11.GL_LEQUAL ->
-                sb.append("  if (qa > u_AlphaRef * 255.0) discard;\n");
+                sb.append("  if (qa > qr) discard;\n");
             case GL11.GL_GREATER ->
-                sb.append("  if (qa <= u_AlphaRef * 255.0) discard;\n");
-            case GL11.GL_NOTEQUAL -> {
-                sb.append("  float qr = round(u_AlphaRef * 255.0);\n");
+                sb.append("  if (qa <= qr) discard;\n");
+            case GL11.GL_NOTEQUAL ->
                 sb.append("  if (qa == qr) discard;\n");
-            }
             case GL11.GL_GEQUAL ->
-                sb.append("  if (qa < u_AlphaRef * 255.0) discard;\n");
+                sb.append("  if (qa < qr) discard;\n");
             case GL11.GL_ALWAYS -> {}
         }
     }
