@@ -49,6 +49,7 @@ layout(location = 8) flat out vec4 v_FogParams;
 // The alpha reference a combine marker in u_AlphaColour.x displaced: record offset 104 (u_TexPad.z), the slot the
 // writer fills next to the marker.
 layout(location = 9) flat out float v_CombineAlphaRef;
+layout(location = 10) flat out float v_AlphaFunc;   // record u_TexPad.y: raw GL alpha-function enum, 0 = disabled
 
 /** The fog coordinate in eye space, the same computation the push-block variant performs. */
 float facetFogDistance(in DrawRecord record, vec3 position) {
@@ -78,6 +79,7 @@ void main() {
             : vec4(record.u_AlphaColour.yzw, record.u_TexPad.x);
     v_AlphaColour = record.u_AlphaColour;
     v_CombineAlphaRef = record.u_TexPad.z;
+    v_AlphaFunc = record.u_TexPad.y;
     v_Combine = record.u_TexB.w;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;
