@@ -279,6 +279,18 @@ public final class ImmediateGroup {
     public float polygonOffsetFactor;
     public float polygonOffsetUnits;
     public boolean polygonOffsetEnabled;
+    /**
+     * GL's blend colour ({@code glBlendColor}), captured when this group was opened
+     * (#1822). Command state like the polygon offset above: the immediate pipelines
+     * declare {@code VK_DYNAMIC_STATE_BLEND_CONSTANTS} and the draw seats issue this
+     * group's colour, so a batch blending against {@code GL_CONSTANT_COLOR}/
+     * {@code GL_CONSTANT_ALPHA} reads the colour it was offered under, not the calloc
+     * (0,0,0,0) the pipelines used to bake and not whatever a later batch set.
+     */
+    public float blendColorR;
+    public float blendColorG;
+    public float blendColorB;
+    public float blendColorA;
     /** Frame and target-generation stamp: groups of a destroyed frame target must be retired, not drawn. */
     public GroupStamp stamp;
     /**
