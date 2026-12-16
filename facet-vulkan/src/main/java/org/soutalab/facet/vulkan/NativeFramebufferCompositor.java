@@ -99,6 +99,9 @@ final class NativeFramebufferCompositor {
         state[3] = 0; // depth test
         state[4] = 0; // depth write
         state[5] = 0; // a full-surface operation has no face-culling dependency
+        if (state.length > 16) {
+            state[16] = 0; // nor a polygon-mode one: the composite quad always fills
+        }
         state[6] = 0; // alpha reference
         state[8] = 0; // lighting
         state[11] = 7; // vanilla framebufferRenderExt writes RGB, retaining destination alpha
