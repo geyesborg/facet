@@ -98,6 +98,22 @@ public final class VulkanContext {
         validationOverride = requested;
     }
 
+    /**
+     * The user's explicit physical-device preference from {@code presentation.gpu_device}
+     * (issue #1881): "auto", "discrete", "integrated", a device-name substring, or a device
+     * UUID. Read once by matchPhysicalDevice on the GL-less path; changing it needs a restart.
+     * Null clears back to "auto".
+     */
+    private static volatile String gpuDevicePreference;
+
+    public static void setGpuDevicePreference(String preference) {
+        gpuDevicePreference = preference;
+    }
+
+    static String gpuDevicePreference() {
+        return gpuDevicePreference;
+    }
+
     /** {@return whether the Khronos validation layer should be enabled at instance creation}. */
     public static boolean validationRequested() {
         // A harness run keeps its own resolution: the settings bridge pushes the
@@ -5589,6 +5605,12 @@ public final class VulkanContext {
             }
             PointerBuffer devices = stack.mallocPointer(count.get(0));
             check(vkEnumeratePhysicalDevices(this.instance, count, devices), "vkEnumeratePhysicalDevices");
+            java.util.List<VkPhysicalDevice> glLessCandidates = new java.util.ArrayList<VkPhysicalDevice>();
+            java.util.List<QueueProbe> glLessProbes = new java.util.ArrayList<QueueProbe>();
+            java.util.List<Integer> glLessPushLimits = new java.util.ArrayList<Integer>();
+            java.util.List<DeviceSelection.Candidate> glLessDescriptors =
+                    new java.util.ArrayList<DeviceSelection.Candidate>();
+            java.util.List<Integer> glLessApiVersions = new java.util.ArrayList<Integer>();
             for (int i = 0; i < count.get(0); i++) {
                 VkPhysicalDevice candidate = new VkPhysicalDevice(devices.get(i), this.instance);
                 VkPhysicalDeviceIDProperties ids = VkPhysicalDeviceIDProperties.calloc(stack).sType$Default();
@@ -5664,6 +5686,19 @@ public final class VulkanContext {
                     this.skippedForPresentSupport.add(properties.properties().deviceNameString());
                     continue;
                 }
+                if (openGl == null) {
+                    // Issue #1881: on the GL-less path the choice must not depend on
+                    // enumeration order, so every eligible candidate is collected and the
+                    // deterministic DeviceSelection ranking picks afterwards (below).
+                    glLessCandidates.add(candidate);
+                    glLessProbes.add(queueProbe);
+                    glLessPushLimits.add(Integer.valueOf(candidatePushLimit));
+                    glLessDescriptors.add(new DeviceSelection.Candidate(
+                            properties.properties().deviceNameString(), uuid,
+                            properties.properties().deviceType()));
+                    glLessApiVersions.add(Integer.valueOf(apiVersion));
+                    continue;
+                }
                 this.chosenQueueProbe = queueProbe;
                 this.physicalDevice = candidate;
                 this.maxPushConstantsSize = candidatePushLimit;
@@ -5681,6 +5716,30 @@ public final class VulkanContext {
                 this.deviceApiVersion = apiVersion;
                 this.deviceType = properties.properties().deviceType();
                 break;
+            }
+            if (this.physicalDevice == null && !glLessCandidates.isEmpty()) {
+                String preference = gpuDevicePreference;
+                java.util.List<DeviceSelection.Candidate> ranked =
+                        DeviceSelection.rank(preference, glLessDescriptors);
+                DeviceSelection.Candidate chosen = ranked.get(0);
+                int chosenIndex = glLessDescriptors.indexOf(chosen);
+                if (preference != null && !preference.trim().isEmpty()
+                        && !preference.trim().equalsIgnoreCase("auto")
+                        && !DeviceSelection.preferenceMatched(preference, glLessDescriptors)) {
+                    System.err.println("[Facet] FACET_GPU_DEVICE_PREFERENCE_UNMATCHED preference=\""
+                            + preference + "\" matched no enumerated device; falling back to auto ranking");
+                }
+                System.out.println("[Facet] FACET_DEVICE_RANKING preference="
+                        + (preference == null ? "auto" : preference) + " order=" + ranked);
+                this.chosenQueueProbe = glLessProbes.get(chosenIndex);
+                this.physicalDevice = glLessCandidates.get(chosenIndex);
+                this.maxPushConstantsSize = glLessPushLimits.get(chosenIndex).intValue();
+                org.soutalab.facet.vulkan.VulkanDepthFormat.noteDevice(this.physicalDevice);
+                org.soutalab.facet.vulkan.shader.ModPushConstantLimit.noteDevice(this.maxPushConstantsSize);
+                this.deviceName = chosen.name();
+                this.deviceUuid = chosen.uuid();
+                this.deviceApiVersion = glLessApiVersions.get(chosenIndex).intValue();
+                this.deviceType = chosen.deviceType();
             }
             if (this.physicalDevice == null) {
                 if (this.skippedForPresentSupport != null && this.skippedForInteropExtensions == null
