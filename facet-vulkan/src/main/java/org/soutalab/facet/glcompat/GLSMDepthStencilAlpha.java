@@ -125,6 +125,10 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Lane 2 ledger, unconditional (#1822): the executor mirror below runs only on a
+        // cache change, and a cache hit must still repair a value another route wrote -
+        // the glStencilMask dual-write shape. Value-guarded in the ledger.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilFunc(GL11.GL_FRONT_AND_BACK, func, ref, mask);
         final boolean caching = isCachingEnabled();
         // The unseparated form writes both faces, so the cache check must too: comparing
         // only the front would drop the call that restores a back face a Separate setter moved.
@@ -149,7 +153,7 @@ public final class GLSMDepthStencilAlpha {
         }
         // Lane 2 ledger, unconditional (q-1167): a cache hit must still repair a value
         // another route wrote, the glClearStencil dual-write shape below.
-        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(GL11.GL_FRONT_AND_BACK, mask);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().stencilState.getWriteMaskFront() != mask || ctx().stencilState.getWriteMaskBack() != mask) {
             beforeUncapturedStateChange();
@@ -169,6 +173,8 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(GL11.GL_FRONT_AND_BACK, fail, zfail, zpass);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().stencilState.getFailOpFront() != fail || ctx().stencilState.getZFailOpFront() != zfail || ctx().stencilState.getZPassOpFront() != zpass
                 || ctx().stencilState.getFailOpBack() != fail || ctx().stencilState.getZFailOpBack() != zfail || ctx().stencilState.getZPassOpBack() != zpass) {
@@ -207,6 +213,8 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilFunc(face, func, ref, mask);
         final boolean caching = isCachingEnabled();
         boolean needsUpdate = BYPASS_CACHE || !caching;
         if (!needsUpdate) {
@@ -243,10 +251,9 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
-        // Front mask governs clears (q-1167); mirror it into the Lane 2 ledger.
-        if (face == GL11.GL_FRONT || face == GL11.GL_FRONT_AND_BACK) {
-            org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
-        }
+        // Lane 2 ledger, unconditional (#1822): the front mask governs clears (q-1167)
+        // and the back mask is the stencil test's; both land, face as given.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(face, mask);
         final boolean caching = isCachingEnabled();
         boolean needsUpdate = BYPASS_CACHE || !caching;
         if (!needsUpdate) {
@@ -279,6 +286,8 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(face, sfail, dpfail, dppass);
         final boolean caching = isCachingEnabled();
         boolean needsUpdate = BYPASS_CACHE || !caching;
         if (!needsUpdate) {
