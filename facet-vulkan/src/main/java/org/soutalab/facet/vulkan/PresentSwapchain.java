@@ -2175,6 +2175,33 @@ final class PresentSwapchain {
                             org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
                 }
             } else {
+                // discrim1957 (issue #1494, spec facet1954 section 4): walk instrument.
+                // Fires before the sampling transition so the pre-transition ledger state is recorded.
+                if (funnel.frameTarget instanceof GllessFrameTarget discrimTarget
+                        && publishedImageHandleValue != 0L
+                        && (publishedImageHandleValue == frameColorImage
+                                || publishedImageHandleValue == discrimTarget.facet$ownedColorImage())) {
+                    boolean borrowLive = discrimTarget.hasLivePresentBorrow();
+                    Discrim1957Probe.logWalk(frame.frameId, publishedImageHandleValue, frameColorImage,
+                            discrimTarget.facet$ownedColorImage(), borrowLive,
+                            discrimTarget.colorImageLayout(),
+                            discrimTarget.facet$ownedColorImageLayout(),
+                            VulkanGlTexture.foreignLayoutOf(publishedImageHandleValue),
+                            frame.commandBuffer.address());
+                    if (borrowLive && Discrim1957Probe.claimContentProbe()
+                            && this.seatOwner != null && this.seatOwner.textureCopyService != null) {
+                        try {
+                            float mean = this.seatOwner.textureCopyService.facet$sampleImageMean(
+                                    discrimTarget.facet$ownedColorImage(),
+                                    discrimTarget.width(), discrimTarget.height());
+                            Discrim1957Probe.logContentProbe(
+                                    discrimTarget.facet$ownedColorImage(), mean);
+                        } catch (Throwable probeError) {
+                            Discrim1957Probe.logContentProbe(
+                                    discrimTarget.facet$ownedColorImage(), -1.0f);
+                        }
+                    }
+                }
                 entryValue.ensureSampledLayout(frame.commandBuffer);
                 if (publishedImageHandleValue != 0L && publishedImageHandleValue == frameColorImage
                         && funnel.frameTarget != null) {

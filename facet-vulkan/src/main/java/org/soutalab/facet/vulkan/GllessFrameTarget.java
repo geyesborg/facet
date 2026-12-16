@@ -633,6 +633,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return this.colorView;
     }
 
+    /** {@return the owned colour image's saved resting layout while a borrow is live (discrim1957 probe)}. */
+    public int facet$ownedColorImageLayout() {
+        return this.ownedColorImageLayout;
+    }
+
     /** {@return the borrowed swapchain image while a present borrow is live, or 0 when none is}. */
     public long facet$borrowedColorImage() {
         return hasLivePresentBorrow() ? this.presentBorrow.image() : 0L;
@@ -777,6 +782,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         long image = colorImage();
         if (commandBuffer != 0L && image != VK_NULL_HANDLE) {
             VulkanGlTexture.noteExternalForeignLayout(commandBuffer, image, layout);
+            Discrim1957Probe.logOwner("noteColorImageLayout", image, layout, true, commandBuffer);
         }
     }
 
@@ -3533,6 +3539,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     CONSUMER_STAGES, 0, null, null, toRender);
             noteColorImageLayout(command, COLOR_RENDER_LAYOUT);
+            Discrim1957Probe.logOwner("initialize", colorImage(), COLOR_RENDER_LAYOUT, true,
+                    command.address());
         }
         this.context.endCommands(command, "initialize frame image before first sample");
     }
@@ -3699,6 +3707,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         0, null, null, post);
             }
         }
+        Discrim1957Probe.logOwner("materialize-post", ownedImage,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true, cmdAddr);
         this.ownedColorImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VulkanGlTexture.noteExternalForeignLayout(command, ownedImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         return true;
