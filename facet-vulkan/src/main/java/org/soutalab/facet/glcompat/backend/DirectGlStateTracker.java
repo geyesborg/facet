@@ -495,6 +495,19 @@ public final class DirectGlStateTracker {
             // captures from, like the factors above. Value-guarded in the ledger.
             raster.blendColor(this.blendColor[0], this.blendColor[1],
                     this.blendColor[2], this.blendColor[3]);
+            // The stencil write-back (#1822), the blend colour's sibling: func/op/masks per
+            // face, value-guarded in the ledger. The ENABLE is deliberately not written back:
+            // this tracker's enable is seeded from the register key at entry, and the key is
+            // not written by a GLSM-route enable outside an excursion (the executor mirror
+            // writes the ledger directly), so a write-back here could replace a fresh ledger
+            // enable with a stale key bit. Every enable this excursion makes reaches the
+            // ledger through DirectGlExecutor.enable/disable already.
+            raster.stencilFunc(0x0404, this.stencilFunc, this.stencilRef, this.stencilFuncMask);
+            raster.stencilFunc(0x0405, this.stencilBackFunc, this.stencilBackRef, this.stencilBackFuncMask);
+            raster.stencilOp(0x0404, this.stencilFail, this.stencilDepthFail, this.stencilPass);
+            raster.stencilOp(0x0405, this.stencilBackFail, this.stencilBackDepthFail, this.stencilBackPass);
+            raster.stencilWriteMask(0x0404, this.stencilWriteMask);
+            raster.stencilWriteMask(0x0405, this.stencilBackWriteMask);
             raster.scissorTest(this.enabledCaps.contains(GL_SCISSOR_TEST));
             raster.polygonOffsetFillEnabled(this.enabledCaps.contains(GL_POLYGON_OFFSET_FILL));
             if (raster.polygonOffsetFactor() != this.polygonOffsetFactor
@@ -770,7 +783,8 @@ public final class DirectGlStateTracker {
         };
     }
 
-    static int compareOp(int gl) {
+    /** GL compare func -> Vulkan; public because Lane 2's stencil snapshot (#1822) maps through this one table. */
+    public static int compareOp(int gl) {
         return switch (gl) {
             case 0x0200 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_NEVER;
             case 0x0201 -> org.lwjgl.vulkan.VK10.VK_COMPARE_OP_LESS;
@@ -784,7 +798,8 @@ public final class DirectGlStateTracker {
         };
     }
 
-    static int stencilOp(int gl) {
+    /** GL stencil op -> Vulkan; public for the same reason as {@link #compareOp} (#1822). */
+    public static int stencilOp(int gl) {
         return switch (gl) {
             case 0 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_ZERO;
             case 0x1E01 -> org.lwjgl.vulkan.VK10.VK_STENCIL_OP_REPLACE;
