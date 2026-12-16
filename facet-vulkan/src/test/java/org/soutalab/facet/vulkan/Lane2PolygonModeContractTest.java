@@ -107,7 +107,7 @@ class Lane2PolygonModeContractTest {
     @Test
     void standardStateIsFill() {
         int[] standard = Lane2ImmediateRecorder.facet$immediateStandardState(1, true, false, false, false);
-        assertEquals(17, standard.length);
+        assertEquals(18, standard.length, "seventeen slots plus the #1822 logic-op slot");
         assertEquals(VulkanPolygonModeState.FILL, standard[16],
                 "the prewarmed standard set stays the filled pipelines it always warmed");
     }
