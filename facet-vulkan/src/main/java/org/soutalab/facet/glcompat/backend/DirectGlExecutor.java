@@ -221,6 +221,10 @@ public final class DirectGlExecutor {
 
     public void polygonMode(int face, int mode) {
         this.runtime.stateTracker.polygonMode(face, mode);
+        // Lane 2 ledger mirror (#1822), the blendColor precedent above: attrib-stack restores
+        // call the executor directly, bypassing the GLSM setters, and Lane 2's group capture
+        // reads the mode from NativeRasterState alone.
+        org.soutalab.facet.vulkan.NativeRasterState.current().polygonMode(face, mode);
     }
 
     public void polygonOffset(float factor, float units) {
