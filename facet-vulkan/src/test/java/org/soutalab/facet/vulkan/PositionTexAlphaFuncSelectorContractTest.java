@@ -142,14 +142,17 @@ class PositionTexAlphaFuncSelectorContractTest {
     }
 
     private static boolean evaluate(String expression, float alpha, float reference) {
+        // Spec-exact RGBA8 form (#1822): both sides quantise round(clamp(f) * 255).
+        float qa = Math.round(Math.max(0.0f, Math.min(1.0f, alpha)) * 255.0f);
+        float qr = Math.round(Math.max(0.0f, Math.min(1.0f, reference)) * 255.0f);
         return switch (expression) {
             case "false" -> false;
-            case "alpha < reference" -> alpha < reference;
-            case "alpha == reference" -> alpha == reference;
-            case "alpha <= reference" -> alpha <= reference;
-            case "alpha > reference" -> alpha > reference;
-            case "alpha != reference" -> alpha != reference;
-            case "alpha >= reference" -> alpha >= reference;
+            case "qa < qr" -> qa < qr;
+            case "qa == qr" -> qa == qr;
+            case "qa <= qr" -> qa <= qr;
+            case "qa > qr" -> qa > qr;
+            case "qa != qr" -> qa != qr;
+            case "qa >= qr" -> qa >= qr;
             default -> throw new AssertionError("unrecognised GLSL branch: " + expression);
         };
     }
