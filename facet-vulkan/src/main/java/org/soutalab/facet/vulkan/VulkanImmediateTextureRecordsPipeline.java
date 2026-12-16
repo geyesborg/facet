@@ -2126,6 +2126,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                         .sType$Default()
                         .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS,
+                                VK_DYNAMIC_STATE_BLEND_CONSTANTS,
                                 org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
                                 org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_CULL_MODE,
                                 org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
