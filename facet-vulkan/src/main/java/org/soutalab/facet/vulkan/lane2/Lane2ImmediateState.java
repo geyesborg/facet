@@ -1027,6 +1027,25 @@ public final class Lane2ImmediateState {
         // No bump of our own: stateVersion() adds raster.version(), which moves exactly when the raster value changes.
     }
 
+    /** {@return the {@code GL_COLOR_LOGIC_OP} enable}, one of the two values the state's logic-op slot encodes. */
+    public boolean logicOpEnabled() {
+        return this.raster.logicOpEnabled();
+    }
+
+    public void logicOpEnabled(boolean enabled) {
+        this.raster.logicOpEnabled(enabled);
+        // No bump of our own, the polygon mode's reasoning above.
+    }
+
+    /** {@return the {@code glLogicOp} opcode}, the other value the logic-op slot encodes. */
+    public int logicOp() {
+        return this.raster.logicOp();
+    }
+
+    public void logicOp(int opcode) {
+        this.raster.logicOp(opcode);
+    }
+
     public boolean alphaTestEnabled() {
         return this.table != null ? this.table.alphaTestEnabled() : this.alphaTestEnabled;
     }
