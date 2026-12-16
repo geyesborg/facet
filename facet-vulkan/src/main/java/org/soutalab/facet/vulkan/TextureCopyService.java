@@ -2505,10 +2505,9 @@ public final class TextureCopyService {
         return org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
     }
 
-    /** Reads a colour image that rests in {@code VK_IMAGE_LAYOUT_GENERAL} (textures, chain pairs). */
+    /** Reads using the tracked frame layout, falling back to GENERAL for non-frame images. */
     public int[] readImageRectangle(long image, int x, int y, int width, int height) {
-        return readImageRectangle(image, x, y, width, height,
-                org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
+        return readImageRectangle(image, x, y, width, height, facet$readRestingLayout(image));
     }
 
     /**
