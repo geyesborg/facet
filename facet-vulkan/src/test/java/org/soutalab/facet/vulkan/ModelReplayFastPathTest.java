@@ -38,7 +38,8 @@ class ModelReplayFastPathTest {
                 1,                                  // LIGHTING
                 8448, 8448,                         // ENV_MODE, ENV_RGB (MODULATE)
                 1,                                  // WINDOW_TARGET
-                0x0405, 0x0901                      // CULL_FACE (GL_BACK), FRONT_FACE (GL_CCW)
+                0x0405, 0x0901,                     // CULL_FACE (GL_BACK), FRONT_FACE (GL_CCW)
+                0x1B02                              // POLYGON_MODE (GL_FILL)
         };
         System.arraycopy(signature, 0, probe.signature, 0, ModelReplayFastPath.SIGNATURE);
         for (int i = 0; i < 16; i++) {
