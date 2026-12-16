@@ -2278,10 +2278,18 @@ final class PresentSwapchain {
                         && facet$walkSamplesOwnedUnderLiveBorrow(publishedImageHandleValue,
                                 walkTarget.facet$ownedColorImage(), walkTarget.hasLivePresentBorrow())) {
                     funnel.mainColorSampled = true;
-                    boolean walkMaterialized = frame.commandState != null
-                            && walkTarget.canMaterializeBorrowToOwned(frame.commandState.recording(),
-                                    frame.commandState.inRenderPass())
+                    boolean walkHasCommandState = frame.commandState != null;
+                    boolean walkRecording = walkHasCommandState && frame.commandState.recording();
+                    boolean walkInRenderPass = walkHasCommandState && frame.commandState.inRenderPass();
+                    boolean walkCanMaterialize = walkHasCommandState
+                            && walkTarget.canMaterializeBorrowToOwned(walkRecording, walkInRenderPass);
+                    boolean walkMaterialized = walkCanMaterialize
                             && walkTarget.materializeBorrowedColorToOwned(frame.commandBuffer);
+                    Discrim1494Probe.logBorrowBranch(frame.frameId, entryKey,
+                            publishedImageHandleValue, walkTarget.facet$ownedColorImage(),
+                            walkHasCommandState, walkRecording, walkInRenderPass,
+                            walkCanMaterialize, walkMaterialized, !walkMaterialized,
+                            frame.commandBuffer);
                     if (!walkMaterialized) {
                         funnel.mainColorSampledBorrowClosedFrame = frame.frameId;
                         continue;
