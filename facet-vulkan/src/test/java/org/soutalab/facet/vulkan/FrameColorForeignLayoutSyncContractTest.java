@@ -167,8 +167,12 @@ class FrameColorForeignLayoutSyncContractTest {
                         + "                            funnel.frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT);"),
                 "composed present must update the confirmed foreign layout after presentImage submits");
 
+        // Window covers the whole walk method: the discrim1957 walk instrument (issue #1494)
+        // is recorded inside it before the sampling transition, lengthening the method past
+        // 10000 chars. The window still ends before the next method (offset ~15300), so the
+        // assertions below cannot be satisfied by a later method's code.
         String walk = methodSlice(presentSource,
-                "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,", 10000);
+                "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,", 12000);
         assertTrue(walk.contains("funnel.frameTarget.noteColorImageLayout(entryValue.samplingLayout());"),
                 "sampling walk must report SHADER_READ_ONLY_OPTIMAL back to frameTarget");
         assertTrue(walk.contains("entryValue.ensureHandBackLayout(frame.commandBuffer, GllessFrameTarget.COLOR_RENDER_LAYOUT);"),
