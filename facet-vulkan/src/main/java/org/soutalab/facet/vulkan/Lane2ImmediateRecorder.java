@@ -12986,6 +12986,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /**
+     * The group-open capture of the clip rectangle, polygon offset and blend colour the batch was
+     * offered under, split out of {@link #submitImmediateBatchBody}: the #1822 blend-colour capture
+     * at this seat pushed that method to 8031 bytes of bytecode, 31 bytes over HotSpot's 8000-byte
+     * HugeMethodLimit (PR #1899, CI run 49862421119). Each value is captured at group open rather
+     * than read at flush time for the same reason: the game brackets scissor, polygon offset and
+     * glBlendColor around the draws that ask for them, so the live state at flush time is a later
+     * batch's (BH-09/OPT-10, BH-11, #1822).
+     */
+    private void facet$captureOfferClipOffsetBlend() {
+        int[] liveScissor = this.rasterState.scissorBoxScratch();
+        this.currentGroupScissor = liveScissor == null ? null : facet$shareScissor(liveScissor);
+        this.currentGroupScissorEnabled = liveScissor != null
+                && this.rasterState.scissorTest();
+        this.currentGroupPolygonOffsetEnabled = this.rasterState.polygonOffsetCalled()
+                && this.rasterState.polygonOffsetFillEnabled();
+        this.currentGroupPolygonOffsetFactor = this.rasterState.polygonOffsetFactor();
+        this.currentGroupPolygonOffsetUnits = this.rasterState.polygonOffsetUnits();
+        this.currentGroupBlendColorR = this.rasterState.blendColorR();
+        this.currentGroupBlendColorG = this.rasterState.blendColorG();
+        this.currentGroupBlendColorB = this.rasterState.blendColorB();
+        this.currentGroupBlendColorA = this.rasterState.blendColorA();
+    }
+
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode, NativeGeometryBuffer retained) {
         if (!this.pendingRawWrites.isEmpty() && !this.immediateWindowBusy) {
@@ -14031,23 +14055,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // BH-09/OPT-10: the clip rectangle the batch was offered under, captured here rather than read at
                 // flush time. Reading it live applied the last rectangle of a scissor change to every batch in the
                 // group, which is the same "state must reach the group" rule the fog and the state follow.
-                int[] liveScissor = this.rasterState.scissorBoxScratch();
-                this.currentGroupScissor = liveScissor == null ? null : facet$shareScissor(liveScissor);
-                this.currentGroupScissorEnabled = liveScissor != null
-                        && this.rasterState.scissorTest();
-                // BH-11: the polygon offset the batch was offered under, captured here for the same reason - vanilla
-                // brackets the break overlay's draws with enable/disable, so reading it at draw time loses it.
-                this.currentGroupPolygonOffsetEnabled = this.rasterState.polygonOffsetCalled()
-                        && this.rasterState.polygonOffsetFillEnabled();
-                this.currentGroupPolygonOffsetFactor = this.rasterState.polygonOffsetFactor();
-                this.currentGroupPolygonOffsetUnits = this.rasterState.polygonOffsetUnits();
-                // #1822: the blend colour the batch was offered under, captured here for
-                // the same reason - the game brackets glBlendColor around the draws that
-                // ask for it, so the live ledger at flush time is a later batch's colour.
-                this.currentGroupBlendColorR = this.rasterState.blendColorR();
-                this.currentGroupBlendColorG = this.rasterState.blendColorG();
-                this.currentGroupBlendColorB = this.rasterState.blendColorB();
-                this.currentGroupBlendColorA = this.rasterState.blendColorA();
+                this.facet$captureOfferClipOffsetBlend();
                 // BH-05: the lighting belongs to the batch that opened the group, so it is read from the state saved
                 // two lines above while that state is still the live one. Reading it at close time instead let a later
                 // light change shade vertices that had already been accepted.
