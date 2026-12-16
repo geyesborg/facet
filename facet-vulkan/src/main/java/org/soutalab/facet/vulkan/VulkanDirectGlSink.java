@@ -937,6 +937,31 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static void facet$bloomCensus(VulkanGlTexture texture,
             DirectGlFrameBridge.MainImages main, boolean stalePublication, int fboOfTexture,
             boolean hasPublisher, String branch, String publishOutcome, FboRec fbo) {
+        // Content-census latch seat (#1560 second stage, q-facet-v040-1980): when the
+        // content flag is armed, record the draw FBO colour-0 handle and the main colour
+        // handle with their extents for the frame-boundary read seat in the adapter.
+        // Flag OFF costs one property check and changes nothing on the production path.
+        if (BloomContentCensus.isEnabled()) {
+            long bloomImage = 0L;
+            int bloomW = 0;
+            int bloomH = 0;
+            if (fbo != null && fbo.colorImages.length > 0 && fbo.colorImages[0] != null) {
+                bloomImage = fbo.colorImages[0].handle();
+                VulkanGlTexture external = fbo.colorImages[0].externalTexture();
+                if (external != null) {
+                    bloomW = external.width();
+                    bloomH = external.height();
+                }
+            }
+            int mainW = texture == null ? 0 : texture.width();
+            int mainH = texture == null ? 0 : texture.height();
+            if (bloomW <= 0 || bloomH <= 0) {
+                bloomW = mainW;
+                bloomH = mainH;
+            }
+            BloomContentCensus.latch(bloomImage, bloomW, bloomH,
+                    main == null ? 0L : main.colorImage(), mainW, mainH);
+        }
         if (!org.soutalab.facet.core.DebugProps.bool("facet.debug.bloomCensus")
                 || BLOOM_CENSUS_LINES++ >= 1024) {
             return;
