@@ -10390,6 +10390,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     int staleColorTextureLogs;
 
+    /** Bounded FACET_BLOOM_CENSUS lines (issue #1560 diagnostic, q-facet-v040-1952). */
+    static int BLOOM_CENSUS_LINES;
+
 
     /**
      * Links a framebuffer's GL object name to its identity, from the mixin that sees both at bind time.
@@ -19424,6 +19427,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     liveTarget == null ? 0L : liveTarget.offTargetColorImage(),
                     publishedIdentity,
                     this.presentSwapchain.publishedFrameDepthKeys.get(textureId));
+        }
+        // Diagnostic census (issue #1560, q-facet-v040-1952): the immediate path's stale rule
+        // for the main colour name, with the identity ledger's actual values at the seat -
+        // whether prepareImmediateUncached is ever asked about name 3, and which of the three
+        // silence conditions (depth key nonzero, identity record missing, pair owner unchanged)
+        // holds when stale stays false. Default OFF (facet.debug.bloomCensus); bounded.
+        if (textureId == 3 && org.soutalab.facet.core.DebugProps.bool("facet.debug.bloomCensus")
+                && BLOOM_CENSUS_LINES++ < 1024) {
+            System.out.println("[Facet] FACET_BLOOM_CENSUS src=immediate id=3"
+                    + " publishedImage=0x" + Long.toHexString(publishedImage)
+                    + " depthKey=" + this.presentSwapchain.publishedFrameDepthKeys.get(textureId)
+                    + " recordedIdentity=0x" + Long.toHexString(
+                            this.presentSwapchain.publishedFrameImageIdentities.get(textureId))
+                    + " currentIdentity=0x" + Long.toHexString(
+                            facet$framebufferIdentityForColorTexture(textureId))
+                    + " frameColor=0x" + Long.toHexString(
+                            this.frameTarget == null ? 0L : this.frameTarget.colorImage())
+                    + " stale=" + staleFramePublication);
         }
         if (textureId != 0 && (texture == null || !texture.hasFullContent() || unpublishedAttachment
                 || unknownIdentityAttachment || staleFramePublication)) {

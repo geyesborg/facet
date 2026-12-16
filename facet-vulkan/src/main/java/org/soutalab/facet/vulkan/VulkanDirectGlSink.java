@@ -837,16 +837,35 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     && VulkanDescriptorWrites.facet$isLive(texture) && texture.isExternal()
                     && !texture.isDepthExternal() && main != null
                     && facet$staleFramebufferPublication(texture.image(), main.colorImage());
+            // Diagnostic census (issue #1560, q-facet-v040-1952): the two extra gates on the
+            // re-publish branch below (framebufferOfTexture and hasFramebufferColorTexturePublisher)
+            // can close silently - no refusal, no re-publish, the draw proceeds over the stale
+            // image. For the main colour name (id 3 in the GT bloom scene) name every gate input
+            // and the branch outcome per call, so a leg can tell H1 (a gate input falls false
+            // after the first bloom frame) from H2 (the branch runs but the image stays owned).
+            // Default OFF (facet.debug.bloomCensus); bounded; the counter is the census.
+            int bloomCensusFboOfTexture = id == 3
+                    ? FramebufferAttachmentTable.current().framebufferOfTexture(3) : 0;
+            boolean bloomCensusHasPublisher = id == 3
+                    && DirectGlFrameBridge.hasFramebufferColorTexturePublisher();
             if (id != 0 && ((!VulkanDescriptorWrites.facet$isLive(texture) || !texture.isExternal())
                     || stalePublication)
                     && FramebufferAttachmentTable.current().framebufferOfTexture((int) id) != 0
                     && DirectGlFrameBridge.hasFramebufferColorTexturePublisher()) {
                 closeOpenMainRendering(cmd);
-                if (!DirectGlFrameBridge.publishFramebufferColorTexture((int) id)) {
+                boolean published = DirectGlFrameBridge.publishFramebufferColorTexture((int) id);
+                if (id == 3) {
+                    facet$bloomCensus(texture, main, stalePublication, bloomCensusFboOfTexture,
+                            bloomCensusHasPublisher, "entered", published ? "ok" : "refused", fbo);
+                }
+                if (!published) {
                     refuseDraw(SAMPLER_UNBOUND, "framebuffer sampler " + i + " could not be published");
                     return null;
                 }
                 texture = this.textures.existingExternal((int) id);
+            } else if (id == 3) {
+                facet$bloomCensus(texture, main, stalePublication, bloomCensusFboOfTexture,
+                        bloomCensusHasPublisher, "not-entered", "none", fbo);
             }
             if (!VulkanDescriptorWrites.facet$isLive(texture)) {
                 // The name can stand for pixels only the capture store holds: a guest
@@ -905,6 +924,38 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private static int SAMPLER1_IMAGE_LINES;
+
+    /** Bounded FACET_BLOOM_CENSUS lines (issue #1560 diagnostic, q-facet-v040-1952). */
+    private static int BLOOM_CENSUS_LINES;
+
+    /**
+     * The #1560 bloom census at the sink seat: one line per resolveSamplers call for the main
+     * colour name, naming every input of the stale-publication gate and of the re-publish
+     * branch's two extra gates, the branch outcome, and the draw FBO's first colour image
+     * (the bloom FBO attachment transition is read off successive lines). Default OFF.
+     */
+    private static void facet$bloomCensus(VulkanGlTexture texture,
+            DirectGlFrameBridge.MainImages main, boolean stalePublication, int fboOfTexture,
+            boolean hasPublisher, String branch, String publishOutcome, FboRec fbo) {
+        if (!org.soutalab.facet.core.DebugProps.bool("facet.debug.bloomCensus")
+                || BLOOM_CENSUS_LINES++ >= 1024) {
+            return;
+        }
+        System.out.println("[Facet] FACET_BLOOM_CENSUS src=sink id=3"
+                + " image=0x" + Long.toHexString(texture == null ? 0L : texture.image())
+                + " live=" + VulkanDescriptorWrites.facet$isLive(texture)
+                + " external=" + (texture != null && texture.isExternal())
+                + " depthExternal=" + (texture != null && texture.isDepthExternal())
+                + " mainNull=" + (main == null)
+                + " mainColor=0x" + Long.toHexString(main == null ? 0L : main.colorImage())
+                + " stale=" + stalePublication
+                + " fboOfTexture=" + fboOfTexture
+                + " hasPublisher=" + hasPublisher
+                + " branch=" + branch
+                + " publish=" + publishOutcome
+                + " drawFboColor0=0x" + Long.toHexString(fbo == null || fbo.colorImages.length == 0
+                        || fbo.colorImages[0] == null ? 0L : fbo.colorImages[0].handle()));
+    }
 
     private final Map<SamplerKey, Long> samplerCache = new HashMap<>();
 
@@ -3737,6 +3788,13 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     final long handle = oldView;
                     VulkanRetireQueue.retire(this.device.address(),
                             () -> VK10.vkDestroyImageView(this.device, handle, null));
+                }
+                if (org.soutalab.facet.core.DebugProps.bool("facet.debug.bloomCensus")
+                        && BLOOM_CENSUS_LINES++ < 1024) {
+                    System.out.println("[Facet] FACET_BLOOM_CENSUS src=fbo-refresh point=" + point
+                            + " glName=" + current.externalGlTextureId()
+                            + " oldImage=0x" + Long.toHexString(current.handle())
+                            + " newImage=0x" + Long.toHexString(live.image()));
                 }
                 fbo.colorImages[point] = new FramebufferImage(live.image(), format,
                         VK10.VK_IMAGE_ASPECT_COLOR_BIT, live.samplingLayout(), live, current.externalGlTextureId());

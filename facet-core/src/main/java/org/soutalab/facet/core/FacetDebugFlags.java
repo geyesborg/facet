@@ -157,6 +157,7 @@ public final class FacetDebugFlags {
             "facet.debug.leaseTrace",
             "facet.debug.lightLevelDump",
             "facet.debug.lightLevelDumpLimit",
+            "facet.debug.bloomCensus",
             "facet.debug.lineNoDepth",
             "facet.debug.lineStreamDump",
             "facet.debug.logLinesPerTag",
