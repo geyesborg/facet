@@ -38,7 +38,9 @@ class EndPassGuaranteeContractTest {
     }
 
     private static String read(String relative) throws IOException {
-        return Files.readString(SOURCE_ROOT.resolve(relative));
+        // Normalise line endings: a Windows checkout may carry CRLF, and the
+        // shape needles below are written with LF.
+        return Files.readString(SOURCE_ROOT.resolve(relative)).replace("\r\n", "\n");
     }
 
     private static int occurrences(String text, String needle) {
