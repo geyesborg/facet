@@ -1017,6 +1017,16 @@ public final class Lane2ImmediateState {
         return VulkanCullState.encode(this.raster.cullEnabled(), this.raster.cullFace(), this.raster.frontFace());
     }
 
+    /** {@return {@code glPolygonMode}'s front mode}, the value the state's polygon slot encodes. */
+    public int polygonModeFront() {
+        return this.raster.polygonModeFront();
+    }
+
+    public void polygonMode(int face, int mode) {
+        this.raster.polygonMode(face, mode);
+        // No bump of our own: stateVersion() adds raster.version(), which moves exactly when the raster value changes.
+    }
+
     public boolean alphaTestEnabled() {
         return this.table != null ? this.table.alphaTestEnabled() : this.alphaTestEnabled;
     }
