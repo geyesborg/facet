@@ -35,6 +35,7 @@ layout(location = 1) out float v_FogDistance;
 layout(location = 2) flat out vec4 v_Matte;
 layout(location = 3) flat out vec4 v_FogColour;
 layout(location = 4) flat out vec4 v_FogParams;
+layout(location = 5) flat out float v_AlphaFunc;   // record u_TexPad.y: raw GL alpha-function enum, 0 = disabled
 
 float facetFogDistance(vec4 clip, DrawRecord record) {
     float sx = record.u_Light0Dir.w;
@@ -60,6 +61,7 @@ void main() {
             record.u_TexPad.x);
     v_Color = vec4(clamp(base.rgb * lit, 0.0, 1.0) * lightmap, base.a);
     v_Matte = record.u_AlphaColour;
+    v_AlphaFunc = record.u_TexPad.y;
     vec4 clip = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(clip, record);
     v_FogColour = record.u_FogColor;
