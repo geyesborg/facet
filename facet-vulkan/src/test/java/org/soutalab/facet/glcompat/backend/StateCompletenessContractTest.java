@@ -83,6 +83,8 @@ class StateCompletenessContractTest {
         NativeRasterState raster = NativeRasterState.current();
         raster.frontFace(this.savedFrontFace);
         raster.polygonOffset(this.savedPolygonOffset[0], this.savedPolygonOffset[1]);
+        raster.polygonOffsetLineEnabled(false);
+        raster.polygonOffsetPointEnabled(false);
         DirectGlCaptureEntry.setCapability(GL_STENCIL_TEST, false);
         DirectGlCaptureEntry.setCapability(GL_COLOR_LOGIC_OP, false);
         raster.logicOp(0x1503); // GL_COPY, the #1822 ledger opcode's GL default
@@ -220,6 +222,26 @@ class StateCompletenessContractTest {
         tracker.syncToRegister(this.mirror.register());
         assertEquals(0x1506, raster.logicOp(), "the excursion's opcode is written back");
         assertTrue(raster.logicOpEnabled(), "the stale key bit does not overwrite the ledger enable");
+    }
+
+    // #1822: the line/point offset enables seed and write back beside fill.
+    @Test
+    void syncSeedsAndWritesBackLineAndPointOffsetEnables() {
+        NativeRasterState raster = NativeRasterState.current();
+        raster.polygonOffsetLineEnabled(true);
+        raster.polygonOffsetPointEnabled(false);
+
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        DirectGlStateTracker tracker = runtime.stateTracker;
+        tracker.syncFromRegister(this.mirror.register());
+        assertTrue(tracker.enabledCaps.contains(DirectGlRuntime.GL_POLYGON_OFFSET_LINE));
+        assertFalse(tracker.enabledCaps.contains(DirectGlRuntime.GL_POLYGON_OFFSET_POINT));
+
+        tracker.disable(DirectGlRuntime.GL_POLYGON_OFFSET_LINE);
+        tracker.enable(DirectGlRuntime.GL_POLYGON_OFFSET_POINT);
+        tracker.syncToRegister(this.mirror.register());
+        assertFalse(raster.polygonOffsetLineEnabled());
+        assertTrue(raster.polygonOffsetPointEnabled());
     }
 
     // -- B-7: raw stencil / logic-op enables reach the register key -----------------
