@@ -626,6 +626,16 @@ public final class VulkanGlTexture {
         VulkanForeignLayoutLedger.noteExternalConfirmedForeignLayout(image, newLayout);
     }
 
+    /**
+     * Reconciles the confirmed layout with the owner's own record for the frame-owned image;
+     * see {@link VulkanForeignLayoutLedger#syncConfirmedFromOwner(long, int)} (#1494 / 01197).
+     *
+     * @return whether the confirmed layout changed
+     */
+    static boolean syncForeignConfirmedFromOwner(long image, int ownerLayout) {
+        return VulkanForeignLayoutLedger.syncConfirmedFromOwner(image, ownerLayout);
+    }
+
     /** Whether the shared fact alone answers "the image is already in {@code wanted}"; see the ledger. */
     static boolean facet$layoutSettled(ForeignLayoutState state, int wanted) {
         return VulkanForeignLayoutLedger.facet$layoutSettled(state, wanted);

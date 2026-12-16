@@ -2233,6 +2233,25 @@ final class PresentSwapchain {
                             discrimTarget.facet$ownedColorImageLayout(),
                             VulkanGlTexture.foreignLayoutOf(publishedImageHandleValue),
                             frame.commandBuffer.address());
+                    if (publishedImageHandleValue == discrimTarget.facet$ownedColorImage()) {
+                        // #1494, VUID-VkImageMemoryBarrier-oldLayout-01197: this name stands for the
+                        // frame target's owned colour image, whose layout the owner tracks in its own
+                        // fields while the ledger's confirmed fact is written by the present path -
+                        // and present stops writing it once presents borrow the swapchain image, so
+                        // confirmed can name COLOR_ATTACHMENT_OPTIMAL over an image resting in
+                        // SHADER_READ_ONLY_OPTIMAL. Drive this name's transition from the owner's
+                        // record instead: reconcile confirmed with the owner's layout (the saved
+                        // owned layout while a borrow is live, the live tracked layout otherwise)
+                        // before ensureSampledLayout decides the barrier's oldLayout below.
+                        int ownerLayout = borrowLive
+                                ? discrimTarget.facet$ownedColorImageLayout()
+                                : discrimTarget.colorImageLayout();
+                        Discrim1957Probe.logOwnedDivergence(frame.frameId, publishedImageHandleValue,
+                                VulkanGlTexture.foreignLayoutOf(publishedImageHandleValue), ownerLayout,
+                                frame.commandBuffer.address());
+                        VulkanGlTexture.syncForeignConfirmedFromOwner(
+                                publishedImageHandleValue, ownerLayout);
+                    }
                     if (borrowLive && Discrim1957Probe.claimContentProbe()
                             && this.seatOwner != null && this.seatOwner.textureCopyService != null) {
                         try {

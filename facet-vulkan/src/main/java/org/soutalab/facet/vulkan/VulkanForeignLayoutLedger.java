@@ -366,6 +366,38 @@ final class VulkanForeignLayoutLedger {
     }
 
     /**
+     * Reconciles the confirmed layout of one image with its owner's own layout record, for the one
+     * image whose owner record is authoritative over the ledger: the frame target's owned colour
+     * image (#1494, VUID-VkImageMemoryBarrier-oldLayout-01197).
+     * <p>
+     * The owned image's moves are tracked by {@link GllessFrameTarget} in its own fields at record
+     * time, and are reported to this ledger only as per-command-buffer pending notes. A pending note
+     * whose recording is dropped or re-recorded never reaches {@code confirmed}, while the present
+     * path's confirmed notes stop running for the owned image once presents borrow the swapchain
+     * image - so {@code confirmed} can keep naming {@code COLOR_ATTACHMENT_OPTIMAL} over an image
+     * that actually rests in {@code SHADER_READ_ONLY_OPTIMAL}, and the published-name walk's first
+     * sampling barrier then declares the stale layout. The walk therefore drives the frame-owned
+     * name's transition from the owner's record: before it transitions that name, it calls this with
+     * the owner's layout, and the barrier that follows declares the owner's fact.
+     *
+     * @return whether the confirmed layout changed
+     */
+    static boolean syncConfirmedFromOwner(long image, int ownerLayout) {
+        if (image == 0L || ownerLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return false;
+        }
+        synchronized (VulkanForeignLayoutLedger.class) {
+            VulkanGlTexture.ForeignLayoutState state = FOREIGN_STATES.get(image);
+            if (state == null || state.confirmed == ownerLayout) {
+                return false;
+            }
+            state.confirmed = ownerLayout;
+            foreignLayoutEpoch++;
+            return true;
+        }
+    }
+
+    /**
      * Whether the shared fact alone answers "the image is already in {@code wanted}".
      * <p>
      * True only when the accepted layout is {@code wanted} <em>and</em> no open recording holds a pending transition

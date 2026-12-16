@@ -73,6 +73,26 @@ public final class Discrim1957Probe {
                 + " cmd=0x" + Long.toHexString(cmd));
     }
 
+    private static int divergenceLines;
+
+    /**
+     * The 01197 discriminating instrument (#1494): one line per published-name walk visit where the
+     * foreign ledger's confirmed layout for the frame target's owned colour image disagrees with the
+     * owner's own layout record. The first divergence in a run names the state the stale
+     * {@code oldLayout} barrier (VUID-VkImageMemoryBarrier-oldLayout-01197) would have declared;
+     * after the walk-side owner sync, a run with no such line and no 01197 has no divergence left.
+     */
+    public static synchronized void logOwnedDivergence(long frameId, long ownedImage,
+            int ledgerConfirmed, int ownerLayout, long cmd) {
+        if (!enabled() || divergenceLines >= WALK_LIMIT || ledgerConfirmed == ownerLayout) return;
+        divergenceLines++;
+        System.out.println("[Facet] FACET_OWNED_LAYOUT_DIVERGENCE frame=" + frameId
+                + " owned=0x" + Long.toHexString(ownedImage)
+                + " ledgerConfirmed=" + layoutName(ledgerConfirmed) + "(" + ledgerConfirmed + ")"
+                + " ownerLayout=" + layoutName(ownerLayout) + "(" + ownerLayout + ")"
+                + " cmd=0x" + Long.toHexString(cmd));
+    }
+
     /** Returns true exactly once, for the caller that should take the owned-content readback. */
     public static synchronized boolean claimContentProbe() {
         if (!enabled() || contentProbeDone) return false;
