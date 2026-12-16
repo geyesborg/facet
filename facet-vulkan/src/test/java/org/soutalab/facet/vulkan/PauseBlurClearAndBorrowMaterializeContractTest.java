@@ -60,7 +60,8 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
 
         String recorderSrc = readRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
-        String gameClearBody = methodWindow(recorderSrc, "public void facet$gameClear(int mask, int drawFbo)", 9000);
+        // Window covers the scissor-refusal arm (#1822) ahead of the standalone arm.
+        String gameClearBody = methodWindow(recorderSrc, "public void facet$gameClear(int mask, int drawFbo)", 12000);
         int beginFrame = gameClearBody.indexOf("this.frame.beginFrame(false);");
         int closeConverter = gameClearBody.indexOf("DirectGlFrameBridge.closeConverterRendering(this.frame.commandBuffer);",
                 beginFrame);
