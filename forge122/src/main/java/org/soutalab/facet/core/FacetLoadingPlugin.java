@@ -117,6 +117,57 @@ public class FacetLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader 
         }
         Object loader = map.get("classLoader");
         FacetCompetitors.check(loader instanceof ClassLoader cl ? cl : FacetLoadingPlugin.class.getClassLoader());
+        installEarlyGpuDevicePreference(map);
+    }
+
+    /**
+     * Seats {@code presentation.gpu_device} from the config file before any backend exists
+     * (issue #1892): the GL-less device choice happens before FacetMod's config push, so the
+     * pushed preference alone arrives too late and selection falls back to auto. This read is
+     * deliberately lightweight - plain file IO plus the dependency-free facet-core parser, no
+     * LWJGL or VulkanContext class load in the coremod - and defensive: a missing or
+     * malformed file seats nothing (automatic ranking) and never costs the launch. The full
+     * config load at mod construction remains the authority, and its push still wins.
+     */
+    private static void installEarlyGpuDevicePreference(Map<String, Object> map) {
+        try {
+            // Candidate seats for config/facet-options.json, in order: the game directory
+            // FML hands the coremod, that directory's .minecraft child (launchers differ on
+            // which of the two mcDir names), and the working-directory-relative path
+            // FacetConfig itself resolves. The first candidate that yields a preference
+            // wins; a missing file or an absent key falls through to the next.
+            java.util.List<java.nio.file.Path> candidates = new java.util.ArrayList<>();
+            Object mcDir = map.get("mcDir");
+            java.nio.file.Path gameDir = mcDir instanceof java.io.File file ? file.toPath()
+                    : mcDir instanceof java.nio.file.Path path ? path
+                    : mcDir instanceof String text ? java.nio.file.Paths.get(text) : null;
+            if (gameDir != null) {
+                candidates.add(gameDir.resolve("config").resolve("facet-options.json"));
+                candidates.add(gameDir.resolve(".minecraft").resolve("config")
+                        .resolve("facet-options.json"));
+            }
+            candidates.add(java.nio.file.Paths.get("config", "facet-options.json"));
+            for (java.nio.file.Path configPath : candidates) {
+                if (!java.nio.file.Files.isRegularFile(configPath)
+                        || java.nio.file.Files.size(configPath) > 4L * 1024 * 1024) {
+                    continue;
+                }
+                String preference = EarlyGpuDevicePreference.parse(java.nio.file.Files.readString(
+                        configPath, java.nio.charset.StandardCharsets.UTF_8));
+                if (preference != null) {
+                    EarlyGpuDevicePreference.install(preference);
+                    org.soutalab.facet.forge.mixin.FacetMixinPlugin.LOGGER.info(
+                            "FACET_EARLY_GPU_DEVICE preference={} path={}", preference, configPath);
+                    return;
+                }
+            }
+            org.soutalab.facet.forge.mixin.FacetMixinPlugin.LOGGER.warn(
+                    "FACET_EARLY_GPU_DEVICE no preference seated: mcDir={} user.dir={} candidates={}",
+                    mcDir, System.getProperty("user.dir"), candidates);
+        } catch (Throwable error) {
+            org.soutalab.facet.forge.mixin.FacetMixinPlugin.LOGGER.warn(
+                    "FACET_EARLY_GPU_DEVICE early config read failed: {}", error.toString());
+        }
     }
 
     @Override
