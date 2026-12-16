@@ -6,6 +6,7 @@ layout(location = 1) in float v_FogDistance;
 layout(location = 2) flat in vec4 v_Matte;
 layout(location = 3) flat in vec4 v_FogColour;
 layout(location = 4) flat in vec4 v_FogParams;
+layout(location = 5) flat in float v_AlphaFunc;    // declared to match the vertex interface; no alpha test here
 layout(location = 0) out vec4 o_Color;
 float facetFogAmount(float distance) {
     int mode = int(v_FogParams.w + 0.5) & 7;
