@@ -207,6 +207,16 @@ public final class ShaderFrameStateFeeder {
         state.worldTime = world.getWorldTime();
         state.worldDay = (int) (state.worldTime / 24000L);
         state.moonPhase = world.provider.getMoonPhase(state.worldTime);
+        // The smoothed time supplies (Euphoria S2, 2026-12-16): eased toward
+        // this frame's interpolated targets - the day time along the shortest
+        // circular path, the total age without a wrap - so a /time set jump
+        // or the midnight rollover does not snap the packs' worldTimeSmooth /
+        // worldAgeSmooth derivations. The easing itself is the frame state's
+        // pure step; this feeder only supplies the targets and the frame dt.
+        state.worldTimeSmooth = ShaderFrameState.smoothDayTimeTicks(
+                state.worldTimeSmooth, (state.worldTime % 24000L) + partialTicks, frameTime);
+        state.worldAgeSmooth = ShaderFrameState.smoothAgeTicks(
+                state.worldAgeSmooth, state.worldTime + partialTicks, frameTime);
         // The dimension's own cloud-plane Y, for the packs' cloudHeight:
         // the provider is the host's source of that fact (the surface
         // provider answers its world type's 128, the End provider 8).
