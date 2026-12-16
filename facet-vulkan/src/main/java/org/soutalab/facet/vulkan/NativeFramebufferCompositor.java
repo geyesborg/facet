@@ -102,6 +102,9 @@ final class NativeFramebufferCompositor {
         if (state.length > 16) {
             state[16] = 0; // nor a polygon-mode one: the composite quad always fills
         }
+        if (state.length > 17) {
+            state[17] = VulkanLogicOpState.DISABLED; // nor a logic-op one (#1822): the composite copies
+        }
         state[6] = 0; // alpha reference
         state[8] = 0; // lighting
         state[11] = 7; // vanilla framebufferRenderExt writes RGB, retaining destination alpha
