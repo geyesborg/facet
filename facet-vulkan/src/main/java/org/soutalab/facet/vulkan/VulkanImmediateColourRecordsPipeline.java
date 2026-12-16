@@ -427,6 +427,7 @@ public final class VulkanImmediateColourRecordsPipeline {
                         // baked face (possibly flipped for the borrowed target) at every bind.
                         .pDynamicStates(this.lines
                                 ? stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        VK_DYNAMIC_STATE_BLEND_CONSTANTS,
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_CULL_MODE,
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
@@ -434,6 +435,7 @@ public final class VulkanImmediateColourRecordsPipeline {
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
                                         VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_LINE_WIDTH)
                                 : stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        VK_DYNAMIC_STATE_BLEND_CONSTANTS,
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_CULL_MODE,
                                         org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
