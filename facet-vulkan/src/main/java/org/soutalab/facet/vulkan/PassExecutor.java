@@ -201,8 +201,7 @@ final class PassExecutor {
 
             var attachments = VkRenderingAttachmentInfo.calloc(1, stack);
             var attachment = attachments.get(0).sType$Default().imageView(output.view()).imageLayout(attachmentLayout)
-                    .loadOp(shouldClear ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                            : (output.depth() ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE))
+                    .loadOp(attachmentLoadOp(shouldClear, output.depth(), pass.spec().state().colorBlend()))
                     .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
             if (shouldClear && outputSpec != null) {
                 if (output.depth()) attachment.clearValue().depthStencil().set(outputSpec.clearDepth(), 0);
@@ -255,6 +254,25 @@ final class PassExecutor {
                     failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage());
             return false;
         }
+    }
+
+    /**
+     * The output attachment's load operation (#1822). A clear wins whenever one is owed. Otherwise the
+     * previous contents must be loaded whenever the pass can see them: a depth output is tested against,
+     * a blending pass reads the destination texels it blends over, and a partial write mask leaves the
+     * unwritten channels as they were. Only an opaque, full-mask colour pass overwrites every texel it
+     * touches outright, so only it may let the old contents go undefined. A non-clearing colour output
+     * used to be DONT_CARE unconditionally - a CLEAR_ON_CREATE target from its second frame on, and any
+     * DONT_CARE target, blended against undefined texels.
+     */
+    static int attachmentLoadOp(boolean shouldClear, boolean depth, VulkanColorBlendState blend) {
+        if (shouldClear) {
+            return VK_ATTACHMENT_LOAD_OP_CLEAR;
+        }
+        if (depth || blend.blend() || blend.writeMask() != VulkanColorBlendState.allChannels()) {
+            return VK_ATTACHMENT_LOAD_OP_LOAD;
+        }
+        return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     }
 
     private static boolean shouldClearOutput(RenderTargetRegistry.NamedTargetSpec spec,
