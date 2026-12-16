@@ -130,7 +130,7 @@ class VanillaLane2FastPathTest {
                 projection, modelView, null, 0x935E,
                 null, null, null, null, null, null, 0, null,
                 null, false, false, 0.0f, 0.0f,
-                0, 0, 1.0f, 1.0f,
+                0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f,
                 0L, -1L, null, false);
     }
 
