@@ -835,7 +835,7 @@ public final class TextureCaptureStore {
         if (isProxyTarget(target) || targetName == 0) {
             return;
         }
-        this.fileTexImage(stub, targetName, level, width, height, extentHeight, depth, format, type, pixels);
+        this.fileTexImage(stub, targetName, level, width, height, extentHeight, depth, format, type, pixels, internal);
         facet$filingFiled(targetName, level);
     }
 
@@ -954,13 +954,18 @@ public final class TextureCaptureStore {
         }
         stub.recordExtentForName(texture, level, internal, width, height);
         facet$filingResolve(stub, "texImageForName", target, texture, level, 0, 0, width, height);
-        this.fileTexImage(stub, texture, level, width, height, height, 1, format, type, pixels);
+        this.fileTexImage(stub, texture, level, width, height, height, 1, format, type, pixels, internal);
         facet$filingFiled(texture, level);
     }
 
     /** Files one whole image's converted pixels under {@code targetName}'s level: the shared tail of both spellings. */
     private void fileTexImage(TextureUploadContext stub, int targetName, int level, int width, int height, int extentHeight,
             int depth, int format, int type, long pixels) {
+        this.fileTexImage(stub, targetName, level, width, height, extentHeight, depth, format, type, pixels, 0);
+    }
+
+    private void fileTexImage(TextureUploadContext stub, int targetName, int level, int width, int height, int extentHeight,
+            int depth, int format, int type, long pixels, int internalFormat) {
         if (!carriesPixels(pixels, stub.pixelUnpackBuffer())) {
             if (level == 0) {
                 GlsmNameLedger.current().addNullAllocated(targetName);
@@ -975,7 +980,7 @@ public final class TextureCaptureStore {
             this.unconvertedUploads.incrementAndGet();
             return;
         }
-        ByteBuffer rgba = this.uploadToRgba8(stub, width, height, format, type, pixels);
+        ByteBuffer rgba = this.uploadToRgba8(stub, width, height, format, type, pixels, internalFormat);
         if (rgba == null) {
             this.unconvertedUploads.incrementAndGet();
             return;
@@ -1216,7 +1221,8 @@ public final class TextureCaptureStore {
         if (name == 0 || !carriesPixels(pixels, stub.pixelUnpackBuffer()) || width <= 0 || height <= 0) {
             return;
         }
-        ByteBuffer patch = this.uploadToRgba8(stub, width, height, format, type, pixels);
+        ByteBuffer patch = this.uploadToRgba8(stub, width, height, format, type, pixels,
+                this.recordedInternalFormat(name, level));
         if (patch == null) {
             this.unconvertedUploads.incrementAndGet();
             return;
@@ -1406,6 +1412,50 @@ public final class TextureCaptureStore {
      * unpack alignment; a row length or a pixel/row skip that is not the default is refused rather than misread.
      */
     public ByteBuffer uploadToRgba8(TextureUploadContext stub, int width, int height, int format, int type, long pixels) {
+        return this.uploadToRgba8(stub, width, height, format, type, pixels, 0);
+    }
+
+    /**
+     * As {@link #uploadToRgba8(TextureUploadContext, int, int, int, int, long)}, with the
+     * texture's internal format (issue #1880): when it has no alpha channel, GL samples
+     * alpha as 1.0 whatever the upload's fourth byte holds, so the converted alpha is
+     * forced opaque. The converter below never saw the internal format and copied that
+     * byte verbatim - Xaero's tiles (GL_BGRA / GL_UNSIGNED_INT_8_8_8_8, alpha byte ~0)
+     * landed in the capture with alpha ~0 and blended to black. An internal format of 0
+     * (unknown, e.g. a sub-image whose level was never recorded) converts as before.
+     */
+    public ByteBuffer uploadToRgba8(TextureUploadContext stub, int width, int height, int format, int type, long pixels,
+                                    int internalFormat) {
+        ByteBuffer rgba = this.convertUploadToRgba8(stub, width, height, format, type, pixels);
+        if (rgba != null && internalFormatHasNoAlpha(internalFormat)) {
+            int base = rgba.position();
+            int limit = Math.min(rgba.limit(), base + width * height * 4);
+            for (int at = base + 3; at < limit; at += 4) {
+                rgba.put(at, (byte) 0xFF);
+            }
+        }
+        return rgba;
+    }
+
+    /** Whether a GL internal format carries no alpha channel (sampled alpha is 1.0). */
+    static boolean internalFormatHasNoAlpha(int internalFormat) {
+        return switch (internalFormat) {
+            case GL_RGB, 0x1903 /* GL_RED */, 0x8227 /* GL_RG */, 0x1909 /* GL_LUMINANCE */,
+                 0x8051 /* GL_RGB8 */, 0x8229 /* GL_R8 */, 0x822B /* GL_RG8 */,
+                 0x8C40 /* GL_SRGB */, 0x8C41 /* GL_SRGB8 */,
+                 0x881B /* GL_RGB16F */, 0x8815 /* GL_RGB32F */,
+                 0x8C3A /* GL_R11F_G11F_B10F */, 0x8D8F /* GL_RGB9_E5 */ -> true;
+            default -> false;
+        };
+    }
+
+    /** The recorded internal format for a texture level, or 0 when none was recorded. */
+    private int recordedInternalFormat(int name, int level) {
+        int[] dims = this.texLevels.get(texLevelKey(name, level));
+        return dims != null && dims.length > 2 ? dims[2] : 0;
+    }
+
+    private ByteBuffer convertUploadToRgba8(TextureUploadContext stub, int width, int height, int format, int type, long pixels) {
         if (stub.pixelUnpackBuffer() > 0) {
             // With an unpack buffer bound, pixels is an offset into it. The buffer's storage is this stub's own block,
             // so the offset is resolved to an address inside it - bounds-checked against the buffer's logical size.
@@ -1419,7 +1469,7 @@ public final class TextureCaptureStore {
                 int bound = stub.pixelUnpackBuffer();
                 stub.pixelUnpackBuffer(0);
                 try {
-                    return this.uploadToRgba8(stub, width, height, format, type, pixels);
+                    return this.convertUploadToRgba8(stub, width, height, format, type, pixels);
                 } finally {
                     stub.pixelUnpackBuffer(bound);
                 }
