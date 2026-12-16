@@ -291,6 +291,14 @@ public final class ImmediateGroup {
     public float blendColorG;
     public float blendColorB;
     public float blendColorA;
+    /**
+     * GL's stencil state ({@code GL_STENCIL_TEST} and the func/op/mask pairs), captured when this
+     * group was opened (#1822), on the blend colour's terms: the immediate pipelines declare the five
+     * VK 1.3 stencil states dynamic and the draw seats issue this value, resolved against the pass's
+     * depth format ({@link Lane2StencilState#forPass}). {@link Lane2StencilState#DISABLED} for a group
+     * opened with the test off, which is also every group that never captured.
+     */
+    public Lane2StencilState stencil = Lane2StencilState.DISABLED;
     /** Frame and target-generation stamp: groups of a destroyed frame target must be retired, not drawn. */
     public GroupStamp stamp;
     /**

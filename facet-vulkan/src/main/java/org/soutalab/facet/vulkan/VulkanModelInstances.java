@@ -937,6 +937,10 @@ final class VulkanModelInstances {
                 VkPipelineDepthStencilStateCreateInfo depth = VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                         .sType$Default().depthTestEnable(depthTest).depthWriteEnable(depthWrite)
                         .depthCompareOp(depthCompareOp);
+                // #1822: a model run is a Lane 2 group and carries its GL stencil state like the
+                // immediate families: defaults baked, the five stencil states dynamic below, issued
+                // at the run's flush (facet$flushPendingModelRun).
+                Lane2StencilState.bakeGlDefaults(depth);
                 VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
                         VkPipelineColorBlendAttachmentState.calloc(
                                 Lane2ImmediateRecorder.facet$targetColorCount(targetKey), stack);
@@ -952,7 +956,11 @@ final class VulkanModelInstances {
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack).sType$Default()
                         .pDynamicStates(stack.ints(VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                                 VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE));
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_FRONT_FACE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,
+                                org.lwjgl.vulkan.VK13.VK_DYNAMIC_STATE_STENCIL_OP,
+                                VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+                                VK_DYNAMIC_STATE_STENCIL_REFERENCE));
                 VkGraphicsPipelineCreateInfo.Buffer create = VkGraphicsPipelineCreateInfo.calloc(1, stack);
                 create.get(0).sType$Default().pStages(stages).pVertexInputState(vertexInput)
                         .pInputAssemblyState(assembly).pViewportState(viewport).pRasterizationState(raster)

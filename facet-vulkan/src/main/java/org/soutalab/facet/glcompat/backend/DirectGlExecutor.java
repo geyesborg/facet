@@ -147,6 +147,14 @@ public final class DirectGlExecutor {
 
     public void enable(int cap) {
         this.runtime.stateTracker.enable(cap);
+        // Lane 2 ledger mirror (#1822), the blendColor precedent below: GLSM's
+        // GL_STENCIL_TEST BooleanState (the GLSM front, display-list replay and the attrib
+        // stack's restore alike) reaches only this seat, and Lane 2's group capture
+        // reads the enable from NativeRasterState alone. The raw capability route
+        // (DirectGlCaptureEntry) does not pass here and writes the ledger itself.
+        if (cap == DirectGlRuntime.GL_STENCIL_TEST) {
+            org.soutalab.facet.vulkan.NativeRasterState.current().stencilTestEnabled(true);
+        }
     }
 
     public void enablei(int cap, int index) {
@@ -155,6 +163,9 @@ public final class DirectGlExecutor {
 
     public void disable(int cap) {
         this.runtime.stateTracker.disable(cap);
+        if (cap == DirectGlRuntime.GL_STENCIL_TEST) { // Lane 2 ledger mirror, see enable (#1822)
+            org.soutalab.facet.vulkan.NativeRasterState.current().stencilTestEnabled(false);
+        }
     }
 
     public void disablei(int cap, int index) {
@@ -227,34 +238,42 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.polygonOffset(factor, units);
     }
 
+    // The six stencil setters mirror into the Lane 2 ledger (#1822, the q-1167 write-mask
+    // precedent widened to the whole state): attrib-stack restores (replayStencil) call the
+    // executor directly with the Separate forms, bypassing the GLSM setters, and Lane 2's
+    // group capture reads func/op/masks from NativeRasterState alone. The unseparated forms
+    // write both faces, GL's own semantics (0x0408 GL_FRONT_AND_BACK).
     public void stencilFunc(int func, int ref, int mask) {
         this.runtime.stateTracker.stencilFunc(func, ref, mask);
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilFunc(0x0408, func, ref, mask);
     }
 
     public void stencilOp(int sfail, int dpfail, int dppass) {
         this.runtime.stateTracker.stencilOp(sfail, dpfail, dppass);
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(0x0408, sfail, dpfail, dppass);
     }
 
     public void stencilMask(int mask) {
         this.runtime.stateTracker.stencilMask(mask);
-        // Lane 2 ledger mirror (q-1167): attrib-stack restores call the executor
-        // directly, bypassing the GLSM setters that also write it.
-        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
+        // The front half is also the clear seats' mask (q-1167).
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(0x0408, mask);
     }
 
     public void stencilFuncSeparate(int face, int func, int ref, int mask) {
         this.runtime.stateTracker.stencilFuncSeparate(face, func, ref, mask);
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilFunc(face, func, ref, mask);
     }
 
     public void stencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
         this.runtime.stateTracker.stencilOpSeparate(face, sfail, dpfail, dppass);
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(face, sfail, dpfail, dppass);
     }
 
     public void stencilMaskSeparate(int face, int mask) {
         this.runtime.stateTracker.stencilMaskSeparate(face, mask);
-        if (face != 0x0405) { // not GL_BACK: front (or front-and-back) governs clears
-            org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(mask);
-        }
+        // Front (or front-and-back) still governs clears (q-1167); the face form keeps
+        // the back mask too, which only the stencil test reads.
+        org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(face, mask);
     }
 
     public void viewport(int x, int y, int width, int height) {

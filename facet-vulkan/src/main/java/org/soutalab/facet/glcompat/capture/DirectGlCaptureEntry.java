@@ -1496,7 +1496,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // raw enable that landed only in the flat record below left the key stale,
             // so the excursion inherited stencil/logic-op off whatever the guest set
             // (state census B-7).
-            case 0x0B90: Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
+            // #1822: GL_STENCIL_TEST also lands in the native record Lane 2's group capture
+            // reads - this route never reaches the executor mirror the GLSM front writes it through.
+            case 0x0B90: NativeRasterState.current().stencilTestEnabled(enabled);
+                Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
             case 0x0BF2: Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
             case 0x0C11: NativeRasterState.current().noteScissorToggle();

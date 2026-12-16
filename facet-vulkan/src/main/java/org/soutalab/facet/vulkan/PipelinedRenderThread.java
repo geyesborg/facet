@@ -155,6 +155,8 @@ final class PipelinedRenderThread {
         float[] stateBlendColorG = new float[16];
         float[] stateBlendColorB = new float[16];
         float[] stateBlendColorA = new float[16];
+        /** Each state's stencil (#1822), already resolved for the packet's pass depth format. */
+        Lane2StencilState[] stateStencil = new Lane2StencilState[16];
         float[] stateLineWidth = new float[16];
 
         void captureRecordsSlice(InstanceDataStore drawRecords) {
@@ -220,6 +222,7 @@ final class PipelinedRenderThread {
             this.stateBlendColorG = new float[cap];
             this.stateBlendColorB = new float[cap];
             this.stateBlendColorA = new float[cap];
+            this.stateStencil = new Lane2StencilState[cap];
             this.stateLineWidth = new float[cap];
         }
     }
@@ -616,6 +619,7 @@ final class PipelinedRenderThread {
             float curBiasC = Float.NaN, curBiasS = Float.NaN, curLineWidth = Float.NaN;
             float curBlendR = Float.NaN, curBlendG = Float.NaN;
             float curBlendB = Float.NaN, curBlendA = Float.NaN;
+            Lane2StencilState curStencil = null;
 
             int entries = p.entryCount;
             for (int i = 0; i < entries; i++) {
@@ -787,6 +791,9 @@ final class PipelinedRenderThread {
                         curBlendB = bb;
                         curBlendA = ba;
                     }
+                    // #1822: the state's stencil, on the blend constants' terms - resolved for this
+                    // packet's pass at capture, issued here deduped (null tracker = first state).
+                    curStencil = Lane2StencilState.issue(cmd, p.stateStencil[sk], curStencil);
                     if (isLines) {
                         float lw = p.stateLineWidth[sk];
                         if (lw != curLineWidth) {
