@@ -65,13 +65,19 @@ float facetFogAmount(float distance) {
  * reference of 0 stays distinguishable from a disabled test, which the old {@code alphaRef > 0.0} guard conflated.
  */
 bool facetAlphaPass(int func, float alpha, float reference) {
-    if (func == 0x0200) return false;              // GL_NEVER
-    if (func == 0x0201) return alpha < reference;   // GL_LESS
-    if (func == 0x0202) return alpha == reference;  // GL_EQUAL
-    if (func == 0x0203) return alpha <= reference;  // GL_LEQUAL
-    if (func == 0x0204) return alpha > reference;   // GL_GREATER
-    if (func == 0x0205) return alpha != reference;  // GL_NOTEQUAL
-    if (func == 0x0206) return alpha >= reference;  // GL_GEQUAL
+    // GL 2.1 4.1.4 + 2.14.9: for an RGBA8 target the alpha test compares quantised integers -
+    // both the fragment alpha and the reference are round(clamp(f) * 255) - under every
+    // comparison function, matching the FFP generator (#1902). Raw float comparison is off by
+    // one quantum at the boundary (ref 0.5 -> qr 128 must pass LEQUAL/EQUAL at qa 128).
+    float qa = round(clamp(alpha, 0.0, 1.0) * 255.0);
+    float qr = round(clamp(reference, 0.0, 1.0) * 255.0);
+    if (func == 0x0200) return false;       // GL_NEVER
+    if (func == 0x0201) return qa < qr;     // GL_LESS
+    if (func == 0x0202) return qa == qr;    // GL_EQUAL
+    if (func == 0x0203) return qa <= qr;    // GL_LEQUAL
+    if (func == 0x0204) return qa > qr;     // GL_GREATER
+    if (func == 0x0205) return qa != qr;    // GL_NOTEQUAL
+    if (func == 0x0206) return qa >= qr;    // GL_GEQUAL
     return true;                                    // GL_ALWAYS
 }
 
