@@ -39,7 +39,8 @@ class ModelReplayFastPathTest {
                 8448, 8448,                         // ENV_MODE, ENV_RGB (MODULATE)
                 1,                                  // WINDOW_TARGET
                 0x0405, 0x0901,                     // CULL_FACE (GL_BACK), FRONT_FACE (GL_CCW)
-                0x1B02                              // POLYGON_MODE (GL_FILL)
+                0x1B02,                             // POLYGON_MODE (GL_FILL)
+                1, 0x1506                           // LOGIC_OP on, LOGIC_OPCODE (GL_XOR): the opcode counts only while on
         };
         System.arraycopy(signature, 0, probe.signature, 0, ModelReplayFastPath.SIGNATURE);
         for (int i = 0; i < 16; i++) {
@@ -205,6 +206,8 @@ class ModelReplayFastPathTest {
         alternates[Lane2ImmediateRecorder.SIGNATURE_ENV_RGB] = 0x84E7;
         alternates[Lane2ImmediateRecorder.SIGNATURE_CULL_FACE] = 0x0404;
         alternates[Lane2ImmediateRecorder.SIGNATURE_FRONT_FACE] = 0x0900;
+        alternates[Lane2ImmediateRecorder.SIGNATURE_LOGIC_OP] = 0;
+        alternates[Lane2ImmediateRecorder.SIGNATURE_LOGIC_OPCODE] = 0x1507;
         for (int index = 0; index < ModelReplayFastPath.SIGNATURE; index++) {
             if (index == Lane2ImmediateRecorder.SIGNATURE_WINDOW_TARGET) {
                 continue;
@@ -468,6 +471,23 @@ class ModelReplayFastPathTest {
         otherFactor.signature[Lane2ImmediateRecorder.SIGNATURE_SRC_RGB] = 772;
         assertTrue(matches(fast, otherFactor),
                 "a factor blending never reads is erased by the state mapping and by the key alike");
+    }
+
+    @Test void aLogicOpcodeMovedWhileDisabledIsTheSameState() {
+        // #1822: the logic-op residual is compared in the state slot's own encoding, which erases the opcode while
+        // the enable is off (GL ignores it then) - so an opcode moved under a disabled enable still hits, while the
+        // same move under an enabled one is a different pipeline and refuses.
+        ModelReplayFastPath fast = new ModelReplayFastPath();
+        ModelReplayFastPath.Probe off = filled();
+        off.signature[Lane2ImmediateRecorder.SIGNATURE_LOGIC_OP] = 0;
+        note(fast, off);
+        ModelReplayFastPath.Probe otherOpcode = refilled();
+        otherOpcode.signature[Lane2ImmediateRecorder.SIGNATURE_LOGIC_OP] = 0;
+        otherOpcode.signature[Lane2ImmediateRecorder.SIGNATURE_LOGIC_OPCODE] = 0x1507;
+        assertTrue(matches(fast, otherOpcode), "an opcode the disabled logic op never reads is erased");
+        ModelReplayFastPath.Probe enabled = refilled();
+        enabled.signature[Lane2ImmediateRecorder.SIGNATURE_LOGIC_OP] = 1;
+        assertFalse(matches(fast, enabled), "turning the logic op on is a different pipeline");
     }
 
     @Test void anOutOfDomainFactorSharesTheEscapeAndTheState() {
