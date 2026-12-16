@@ -380,6 +380,19 @@ final class QueuedClear {
      * know it. The buffer mask cannot carry it: a partial mask still names the colour buffer.
      */
     final int channelMask;
+    /**
+     * Whether GL's scissor test clipped this clear when it was issued (#1822). GL clips
+     * {@code glClear} by the scissor box, so a clear issued under an applying scissor names
+     * the box's texels only. It rides the clear for the same reason the channel mask does:
+     * the replay runs later, after the game has moved the scissor on, and the live state
+     * then says nothing about this clear.
+     */
+    final boolean scissorEnabled;
+    /** The issue-time scissor box in GL order (origin bottom-left, y counted from the bottom). */
+    final int scissorX;
+    final int scissorY;
+    final int scissorWidth;
+    final int scissorHeight;
 
     QueuedClear(int mask, float[] rgba, double depth) {
         this(mask, rgba, depth, 0xF);
@@ -389,12 +402,100 @@ final class QueuedClear {
         this(mask, rgba, depth, channelMask, FramebufferClearState.current().stencil());
     }
 
+    /**
+     * The unscissored clear. The main-route carry refuses a scissored clear
+     * ({@code facet$queueCanCarryMainClear}), so every clear built through this form is unclipped by
+     * construction; an off-target clear that may be scissored is built through {@link #issued}.
+     */
     QueuedClear(int mask, float[] rgba, double depth, int channelMask, int stencil) {
+        this(mask, rgba, depth, channelMask, stencil, false, 0, 0, 0, 0);
+    }
+
+    QueuedClear(int mask, float[] rgba, double depth, int channelMask, int stencil,
+            boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth, int scissorHeight) {
         this.mask = mask;
         this.rgba = rgba;
         this.depth = depth;
         this.channelMask = channelMask;
         this.stencil = stencil;
+        this.scissorEnabled = scissorEnabled;
+        this.scissorX = scissorX;
+        this.scissorY = scissorY;
+        this.scissorWidth = scissorWidth;
+        this.scissorHeight = scissorHeight;
+    }
+
+    /**
+     * A clear as the game issued it, with the scissor read from {@code raster} now.
+     * <p>
+     * Called synchronously inside the game's {@code glClear}, so the live raster state is this
+     * clear's own - the same rule the channel mask follows. "Applies" is the predicate the
+     * main-route refusal and the group scissor capture read: the test is enabled and a box
+     * was set through {@code glScissor}.
+     */
+    static QueuedClear issued(int mask, float[] rgba, double depth, int channelMask, NativeRasterState raster) {
+        boolean applies = raster.scissorTest() && raster.scissorCalled();
+        return new QueuedClear(mask, rgba, depth, channelMask, FramebufferClearState.current().stencil(),
+                applies, raster.scissorX(), raster.scissorY(), raster.scissorWidth(), raster.scissorHeight());
+    }
+
+    /**
+     * {@return the rect this clear covers in a {@code width} x {@code height} attachment}, written
+     * into {@code out} as {x, y, w, h}; w and h are both 0 when the clear covers nothing.
+     * <p>
+     * Unscissored, it is the whole extent (GL's clear names every texel). Scissored, it is the
+     * issue-time box intersected with the extent - a box partly outside the attachment clears
+     * the part inside, and one wholly outside (or of zero size) clears nothing, which
+     * {@code vkCmdClearAttachments} could not express with an empty rect anyway.
+     * <p>
+     * {@code flipped} converts the GL-order rows to display rows for an attachment that is in
+     * display order (the borrowed present image, {@code facet$currentTargetFlipped}), the same
+     * {@link PresentFlip#flipY} conversion {@code facet$issueViewportScissor} applies to a
+     * scissored draw - so the clear lands on the texels a draw under the same box would.
+     */
+    int[] clearRectInto(int width, int height, boolean flipped, int[] out) {
+        return clearRect(this.scissorEnabled, this.scissorX, this.scissorY, this.scissorWidth,
+                this.scissorHeight, width, height, flipped, out);
+    }
+
+    /** The pure form of {@link #clearRectInto}, device-free. */
+    static int[] clearRect(boolean scissorEnabled, int scissorX, int scissorY, int scissorWidth,
+            int scissorHeight, int width, int height, boolean flipped, int[] out) {
+        if (width <= 0 || height <= 0) {
+            return empty(out);
+        }
+        if (!scissorEnabled) {
+            out[0] = 0;
+            out[1] = 0;
+            out[2] = width;
+            out[3] = height;
+            return out;
+        }
+        if (scissorWidth <= 0 || scissorHeight <= 0) {
+            return empty(out);
+        }
+        // Long arithmetic: a game box near Integer.MAX_VALUE must not wrap into the extent.
+        long x0 = Math.max(0L, scissorX);
+        long y0 = Math.max(0L, scissorY);
+        long x1 = Math.min(width, (long) scissorX + scissorWidth);
+        long y1 = Math.min(height, (long) scissorY + scissorHeight);
+        if (x1 <= x0 || y1 <= y0) {
+            return empty(out);
+        }
+        int clippedHeight = (int) (y1 - y0);
+        out[0] = (int) x0;
+        out[1] = flipped ? PresentFlip.flipY(height, (int) y0, clippedHeight) : (int) y0;
+        out[2] = (int) (x1 - x0);
+        out[3] = clippedHeight;
+        return out;
+    }
+
+    private static int[] empty(int[] out) {
+        out[0] = 0;
+        out[1] = 0;
+        out[2] = 0;
+        out[3] = 0;
+        return out;
     }
 }
 

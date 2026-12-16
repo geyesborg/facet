@@ -22579,7 +22579,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         if (!this.targetRegistry.currentIsMain()) {
             // The non-main clear was already recorded into the pair's command stream when the game issued it
-            // (the entrance's clear recording -> facet$gameClear); this consume keeps the pending mask honest.
+            // (the entrance's clear recording -> facet$gameClear) - or, scissored with no rect-capable arm,
+            // refused there and counted (gameClearsScissorRefused); this consume keeps the pending mask honest.
             this.gameClearsRoutedToPairs++;
             facet$reportGameClearLatch("pair", mask, rgba, depth);
             return;
@@ -22638,6 +22639,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // here - this method runs synchronously inside the game's glClear, the same rule the
         // colour read above follows; every route below carries it with the clear from here.
         int channelMask = NativeRasterState.current().colorMask();
+        // The scissor this clear was issued under, captured by the same rule (#1822): GL clips
+        // glClear by the scissor box. this.rasterState is NativeRasterState.current() - the one
+        // owner both the main-route refusal (facet$queueCanCarryMainClear) and the group scissor
+        // capture read - so the "applies" predicate here is theirs, not a second opinion.
+        QueuedClear issued = QueuedClear.issued(mask, rgba, depth, channelMask, this.rasterState);
         long resolved = drawFbo <= 0 ? Long.MIN_VALUE
                 : this.targetRegistry.identityForFramebufferName(drawFbo);
         boolean fixtureClear = resolved != Long.MIN_VALUE && resolved != 0L
@@ -22692,7 +22698,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (group.postClears == null) {
                     group.postClears = new java.util.ArrayList<QueuedClear>(2);
                 }
-                group.postClears.add(new QueuedClear(mask, rgba, depth, channelMask));
+                group.postClears.add(issued);
                 this.gameClearsQueued++;
                 this.glsmFrameState.clearState()
                         .noteRoute(GlsmFrameState.ClearRoute.QUEUED);
@@ -22712,12 +22718,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && !this.frame.fullFrameRenderThread.isCurrentThreadWorker()
                 && (this.frame.deferredFrameActive || !this.frame.fullFrameRenderThread.isIdle());
         if (!asyncWorkerActive && this.frame.commandState.inRenderPass() && this.activeImmediateTarget == identity) {
-            java.util.List<QueuedClear> single =
-                    java.util.Collections.singletonList(new QueuedClear(mask, rgba, depth, channelMask));
+            java.util.List<QueuedClear> single = java.util.Collections.singletonList(issued);
             facet$recordQueuedClearsInPass(single, identity);
             this.gameClearsInPassArm++;
             this.glsmFrameState.clearState().noteRoute(GlsmFrameState.ClearRoute.IN_PASS);
             facet$noteGameClearRoute(drawFbo, mask, "inPass", identity);
+            return;
+        }
+        if (issued.scissorEnabled) {
+            // #1822: the two arms below cannot clip. The standalone arm is vkCmdClearColorImage/
+            // vkCmdClearDepthStencilImage (and the masked form's full-image rendering), which name
+            // whole subresources; the latch folds clears per identity into one pending record
+            // and every consumer applies it the same image-level way. Either would erase texels
+            // outside the box GL clipped the clear to. Only the two in-pass arms above carry a
+            // rect, so a scissored clear neither of them took is refused here, counted, and
+            // left unapplied - texels inside the box keep what they had, which is the smaller
+            // error than repainting the whole framebuffer around it.
+            this.gameClearsScissorRefused++;
+            facet$noteGameClearRoute(drawFbo, mask, "scissor-refused", identity);
             return;
         }
         // vkCmdClearColorImage/vkCmdClearDepthStencilImage cannot be recorded inside a render pass, and the unified
@@ -23001,6 +23019,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * the framebuffer's own extent - the pair is created at the framebuffer's size, and GL's clear names every texel
      * of it. Called for drawn groups and for retired ones alike: a dropped group still leaves the clear that followed
      * it to apply.
+     * <p>
+     * A clear issued under GL's scissor test names only the box's texels (#1822), so it is recorded over the box it
+     * captured at issue, clipped to the extent ({@link QueuedClear#clearRectInto}); a box that misses the extent
+     * records nothing.
      */
     void facet$recordQueuedClearsInPass(java.util.List<QueuedClear> clears, long identity) {
         if (clears == null || clears.isEmpty() || !this.frame.commandState.inRenderPass()) {
@@ -23013,6 +23035,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long[] extent = glless.chainPairExtent(identity);
         int w = extent == null ? this.targetWidth : (int) extent[0];
         int h = extent == null ? this.targetHeight : (int) extent[1];
+        // The rows a scissored clear covers are the rows a scissored draw in this pass would
+        // cover (#1822): the same flip predicate the group scissor issuance reads. A pair pass
+        // answers false (owned, GL-order image), so its box rows are used unchanged.
+        boolean flipped = facet$currentTargetFlipped();
+        // Per call, not a recorder field: the replay also runs on the deferred frame's worker.
+        int[] clearRect = new int[4];
         // One stack frame per clear, not one for the whole list (q-facet-v040-1333): each
         // recording allocates its clear attachments/rect (and, masked, a full dynamic-rendering
         // info set, ~350 B) from the stack, the list length is game-driven and uncapped, and
@@ -23028,15 +23056,37 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (!colorBit && !depthBit && !stencilBit) {
                     continue;
                 }
+                // Full extent for an unscissored clear; the issue-time box clipped to the extent
+                // for a scissored one. Both forms below take this rect, so neither erases a texel
+                // GL's scissor kept.
+                int[] rect = clear.clearRectInto(w, h, flipped, clearRect);
+                int rx = rect[0];
+                int ry = rect[1];
+                int rw = rect[2];
+                int rh = rect[3];
+                if (rw <= 0 || rh <= 0) {
+                    // A box disjoint from the attachment: GL's clear touches nothing, and
+                    // vkCmdClearAttachments cannot take an empty rect. Nothing is recorded; the
+                    // clear is resolved, so a carried main clear still leaves the carried bucket.
+                    // (An unscissored clear lands here only for an empty extent, which the old
+                    // full-extent rect would have recorded as an invalid zero-size clear.)
+                    if (clear.scissorEnabled) {
+                        this.gameClearsScissorEmptyInPass++;
+                    }
+                    if (identity == this.targetRegistry.mainIdentity() || identity == 0L) {
+                        this.glsmFrameState.clearState().noteCarriedApplied();
+                    }
+                    continue;
+                }
                 if (colorBit && this.openPassColorCount > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
                     // A partial channel mask cannot ride vkCmdClearAttachments - it would
                     // erase the channels GL masked off. The masked form draws the colour
                     // through a pipeline whose write mask is the channel mask, over the same
-                    // extent, naming attachment 0 exactly as the native clear does; the depth
+                    // rect, naming attachment 0 exactly as the native clear does; the depth
                     // half (if any) stays native beside it.
                     facet$maskedClearDraw().recordInPassDynamic(this.frame.commandBuffer, stack,
                             this.openPassColorFormat, this.openPassColorCount, this.openPassDepthFormat, 0,
-                            clear.channelMask, clear.rgba, 0, 0, w, h);
+                            clear.channelMask, clear.rgba, rx, ry, rw, rh);
                     facet$restorePassViewportScissor(stack);
                     // The restore re-issues only the viewport/scissor the masked draw
                     // overwrote. Its pipeline declares neither FRONT_FACE nor DEPTH_BIAS
@@ -23051,13 +23101,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.passDepthCompareOp = -1;
                     this.passBiasC = this.passBiasS = Float.NaN;
                     if (depthBit || stencilBit) {
-                        facet$recordNativeQueuedClear(stack, clear, false, depthBit, stencilBit, w, h);
+                        facet$recordNativeQueuedClear(stack, clear, false, depthBit, stencilBit, rx, ry, rw, rh);
                     }
                     this.gameClearsMaskedInPass++;
                 } else {
-                    facet$recordNativeQueuedClear(stack, clear, colorBit, depthBit, stencilBit, w, h);
+                    facet$recordNativeQueuedClear(stack, clear, colorBit, depthBit, stencilBit, rx, ry, rw, rh);
                 }
                 this.gameClearsAppliedInPass++;
+                if (clear.scissorEnabled) {
+                    this.gameClearsScissoredInPass++;
+                }
                 if (facet$isDepthOnlyClear(clear.mask)
                         && (identity == this.targetRegistry.mainIdentity() || identity == 0L)) {
                     facet$noteDepthOnlyMainClear("queued-applied", clear.depth);
@@ -23073,10 +23126,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
-    /** Records one queued clear (or one buffer half of it) as a native {@code vkCmdClearAttachments}. */
+    /**
+     * Records one queued clear (or one buffer half of it) as a native {@code vkCmdClearAttachments}
+     * over the rect {@link QueuedClear#clearRectInto} resolved - the whole extent unless the clear
+     * was issued under a scissor.
+     */
     private void facet$recordNativeQueuedClear(MemoryStack stack, QueuedClear clear,
                                                boolean colorBit, boolean depthBit, boolean stencilBit,
-                                               int w, int h) {
+                                               int x, int y, int w, int h) {
         int attachmentCount = (colorBit ? 1 : 0) + ((depthBit || stencilBit) ? 1 : 0);
         org.lwjgl.vulkan.VkClearAttachment.Buffer attachments =
                 org.lwjgl.vulkan.VkClearAttachment.calloc(attachmentCount, stack);
@@ -23098,7 +23155,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             a.clearValue().depthStencil().depth((float) clear.depth).stencil(clear.stencil);
         }
         org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
-        rect.get(0).rect().offset().set(0, 0);
+        rect.get(0).rect().offset().set(x, y);
         rect.get(0).rect().extent().set(w, h);
         rect.get(0).baseArrayLayer(0).layerCount(1);
         vkCmdClearAttachments(this.frame.commandBuffer, attachments, rect);
@@ -23146,6 +23203,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Clears applied as vkCmdClearAttachments inside the target's own open pass (gameClear empty-queue, in-pass arm). */
     int gameClearsInPassArm;
+
+    /** Scissored clears replayed in-pass over their clipped box, of {@link #gameClearsAppliedInPass} (#1822). */
+    long gameClearsScissoredInPass;
+
+    /** Scissored clears whose box missed the attachment entirely: resolved with nothing recorded (#1822). */
+    long gameClearsScissorEmptyInPass;
+
+    /**
+     * Scissored off-target clears no rect-capable arm could take (no queued group, no open pass of
+     * their own target): refused rather than handed to the image-level standalone/latch arms (#1822).
+     */
+    int gameClearsScissorRefused;
 
     /** Bounded log counter for {@link #facet$noteGameClearRoute}. */
     int gameClearRouteLogs;
