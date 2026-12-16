@@ -130,6 +130,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
     private final boolean depthTest;
     private final boolean depthWrite;
     private final int cull;
+    /** The encoded polygon mode this pipeline baked (#1822); see {@link VulkanPolygonModeState}. */
+    private final int polygonMode;
     /** The Vulkan compare op the mirrored {@code glDepthFunc} mapped to. */
     private final int depthCompareOp;
     /** The records set layout, owned by {@link InstanceDataStore}; retained so array twins can mirror it. */
@@ -141,7 +143,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
 
     private VulkanImmediateParticleRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat,
                                                    VulkanColorBlendState colorBlend,
-                                                   boolean depthTest, boolean depthWrite, int cull,
+                                                   boolean depthTest, boolean depthWrite, int cull, int polygonMode,
                                                    int depthCompareOp, long recordsSetLayout) {
         this.context = context;
         this.colorFormat = colorFormat;
@@ -150,6 +152,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
         this.cull = cull;
+        this.polygonMode = polygonMode;
         this.depthCompareOp = depthCompareOp;
         this.recordsLayout = recordsSetLayout;
     }
@@ -158,7 +161,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
     public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                                                                 long recordsSetLayout) {
         return create(context, colorFormat, depthFormat, VulkanColorBlendState.legacy(), true, false, VulkanCullState.NONE,
-                VK_COMPARE_OP_LESS_OR_EQUAL, recordsSetLayout);
+                VulkanPolygonModeState.FILL, VK_COMPARE_OP_LESS_OR_EQUAL, recordsSetLayout);
     }
 
     /**
@@ -170,9 +173,9 @@ public final class VulkanImmediateParticleRecordsPipeline {
      * built without it could never be bound with the records set the vertex stage reads.
      */
     public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
-                            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+                            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int polygonMode,
                             int depthCompareOp, long recordsSetLayout) {
-        return create(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
+        return create(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, polygonMode, depthCompareOp,
                 recordsSetLayout, 1);
     }
 
@@ -181,7 +184,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
      * with the blend state replicated for each.
      */
     public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
-                            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
+                            VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int polygonMode,
                             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
         if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
             throw new IllegalArgumentException("context and color format must be set");
@@ -193,7 +196,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
             throw new IllegalArgumentException("recordsSetLayout must be set");
         }
         VulkanImmediateParticleRecordsPipeline result = new VulkanImmediateParticleRecordsPipeline(context,
-                colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
+                colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, polygonMode, depthCompareOp,
                 recordsSetLayout);
         result.colorAttachments = Math.max(1, colorAttachments);
         // BH-20: roll back partial layout/pool handles if pipeline creation fails.
@@ -221,7 +224,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
             throw new IllegalArgumentException("like and arraySetLayout must be set");
         }
         VulkanImmediateParticleRecordsPipeline result = new VulkanImmediateParticleRecordsPipeline(like.context,
-                like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite, like.cull,
+                like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite, like.cull, like.polygonMode,
                 like.depthCompareOp, like.recordsLayout);
         result.colorAttachments = like.colorAttachments;
         result.arrayRecords = true;
@@ -699,7 +702,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
                                 .viewportCount(1).scissorCount(1);
                 VkPipelineRasterizationStateCreateInfo raster =
                         VkPipelineRasterizationStateCreateInfo.calloc(stack).sType$Default()
-                                .polygonMode(VK_POLYGON_MODE_FILL)
+                                .polygonMode(VulkanPolygonModeState.vkPolygonMode(this.polygonMode,
+                                        this.context.fillModeNonSolidEnabled()))
                                 // BH-11: the depth bias is command state (vkCmdSetDepthBias) so one pipeline serves every
                                 // polygon offset the game sets; the enable bit is what has to be declared here, and it is a
                                 // rasterization field - the multisample state next door has no such member.
