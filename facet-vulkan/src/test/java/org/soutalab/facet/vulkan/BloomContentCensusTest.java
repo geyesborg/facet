@@ -1,0 +1,68 @@
+package org.soutalab.facet.vulkan;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Device-free tests for the #1560 bloom content census helper
+ * (q-facet-v040-1978). These execute the production census math on synthetic
+ * ARGB rectangles - the same texel form facet$readImageRectangle returns -
+ * including the all-black signature the 1958 leg measured on the presented
+ * frame (distinct colours near zero, lit fraction near zero).
+ */
+class BloomContentCensusTest {
+
+    @Test
+    void allBlackRectangleReadsAsTheBlackSignature() {
+        int[] px = new int[256 * 256];
+        java.util.Arrays.fill(px, 0xFF000000);
+        BloomContentCensus.Census c = BloomContentCensus.compute(px);
+        assertEquals(256 * 256, c.pixels);
+        assertEquals(1, c.distinct);
+        assertEquals(0, c.litPermille());
+        assertEquals(0, c.maxChannel);
+    }
+
+    @Test
+    void litSceneIsDistinguishedFromBlack() {
+        int[] px = new int[64];
+        for (int i = 0; i < px.length; i++) {
+            px[i] = 0xFF000000 | ((i * 4) << 16) | ((255 - i * 3) << 8) | (i * 2);
+        }
+        BloomContentCensus.Census c = BloomContentCensus.compute(px);
+        assertTrue(c.distinct > 8, "distinct=" + c.distinct);
+        assertTrue(c.litPermille() > 0, "litPermille=" + c.litPermille());
+        assertTrue(c.maxChannel >= BloomContentCensus.LIT_CHANNEL);
+    }
+
+    @Test
+    void emptyReadIsAnEmptyCensusNotAnError() {
+        BloomContentCensus.Census c = BloomContentCensus.compute(null);
+        assertEquals(0, c.pixels);
+        assertEquals(0, c.litPermille());
+    }
+
+    @Test
+    void centreRectClampsToTheImage() {
+        int[] big = BloomContentCensus.centreRect(1920, 1080);
+        assertEquals(BloomContentCensus.RECT_EDGE, big[2]);
+        assertEquals(BloomContentCensus.RECT_EDGE, big[3]);
+        int[] small = BloomContentCensus.centreRect(100, 50);
+        assertEquals(100, small[2]);
+        assertEquals(50, small[3]);
+        assertNull(BloomContentCensus.centreRect(0, 10));
+    }
+
+    @Test
+    void lineNamesSeatImageAndLitFraction() {
+        BloomContentCensus.Census c = BloomContentCensus.compute(new int[] {0xFF804020});
+        String line = BloomContentCensus.formatLine(7L, "bloom", 0x1234L, c);
+        assertTrue(line.contains("FACET_BLOOM_CONTENT"));
+        assertTrue(line.contains("seat=bloom"));
+        assertTrue(line.contains("image=0x1234"));
+        assertTrue(line.contains("litPermille=1000"));
+    }
+}
