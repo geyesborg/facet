@@ -3788,6 +3788,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     float currentGroupBlendColorA;
 
+    /** GL's stencil state captured with the open group (#1822), beside the blend colour. */
+    Lane2StencilState currentGroupStencil = Lane2StencilState.DISABLED;
+
     /** The colour GL had current when a position-only batch was offered; null for every other format. */
     float[] currentGroupColor;
 
@@ -12452,6 +12455,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 : org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
                         this.rasterState.blendColorR(), this.rasterState.blendColorG(),
                         this.rasterState.blendColorB(), this.rasterState.blendColorA(),
+                        this.rasterState.stencilCapture(),
                         1.0f, 1.0f,
                         this.targetRegistry.currentIdentity(), this.currentViewportKey,
                         currentViewport(), preTransformed);
@@ -12570,6 +12574,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupBlendColorG = snapshot.blendColorG;
         this.currentGroupBlendColorB = snapshot.blendColorB;
         this.currentGroupBlendColorA = snapshot.blendColorA;
+        this.currentGroupStencil = snapshot.stencil;
         this.currentGroupDrawMode = drawMode;
         this.currentGroupPointSize = snapshot.pointSize;
         this.currentGroupLineWidth = snapshot.lineWidth;
@@ -13008,6 +13013,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupBlendColorG = this.rasterState.blendColorG();
         this.currentGroupBlendColorB = this.rasterState.blendColorB();
         this.currentGroupBlendColorA = this.rasterState.blendColorA();
+        // #1822: the stencil state, the blend colour's sibling - a stencil-masked draw is
+        // bracketed by glEnable/glDisable(GL_STENCIL_TEST) exactly like the colour above.
+        // Captured here, not in the caller, for the same HugeMethodLimit reason.
+        this.currentGroupStencil = this.rasterState.stencilCapture();
     }
 
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
@@ -13853,7 +13862,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     || this.groupChange.facet$fogMoved()
                     || !java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     || lightParamsMoved
-                    || facet$blendColorMoved()
+                    || facet$blendColorOrStencilMoved()
                     || facet$openGroupLightmapMoved()
                     // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
                     // batch offered to a group that already holds a batch starts a new group, so a group's
@@ -15382,8 +15391,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // #1822: a moved blend colour splits only a group whose factors read it - the
         // factors are in the state key already, and a colour no factor names cannot
-        // change the draw (the light-payload rule below, same shape).
-        if (facet$blendColorMoved()) {
+        // change the draw (the light-payload rule below, same shape). A moved stencil
+        // state splits only while the test is on, the enable being the gate.
+        if (facet$blendColorOrStencilMoved()) {
             return false;
         }
         // BH-05: a moved light payload splits only a lit group - the enable is in the state key already.
@@ -21576,6 +21586,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             group.blendColorG = this.currentGroupBlendColorG;
             group.blendColorB = this.currentGroupBlendColorB;
             group.blendColorA = this.currentGroupBlendColorA;
+            group.stencil = this.currentGroupStencil;
             facet$noteFogCaptureDrift(group);
             group.geometryLease = this.currentGeometryLease;
             this.currentGeometryLease = null;
@@ -23145,8 +23156,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.passDepthWrite = -1;
                     this.passDepthCompareOp = -1;
                     this.passBiasC = this.passBiasS = Float.NaN;
-                    this.passBlendColorR = this.passBlendColorG
-                            = this.passBlendColorB = this.passBlendColorA = Float.NaN;
+                    // The masked draw's pipeline declares neither the blend constants nor the
+                    // stencil states dynamic (#1822): both trackers go to their sentinels.
+                    facet$resetBlendStencilTrackers();
                     if (depthBit || stencilBit) {
                         facet$recordNativeQueuedClear(stack, clear, false, depthBit, stencilBit, rx, ry, rw, rh);
                     }
@@ -25059,6 +25071,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     float pendingModelBlendColorR, pendingModelBlendColorG;
     float pendingModelBlendColorB, pendingModelBlendColorA;
 
+    Lane2StencilState pendingModelStencil = Lane2StencilState.DISABLED;
+
     boolean pendingModelActive;
 
     /** Model runs drawn and how many of those absorbed a following run; the ratio is the merge rate. */
@@ -25110,6 +25124,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // viewport's terms - a segment flushed in between issued its donor's colour.
         facet$issueBlendConstants(this.pendingModelBlendColorR, this.pendingModelBlendColorG,
                 this.pendingModelBlendColorB, this.pendingModelBlendColorA);
+        // #1822: and its stencil state - the model pipeline declares the stencil states dynamic.
+        facet$issueStencil(this.pendingModelStencil);
         this.modelRunsDrawn++;
         facet$issueFrontFace(run.pipeline.frontFace);
         // The cached form is only sound while the immediately preceding draw in this command buffer was a
@@ -25483,6 +25499,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             p.stateBlendColorG[s] = donor.blendColorG;
             p.stateBlendColorB[s] = donor.blendColorB;
             p.stateBlendColorA[s] = donor.blendColorA;
+            // #1822: the state's stencil, resolved here against the packet's own pass depth
+            // format (the render thread knows no formats) - immutable, so the reference is
+            // safe to hand across threads.
+            p.stateStencil[s] = donor.stencil.forPass(depthFormat);
             p.stateLineWidth[s] = donor.lineWidth;
         }
 
@@ -26250,6 +26270,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && a.blendColorG == b.blendColorG
                 && a.blendColorB == b.blendColorB
                 && a.blendColorA == b.blendColorA
+                // #1822: the stencil state likewise (bindState and the offload packet issue
+                // it). Captures of a disabled test are all DISABLED, so disabled-state values
+                // never split the key - the enable is the gate.
+                && !Lane2StencilState.splits(a.stencil, b.stencil)
                 && facet$sameDynamicRasterState(a, b)
                 // R-155: the line width is command state the key names (bindState issues it), so two
                 // groups the executor would draw at different widths must not share a state key - a
@@ -26767,8 +26791,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
         this.passScX = this.passScY = this.passScW = this.passScH = -1;
         this.passBiasC = this.passBiasS = Float.NaN;
+        facet$resetBlendStencilTrackers();
+    }
+
+    /**
+     * Forgets the blend constants and the stencil state this command buffer was issued (#1822), so
+     * the next group re-issues both. One call for the seats that reset these two beside the depth
+     * bias (the masked clear's foreign bind, the window head, beginCommands): kept a call rather than
+     * inline stores so the large methods that hold those seats do not grow (HugeMethodLimitTest).
+     */
+    void facet$resetBlendStencilTrackers() {
         this.passBlendColorR = this.passBlendColorG
                 = this.passBlendColorB = this.passBlendColorA = Float.NaN;
+        this.passStencil = null;
     }
 
 
@@ -26816,6 +26851,46 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || this.rasterState.blendColorG() != this.currentGroupBlendColorG
                 || this.rasterState.blendColorB() != this.currentGroupBlendColorB
                 || this.rasterState.blendColorA() != this.currentGroupBlendColorA;
+    }
+
+    /**
+     * Whether the live ledger's stencil state differs from the open group's capture (#1822). Both sides
+     * are captures, so a disabled test reads {@link Lane2StencilState#DISABLED} on each and a disabled-state
+     * write never splits - the enable gates the term as the constant factors gate the blend colour's.
+     */
+    boolean facet$stencilMoved() {
+        return Lane2StencilState.splits(this.currentGroupStencil, this.rasterState.stencilCapture());
+    }
+
+    /**
+     * The merge predicates' combined term: {@link #facet$blendColorMoved} or {@link #facet$stencilMoved}.
+     * One call, so the stencil term adds no bytecode to submitImmediateBatchBody, which #1899 left a
+     * few dozen bytes under HotSpot's HugeMethodLimit.
+     */
+    boolean facet$blendColorOrStencilMoved() {
+        return facet$blendColorMoved() || facet$stencilMoved();
+    }
+
+    /**
+     * Issues one group's stencil state (#1822), resolved for the open pass's depth format and deduped
+     * against the pass tracker on the blend constants' terms: every Lane 2 pipeline declares the five
+     * stencil states dynamic, so the null tracker makes the first group of a buffer emit all five, and a
+     * foreign pipeline bind resets it with the blend constants. The resolution is where the
+     * VUID-vkCmdDraw-stencilTestEnable gate lives: a pass with no stencil plane issues the test off.
+     */
+    void facet$issueStencil(Lane2StencilState stencil) {
+        this.passStencil = Lane2StencilState.issue(this.frame.commandBuffer,
+                stencil.forPass(this.openPassDepthFormat), this.passStencil);
+    }
+
+    /**
+     * One group's blend constants and stencil state (#1822), the drain loop's two seats in one call:
+     * drawPendingImmediateForTarget has run over HugeMethodLimit before, so its seats call out
+     * rather than spell the four colour reads inline.
+     */
+    void facet$issueGroupBlendStencil(ImmediateGroup group) {
+        facet$issueBlendConstants(group.blendColorR, group.blendColorG, group.blendColorB, group.blendColorA);
+        facet$issueStencil(group.stencil);
     }
 
     /**
@@ -27193,6 +27268,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // immediate pipeline declares the state dynamic, so the issue is ungated.
             facet$issueBlendConstants(donor.blendColorR, donor.blendColorG,
                     donor.blendColorB, donor.blendColorA);
+            // #1822: the state's stencil, on the blend constants' terms (sameBatchState
+            // compares it under the enable gate); ungated for the same reason.
+            facet$issueStencil(donor.stencil);
             // R-155: the state's line width, on the bias's terms - the width is part of the state
             // tuple the key names (facet$sameBatchState compares it), so a state change is where a
             // new width takes effect. The issue is gated on the bound twin being the line variant:
@@ -27516,8 +27594,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // with biased immediate groups). Forcing NaN here makes this segment's first group re-emit; the immediate
         // pipelines all declare the state, so nothing inside the loop below can invalidate it again.
         this.passBiasC = this.passBiasS = Float.NaN;
-        this.passBlendColorR = this.passBlendColorG
-                = this.passBlendColorB = this.passBlendColorA = Float.NaN;
+        // #1822: the blend constants and the stencil state, the same foreign-bind invalidation.
+        facet$resetBlendStencilTrackers();
         // Wave 8A: same foreign-pipeline invalidation as DEPTH_BIAS above - non-immediate pipelines
         // (terrain, model instances, pack passes) do not declare CULL_MODE / DEPTH_* dynamic, so any
         // bind between drawPendingImmediateForTarget segments invalidates them (VUID-07840/07845).
@@ -28226,8 +28304,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // a buffer must issue (the NaN tracker) and a group whose colour
                     // moved re-issues; a batch-captured group is re-issued by the
                     // segment's bindState at its state change.
-                    facet$issueBlendConstants(group.blendColorR, group.blendColorG,
-                            group.blendColorB, group.blendColorA);
+                    // The group's stencil state rides the same call (#1822), on the same terms
+                    // (resolved against the open pass's depth format).
+                    facet$issueGroupBlendStencil(group);
                     // R-155: the group's line width, beside the bias - the line pipeline declares it
                     // dynamic, and the direct draws below run under the state issued here.
                     facet$issueGroupLineWidth(group, prepared);
@@ -28259,8 +28338,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             // below, are issued again so the draw reads its own state, not the segment's.
                             facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
                             facet$issueGroupDepthBias(group);
-                            facet$issueBlendConstants(group.blendColorR, group.blendColorG,
-                                    group.blendColorB, group.blendColorA);
+                            facet$issueGroupBlendStencil(group);
                             facet$issueGroupLineWidth(group, prepared);
                         }
                         if (prepared.pipeline instanceof VulkanImmediateParticleRecordsPipeline) {
@@ -28641,6 +28719,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** The blend constants last issued in this command buffer (#1822); NaN = never issued. */
     float passBlendColorR = Float.NaN, passBlendColorG = Float.NaN;
     float passBlendColorB = Float.NaN, passBlendColorA = Float.NaN;
+
+    /** The stencil state last issued in this command buffer (#1822); null = never issued. */
+    Lane2StencilState passStencil;
 
     /**
      * The dynamic front face this command buffer was last issued (P21): the immediate pipelines
