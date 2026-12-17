@@ -549,6 +549,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * scratch is consumed (compared / copied) before the call returns.
      */
     private final int[] fogTupleScratch = new int[11];
+    /**
+     * Scratch for the View-form prepareFrame overloads: the private prepareFrame
+     * reads {@code viewProj16[5]} and copies all 16 floats into this frontend's
+     * own {@link #viewProj} field before returning, and never retains or mutates
+     * the argument, so one reused scratch replaces the per-frame clone the
+     * record's defensive accessor used to hand over. Guarded by this frontend's
+     * monitor: both View-form overloads are synchronized and consume the scratch
+     * inside the call.
+     */
+    private final float[] viewProjScratch = new float[16];
     private int[] c4PartitionScratch = new int[0];
     // tds staging scratch (e261): indirect records / sorted indices are built
     // in heap arrays and land in the mapped segments with one
@@ -1589,7 +1599,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public synchronized void prepareFrame(FrustumExtractor.View view, List<LightGridBuilder.PointLight> lights,
                                           float[] fogColorRgba, float fogStart, float fogEnd,
                                           float fogDensity, int fogMode, long frameId) {
-        prepareFrame(view.viewProj(), view.origin(), view.planes(), lights, fogColorRgba,
+        view.copyViewProjInto(viewProjScratch);
+        prepareFrame(viewProjScratch, view.origin(), view.planes(), lights, fogColorRgba,
                 fogStart, fogEnd, fogDensity, fogMode, 0, frameId);
     }
 
@@ -1603,7 +1614,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public synchronized void prepareFrame(FrustumExtractor.View view, List<LightGridBuilder.PointLight> lights,
                                           float[] fogColorRgba, float fogStart, float fogEnd,
                                           float fogDensity, int fogMode, int fogShape, long frameId) {
-        prepareFrame(view.viewProj(), view.origin(), view.planes(), lights, fogColorRgba,
+        view.copyViewProjInto(viewProjScratch);
+        prepareFrame(viewProjScratch, view.origin(), view.planes(), lights, fogColorRgba,
                 fogStart, fogEnd, fogDensity, fogMode, fogShape, frameId);
     }
 

@@ -26,6 +26,22 @@ public final class FrustumExtractor {
         public float[] viewProj() {
             return viewProj.clone();
         }
+
+        /**
+         * Copies the view-projection into a caller-owned {@code float[16]} without
+         * allocating. For per-frame consumers that read the values once and copy
+         * them into their own state inside the call (Lane1TerrainFrontend's
+         * prepareFrame path): the destination is never retained by the view, so
+         * reusing one scratch across frames cannot alias retained state. The
+         * public {@link #viewProj()} accessor keeps its defensive clone.
+         */
+        void copyViewProjInto(float[] dest) {
+            Objects.requireNonNull(dest, "dest");
+            if (dest.length != 16) {
+                throw new IllegalArgumentException("a view matrix has exactly 16 coefficients");
+            }
+            System.arraycopy(viewProj, 0, dest, 0, 16);
+        }
     }
 
     private FrustumExtractor() {
