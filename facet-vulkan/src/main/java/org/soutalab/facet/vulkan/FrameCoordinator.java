@@ -567,12 +567,20 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return;
         }
         // The latched clear and the live one are separate records, and an acquire applies one of them.
-        while (target.mainClearWaiting()) {
+        // A first Lane 3 LOAD can precede every Lane 2 window, even with no clear pending.
+        // Acquire on this recording before the sink declares the borrowed attachment layout.
+        boolean acquireBorrow = needsBorrowAcquire(target.hasLivePresentBorrow(), target.colorImageLayout());
+        while (acquireBorrow || target.mainClearWaiting()) {
+            acquireBorrow = false;
             authority.closeMainCoalescedPassIfOpen();
             long maskedBefore = target.facet$maskedClearDraw().maskedDraws();
             target.recordAcquireBarriers(buffer);
             authority.funnel.facet$resetTrackersIfMaskedClearRecorded(target, maskedBefore);
         }
+    }
+
+    static boolean needsBorrowAcquire(boolean borrowed, int layout) {
+        return borrowed && layout != GllessFrameTarget.COLOR_RENDER_LAYOUT;
     }
 
     /** What a frame-target clear seat must do with a clear it is about to record. */

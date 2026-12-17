@@ -22,6 +22,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class WaitingMainClearTest {
 
+    @Test
+    void borrowedMainNeedsAttachmentLayoutEvenWithoutWaitingClear() {
+        assertTrue(FrameCoordinator.needsBorrowAcquire(true, org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED));
+        assertTrue(FrameCoordinator.needsBorrowAcquire(true,
+                org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR));
+        assertFalse(FrameCoordinator.needsBorrowAcquire(true, GllessFrameTarget.COLOR_RENDER_LAYOUT));
+        assertFalse(FrameCoordinator.needsBorrowAcquire(false, org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED));
+    }
+
     private static final int COLOUR = 0x4000;
     private static final int DEPTH = 0x0100;
     private static final long MAIN = 7L;
