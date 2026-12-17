@@ -6126,12 +6126,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private static long foldEnvTexture(long stamp, PackFrameEnvironment env, String name) {
-        var resolved = env.texture(name);
-        if (resolved.isEmpty()) {
+        // #1822 next19: textureOrNull answers without an Optional wrapper.
+        var resolved = env.textureOrNull(name);
+        if (resolved == null) {
             return stamp * 31;
         }
-        stamp = stamp * 31 + resolved.get().imageView();
-        return stamp * 31 + resolved.get().sampler();
+        stamp = stamp * 31 + resolved.imageView();
+        return stamp * 31 + resolved.sampler();
     }
 
     /**
@@ -6386,10 +6387,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                             custom.imageView());
                 }
                 if (textures.isLightmapMarker(name)) {
-                    var lightmap = env.texture("lightmap");
-                    if (lightmap.isPresent()) {
+                    var lightmap = env.textureOrNull("lightmap");
+                    if (lightmap != null) {
                         return slot.setSampledImage(binding.binding(),
-                                lightmap.get().imageView());
+                                lightmap.imageView());
                     }
                 }
             }
@@ -6405,10 +6406,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                         customImages.view(name));
             }
             if (name != null) {
-                var resolved = env.texture(name);
-                if (resolved.isPresent()) {
+                var resolved = env.textureOrNull(name);
+                if (resolved != null) {
                     return slot.setSampledImage(binding.binding(),
-                            resolved.get().imageView());
+                            resolved.imageView());
                 }
                 if (PackFrameEnvironment.isNormalsTextureName(name)) {
                     return slot.setSampledImage(binding.binding(),
@@ -6435,10 +6436,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                         custom.imageView(), custom.sampler());
             }
             if (textures.isLightmapMarker(name)) {
-                var lightmap = env.texture("lightmap");
-                if (lightmap.isPresent()) {
+                var lightmap = env.textureOrNull("lightmap");
+                if (lightmap != null) {
                     return slot.setCombinedImage(binding.binding(),
-                            lightmap.get().imageView(), lightmap.get().sampler());
+                            lightmap.imageView(), lightmap.sampler());
                 }
             }
         }
@@ -6477,10 +6478,10 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         if (name != null) {
-            var resolved = env.texture(name);
-            if (resolved.isPresent()) {
+            var resolved = env.textureOrNull(name);
+            if (resolved != null) {
                 return slot.setCombinedImage(binding.binding(),
-                        resolved.get().imageView(), resolved.get().sampler());
+                        resolved.imageView(), resolved.sampler());
             }
             if (PackFrameEnvironment.isNormalsTextureName(name)) {
                 PackTextures.TextureImage normals = textures.flatNormals();

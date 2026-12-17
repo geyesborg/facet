@@ -76,22 +76,37 @@ public interface PackFrameEnvironment {
     static Optional<ResolvedTexture> resolveOutsidePlan(
             String name, ResolvedTexture atlas, ResolvedTexture lightmap,
             ResolvedTexture normals, ResolvedTexture specular) {
+        return Optional.ofNullable(
+                resolveOutsidePlanOrNull(name, atlas, lightmap, normals, specular));
+    }
+
+    /**
+     * The allocation-free form of {@link #resolveOutsidePlan(String, ResolvedTexture,
+     * ResolvedTexture, ResolvedTexture, ResolvedTexture)} (#1822 next19, census #33):
+     * {@code Optional.ofNullable} paid one Optional wrapper per present texture on
+     * every call, and the executor's per-frame texture paths call this several times
+     * per frame. Returns the resolved texture or {@code null}; the Optional form
+     * stays for API compatibility and delegates here.
+     */
+    static ResolvedTexture resolveOutsidePlanOrNull(
+            String name, ResolvedTexture atlas, ResolvedTexture lightmap,
+            ResolvedTexture normals, ResolvedTexture specular) {
         if (name == null) {
-            return Optional.empty();
+            return null;
         }
         if (isAtlasTextureName(name)) {
-            return Optional.ofNullable(atlas);
+            return atlas;
         }
         if (isLightmapTextureName(name)) {
-            return Optional.ofNullable(lightmap);
+            return lightmap;
         }
         if (isNormalsTextureName(name)) {
-            return Optional.ofNullable(normals);
+            return normals;
         }
         if (isSpecularTextureName(name)) {
-            return Optional.ofNullable(specular);
+            return specular;
         }
-        return Optional.empty();
+        return null;
     }
 
     /**
@@ -228,4 +243,15 @@ public interface PackFrameEnvironment {
 
     /** Resolves a pack texture name that is not a plan render target. */
     Optional<ResolvedTexture> texture(String name);
+
+    /**
+     * The allocation-free form of {@link #texture(String)} for the executor's
+     * per-frame paths (#1822 next19): returns the resolved texture or
+     * {@code null} without an Optional wrapper. The default delegates to
+     * {@link #texture(String)}; implementations that hold the supplies as
+     * fields (the per-frame snapshot) override it to answer directly.
+     */
+    default ResolvedTexture textureOrNull(String name) {
+        return texture(name).orElse(null);
+    }
 }

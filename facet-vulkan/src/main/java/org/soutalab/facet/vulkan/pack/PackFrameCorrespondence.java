@@ -3,9 +3,7 @@
  */
 package org.soutalab.facet.vulkan.pack;
 
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 import org.soutalab.facet.core.DebugProps;
 
@@ -44,7 +42,96 @@ public final class PackFrameCorrespondence {
     private static final int BIT_COMPOSITE = 1 << 4;
     private static final int BIT_FINAL = 1 << 5;
     private static final int FINAL_SKIPPED_BIT = 1 << 6;
-    private static final Map<Long, Integer> PENDING = new LinkedHashMap<>();
+    // #1822 next19: pending records live in a primitive ring, not a
+    // Map<Long, Integer>: notePackFrame runs on every pack frame and the map
+    // shape paid a Long box, an Integer box and a LinkedHashMap.Entry per
+    // frame (plus an iterator on cap eviction). Frame IDs are issued in
+    // increasing order and presents consume the eldest first, so a bounded
+    // insertion-ordered ring of parallel arrays reproduces the map's exact
+    // semantics (update-in-place on re-note, eldest eviction past the cap,
+    // stale-prefix drop on present) with zero per-frame allocation.
+    private static final Object PENDING_LOCK = new Object();
+    private static final long[] PENDING_KEYS = new long[PENDING_CAP];
+    private static final int[] PENDING_MASKS = new int[PENDING_CAP];
+    private static int pendingHead;
+    private static int pendingSize;
+
+    /** Ring slot of {@code frameId}, or -1. Caller holds PENDING_LOCK. */
+    private static int pendingIndexOf(long frameId) {
+        for (int i = 0; i < pendingSize; i++) {
+            int slot = pendingHead + i;
+            if (slot >= PENDING_CAP) {
+                slot -= PENDING_CAP;
+            }
+            if (PENDING_KEYS[slot] == frameId) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    /** Inserts or updates one pending record. Caller holds PENDING_LOCK. */
+    private static void pendingPut(long frameId, int mask) {
+        int existing = pendingIndexOf(frameId);
+        if (existing >= 0) {
+            PENDING_MASKS[existing] = mask;
+            return;
+        }
+        if (pendingSize == PENDING_CAP) {
+            pendingHead = pendingHead + 1 == PENDING_CAP ? 0 : pendingHead + 1;
+            pendingSize--;
+        }
+        int slot = pendingHead + pendingSize;
+        if (slot >= PENDING_CAP) {
+            slot -= PENDING_CAP;
+        }
+        PENDING_KEYS[slot] = frameId;
+        PENDING_MASKS[slot] = mask;
+        pendingSize++;
+    }
+
+    /** Removes {@code frameId}; returns its mask or -1. Caller holds PENDING_LOCK. */
+    private static int pendingRemove(long frameId) {
+        int slot = pendingIndexOf(frameId);
+        if (slot < 0) {
+            return -1;
+        }
+        int mask = PENDING_MASKS[slot];
+        // Shift the younger entries one slot towards the head to keep order.
+        int offset = slot - pendingHead;
+        if (offset < 0) {
+            offset += PENDING_CAP;
+        }
+        for (int i = offset; i < pendingSize - 1; i++) {
+            int from = pendingHead + i + 1;
+            if (from >= PENDING_CAP) {
+                from -= PENDING_CAP;
+            }
+            int to = pendingHead + i;
+            if (to >= PENDING_CAP) {
+                to -= PENDING_CAP;
+            }
+            PENDING_KEYS[to] = PENDING_KEYS[from];
+            PENDING_MASKS[to] = PENDING_MASKS[from];
+        }
+        pendingSize--;
+        return mask;
+    }
+
+    /** Drops the stale prefix (keys below {@code frameId}). Caller holds PENDING_LOCK. */
+    private static void pendingDropStaleBefore(long frameId) {
+        while (pendingSize > 0 && PENDING_KEYS[pendingHead] < frameId) {
+            pendingHead = pendingHead + 1 == PENDING_CAP ? 0 : pendingHead + 1;
+            pendingSize--;
+        }
+    }
+
+    /** Pending record count, for contract tests. */
+    static int pendingSizeForTest() {
+        synchronized (PENDING_LOCK) {
+            return pendingSize;
+        }
+    }
     private static final AtomicLong EXEC_STARTED = new AtomicLong();
     private static final AtomicLong PACK_FRAMES = new AtomicLong();
     private static final AtomicLong STAGE_BEGIN = new AtomicLong();
@@ -101,12 +188,8 @@ public final class PackFrameCorrespondence {
         if (finalSkipped) {
             FINAL_SKIPPED.incrementAndGet();
         }
-        synchronized (PENDING) {
-            PENDING.put(frameId, mask);
-            while (PENDING.size() > PENDING_CAP) {
-                Long eldest = PENDING.keySet().iterator().next();
-                PENDING.remove(eldest);
-            }
+        synchronized (PENDING_LOCK) {
+            pendingPut(frameId, mask);
         }
     }
 
@@ -163,23 +246,17 @@ public final class PackFrameCorrespondence {
      */
     public static void notePresent(long frameId, long swapGeneration, int imageIndex, boolean presented) {
         PRESENT_TOTAL.incrementAndGet();
-        Integer stages = null;
-        synchronized (PENDING) {
-            stages = PENDING.remove(frameId);
-            // PENDING is insertion-ordered and frame IDs are issued in increasing
-            // order, so stale entries form a prefix: stop at the first live entry
-            // instead of scanning the whole map with removeIf on every present.
-            // The cap eviction in notePackFrame still bounds the map even if an
+        int stagesMask;
+        synchronized (PENDING_LOCK) {
+            stagesMask = pendingRemove(frameId);
+            // The ring is insertion-ordered and frame IDs are issued in increasing
+            // order, so stale entries form a prefix at the head: drop them until
+            // the first live entry instead of scanning on every present.
+            // The cap eviction in notePackFrame still bounds the ring even if an
             // out-of-order insert ever left a stale entry behind the prefix.
-            java.util.Iterator<Long> stale = PENDING.keySet().iterator();
-            while (stale.hasNext()) {
-                if (stale.next() >= frameId) {
-                    break;
-                }
-                stale.remove();
-            }
+            pendingDropStaleBefore(frameId);
         }
-        boolean packInput = stages != null && (stages & BIT_FINAL) != 0 && (stages & FINAL_SKIPPED_BIT) == 0;
+        boolean packInput = stagesMask >= 0 && (stagesMask & BIT_FINAL) != 0 && (stagesMask & FINAL_SKIPPED_BIT) == 0;
         if (presented) {
             if (packInput) {
                 PRESENT_PACK.incrementAndGet();
@@ -192,7 +269,7 @@ public final class PackFrameCorrespondence {
                     + " swapGen=" + swapGeneration + " image=" + imageIndex
                     + " presented=" + presented
                     + " presentInput=" + (packInput ? "pack" : "normal")
-                    + " stages=[" + (stages == null ? "none" : stagesString(stages)) + "]"
+                    + " stages=[" + (stagesMask < 0 ? "none" : stagesString(stagesMask)) + "]"
                     + " counters=[" + summary() + "]");
         }
     }

@@ -1263,6 +1263,12 @@ public final class ShaderFrameStateFeeder {
             return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap,
                     atlasNormals, atlasSpecular);
         }
+
+        @Override
+        public ResolvedTexture textureOrNull(String name) {
+            return PackFrameEnvironment.resolveOutsidePlanOrNull(name, atlas, lightmap,
+                    atlasNormals, atlasSpecular);
+        }
     }
 
     /** Gribb-Hartmann frustum extraction from a combined projection*view matrix. */
