@@ -181,6 +181,9 @@ final class PassExecutor {
             int pushBytes = pass.spec().state().pushBytes();
             ByteBuffer uniforms = pushBytes > 0 ? zeroUniforms(pushBytes) : null;
             for (int i = 0; i < inputs.length; i++) {
+                if (!isFirstInputTransition(inputs, i)) {
+                    continue;
+                }
                 var input = inputs[i];
                 int sampledLayout = images[i].layout();
                 FullscreenPassPipeline.transition(commandBuffer, stack, input.image(),
@@ -273,6 +276,24 @@ final class PassExecutor {
             return VK_ATTACHMENT_LOAD_OP_LOAD;
         }
         return VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    }
+
+    /**
+     * Whether input {@code index} owes its sampled-layout transition (#1822). The inputs carry a pre-pass
+     * layout snapshot that the transition loop never updates, so a target listed twice used to get a second
+     * barrier whose oldLayout was the stale pre-pass layout rather than the sampled layout the first barrier
+     * left it in. Binding one texture to two sampler slots stays legal - both descriptor slots still bind -
+     * so only the repeat transition is skipped. A repeat is an earlier input with the same image and the
+     * same depth flag (same aspect and sampled layout); allocation-free, quadratic over the short list.
+     */
+    static boolean isFirstInputTransition(PublishedFrameTextures.NamedTargetTexture[] inputs, int index) {
+        var input = inputs[index];
+        for (int j = 0; j < index; j++) {
+            if (inputs[j].image() == input.image() && inputs[j].depth() == input.depth()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean shouldClearOutput(RenderTargetRegistry.NamedTargetSpec spec,
