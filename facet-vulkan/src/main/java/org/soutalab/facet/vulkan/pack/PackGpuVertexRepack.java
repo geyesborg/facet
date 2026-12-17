@@ -264,7 +264,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
             }
             // Compare byte by byte through the backing store instead of
             // materializing MemorySegments: the span form used to allocate a
-            // fresh Arena.ofAuto() (plus two segment views) on every equality
+            // fresh auto arena (plus two segment views) on every equality
             // check involving a span-backed key, and equality runs per
             // captured draw per frame on the dedup path.
             if (!hasByteBacking() || !other.hasByteBacking()) {
