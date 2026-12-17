@@ -11162,10 +11162,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // are refused before acceptance, where the ordering flush already happens. Flushing here as well cost a whole
         // bridge round trip per viewport change - four full-screen blits plus two depth conversions - for nothing.
         // Packed so the comparison in the group key is one test rather than four.
-        this.currentViewportKey = ((long) x << 42) ^ ((long) y << 21) ^ ((long) width << 10) ^ (long) height;
+        this.currentViewportKey = facet$viewportKey(x, y, width, height);
         this.liveViewportWidth = width;
         this.liveViewportHeight = height;
     }
+
+    /**
+     * The group viewport key: four exact 16-bit fields, the layout of {@link FramebufferViewportState#packed()} -
+     * x in bits 48-63, y 32-47, width 16-31, height 0-15. The old XOR of shifted fields overlapped them, so distinct
+     * rectangles collided at realistic sizes (1920x1080 and 1921x56 at the same origin gave one key) and a batch
+     * offered after such a viewport change merged into the open group under the wrong viewport. The key is only ever
+     * compared for equality, never decoded. Negative x/y keep distinct keys through their two's-complement low bits.
+     * Residual bound: fields that differ by exactly 65536 alias, which is beyond any GL max viewport dimension, so no
+     * distinct rendered viewport is lost.
+     */
+    static long facet$viewportKey(int x, int y, int width, int height) {
+        return ((long) (x & 0xFFFF) << 48) | ((long) (y & 0xFFFF) << 32)
+                | ((long) (width & 0xFFFF) << 16) | (long) (height & 0xFFFF);
+    }
+
 
 
     /**
