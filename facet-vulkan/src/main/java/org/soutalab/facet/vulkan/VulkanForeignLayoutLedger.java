@@ -352,10 +352,34 @@ final class VulkanForeignLayoutLedger {
         }
         synchronized (VulkanForeignLayoutLedger.class) {
             if (!FOREIGN_STATES.containsKey(image)) {
+                if (!isOwnedFrameImage(image)) {
+                    return;
+                }
+                // #1494 q-2103 seat (declaration branch): the owner's materialize note for the
+                // owned frame image arrived before any wrapper declared the image, and dropping
+                // it left the ledger with no fact at all for an image whose owner is
+                // authoritative. The owner records its transition before noting it, so declare
+                // the fact from the owner's note instead of discarding it.
+                declareForeignImage(image, newLayout);
+                facet$journalOwned("NOTE_EXTERNAL cmd=0x" + Long.toHexString(commandBuffer)
+                        + " token=-1 from=" + VK_IMAGE_LAYOUT_UNDEFINED + " to=" + newLayout);
                 return;
             }
             int oldLayout = recordingLayoutOf(commandBuffer, image);
             if (oldLayout == newLayout) {
+                if (isOwnedFrameImage(image) && confirmedOf(image) != newLayout) {
+                    // #1494 q-2103 seat (swallowed-note branch): the q-2103 leg's journal shows
+                    // OWNER_ADVANCE site=materializeBorrowedColorToOwned layout=5 as its last
+                    // entry, with no NOTE_EXTERNAL, COMMIT or DROP at all - the pending route
+                    // already read 5 for this command buffer, so this early return swallowed
+                    // the owner's note, and the recording holding that pending was never
+                    // committed through the ledger before the next reconcile, leaving the
+                    // confirmed fact at 2 while the owner (and the queue) stood at 5. For the
+                    // owned frame image the owner is authoritative, so move the confirmed fact
+                    // from its note; a later ledger commit of that recording applies its own
+                    // final target over this, in submission order.
+                    noteExternalConfirmedForeignLayout(image, newLayout);
+                }
                 return;
             }
             noteForeignTransition(commandBuffer, image, oldLayout, newLayout);
