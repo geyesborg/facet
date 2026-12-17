@@ -337,6 +337,14 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private org.lwjgl.vulkan.VkViewport.Buffer lane1ViewportScratch;
     private org.lwjgl.vulkan.VkRect2D.Buffer lane1ScissorScratch;
+    /**
+     * The single Lane 1 stream this executor hands out (#1822 next31, census
+     * rank 17): re-armed by {@link #newLane1Stream} per stage instead of
+     * allocated per stage. Safe because a stream is consumed synchronously
+     * inside its stage - the same premise the {@code lane1Bind*} context
+     * above already relies on - and no driver retains it past the stage.
+     */
+    private Lane1CommandStream lane1Stream;
     /** The single capture-free binder every lane-1 stream shares (C-6). */
     private final Consumer<TerrainStageProgram> lane1Binder = program ->
             bindTerrainProgram(lane1BindCmd, program, lane1BindSlot, lane1BindEnv,
@@ -3569,8 +3577,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         lane1BindTargetWidth = targetWidth;
         lane1BindTargetHeight = targetHeight;
         lane1DynamicStateSet = false;
-        return new Lane1CommandStream(cmd, lane1Binder, clearColors, clearDepth, 0,
-                seatFrameId, seatFrameSlot);
+        if (lane1Stream == null) {
+            lane1Stream = new Lane1CommandStream(cmd, lane1Binder, clearColors, clearDepth, 0,
+                    seatFrameId, seatFrameSlot);
+        } else {
+            lane1Stream.reset(cmd, lane1Binder, clearColors, clearDepth, 0,
+                    seatFrameId, seatFrameSlot);
+        }
+        return lane1Stream;
     }
 
     /** The executor's clear-colour scratch, grown to {@code size} slots of {@code float[4]}. */
