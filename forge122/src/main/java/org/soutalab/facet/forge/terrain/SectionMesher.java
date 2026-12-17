@@ -1582,8 +1582,10 @@ public final class SectionMesher {
                     || quadReachesFacingBoundary(quadView.positions, faceDir))) {
                 lightIndex = i + WorldSectionSnapshot.offset(faceDir);
             }
-            int sky = snapshot.skyLightAt(lightIndex);
-            int block = snapshot.blockLightAt(lightIndex);
+            int sky = Math.max(snapshot.skyLightAt(lightIndex),
+                    BlockFaceData.bakedSkyLight(quadView.bakedLight));
+            int block = Math.max(snapshot.blockLightAt(lightIndex),
+                    BlockFaceData.bakedBlockLight(quadView.bakedLight));
             int lightWord = (sky * 17) | ((block * 17) << 8);
             // A liquid's quads take the resolved tint even without a model
             // tint index: vanilla's fluid renderer applies the block colour
@@ -1600,6 +1602,7 @@ public final class SectionMesher {
             generalCornerFields(snapshot, data, lightIndex, faceDir,
                     data.lightValue(state), generalPositions, x - 1, y - 1, z - 1,
                     flatModel);
+            applyBakedLight(cornerFields, quadView.bakedLight);
             if (shifted) {
                 // After culling and light: both belong to the cell, not to the shifted model.
                 shiftQuad(quadView.positions, cellOffset);
@@ -1650,6 +1653,29 @@ public final class SectionMesher {
                     aux, midBlockFields);
             noteEmittedGeneral(state, texture, true);
             countPath(state, false);
+        }
+    }
+
+    /**
+     * Raises each corner field's light to the quad's baked light, per channel: Forge's
+     * lighter keeps the brighter of the model's baked lightmap and the world light at every
+     * vertex ({@code VertexLighterFlat.processQuad}, for the flat and smooth lighters alike).
+     * A field holds each channel as the sum of four samples (0..60, see
+     * {@link #cornerLightField}), so the baked level enters as four times itself; the AO step
+     * is left alone, as Forge's lighter leaves the colour's occlusion alone. Package-private
+     * for the contract test.
+     */
+    static void applyBakedLight(int[] fields, int bakedLight) {
+        if (bakedLight == 0) {
+            return;
+        }
+        int bakedSky = BlockFaceData.bakedSkyLight(bakedLight) * 4;
+        int bakedBlock = BlockFaceData.bakedBlockLight(bakedLight) * 4;
+        for (int c = 0; c < 4; c++) {
+            int field = fields[c];
+            int sky = Math.max(field & 0x3F, bakedSky);
+            int block = Math.max((field >> 6) & 0x3F, bakedBlock);
+            fields[c] = (field & ~0xFFF) | sky | (block << 6);
         }
     }
 

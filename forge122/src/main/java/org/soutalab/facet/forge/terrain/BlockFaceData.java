@@ -439,5 +439,28 @@ public interface BlockFaceData {
          * vanilla lights from the cell above (FIX-AO-BELT-LAYER-STATIC-2026-12-03).
          */
         public int layerFace = -1;
+        /**
+         * The light the model baked into the quad's lightmap element (UV index 1), as the
+         * {@link #packBakedLight} pair, 0 when it carries none. Forge's light pipeline keeps,
+         * per vertex and per channel, the brighter of this and the world light
+         * ({@code VertexLighterFlat.processQuad}); CTM bakes its emissive texture layers this
+         * way ({@code Quad.setLight}), the same value at every corner.
+         */
+        public int bakedLight;
+    }
+
+    /** Packs a baked block/sky light pair (0..15 each) as {@code block | sky << 4}. */
+    static int packBakedLight(int block, int sky) {
+        return (block & 0xF) | ((sky & 0xF) << 4);
+    }
+
+    /** The block-light level of a {@link #packBakedLight} pair. */
+    static int bakedBlockLight(int packed) {
+        return packed & 0xF;
+    }
+
+    /** The sky-light level of a {@link #packBakedLight} pair. */
+    static int bakedSkyLight(int packed) {
+        return (packed >>> 4) & 0xF;
     }
 }
