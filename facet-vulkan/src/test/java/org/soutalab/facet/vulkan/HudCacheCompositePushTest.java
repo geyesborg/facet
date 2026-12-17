@@ -3,7 +3,6 @@ package org.soutalab.facet.vulkan;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
-import java.nio.FloatBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -18,10 +17,10 @@ class HudCacheCompositePushTest {
 
     /** NDC y the push assigns to a vertex at the given pos.y, and the texCoord.y it samples. */
     private static float[] mapping(boolean dstDisplayOrder, float posY) {
-        FloatBuffer push = ByteBuffer.allocate(HudCacheCompositePass.PUSH_BYTES).asFloatBuffer();
+        ByteBuffer push = ByteBuffer.allocate(HudCacheCompositePass.PUSH_BYTES);
         HudCacheCompositePass.writeIdentityPush(push, dstDisplayOrder);
         // ProjMat is column-major: y_ndc = m[5] * pos.y + m[13] (pos.x and pos.z terms are 0).
-        float yNdc = push.get(5) * posY + push.get(13);
+        float yNdc = push.getFloat(5 * 4) * posY + push.getFloat(13 * 4);
         float texCoordY = 1.0f - posY;
         return new float[] {yNdc, texCoordY};
     }

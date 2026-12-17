@@ -74,7 +74,6 @@ import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
-import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
@@ -5256,26 +5255,46 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private void writePushConstants(ByteBuffer push) {
-        FloatBuffer floats = push.asFloatBuffer();
-        floats.put(viewProj, 0, 16);
-        IntBuffer ints = push.asIntBuffer();
-        ints.position(16);
-        ints.put(cameraSection.x()).put(cameraSection.y()).put(cameraSection.z()).put(0);
+        writePushBlock(push, viewProj, cameraSection, gridOriginX, gridOriginY, gridOriginZ,
+                lightCount, textureCellCount);
+        push.position(0);
+    }
+
+    /**
+     * Writes the 128-byte terrain push block with absolute {@link ByteBuffer}
+     * puts (issue #1822 next27). The previous form created a fresh
+     * {@code FloatBuffer} and {@code IntBuffer} view of the caller's buffer on
+     * every program bind (~6-16 binds/frame); absolute puts at the same byte
+     * offsets (float/int index x 4) write identical bytes in the buffer's own
+     * byte order and allocate nothing.
+     */
+    static void writePushBlock(ByteBuffer push, float[] viewProj, CameraSection section,
+                               int gridOriginX, int gridOriginY, int gridOriginZ,
+                               int lightCount, int textureCellCount) {
+        for (int i = 0; i < 16; i++) {
+            push.putFloat(i * 4, viewProj[i]);
+        }
+        push.putInt(64, section.x());
+        push.putInt(68, section.y());
+        push.putInt(72, section.z());
+        push.putInt(76, 0);
         // The grid origin rides as SECTION coordinates (CS-4): the shader
         // subtracts them from the quad's section in int32, exact at any
         // world coordinate. The block-coordinate origin is always a
         // multiple of 16 (sectionFloor minus whole cells), so the shift is
         // exact, negative origins included.
-        ints.put(gridOriginX >> 4).put(gridOriginY >> 4).put(gridOriginZ >> 4).put(0);
-        ints.position(24);
-        ints.put(lightCount);
-        floats.position(25);
-        floats.put(0.0f);
-        ints.position(26);
-        ints.put(textureCellCount).put(0);
-        floats.position(28);
-        floats.put(cameraSection.fracX()).put(cameraSection.fracY()).put(cameraSection.fracZ()).put(0.0f);
-        push.position(0);
+        push.putInt(80, gridOriginX >> 4);
+        push.putInt(84, gridOriginY >> 4);
+        push.putInt(88, gridOriginZ >> 4);
+        push.putInt(92, 0);
+        push.putInt(96, lightCount);
+        push.putFloat(100, 0.0f);
+        push.putInt(104, textureCellCount);
+        push.putInt(108, 0);
+        push.putFloat(112, section.fracX());
+        push.putFloat(116, section.fracY());
+        push.putFloat(120, section.fracZ());
+        push.putFloat(124, 0.0f);
     }
 
     // ------------------------------------------------------------------

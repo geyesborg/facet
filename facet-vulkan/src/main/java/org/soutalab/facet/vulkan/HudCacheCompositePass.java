@@ -10,7 +10,6 @@ import org.soutalab.facet.vulkan.hud.HudCacheTarget;
 import org.soutalab.facet.vulkan.hud.HudGroupClass;
 
 import java.nio.ByteBuffer;
-import java.nio.FloatBuffer;
 import java.nio.LongBuffer;
 
 import static org.lwjgl.vulkan.VK10.VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
@@ -142,7 +141,7 @@ final class HudCacheCompositePass {
         ensureCoalescedPipeline(dstColorFormat, dstDepthFormat);
         long descriptorSet = cachedOrAllocateDescriptorSet(stack, srcImage, srcView, this.sampler);
         ByteBuffer push = stack.malloc(4, PUSH_BYTES);
-        writeIdentityPush(push.asFloatBuffer(), dstDisplayOrder);
+        writeIdentityPush(push, dstDisplayOrder);
         FullscreenPassPipeline.viewport(cmd, stack, width, height);
         this.coalescedPipeline.draw(cmd, stack, null, push, descriptorSet);
         return true;
@@ -230,7 +229,7 @@ final class HudCacheCompositePass {
         rendering.renderArea().extent().set(width, height);
 
         ByteBuffer push = stack.malloc(4, PUSH_BYTES);
-        writeIdentityPush(push.asFloatBuffer(), dstDisplayOrder);
+        writeIdentityPush(push, dstDisplayOrder);
 
         // Issue #1879, the 09592 residue after PR #1950 (facet-1950accept2-1217 leg:
         // 10 hits, every swapchain image, from world entry on): this funnel records no
@@ -271,18 +270,21 @@ final class HudCacheCompositePass {
      * Y mapping flips to {@code y_ndc = 2*pos.y - 1}, so its top row samples
      * {@code texCoord.y = 1} (the front face's picture top).
      */
-    static void writeIdentityPush(FloatBuffer out, boolean dstDisplayOrder) {
+    static void writeIdentityPush(ByteBuffer out, boolean dstDisplayOrder) {
+        // Absolute puts at float index x 4 (issue #1822 next27): the previous
+        // form took a FloatBuffer view of the push buffer, allocating a view
+        // object on every composite record. Bytes written are identical.
         // ProjMat (column-major mat4, 16 floats @0..63)
-        out.put(0, 2.0f);  out.put(1, 0.0f);  out.put(2, 0.0f); out.put(3, 0.0f);
-        out.put(4, 0.0f);  out.put(5, dstDisplayOrder ? 2.0f : -2.0f); out.put(6, 0.0f); out.put(7, 0.0f);
-        out.put(8, 0.0f);  out.put(9, 0.0f);  out.put(10, 1.0f); out.put(11, 0.0f);
-        out.put(12, -1.0f); out.put(13, dstDisplayOrder ? -1.0f : 1.0f); out.put(14, 0.0f); out.put(15, 1.0f);
+        out.putFloat(0, 2.0f);  out.putFloat(4, 0.0f);  out.putFloat(8, 0.0f); out.putFloat(12, 0.0f);
+        out.putFloat(16, 0.0f);  out.putFloat(20, dstDisplayOrder ? 2.0f : -2.0f); out.putFloat(24, 0.0f); out.putFloat(28, 0.0f);
+        out.putFloat(32, 0.0f);  out.putFloat(36, 0.0f);  out.putFloat(40, 1.0f); out.putFloat(44, 0.0f);
+        out.putFloat(48, -1.0f); out.putFloat(52, dstDisplayOrder ? -1.0f : 1.0f); out.putFloat(56, 0.0f); out.putFloat(60, 1.0f);
         // InSize @64, OutSize @72, Time @80, padding @84..95
-        out.put(16, 1.0f); out.put(17, 1.0f);
-        out.put(18, 1.0f); out.put(19, 1.0f);
-        out.put(20, 0.0f); out.put(21, 0.0f); out.put(22, 0.0f); out.put(23, 0.0f);
+        out.putFloat(64, 1.0f); out.putFloat(68, 1.0f);
+        out.putFloat(72, 1.0f); out.putFloat(76, 1.0f);
+        out.putFloat(80, 0.0f); out.putFloat(84, 0.0f); out.putFloat(88, 0.0f); out.putFloat(92, 0.0f);
         // ColorModulate @96..111
-        out.put(24, 1.0f); out.put(25, 1.0f); out.put(26, 1.0f); out.put(27, 1.0f);
+        out.putFloat(96, 1.0f); out.putFloat(100, 1.0f); out.putFloat(104, 1.0f); out.putFloat(108, 1.0f);
     }
 
     private static long createSampler(VkDevice device, MemoryStack stack, boolean scaledSource) {
