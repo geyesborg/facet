@@ -159,6 +159,7 @@ public final class VulkanImmediateFormats {
             case POSITION_TEX_NORMAL:       // 9
             case POSITION_NORMAL:           // 10
             case POSITION_TEX_NORMAL_FLOAT: // 11
+            case COMBINE4:                  // 13: Xaero's map tiles, tinted by GuiMap's glColor(b, b, b, 1)
                 return true;
             default:
                 return false;
