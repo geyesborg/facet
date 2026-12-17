@@ -1125,6 +1125,30 @@ public final class PackFrameExecutor implements AutoCloseable {
             java.util.Set<String> translucent,
             java.util.Set<String> hand) {}
 
+    /**
+     * The index of {@code name} within the colour attachments of a pass scope:
+     * {@link PackAttachments#activeTargets} appends one colour view per
+     * non-depth output, in output order, so the view for a target sits at its
+     * position among the non-depth outputs. Returns -1 when the target is not
+     * a colour output of the pass. Pure; the depth test is injected so the
+     * mapping can be contract-tested without a device.
+     */
+    static int colorAttachmentIndexOf(List<String> outputTargets,
+                                      java.util.function.Predicate<String> isDepthTarget,
+                                      String name) {
+        int colorIndex = 0;
+        for (String out : outputTargets) {
+            if (isDepthTarget.test(out)) {
+                continue;
+            }
+            if (out.equals(name)) {
+                return colorIndex;
+            }
+            colorIndex++;
+        }
+        return -1;
+    }
+
     private static GbufferActiveColorSets computeGbufferActiveColorSets(CompiledShaderPack pack) {
         List<String> gbufferColorOutputs = List.of();
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
@@ -2981,6 +3005,27 @@ public final class PackFrameExecutor implements AutoCloseable {
         // and clear here on their first actual write (LOAD_OP_CLEAR).
         ActiveRenderTargets clear = attachments.activeTargets(
                 pass.outputTargets(), true, alternateOutputs, activeColors);
+        // Issue #1879 correlation instrument: for the opaque half, remember how
+        // colortex2 (gnormal) entered this scope - its bound view and load op -
+        // so the end-of-stage FACET_1879_GBUF line can be read beside the
+        // readback probe's per-frame colortex2 values. A frame whose terrain
+        // draws wrote normals must show a real view here; a null/DONT_CARE view
+        // or a driver summary with zero draws separates "never bound" from
+        // "bound and cleared but nothing drew".
+        long seatColortex2View = 0L;
+        String seatColortex2Load = "absent";
+        if (!pass.translucent() && attachmentReadback != null) {
+            int colorIndex = colorAttachmentIndexOf(pass.outputTargets(),
+                    out -> {
+                        var spec = attachments.spec(out);
+                        return spec == null || PackAttachments.isDepth(spec);
+                    }, "colortex2");
+            if (colorIndex >= 0 && colorIndex < clear.colorAttachments().size()) {
+                var view = clear.colorAttachments().get(colorIndex);
+                seatColortex2View = view.imageViewHandle();
+                seatColortex2Load = view.loadOp().name();
+            }
+        }
         terrainScopeColorFormats = scopeColorFormatsOf(clear);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
                 seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER,
@@ -3070,6 +3115,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.begin("gbEnd");
             stream.endRendering();
+        }
+        if (!translucent && attachmentReadback != null) {
+            // Issue #1879 correlation line, one per opaque G-buffer stage,
+            // printed after the draws so the driver summary describes this
+            // frame's terrain work. Read beside the probe's colortex2 rows
+            // for the same frame id: view=0/DONT_CARE means the scope never
+            // bound colortex2, load=CLEAR with lastPassQuads=0 means the
+            // scope cleared it and no terrain quad was emitted, and a real
+            // view with quads > 0 means the write path was live.
+            System.out.println("[Facet] FACET_1879_GBUF frame=" + seatFrameId
+                    + " slot=" + seatFrameSlot
+                    + " colortex2View=" + seatColortex2View
+                    + " colortex2Load=" + seatColortex2Load
+                    + " colortex2Active=" + (activeColors == null || activeColors.contains("colortex2"))
+                    + " diag=[" + activeTerrainDriver().diagnosticsSummary() + "]");
         }
         alternateOutputs.forEach(attachments::flip);
         org.soutalab.facet.vulkan.FramePassTimings.end("gbEnd");
