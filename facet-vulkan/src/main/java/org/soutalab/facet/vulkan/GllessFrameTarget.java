@@ -307,6 +307,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
     /** The owned colour image's tracked layout, saved at borrow time and restored when the borrow ends. */
     private int ownedColorImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     /**
+     * Whether this frame recorded a pass that attaches the borrowed swapchain image (#1494 residual):
+     * set only at {@link #recordAcquireBarriers} with {@code frameImageAttached} while a borrow is live,
+     * reset at borrow acquire and at borrow release, and rolled back with the recording snapshot when a
+     * recording is discarded. Deliberately independent of the acquire semaphore's consume-on-read state:
+     * {@code FrameCoordinator.facet$presentAcquireWait()} hands that semaphore to the first submission
+     * whatever image it touches, so semaphore consumption cannot prove the borrowed image was written.
+     */
+    private boolean borrowedColorWritten;
+    /**
      * The per-image acquire semaphore pool for borrowed images, handed out under the ownership
      * discipline the swapchain's own acquire pool uses: a semaphore is owned by the image its acquire
      * returned until that image is acquired again - that acquire returning proves the image's previous
@@ -676,6 +685,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return this.ownedColorImageLayout;
     }
 
+    @Override
+    public boolean facet$borrowedColorWritten() {
+        return this.borrowedColorWritten;
+    }
+
     /** {@return the borrowed swapchain image while a present borrow is live, or 0 when none is}. */
     public long facet$borrowedColorImage() {
         return hasLivePresentBorrow() ? this.presentBorrow.image() : 0L;
@@ -869,6 +883,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 if (pre.isValid()) {
                     this.ownedColorImageLayout = this.colorImageLayout;
                     this.presentBorrow = pre;
+                    this.borrowedColorWritten = false;
                     this.colorImageLayout = pre.initialLayout();
                     this.presentAcquireSemaphoreUsed = preSem;
                     this.presentAcquireWaitPending = true;
@@ -923,6 +938,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         }
         this.ownedColorImageLayout = this.colorImageLayout;
         this.presentBorrow = borrowed;
+        this.borrowedColorWritten = false;
         this.colorImageLayout = borrowed.initialLayout();
         this.presentAcquireSemaphoreUsed = acquireSemaphore;
         this.presentAcquireWaitPending = true;
@@ -1067,6 +1083,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             return;
         }
         this.presentBorrow = null;
+        this.borrowedColorWritten = false;
         if (this.presentAcquireWaitPending) {
             // The borrow ends with its acquire never consumed: no submission waited the signal and no
             // present took it (a dropped frame, or a borrow the present dropped when its generation
@@ -1273,6 +1290,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             dischargeDeferredRelease(commandBuffer);
         }
         if (frameImageAttached) {
+            if (hasLivePresentBorrow()) {
+                this.borrowedColorWritten = true;
+            }
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;
             noteColorImageLayout(commandBuffer, COLOR_RENDER_LAYOUT);
@@ -1365,6 +1385,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private boolean neverCleared;
         private int colorImageLayout;
         private int depthImageLayout;
+        private int ownedColorImageLayout;
+        private boolean borrowedColorWritten;
         // GLSM stage 2 (S2-2): the frame latch's ClearState record, and the applied count its
         // consumption moved, captured and restored as a pair.
         private GlsmFrameState.PendingClear glsmLatched;
@@ -1392,6 +1414,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         snapshot.neverCleared = this.neverCleared;
         snapshot.colorImageLayout = this.colorImageLayout;
         snapshot.depthImageLayout = this.depthImageLayout;
+        snapshot.ownedColorImageLayout = this.ownedColorImageLayout;
+        snapshot.borrowedColorWritten = this.borrowedColorWritten;
         if (this.glsmFrameState != null) {
             snapshot.glsmLatched = this.glsmFrameState.clearState()
                     .peek(this.glsmFrameIdentity.getAsLong());
@@ -1436,6 +1460,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.neverCleared = snapshot.neverCleared;
         this.colorImageLayout = snapshot.colorImageLayout;
         this.depthImageLayout = snapshot.depthImageLayout;
+        this.ownedColorImageLayout = snapshot.ownedColorImageLayout;
+        this.borrowedColorWritten = snapshot.borrowedColorWritten;
         if (snapshot.glsmSnapshot && this.glsmFrameState != null) {
             this.glsmFrameState.clearState().restore(this.glsmFrameIdentity.getAsLong(),
                     snapshot.glsmLatched);

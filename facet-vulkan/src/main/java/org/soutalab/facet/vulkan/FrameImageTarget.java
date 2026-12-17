@@ -95,6 +95,18 @@ public interface FrameImageTarget {
      */
     default void facet$restorePresentAcquireWait() {
     }
+
+    /**
+     * {@return whether this frame recorded a pass that attaches the borrowed swapchain image} (#1494
+     * residual). This is the direct present gate's touched fact: it is recorded at the frame target's
+     * acquire seat for attached windows only, and is independent of whether the borrow's acquire
+     * semaphore was consumed - that semaphore is handed to the first submission whatever image it
+     * touches, so its consumption proves nothing about the borrowed image. The default target
+     * borrows nothing, so it writes nothing borrowed.
+     */
+    default boolean facet$borrowedColorWritten() {
+        return false;
+    }
     void beginFrame();
 
     /** {@link #beginFrame()} variant for the composite moment, when the game framebuffer is not the bound one. */
