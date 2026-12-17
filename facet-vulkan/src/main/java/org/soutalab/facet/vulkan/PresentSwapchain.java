@@ -2125,6 +2125,7 @@ final class PresentSwapchain {
                 attachedColor, this.sampledWalkAttachedColor,
                 attachedDepth, this.sampledWalkAttachedDepth,
                 hasMultiAttach)) {
+            Discrim1494WalkProbe.logWalkSkipped(frame.frameId, cmdAddr);
             return;
         }
         if (general) {
@@ -2149,6 +2150,16 @@ final class PresentSwapchain {
             }
         }
         GllessFrameTarget pairOwner = funnel.offTargetTarget();
+        // discrim1494walk (#1494, q-facet-v040-2043): the frame target's owned image and borrow
+        // state, read once per sampling walk for the non-borrow path instrument. Zero cost unless
+        // the probe token is enabled.
+        long probeOwnedImage = 0L;
+        boolean probeBorrowLive = false;
+        if (!general && Discrim1494WalkProbe.enabled()
+                && funnel.frameTarget instanceof GllessFrameTarget probeTarget) {
+            probeOwnedImage = probeTarget.facet$ownedColorImage();
+            probeBorrowLive = probeTarget.hasLivePresentBorrow();
+        }
         for (int cachedIndex = 0; cachedIndex < this.cachedNames.length; cachedIndex++) {
             int entryKey = this.cachedNames[cachedIndex];
             VulkanGlTexture entryValue = this.cachedWrappers[cachedIndex];
@@ -2187,6 +2198,13 @@ final class PresentSwapchain {
                                 + " samplingDrawsLastFrame=" + funnel.pairNameSamplingDrawsFrame
                                 + " (0 means nothing sampled this name before the skip)");
                     }
+                    Discrim1494WalkProbe.logWalkPath(frame.frameId, entryKey,
+                            Discrim1494WalkProbe.PATH_ATTACH_SKIP, publishedImageHandleValue,
+                            frameColorImage, probeOwnedImage, probeBorrowLive, false,
+                            publishedImageHandleValue == 0L
+                                    ? org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED
+                                    : VulkanGlTexture.foreignLayoutOf(publishedImageHandleValue),
+                            -1, cmdAddr);
                     continue;
                 }
             }
@@ -2215,6 +2233,13 @@ final class PresentSwapchain {
                 // served. Counted, so "the transition was skipped" is a measurement; and the pair's own record follows,
                 // because the image is still in GENERAL and a record left at SHADER_READ_ONLY would be stale.
                 funnel.publishedTextures.noteSkippedForAttach();
+                Discrim1494WalkProbe.logWalkPath(frame.frameId, entryKey,
+                        Discrim1494WalkProbe.PATH_PAIR_SKIP, publishedImageHandleValue,
+                        frameColorImage, probeOwnedImage, probeBorrowLive, depthKey != 0L,
+                        publishedImageHandleValue == 0L
+                                ? org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED
+                                : VulkanGlTexture.foreignLayoutOf(publishedImageHandleValue),
+                        org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL, cmdAddr);
                 if (pairOwner != null && publishedImageIdentity != Long.MIN_VALUE) {
                     pairRecordChanged = notePairColorLayout(pairOwner, publishedImageIdentity, pairSlot,
                             org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
@@ -2295,6 +2320,13 @@ final class PresentSwapchain {
                         continue;
                     }
                 }
+                Discrim1494WalkProbe.logWalkPath(frame.frameId, entryKey,
+                        Discrim1494WalkProbe.PATH_NORMAL_SAMPLE, publishedImageHandleValue,
+                        frameColorImage, probeOwnedImage, probeBorrowLive, depthKey != 0L,
+                        publishedImageHandleValue == 0L
+                                ? org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED
+                                : VulkanGlTexture.foreignLayoutOf(publishedImageHandleValue),
+                        entryValue.samplingLayout(), cmdAddr);
                 entryValue.ensureSampledLayout(frame.commandBuffer);
                 if (publishedImageHandleValue != 0L && publishedImageHandleValue == frameColorImage
                         && funnel.frameTarget != null) {

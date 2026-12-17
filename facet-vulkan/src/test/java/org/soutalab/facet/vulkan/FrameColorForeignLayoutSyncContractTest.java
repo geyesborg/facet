@@ -171,11 +171,13 @@ class FrameColorForeignLayoutSyncContractTest {
         // is recorded inside it before the sampling transition, lengthening the method past
         // 10000 chars. The #1494 walk borrow guard lengthened it further, and the
         // discrim1494 borrow-branch instrument (PR #1910) moved the sampling-layout report
-        // to offset 14429 (method now ends around offset ~18200). The window still ends
-        // before the next method, so the assertions below cannot be satisfied by a later
-        // method's code.
+        // to offset 14429 (method now ends around offset ~18200). The discrim1494walk
+        // non-borrow path instrument (q-facet-v040-2043) lengthened it further and moved
+        // the report to offset 16765 (the next method starts at offset 21581). The window
+        // still ends before the next method, so the assertions below cannot be satisfied
+        // by a later method's code.
         String walk = methodSlice(presentSource,
-                "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,", 16000);
+                "void facet$transitionPublishedFrameTextures(boolean general, long attachColor, long attachDepth,", 19000);
         assertTrue(walk.contains("funnel.frameTarget.noteColorImageLayout(entryValue.samplingLayout());"),
                 "sampling walk must report SHADER_READ_ONLY_OPTIMAL back to frameTarget");
         assertTrue(walk.contains("entryValue.ensureHandBackLayout(frame.commandBuffer, GllessFrameTarget.COLOR_RENDER_LAYOUT);"),
