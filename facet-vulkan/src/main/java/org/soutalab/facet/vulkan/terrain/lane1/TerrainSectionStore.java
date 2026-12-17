@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
@@ -1623,7 +1624,7 @@ public final class TerrainSectionStore {
     // 1 B per boolean element, plus a 16 B header per array - element payloads of the
     // nested arrays are shared with the live tables and are not cloned).
     private static boolean slotTableSnapshotCounterEnabled =
-            Boolean.getBoolean("facet.debug.slotTableSnapshotCounter");
+            DebugProps.bool("facet.debug.slotTableSnapshotCounter");
 
     /** Test hook: toggle the #1822 counter without a JVM property. */
     static void setSlotTableSnapshotCounterEnabledForTest(boolean enabled) {
