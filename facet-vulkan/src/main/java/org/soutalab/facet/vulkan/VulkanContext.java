@@ -595,6 +595,13 @@ public final class VulkanContext {
      * {@link #facet$awaitDeferredEntry}. {@code -1} is "no usable read".
      */
     private long timelineCompletedCache = -1L;
+    /**
+     * The newest batch the queue accepted, and the newest batch a failed submit abandoned: the two
+     * identities a device-loss dump brackets the guilty submission with (see
+     * {@link #facet$describeSubmitLedger(long)}). Plain references, written on the submit paths only.
+     */
+    private SharedBatch lastSubmittedBatch;
+    private SharedBatch lastAbandonedBatch;
     private long timelineCompletedCacheSubmits = -1L;
     private long deferredReclaims;
     private long deferredWaits;
@@ -3821,6 +3828,7 @@ public final class VulkanContext {
         // second pass over the entry list runs here; the ring note is four array writes, and the submission
         // time is what a later loss measures the fence's outstanding time from.
         batch.submittedNanos = System.nanoTime();
+        this.lastSubmittedBatch = batch;
         int frameEntries = this.submitChunkFrameEntries;
         int semaphoreEntries = this.submitChunkSemaphoreEntries;
         batch.frameEntries = frameEntries;
@@ -3848,6 +3856,7 @@ public final class VulkanContext {
     private void abandonFailedBatch(SharedBatch batch, java.util.ArrayList<DeferredSubmit> entries) {
         // In a multi-chunk batch, earlier chunks may have reached the GPU.
         // Do not free their VkCommandBuffers or reset/destroy the shared fence.
+        this.lastAbandonedBatch = batch;
         this.usable = false;
         this.deviceLost = true;
         // A timeline batch has no fence to quarantine (R-56): the guard leaves the set untouched for it and
@@ -4059,6 +4068,7 @@ public final class VulkanContext {
         // loss log could not say what the queue had been doing in the seconds before the detection.
         CrashBreadcrumbs.dump(operation, "context generation=" + this.generation
                 + "\n" + facet$describeDeferred().trim()
+                + "\n" + facet$describeSubmitLedger(System.nanoTime())
                 + "\n" + SubmitTrail.describe());
         // Item 529, candidate (a): the process-level note a later vkCreateDevice refusal quotes, so the
         // refusal's own record names the loss it is downstream of instead of leaving the join to a
@@ -4289,6 +4299,44 @@ public final class VulkanContext {
                 + " heldAtTeardown=" + this.deferredHeldAtTeardown + "]"
                 + " batched=[flushes=" + this.batchedFlushes + " submissions=" + this.batchedSubmissions
                 + " pending=" + this.pendingBatchedSubmits.size() + " enabled=" + BATCHED_SUBMITS + "]";
+    }
+
+    /**
+     * The submit ledger a device-loss dump carries (RD=12 initial-load DEVICE_LOST, q-facet-v040-2075/2092):
+     * the counters and the trail name how much was submitted, but not WHICH batch the queue was executing
+     * when the driver declared the context guilty - the batch composition (I3) and submission time (I4)
+     * were recorded on the batch and reached no loss report. The queue executes in order, so the guilty
+     * submission is the oldest batch whose completion was never confirmed: this line brackets it with the
+     * newest accepted batch, the newest abandoned batch, the batch at the head of the outstanding queue,
+     * and the newest timeline completion a poll observed. All fields are CPU-side numbers read without a
+     * driver call, so the line is safe to build after the device is already gone. One leg carrying this
+     * line separates the remaining candidates by the head batch's composition class (frame-slot entries,
+     * plain deferred entries, semaphore carriers) and by how long it had been outstanding.
+     */
+    private String facet$describeSubmitLedger(long nowNanos) {
+        DeferredSubmit head = this.deferredSubmits.peek();
+        return " submitLedger[lastSubmitted=" + facet$formatBatchLedger(this.lastSubmittedBatch, nowNanos)
+                + " lastAbandoned=" + facet$formatBatchLedger(this.lastAbandonedBatch, nowNanos)
+                + " headOutstanding=" + facet$formatBatchLedger(head != null ? head.batch : null, nowNanos)
+                + " timelineCompletedCached=" + this.timelineCompletedCache + "]";
+    }
+
+    private static String facet$formatBatchLedger(SharedBatch batch, long nowNanos) {
+        if (batch == null) {
+            return "none";
+        }
+        return facet$formatBatchLedger(batch.serial, batch.timelineValue, batch.submittedNanos, nowNanos,
+                batch.frameEntries, batch.deferredEntries, batch.semaphoreEntries);
+    }
+
+    /** The one batch's ledger form; pure, so the format is pinnable without a device. */
+    static String facet$formatBatchLedger(long serial, long timelineValue, long submittedNanos, long nowNanos,
+            int frameEntries, int deferredEntries, int semaphoreEntries) {
+        String age = submittedNanos > 0L
+                ? " ageMs=" + (nowNanos - submittedNanos) / 1_000_000L
+                : " ageMs=unsubmitted";
+        return "serial=" + serial + " timeline=" + timelineValue + age
+                + " entries[f=" + frameEntries + " d=" + deferredEntries + " sem=" + semaphoreEntries + "]";
     }
 
     /**
