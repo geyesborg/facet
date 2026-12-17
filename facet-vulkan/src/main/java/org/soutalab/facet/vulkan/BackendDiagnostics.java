@@ -481,6 +481,7 @@ final class BackendDiagnostics {
                 + " windowFlushFailures=" + funnel.targetStatistics.windowFlushFailures()
                 + " windowFlushFailureFrame=" + funnel.targetStatistics.windowFlushFailureFrame()
                 + " groupViewportSets=" + funnel.immediateStatistics.groupViewportSets()
+                + " passAreaViewportSets=" + funnel.passAreaViewportSets
                 + " stateSkipsViewport=" + funnel.immediateStatistics.stateSkipsViewport()
                 + " stateSkipsScissor=" + funnel.immediateStatistics.stateSkipsScissor()
                 + " stateSkipsDepthBias=" + funnel.immediateStatistics.stateSkipsDepthBias()
