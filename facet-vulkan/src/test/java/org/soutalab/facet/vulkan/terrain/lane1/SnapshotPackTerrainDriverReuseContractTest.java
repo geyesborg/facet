@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.core.geometry.SectionDesc;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 
 import java.lang.reflect.Field;
