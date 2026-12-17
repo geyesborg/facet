@@ -5993,6 +5993,11 @@ public final class VulkanContext {
     private boolean samplerAnisotropySupported;
     /** VkPhysicalDeviceLimits.maxSamplerAnisotropy, a limit rather than a feature (0 when unreported). */
     private float maxSamplerAnisotropy;
+    /**
+     * VkPhysicalDeviceLimits.maxSamplerLodBias, the bound a recorded GL_TEXTURE_LOD_BIAS is clamped
+     * to (see {@link SamplerLodRange}); 0 when unreported, which resolves every bias to 0.
+     */
+    private float maxSamplerLodBias;
     private boolean storageImageReadWithoutFormatSupported;
     private boolean storageImageWriteWithoutFormatSupported;
     /** Whether drawIndirectFirstInstance was reported by the device and therefore enabled at creation. */
@@ -6135,6 +6140,11 @@ public final class VulkanContext {
     /** {@return the device's {@code maxSamplerAnisotropy}}; 0 means the limit was never read (BH-32). */
     public float maxSamplerAnisotropy() {
         return this.maxSamplerAnisotropy;
+    }
+
+    /** {@return the device's {@code maxSamplerLodBias}}; 0 means the limit was never read. */
+    public float maxSamplerLodBias() {
+        return this.maxSamplerLodBias;
     }
 
     /** {@return whether the device was created with {@code largePoints} enabled}. */
@@ -6751,6 +6761,7 @@ public final class VulkanContext {
             this.maxCullDistances = deviceProperties.limits().maxCullDistances();
             this.maxCombinedClipAndCullDistances = deviceProperties.limits().maxCombinedClipAndCullDistances();
             this.maxSamplerAnisotropy = deviceProperties.limits().maxSamplerAnisotropy();
+            this.maxSamplerLodBias = deviceProperties.limits().maxSamplerLodBias();
             // The point-size range the A-6 supply advertises and clamps to: the device's own
             // range with its minimum lifted to 1.0 (GL point sizes start at 1) when largePoints
             // is enabled; the collapsed [1.0, 1.0] when it is not, because 1.0 is then the only
