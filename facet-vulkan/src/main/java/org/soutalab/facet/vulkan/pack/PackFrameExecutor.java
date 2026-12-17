@@ -450,6 +450,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static final String DEFERRED_TIMING_PREFIX = "deferred:";
     private static final String GBUFFERS_TIMING_PREFIX = "gbuffers:";
     static final String SKIP_STAGES_PROPERTY = "facet.debug.packSkipStages";
+    // #1822 next23: the depth-snapshot destination set and the hand depth-echo
+    // output set are frame-invariant constants. Building them with List.of at
+    // each call site allocated a fresh immutable list (and its backing array)
+    // on every DepthCopyPass / depth-echo frame; both callees
+    // (PackAttachments.copyReadToWrites / activeTargets) only read these
+    // lists, so one shared immutable instance is semantics-preserving.
+    static final List<String> DEPTHTEX1_AND_DEPTHTEX2 = List.of("depthtex1", "depthtex2");
+    static final List<String> DEPTHTEX1_ONLY = List.of("depthtex1");
     private long timestampPool;
     private static final boolean FULLSCREEN_CHAIN_CACHE_ENABLED =
             !DebugProps.bool("facet.vulkan.disableFullscreenChainCache");
@@ -2256,7 +2264,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // R-333 Plan D + §2.2 P3/P4: snapshot opaque-only depth into both
                     // depthtex1 and depthtex2 under a single vkCmdPipelineBarrier2 so
                     // HandPass can echo hand depth into depthtex1 without altering depthtex2.
-                    attachments.copyReadToWrites(cmd, "depthtex0", List.of("depthtex1", "depthtex2"));
+                    attachments.copyReadToWrites(cmd, "depthtex0", DEPTHTEX1_AND_DEPTHTEX2);
                 } else {
                     attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
                 }
@@ -3236,7 +3244,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 && env.lane2().hasMainHandInputs()) {
             attachments.transitionToAttachment(cmd, "depthtex1", false);
             ActiveRenderTargets depthOnly = attachments.activeTargets(
-                    List.of("depthtex1"), false, List.of());
+                    DEPTHTEX1_ONLY, false, List.of());
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 beginRendering(cmd, stack, depthOnly, null);
                 try {
