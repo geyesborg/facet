@@ -1,6 +1,8 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.core.shader.BlendStateSpec;
 
 import java.util.ArrayList;
 import java.util.List;
