@@ -215,6 +215,7 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private final PackUniformBuffer uniforms;
     private final PackAttachments attachments;
+    private final PrewarmPipelineKeyMemo prewarmKeys;
     private final PackDescriptorManager descriptors;
     private final PackPipelineFactory pipelines;
     private final PackSsboArena ssboArena;
@@ -789,6 +790,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         this.uniforms = builtUniforms;
         this.attachments = builtAttachments;
+        this.prewarmKeys = new PrewarmPipelineKeyMemo(builtAttachments::formatShapeOf);
         this.descriptors = builtDescriptors;
         this.pipelines = builtPipelines;
         this.ssboArena = builtSsboArena;
@@ -4412,11 +4414,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             return;
         }
         try {
-            PackAttachments.FormatShape shape = attachments.formatShapeOf(outputs);
+            PrewarmPipelineKeyMemo.KeyedShape keyed = prewarmKeys.resolve(
+                    key, outputs, stateSpecEnabled, currentFrameBucket);
+            PackAttachments.FormatShape shape = keyed.shape();
             List<Integer> colorFormats = shape.colorFormats();
             int depthFormat = shape.depthFormat();
-            String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                    + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
+            String cacheKey = keyed.cacheKey();
             if (pipelines.isGraphicsPipelineCached(cacheKey)) {
                 return;
             }
