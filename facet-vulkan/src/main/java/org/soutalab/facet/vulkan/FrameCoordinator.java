@@ -389,7 +389,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         int[] stageArray = waitArray != null ? PRESENT_ACQUIRE_WAIT_STAGES : null;
         try {
             check(vkEndCommandBuffer(current), "vkEndCommandBuffer(splice)");
-            VulkanGlTexture.commitLayoutRecording(current);
+            // #1494: no layout commit here - this buffer rides the deferred batch as an external
+            // entry, and the batch flush commits its recording in batch (queue) order; committing
+            // at splice time would overtake entries queued earlier in the batch (see
+            // facet$noteSubmissionBookkeeping).
             this.funnel.targetRegistry.commitNamedTargetLayoutRecording(current.address());
             this.context.facet$submitDeferredExternal(current, waitArray, stageArray, null);
             this.context.facet$submitDeferredExternal(cachedPrimary, (long[]) null, null, null);
@@ -437,7 +440,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         int[] stageArray = waitArray != null ? PRESENT_ACQUIRE_WAIT_STAGES : null;
         try {
             check(vkEndCommandBuffer(current), "vkEndCommandBuffer(batchSplice)");
-            VulkanGlTexture.commitLayoutRecording(current);
+            // #1494: no layout commit here - the batch flush commits this recording in batch
+            // (queue) order (see facet$noteSubmissionBookkeeping).
             this.funnel.targetRegistry.commitNamedTargetLayoutRecording(current.address());
             this.context.facet$submitDeferredExternal(current, waitArray, stageArray, null);
             for (VkCommandBuffer external : primaryBuffers) {
@@ -495,7 +499,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         int[] stageArray = waitArray != null ? PRESENT_ACQUIRE_WAIT_STAGES : null;
         try {
             check(vkEndCommandBuffer(current), "vkEndCommandBuffer(deferredPackSplice)");
-            VulkanGlTexture.commitLayoutRecording(current);
+            // #1494: no layout commit here - the batch flush commits this recording in batch
+            // (queue) order (see facet$noteSubmissionBookkeeping).
             this.funnel.targetRegistry.commitNamedTargetLayoutRecording(current.address());
             this.context.facet$submitDeferredExternal(current, waitArray, stageArray, null);
             this.context.facet$submitDeferredExternalBatch(batchResolver);
@@ -1959,11 +1964,17 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // submission will take is the current one plus one.
             this.frameArena.submitted(this.arenaFrameId, this.scheduler.submitSequence() + 1);
         }
-        // The queue accepted this submission, so the layouts the recording declared into it are now the truth
-        // every wrapper of those images shares. A refused submit throws before this line, leaving the recording
-        // pending for the next beginCommands() to abandon - and the next ensureGeneralLayout/ensureSampledLayout
-        // to re-record.
-        VulkanGlTexture.commitLayoutRecording(this.commandBuffer);
+        // #1494: this submission is only QUEUED into the context's deferred batch here - the queue has
+        // not accepted it yet, and entries queued earlier in the same batch (one-shot buffers opened in
+        // beginCommands) execute before it. Committing this buffer's layout recording now would apply
+        // its transitions ahead of those earlier entries, so the foreign-layout ledger's confirmed fact
+        // would end in the order commits happened rather than the order the queue executes - the
+        // mirrored VUID-01197 pair the pause-open leg measured (a barrier declaring
+        // COLOR_ATTACHMENT_OPTIMAL over an image already in SHADER_READ_ONLY_OPTIMAL, and the reverse
+        // one second later). The batch flush (VulkanContext.facet$flushBatchedSubmits and the async
+        // present detach paths) commits every entry's recording in batch order at the point the batch
+        // is submitted, which is the one place commit order and queue order coincide; a refused submit
+        // throws before this line, leaving the recording pending for the batch failure path to abandon.
         // The named targets' recorded transitions become fact at the same point and by the same rule
         // (audit-vulkan-core E2): their registry layout is what the last accepted submission left, never
         // what a recording merely drew into a buffer that may still be abandoned.
