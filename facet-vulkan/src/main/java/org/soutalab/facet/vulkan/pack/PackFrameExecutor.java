@@ -3014,7 +3014,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // "bound and cleared but nothing drew".
         long seatColortex2View = 0L;
         String seatColortex2Load = "absent";
-        if (!translucent && attachmentReadback != null) {
+        if (!pass.translucent() && attachmentReadback != null) {
             int colorIndex = colorAttachmentIndexOf(pass.outputTargets(),
                     out -> {
                         var spec = attachments.spec(out);
