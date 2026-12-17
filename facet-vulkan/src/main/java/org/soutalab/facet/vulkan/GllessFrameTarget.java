@@ -600,7 +600,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
             this.frameOpen = false;
             this.abandonedFrames++;
             this.lastAbandonReason = "beginFrame found the previous frame open";
-            rollbackFrameRecording();
+            // No rollback here. A frame left open is not a discarded one: the Lane 2 window flush begins a
+            // frame for every window, and the earlier windows' commands stay in the frame's unified buffer
+            // and reach the queue with it. Rolling back put the first-acquire flag and the tracked layouts
+            // behind commands that were still submitted: the next acquire then skipped the wait on the
+            // depth the converter had written (SYNC-HAZARD-WRITE-AFTER-WRITE on the first loading frame)
+            // and took the self-transition path for a colour image that a present had moved to
+            // PRESENT_SRC_KHR (VUID-vkCmdBeginRendering-pRenderingInfo-09592 at the title screen). The
+            // seats that do discard a recording roll back themselves: abandonFrame, the coordinator's
+            // stall and refused-submit seats, and the Lane 2 window-flush seats.
         }
         this.frameRecordingSnapshot = snapshotRecording(this.frameRecordingSnapshot);
         this.frameRecordingSnapshotArmed = true;
