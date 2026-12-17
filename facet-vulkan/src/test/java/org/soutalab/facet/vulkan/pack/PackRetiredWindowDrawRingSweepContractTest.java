@@ -55,7 +55,7 @@ class PackRetiredWindowDrawRingSweepContractTest {
     @Test
     void expiredRingsCloseInListOrderAndSurvivorsKeepOrder() {
         PackFrameExecutor.RetiredWindowDrawRing expiredFirst = ring(0L);
-        PackFrameExecutor.RetiredWindowDrawRing survivor = ring(95L);
+        PackFrameExecutor.RetiredWindowDrawRing survivor = ring(98L);
         PackFrameExecutor.RetiredWindowDrawRing expiredLast = ring(50L);
         List<PackFrameExecutor.RetiredWindowDrawRing> rings =
                 new ArrayList<>(List.of(expiredFirst, survivor, expiredLast));
