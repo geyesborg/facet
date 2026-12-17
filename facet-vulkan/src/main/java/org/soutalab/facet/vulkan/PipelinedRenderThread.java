@@ -549,6 +549,11 @@ final class PipelinedRenderThread {
                 throw new IllegalStateException("PipelinedRenderThread vkBeginCommandBuffer failed: " + res);
             }
 
+            // Issue #1879 (09592 first cycle): this worker buffer adopted a Lane 2 pass over
+            // the borrowed present image; if it is the cycle's first rendering into that
+            // image, record the borrow acquire at the head of this buffer before the begin.
+            FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(cmd, p.colorView);
+
             // Resume dynamic rendering with LOAD/STORE on the exact target views & layouts.
             VkRenderingAttachmentInfo.Buffer colorInfo = VkRenderingAttachmentInfo.calloc(1, stack);
             colorInfo.get(0).sType$Default()

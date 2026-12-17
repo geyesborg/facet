@@ -75,6 +75,13 @@ public final class Lane1CommandStream implements VulkanCommandStream {
 
     @Override
     public void beginRendering(ActiveRenderTargets targets) {
+        // Issue #1879 (09592 first cycle): when this pass is the first rendering into the
+        // borrowed present image, the borrow acquire must be recorded at the head of this
+        // very command buffer, before the begin below declares the attachment layout.
+        if (!targets.colorAttachments().isEmpty()) {
+            org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                    commandBuffer, targets.colorAttachments().get(0).imageViewHandle());
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VulkanDynamicRendering.beginRendering(commandBuffer, stack, targets,
                     clearColors, clearDepth, clearStencil);
