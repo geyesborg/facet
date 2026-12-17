@@ -4099,6 +4099,24 @@ public final class PackFrameExecutor implements AutoCloseable {
                 readsDepthAsSampled, readsDepthAsStorage, skyDiscardProven);
     }
 
+    // get + put instead of computeIfAbsent: the mapping lambda of
+    // computeIfAbsent captures the program and is allocated on every call,
+    // cache hit included, so this per-pass cache itself was allocating
+    // ~24 B per eligible fullscreen pass (#1822). The scan is a pure
+    // function of the fragment words, so computing it only on a miss and
+    // storing the result preserves the cached values exactly. The cache
+    // is a plain HashMap used from the same thread context as the
+    // neighbouring earlyZDepthTargetCache, so no synchronisation is added.
+    static boolean fragCoordZRead(Map<String, Boolean> cache, String key, int[] fragWords) {
+        Boolean cached = cache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        boolean computed = fragmentReadsFragCoordZ(fragWords);
+        cache.put(key, computed);
+        return computed;
+    }
+
     /**
      * Conservatively checks whether a fragment SPIR-V module may read {@code gl_FragCoord.z}.
      * Returns {@code false} when {@code BuiltIn FragCoord} is absent or only lanes 0/1 (xy) are read.
@@ -4522,8 +4540,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     false,
                     skyDiscardProven);
             if (!useReadOnlyDepthBoundsEarlyZ && skyDiscardProven) {
-                boolean readsFragCoordZ = fragCoordZReadCache.computeIfAbsent(key,
-                        k -> fragmentReadsFragCoordZ(program.fragmentWords()));
+                boolean readsFragCoordZ = fragCoordZRead(fragCoordZReadCache, key,
+                        program.fragmentWords());
                 useReadOnlyDepthTestEarlyZ = isFullscreenReadOnlyDepthTestEarlyZEligible(
                         readOnlyDepthEarlyZEnabled,
                         false,
