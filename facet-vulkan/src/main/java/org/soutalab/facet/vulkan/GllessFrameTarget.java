@@ -378,7 +378,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
             VulkanForeignLayoutLedger.registerOwnedFrameImage(target.colorImage,
                     () -> target.hasLivePresentBorrow()
                             ? target.facet$ownedColorImageLayout()
-                            : target.colorImageLayout());
+                            : target.colorImageLayout(),
+                    target::facet$repairOwnedLayoutFromLedger);
             target.colorAllocation = color.allocation;
             target.colorView = color.view;
             AllocatedImage depth = target.allocateImage(false, width, height, TargetFormatClass.RGBA8_UNORM,
@@ -688,6 +689,22 @@ public final class GllessFrameTarget implements FrameImageTarget {
     @Override
     public boolean facet$borrowedColorWritten() {
         return this.borrowedColorWritten;
+    }
+
+    /**
+     * Resets this target's owner layout record to the foreign-layout ledger's confirmed fact,
+     * called by the ledger's choke-point reconcile when it rejects the record as stale (#1494
+     * residual after PR #1940: a record-time advance from a recording that was abandoned at the
+     * ledger level, whose move never executed). While a borrow is live only the saved owned
+     * layout is repaired - the live tracked layout describes the borrowed image - and otherwise
+     * both records are reset, because the saved owned layout is what the next borrow saves from
+     * the live one.
+     */
+    void facet$repairOwnedLayoutFromLedger(int confirmedLayout) {
+        this.ownedColorImageLayout = confirmedLayout;
+        if (!hasLivePresentBorrow()) {
+            this.colorImageLayout = confirmedLayout;
+        }
     }
 
     /** {@return the borrowed swapchain image while a present borrow is live, or 0 when none is}. */

@@ -425,6 +425,16 @@ final class VulkanForeignLayoutLedger {
     static long ownedFrameImage;
     /** Live read of the owned image's owner layout record; see {@link #registerOwnedFrameImage}. */
     static java.util.function.IntSupplier ownedFrameLayoutSource;
+    /**
+     * Repair sink for the owned image's owner layout record, invoked when the choke-point reconcile
+     * rejects the record as stale (#1494 residual after PR #1940): the record is reset to the
+     * ledger's confirmed fact, so the stale value cannot propagate into the target's live tracked
+     * layout when the borrow ends. Null when the registrant offered no sink.
+     */
+    static java.util.function.IntConsumer ownedFrameLayoutApplier;
+    /** Choke-point reconciles rejected for lack of corroboration (the dropped-recording seat). */
+    static long ownedFrameReconcileRejections;
+    private static int ownedFrameReconcileRejectionLogs;
     /** Choke-point reconciles that changed the confirmed fact (the divergence count a leg can read). */
     static long ownedFrameReconciles;
     private static int ownedFrameReconcileLogs;
@@ -436,9 +446,19 @@ final class VulkanForeignLayoutLedger {
      * target; a later registration replaces an earlier one (the frame target is recreated on resize).
      */
     static void registerOwnedFrameImage(long image, java.util.function.IntSupplier ownerLayoutSource) {
+        registerOwnedFrameImage(image, ownerLayoutSource, null);
+    }
+
+    /**
+     * Full form of {@link #registerOwnedFrameImage(long, java.util.function.IntSupplier)} with the
+     * repair sink the reconcile calls when it rejects the owner record as stale.
+     */
+    static void registerOwnedFrameImage(long image, java.util.function.IntSupplier ownerLayoutSource,
+            java.util.function.IntConsumer ownerLayoutApplier) {
         synchronized (VulkanForeignLayoutLedger.class) {
             ownedFrameImage = image;
             ownedFrameLayoutSource = ownerLayoutSource;
+            ownedFrameLayoutApplier = ownerLayoutApplier;
         }
     }
 
@@ -448,7 +468,42 @@ final class VulkanForeignLayoutLedger {
             if (ownedFrameImage == image) {
                 ownedFrameImage = 0L;
                 ownedFrameLayoutSource = null;
+                ownedFrameLayoutApplier = null;
             }
+        }
+    }
+
+    /**
+     * {@return whether an owner layout that disagrees with the confirmed fact is corroborated}:
+     * some open layout recording still holds a pending transition of {@code image} to
+     * {@code ownerLayout}, so the barrier that moves the image there is recorded in a live
+     * recording and the owner's record-time advance describes a move that will execute.
+     * <p>
+     * The owner's record advances at record time (for example
+     * {@code GllessFrameTarget.materializeBorrowedColorToOwned} sets the owned layout to
+     * SHADER_READ_ONLY_OPTIMAL as it records its blit), while the ledger side of the same move is
+     * only a pending note on that recording. A recording that is abandoned - explicitly, or
+     * implicitly when the next recording opens on the same command-buffer handle - drops the
+     * pending note but has no hook into the owner's field, and the recording snapshot's rollback
+     * fires only on the frame coordinator's discard seats, not on this ledger-level abandon. The
+     * uncorroborated residue is exactly the measured #1494 residual after PR #1940: owner=5 over
+     * a confirmed (and real) layout of 2, which the reconcile then wrote into the ledger so the
+     * next barrier declared a false oldLayout (VUID-01197). Device-free and package-private so
+     * the rule can be tested without a GPU.
+     */
+    static boolean facet$ownerLayoutCorroborated(long image, int ownerLayout) {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            VulkanGlTexture.ForeignLayoutState state = FOREIGN_STATES.get(image);
+            if (state != null && state.confirmed == ownerLayout) {
+                return true;
+            }
+            for (LayoutRecording recording : RECORDINGS.values()) {
+                int[] pending = recording.pending.get(image);
+                if (pending != null && pending[1] == ownerLayout) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -482,6 +537,32 @@ final class VulkanForeignLayoutLedger {
             return false;
         }
         int ledgerWas = foreignLayoutOf(image);
+        if (ownerLayout != ledgerWas && !facet$ownerLayoutCorroborated(image, ownerLayout)) {
+            // #1494 residual after PR #1940: the owner record advanced at record time for a
+            // recording that was then abandoned at this ledger's level (a re-opened or dropped
+            // layout recording), so the move never executed and the confirmed fact - not the
+            // owner record - names the image's real layout. Syncing here would manufacture the
+            // divergence the reconcile exists to repair (measured: ledgerWas=2 owner=5 at pause
+            // open, then one VUID-01197). Reject the stale record and repair it to the confirmed
+            // fact through the registered sink, so it cannot propagate when the borrow ends.
+            java.util.function.IntConsumer applier;
+            synchronized (VulkanForeignLayoutLedger.class) {
+                ownedFrameReconcileRejections++;
+                applier = ownedFrameLayoutApplier;
+                if (ownedFrameReconcileRejectionLogs < SHARED_LAYOUT_LOGS
+                        || ownedFrameReconcileRejections % SHARED_LAYOUT_PERIODIC == 0) {
+                    ownedFrameReconcileRejectionLogs++;
+                    System.out.println("[Facet] FACET_OWNED_LAYOUT_RECONCILE_REJECTED image=0x"
+                            + Long.toHexString(image)
+                            + " ledgerWas=" + ledgerWas + " owner=" + ownerLayout
+                            + " count=" + ownedFrameReconcileRejections);
+                }
+            }
+            if (applier != null) {
+                applier.accept(ledgerWas);
+            }
+            return false;
+        }
         boolean changed = syncConfirmedFromOwner(image, ownerLayout);
         if (changed) {
             synchronized (VulkanForeignLayoutLedger.class) {

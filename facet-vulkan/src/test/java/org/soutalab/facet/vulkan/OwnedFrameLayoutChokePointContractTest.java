@@ -52,6 +52,11 @@ class OwnedFrameLayoutChokePointContractTest {
             assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VulkanGlTexture.foreignTransitionFrom(cmd, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
 
+            // The owner's advance is corroborated: the recording that carries the owner's move
+            // to SHADER_READ_ONLY_OPTIMAL is still open, with the move as its pending note.
+            VulkanGlTexture.beginLayoutRecording(cmd, "choke-point contract");
+            VulkanGlTexture.noteExternalForeignLayout(cmd, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
             boolean changed = VulkanGlTexture.reconcileOwnedFrameFromOwner(image);
 
             assertTrue(changed, "the choke-point reconcile must report the repair");
@@ -65,6 +70,47 @@ class OwnedFrameLayoutChokePointContractTest {
                     "a later hand-back barrier declares the true SHADER_READ_ONLY_OPTIMAL as oldLayout");
             assertFalse(VulkanGlTexture.reconcileOwnedFrameFromOwner(image),
                     "a second reconcile with agreeing records changes nothing");
+        } finally {
+            VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
+        }
+    }
+
+    @Test
+    void reconcileRejectsOwnerAdvanceFromAbandonedRecordingAndRepairsOwnerRecord() {
+        // #1494 residual after PR #1940 (facet-1494confirm2-1217, FAIL): the owner record
+        // advanced to SHADER_READ_ONLY_OPTIMAL at record time in materializeBorrowedColorToOwned,
+        // but the recording carrying that move was abandoned at the ledger level (re-opened on
+        // the same handle), so the pending note dropped, the image stayed in
+        // COLOR_ATTACHMENT_OPTIMAL, and the snapshot rollback - which fires only on the frame
+        // coordinator's discard seats - never repaired the owner record. The reconcile then
+        // overwrote the correct confirmed fact with the stale owner value and the next barrier
+        // declared it as oldLayout (VUID-01197, ledgerWas=2 owner=5 at pause open).
+        long image = 0x11971103L;
+        long cmd = 0x119713L;
+        AtomicInteger ownerLayout = new AtomicInteger(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        AtomicInteger repairedTo = new AtomicInteger(Integer.MIN_VALUE);
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VulkanForeignLayoutLedger.registerOwnedFrameImage(image, ownerLayout::get, repairedTo::set);
+        try {
+            VulkanGlTexture.beginLayoutRecording(cmd, "materialize recording");
+            VulkanGlTexture.noteExternalForeignLayout(cmd, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            assertTrue(VulkanForeignLayoutLedger.facet$ownerLayoutCorroborated(image,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                    "while the recording is open, its pending note corroborates the owner advance");
+            // Re-opening a recording on the same handle abandons the previous one and drops its
+            // pending notes - the ledger-level abandon that has no owner-field rollback.
+            VulkanGlTexture.beginLayoutRecording(cmd, "next recording");
+            assertFalse(VulkanForeignLayoutLedger.facet$ownerLayoutCorroborated(image,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                    "after the abandon, nothing corroborates the owner advance");
+
+            boolean changed = VulkanGlTexture.reconcileOwnedFrameFromOwner(image);
+
+            assertFalse(changed, "an uncorroborated owner advance must not be synced into the ledger");
+            assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VulkanGlTexture.foreignLayoutOf(image),
+                    "the confirmed fact keeps naming the layout the image is really in");
+            assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, repairedTo.get(),
+                    "the stale owner record is repaired to the confirmed fact through the sink");
         } finally {
             VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
         }

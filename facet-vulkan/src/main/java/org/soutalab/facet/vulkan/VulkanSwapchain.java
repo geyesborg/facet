@@ -2886,6 +2886,12 @@ public final class VulkanSwapchain {
                     + " unconsumedAcquire=" + (unconsumedAcquire != VK_NULL_HANDLE)
                     + " borrowedWritten=" + borrowedWritten
                     + " restingLayout=" + restingLayout);
+            // #1494: identity of the image about to be presented, so a black presented frame can
+            // be discriminated in the log: the presented handle is the borrow's own image, and a
+            // successor leg can compare it against the image the frame's passes attached.
+            System.out.println("[Facet] FACET_PRESENT_IDENTITY imageIndex=" + imageIndex
+                    + " presentedImage=0x" + Long.toHexString(image)
+                    + " restingLayout=" + restingLayout);
             if (facet$borrowPresentUntouched(true, unconsumedAcquire, borrowedWritten)) {
                 // #1494 gate: no frame submission waited the borrow's acquire, so this frame never
                 // touched the borrowed image - presenting it would put a freshly acquired image's
