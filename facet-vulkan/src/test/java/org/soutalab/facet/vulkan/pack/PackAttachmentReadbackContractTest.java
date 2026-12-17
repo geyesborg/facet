@@ -432,10 +432,15 @@ class PackAttachmentReadbackContractTest {
         assertTrue(executor.contains("!gbuffer.translucent()"),
                 "only the opaque half carries the terrain-exit seat; the translucent "
                         + "half draws over the deferred-lit scene and would re-read it");
-        int deferredStage = executor.indexOf("pass instanceof PackExecutionPlan.OrderedPass.DeferredPass");
+        // Anchor on the dispatch chain's own branch headers (with the
+        // pattern variable and brace): the bare instanceof text also
+        // occurs in earlier seat-planning code, where a first-occurrence
+        // search would land before the deferred exit seat.
+        int deferredStage = executor.indexOf(
+                "else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {");
         int deferredExit = executor.indexOf("PackAttachmentReadbackProbe.Point.DEFERRED_EXIT");
         int compositeStage = executor.indexOf(
-                "pass instanceof PackExecutionPlan.OrderedPass.CompositePass");
+                "else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {");
         assertTrue(deferredStage >= 0 && deferredExit > deferredStage
                         && compositeStage > deferredExit,
                 "the deferred-exit capture sits between the deferred branch and the "
