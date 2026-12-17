@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PureBlackFrameAuditContractTest {
 
-    private static final Path SWAPCHAIN = Paths.get(
-            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java");
+    private static final String SWAPCHAIN =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java";
 
     @Test
     void countsOnlyPixelsWithAllColourChannelsZero() {
@@ -49,9 +49,22 @@ class PureBlackFrameAuditContractTest {
         assertFalse(VulkanSwapchain.facet$isPureBlackFrame(pixels, pixels.length));
     }
 
+    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
+    }
+
     @Test
     void auditIsWiredIntoTheFlickerSampler() throws IOException {
-        String source = Files.readString(SWAPCHAIN);
+        String source = Files.readString(findRepoFile(SWAPCHAIN));
         assertTrue(source.contains("FACET_FLICKER_BLACK_AUDIT"),
                 "a pure-black sampled frame must emit the audit line naming its image");
         assertTrue(source.contains("FACET_FLICKER_BLACK_REREAD"),
