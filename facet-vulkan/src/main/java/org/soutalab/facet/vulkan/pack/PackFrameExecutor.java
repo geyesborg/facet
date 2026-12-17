@@ -3754,6 +3754,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                 fullViewport, fragmentHasDiscard, fragmentOutputMask, List.of());
     }
 
+    /**
+     * Name-keyed lookup of the per-image cached {@code DONT_CARE}-load variant of a
+     * colour view (#1822): {@code PackAttachments.dontCareAttachmentView} is the
+     * production implementation. Returns {@code null} on a miss, in which case the
+     * optimizer allocates the rewritten view exactly as before.
+     */
+    @FunctionalInterface
+    interface DontCareViewLookup {
+        ActiveRenderTargets.RenderTargetView lookup(
+                String name, boolean alternate, ActiveRenderTargets.RenderTargetView current);
+    }
+
     static ActiveRenderTargets optimizeFullscreenColorTargets(
             ActiveRenderTargets targets,
             List<String> outputs,
@@ -3763,6 +3775,20 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean fragmentHasDiscard,
             int fragmentOutputMask,
             java.util.Collection<String> deadOutputs) {
+        return optimizeFullscreenColorTargets(targets, outputs, flipTargets, blendSpec,
+                fullViewport, fragmentHasDiscard, fragmentOutputMask, deadOutputs, null);
+    }
+
+    static ActiveRenderTargets optimizeFullscreenColorTargets(
+            ActiveRenderTargets targets,
+            List<String> outputs,
+            List<String> flipTargets,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard,
+            int fragmentOutputMask,
+            java.util.Collection<String> deadOutputs,
+            DontCareViewLookup dontCareViews) {
         List<ActiveRenderTargets.RenderTargetView> origColors = targets.colorAttachments();
         int colors = origColors.size();
         if (colors == 0) {
@@ -3829,7 +3855,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                     && state.colorWriteMask() == AttachmentBlendSpec.WRITE_RGBA
                     && (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
                         || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD))) {
-                next = new ActiveRenderTargets.RenderTargetView(
+                // The rewritten view is a pure function of the input view, so the
+                // per-image cache in PackAttachments can serve the same instance on
+                // every pass (#1822); a lookup miss allocates it as before.
+                ActiveRenderTargets.RenderTargetView cached = dontCareViews != null
+                        && outputName != null
+                        ? dontCareViews.lookup(outputName, flipped, view)
+                        : null;
+                next = cached != null ? cached : new ActiveRenderTargets.RenderTargetView(
                         view.imageViewHandle(), view.format(),
                         ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp());
             }
@@ -3943,7 +3976,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         int outputMask = info == null ? -1 : info.fragmentOutputMask;
         return optimizeFullscreenColorTargets(
                 targets, outputs, flipTargets, blendSpec, fullViewport, hasDiscard, outputMask,
-                deadOutputs);
+                deadOutputs, attachments::dontCareAttachmentView);
     }
 
     /**
