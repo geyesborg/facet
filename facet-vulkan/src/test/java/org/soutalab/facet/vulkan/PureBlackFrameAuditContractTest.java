@@ -115,14 +115,16 @@ class PureBlackFrameAuditContractTest {
         // second-member-only audit could not see: the sampler must judge the first member through
         // the same pure helper when it is stored, register that member's image, and settle the
         // registration through the same deferred re-read on the next present.
-        String source = Files.readString(findRepoFile(SWAPCHAIN));
+        // Windows checkouts hand the file back with CRLF endings; the pins are written against LF.
+        String source = Files.readString(findRepoFile(SWAPCHAIN)).replace("\r\n", "\n");
         assertTrue(source.contains("facet$isPureBlackFrame(pixels, pixels.length)"),
                 "the first member must be judged through the pure helper when it is stored");
         assertTrue(source.contains("this.flickerBlackAuditPrevImage = image"),
                 "a pure-black first member must register its image for the deferred re-read");
         assertTrue(source.contains("FACET_FLICKER_BLACK_AUDIT member=prev"),
                 "the first member's audit line must be distinguishable from the second member's");
-        assertTrue(source.contains("facet$settleBlackAudit(auditImage, auditFrame, \"prev\", auditPath, auditSource)"),
+        assertTrue(source.contains("facet$settleBlackAudit(auditImage, auditFrame, \"prev\", auditPath, auditSource,\n"
+                        + "                    blackAuditSettleWaitSemaphore(true, offered), submitted)"),
                 "the pending first-member audit must be settled at that image's re-acquire");
         assertTrue(source.contains("\" member=\" + member"),
                 "the re-read lines must carry the member tag so stillBlack is attributable");
