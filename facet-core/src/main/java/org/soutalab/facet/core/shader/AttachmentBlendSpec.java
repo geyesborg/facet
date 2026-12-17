@@ -30,12 +30,30 @@ public record AttachmentBlendSpec(
         }
     }
 
+    // The three factory values below are pure constants of an immutable
+    // record, so every caller shares the one instance instead of paying a
+    // fresh record allocation per call (#1822). The per-frame target
+    // optimizers in PackFrameExecutor ask for opaque() on every fullscreen
+    // and swapchain pass whose program declares no blend spec.
+
+    private static final AttachmentBlendSpec OPAQUE = new AttachmentBlendSpec(false,
+            BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
+            BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
+            WRITE_RGBA);
+
+    private static final AttachmentBlendSpec NO_WRITE = new AttachmentBlendSpec(false,
+            BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
+            BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
+            0);
+
+    private static final AttachmentBlendSpec ALPHA_BLEND = new AttachmentBlendSpec(true,
+            BlendFactor.SRC_ALPHA, BlendFactor.ONE_MINUS_SRC_ALPHA, BlendOp.ADD,
+            BlendFactor.ONE, BlendFactor.ONE_MINUS_SRC_ALPHA, BlendOp.ADD,
+            WRITE_RGBA);
+
     /** Blending off, all channels writable: the opaque terrain default. */
     public static AttachmentBlendSpec opaque() {
-        return new AttachmentBlendSpec(false,
-                BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
-                BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
-                WRITE_RGBA);
+        return OPAQUE;
     }
 
     /**
@@ -45,17 +63,11 @@ public record AttachmentBlendSpec(
      * more colours than the program declares, the undeclared slots carry this spec.
      */
     public static AttachmentBlendSpec noWrite() {
-        return new AttachmentBlendSpec(false,
-                BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
-                BlendFactor.ONE, BlendFactor.ZERO, BlendOp.ADD,
-                0);
+        return NO_WRITE;
     }
 
     /** Classic src-alpha / one-minus-src-alpha blending, all channels writable. */
     public static AttachmentBlendSpec alphaBlend() {
-        return new AttachmentBlendSpec(true,
-                BlendFactor.SRC_ALPHA, BlendFactor.ONE_MINUS_SRC_ALPHA, BlendOp.ADD,
-                BlendFactor.ONE, BlendFactor.ONE_MINUS_SRC_ALPHA, BlendOp.ADD,
-                WRITE_RGBA);
+        return ALPHA_BLEND;
     }
 }
