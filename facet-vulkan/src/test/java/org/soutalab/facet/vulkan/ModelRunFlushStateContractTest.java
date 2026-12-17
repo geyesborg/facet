@@ -147,7 +147,7 @@ class ModelRunFlushStateContractTest {
     void flushReissuesThePendingRunsOwnState() throws IOException {
         String recorder = read(VULKAN + "Lane2ImmediateRecorder.java");
         assertTrue(recorder.contains(
-                "facet$viewportScissorRect(this.pendingModelViewportValues"), 
+                "facet$viewportOrArea(this.pendingModelViewportValues"), 
                 "the deferred flush must recompute the pending run's rectangle from its captured values");
         // Issued from exactly two seats: the group path and the deferred model-run flush, each
         // with its own captured depth range (#1822).

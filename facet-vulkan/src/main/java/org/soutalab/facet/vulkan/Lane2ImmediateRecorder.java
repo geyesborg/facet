@@ -20348,7 +20348,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.passAreaWidth = this.targetWidth;
             this.passAreaHeight = this.targetHeight;
             org.soutalab.facet.vulkan.FramePassTimings.end("winHead");
-            setViewportAndScissor(stack, this.passAreaWidth, this.passAreaHeight);
+            // No pass default here: every draw in this window issues its own viewport and scissor (see
+            // facet$setGroupViewport), as GL keeps the rectangle the game set rather than a renderer's default.
             this.immediateDrawSite = "immediate-only-window";
             org.soutalab.facet.vulkan.FramePassTimings.begin("wrecLoop");
             drawPendingImmediateForTarget(this.activeImmediateTarget);
@@ -21171,7 +21172,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.frame.commandState.beginPass(this.activeImmediateTarget);
         org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
         try {
-        setViewportAndScissor(stack, this.passAreaWidth, this.passAreaHeight);
+        // No pass default here either: the pass's draws issue their own viewport and scissor (facet$setGroupViewport).
         // A measured marker, not a mode. The loading screen's frame image is uniform white, and on an image that is
         // already white "the composite wrote the white it sampled" and "nothing in the frame's pass wrote at all" are
         // the same picture. Clearing the frame image to a colour no game draw uses, at the head of the frame's own
@@ -23501,6 +23502,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.immediateStatistics.noteStateSkipsViewport();
             return;
         }
+        this.passAreaViewportSets++;
         org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
         // Positive height on owned targets: see vulkanProjection() for why the Vulkan convention is used unchanged.
         viewport.get(0).x(0.0f).y(vpY).width(areaWidth).height(vpHeight)
@@ -25253,13 +25255,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // (BatchDrawSink.bindState) - while VulkanModelInstances.draw issues none of them. Without this the
         // run rasterizes under whatever the segment left behind: the BH-09 shape (state read at the wrong
         // time) one stage later, in the presentation of the run rather than in its recording.
-        if (this.pendingModelViewportValues != null) {
-            int[] rect = facet$viewportScissorRect(this.pendingModelViewportValues,
-                    this.pendingModelScissorBox, this.pendingModelScissorEnabled,
-                    this.passAreaWidth, this.passAreaHeight);
-            // #1822: with the run's own depth range - the viewport carries it.
-            facet$issueViewportScissor(rect, this.pendingModelDepthRangeNear, this.pendingModelDepthRangeFar);
-        }
+        int[] runViewport = facet$viewportOrArea(this.pendingModelViewportValues, this.passAreaWidth,
+                this.passAreaHeight, this.fullAreaViewportScratch);
+        int[] rect = facet$viewportScissorRect(runViewport, this.pendingModelScissorBox,
+                this.pendingModelScissorEnabled, this.passAreaWidth, this.passAreaHeight);
+        // #1822: with the run's own depth range - the viewport carries it.
+        facet$issueViewportScissor(rect, this.pendingModelDepthRangeNear, this.pendingModelDepthRangeFar);
         if (this.passBiasC != 0.0F || this.passBiasS != 0.0F) {
             vkCmdSetDepthBias(this.frame.commandBuffer, 0.0F, 0.0F, 0.0F);
             this.passBiasC = 0.0F;
@@ -25757,8 +25758,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.openPassHeight = renderHeight;
                 this.openPassColorLayout = colorLayout;
                 this.openPassDiscardDepth = false;
+                // The trackers are at their sentinels, so the next draw issues its own viewport and scissor.
                 facet$resetDynamicStateTrackers();
-                setViewportAndScissor(stack, areaW, areaH);
                 } catch (RuntimeException | Error reopenFailure) {
                     // #1773 Component B: a failed reopen must not strand the tracker in RENDER_PASS.
                     facet$closePassAfterFailedReopen(this.frame.commandBuffer);
@@ -25799,8 +25800,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.openPassHeight = renderHeight;
             this.openPassColorLayout = colorLayout;
             this.openPassDiscardDepth = false;
+            // The trackers are at their sentinels, so the next draw issues its own viewport and scissor.
             facet$resetDynamicStateTrackers();
-            setViewportAndScissor(stack, areaW, areaH);
             } catch (RuntimeException | Error reopenFailure) {
                 // #1773 Component B: a failed reopen must not strand the tracker in RENDER_PASS.
                 facet$closePassAfterFailedReopen(next);
@@ -28889,19 +28890,34 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             } else {
                 this.keptImmediateGroups.clear();
             }
-            // Back to the pass's own rectangle: the groups above may have narrowed it, and whatever is drawn after this
-            // flush - terrain, another pass, the final blit - expects the target's viewport, not the last GUI batch's.
-            if (this.groupViewportNarrowed) {
-                this.groupViewportNarrowed = false;
-                setViewportAndScissor(stack, this.passAreaWidth, this.passAreaHeight);
-            }
+            // No restore of a pass default after the flush: whatever is drawn next issues its own viewport and
+            // scissor - groups and model runs here, terrain at its seats (VulkanBackendAdapter), the composites and
+            // fullscreen passes in their own pipelines.
         }
     }
 
 
 
-    /** Set when a group in the current flush asked for a sub-rectangle, so the pass viewport is restored once. */
-    boolean groupViewportNarrowed;
+    /** Pass-area viewports issued through {@link #setViewportAndScissor} (the terrain seats, after this change). */
+    long passAreaViewportSets;
+
+    /** Reused by {@link #facet$viewportOrArea} for draws that carry no viewport of their own. */
+    private final int[] fullAreaViewportScratch = new int[4];
+
+    /**
+     * {@return the draw's own GL viewport, or the full pass area when it carries none}: every draw issues a viewport,
+     * so none reads a rectangle a previous draw left behind. {@code scratch} is filled and returned in the second case.
+     */
+    static int[] facet$viewportOrArea(int[] viewport, int areaWidth, int areaHeight, int[] scratch) {
+        if (viewport != null && viewport.length >= 4) {
+            return viewport;
+        }
+        scratch[0] = 0;
+        scratch[1] = 0;
+        scratch[2] = areaWidth;
+        scratch[3] = areaHeight;
+        return scratch;
+    }
 
     /**
      * OPT-10's record-side half: what the last dynamic-state commands in the current command buffer set. A group
@@ -29150,14 +29166,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         } else {
             this.immediateStatistics.noteStateSkipsScissor();
         }
-        this.groupViewportNarrowed = true;
     }
 
     void facet$setGroupViewport(MemoryStack stack, ImmediateGroup group, int areaWidth, int areaHeight) {
-        int[] viewport = group.viewportValues;
-        if (viewport == null || viewport.length < 4) {
-            return;
-        }
+        int[] viewport = facet$viewportOrArea(group.viewportValues, areaWidth, areaHeight,
+                this.fullAreaViewportScratch);
         // BH-13: the viewport is dynamic command state, so it is set for *every* group - and this is exactly where
         // the old code went wrong twice. It returned early when the group's rectangle was the full target, on the
         // assumption that "the pass already set exactly this rectangle": true at the pass's first group, false after
