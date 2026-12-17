@@ -139,6 +139,7 @@ final class VulkanForeignLayoutLedger {
                 // shared fact again (see VulkanGlTexture.ForeignLayoutState.openPending).
                 for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
                         : previous.pending.long2ObjectEntrySet()) {
+                    LAST_DROPPED_LAYOUT.put(entry.getLongKey(), entry.getValue()[1]);
                     VulkanGlTexture.ForeignLayoutState state = FOREIGN_STATES.get(entry.getLongKey());
                     if (state != null && state.openPending > 0) {
                         state.openPending--;
@@ -187,6 +188,9 @@ final class VulkanForeignLayoutLedger {
                     continue;
                 }
                 state.confirmed = entry.getValue()[1];
+                COMMITTED_LAYOUT_HISTORY
+                        .computeIfAbsent(entry.getLongKey(), key -> new java.util.HashSet<>())
+                        .add(entry.getValue()[1]);
                 if (state.openPending > 0) {
                     state.openPending--;
                 }
@@ -234,6 +238,7 @@ final class VulkanForeignLayoutLedger {
                 // fast path in transitionForeignLayout may trust `confirmed` for them again.
                 for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
                         : recording.pending.long2ObjectEntrySet()) {
+                    LAST_DROPPED_LAYOUT.put(entry.getLongKey(), entry.getValue()[1]);
                     VulkanGlTexture.ForeignLayoutState state = FOREIGN_STATES.get(entry.getLongKey());
                     if (state != null && state.openPending > 0) {
                         state.openPending--;
@@ -361,6 +366,9 @@ final class VulkanForeignLayoutLedger {
                 return;
             }
             state.confirmed = newLayout;
+            COMMITTED_LAYOUT_HISTORY
+                    .computeIfAbsent(image, key -> new java.util.HashSet<>())
+                    .add(newLayout);
             foreignLayoutEpoch++;
         }
     }
@@ -434,6 +442,16 @@ final class VulkanForeignLayoutLedger {
     static java.util.function.IntConsumer ownedFrameLayoutApplier;
     /** Choke-point reconciles rejected for lack of corroboration (the dropped-recording seat). */
     static long ownedFrameReconcileRejections;
+    /**
+     * Every layout a recording commit has ever applied to an image's confirmed fact (#1494
+     * follow-up diagnostics, facet-2082follow-1217): a rejected owner advance whose layout is in
+     * this set did reach the queue at some point, so the confirmed fact was lost or overtaken
+     * after the fact - it was not an abandoned recording whose move never executed.
+     */
+    private static final java.util.Map<Long, java.util.Set<Integer>> COMMITTED_LAYOUT_HISTORY =
+            new java.util.HashMap<>();
+    /** The last pending target dropped for an image when a recording was abandoned or re-opened. */
+    private static final java.util.Map<Long, Integer> LAST_DROPPED_LAYOUT = new java.util.HashMap<>();
     private static int ownedFrameReconcileRejectionLogs;
     /** Choke-point reconciles that changed the confirmed fact (the divergence count a leg can read). */
     static long ownedFrameReconciles;
@@ -507,6 +525,28 @@ final class VulkanForeignLayoutLedger {
         }
     }
 
+    /**
+     * {@return whether a recording commit has ever applied {@code layout} to {@code image}'s
+     * confirmed fact} (#1494 follow-up diagnostics): at a choke-point rejection, this separates an
+     * owner advance that reached the queue and was later lost or overtaken (this returns true)
+     * from the abandoned-recording seat of PR #1941, whose move never executed (false, with the
+     * dropped target in {@link #facet$lastDroppedLayout(long)}). Device-free, for contracts.
+     */
+    static boolean facet$everCommittedLayout(long image, int layout) {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            java.util.Set<Integer> history = COMMITTED_LAYOUT_HISTORY.get(image);
+            return history != null && history.contains(layout);
+        }
+    }
+
+    /** {@return the last pending target dropped for {@code image}, or -1 when none was dropped}. */
+    static int facet$lastDroppedLayout(long image) {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            Integer dropped = LAST_DROPPED_LAYOUT.get(image);
+            return dropped == null ? -1 : dropped;
+        }
+    }
+
     /** {@return the registered owned frame image, or 0 when none is registered} (device-free, for contracts). */
     static long registeredOwnedFrameImage() {
         synchronized (VulkanForeignLayoutLedger.class) {
@@ -555,6 +595,8 @@ final class VulkanForeignLayoutLedger {
                     System.out.println("[Facet] FACET_OWNED_LAYOUT_RECONCILE_REJECTED image=0x"
                             + Long.toHexString(image)
                             + " ledgerWas=" + ledgerWas + " owner=" + ownerLayout
+                            + " ownerEverCommitted=" + facet$everCommittedLayout(image, ownerLayout)
+                            + " lastDropped=" + facet$lastDroppedLayout(image)
                             + " count=" + ownedFrameReconcileRejections);
                 }
             }
