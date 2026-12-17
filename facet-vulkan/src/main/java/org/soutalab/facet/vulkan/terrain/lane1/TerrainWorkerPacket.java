@@ -9,9 +9,10 @@ import java.util.Arrays;
  *
  * <p>Holds ONLY copied value data and pre-resolved Vulkan handles (no live Minecraft, GL,
  * {@code TerrainWorld}, {@code TerrainSectionStore}, {@code SlotView}, or mutable frontend
- * references). All arrays are defensively cloned at construction so the main thread can
+ * references). Arrays are defensively cloned at construction so the main thread can
  * immediately reuse its scratch arrays for subsequent layers or Frame N+1 without racing
- * the worker thread.
+ * the worker thread. The single exception is {@link #adoptingPushConstants}, where the
+ * caller transfers ownership of a freshly created push-constants array it never reuses.
  */
 public final class TerrainWorkerPacket {
 
@@ -84,6 +85,89 @@ public final class TerrainWorkerPacket {
             int[] packedCommands,
             int commandCount,
             long enqueueNanos) {
+        this(pushConstants, packedCommands, commandCount, enqueueNanos, false,
+                frameId, frameSlot, kindOrdinal, kind, colorFormat, depthFormat, hasStencil,
+                viewportX, viewportY, viewportWidth, viewportHeight, flipFrontFace,
+                frontFaceCwOrCcw, shadingRateSupported, pipelineLayout, axisPipeline,
+                generalPipeline, axisDescriptorSet, generalDescriptorSet, axisIndexBuffer,
+                axisIndexType, generalIndexBuffer, generalIndexType);
+    }
+
+    /**
+     * Ownership-transferring variant of the public constructor: the caller hands over a
+     * push-constants array it created for this packet alone and never touches again, so
+     * the packet adopts it instead of cloning it (saves one 128-byte array copy per
+     * packet on the terrain worker path). The packed-commands array is still copied,
+     * because its callers pass a reusable scratch buffer. Callers that keep or reuse
+     * their push-constants array must use the public constructor, which keeps the
+     * defensive clone.
+     */
+    public static TerrainWorkerPacket adoptingPushConstants(
+            long frameId,
+            int frameSlot,
+            int kindOrdinal,
+            TerrainPassKind kind,
+            int colorFormat,
+            int depthFormat,
+            boolean hasStencil,
+            int viewportX,
+            int viewportY,
+            int viewportWidth,
+            int viewportHeight,
+            boolean flipFrontFace,
+            int frontFaceCwOrCcw,
+            boolean shadingRateSupported,
+            long pipelineLayout,
+            long axisPipeline,
+            long generalPipeline,
+            long axisDescriptorSet,
+            long generalDescriptorSet,
+            long axisIndexBuffer,
+            int axisIndexType,
+            long generalIndexBuffer,
+            int generalIndexType,
+            byte[] pushConstants,
+            int[] packedCommands,
+            int commandCount,
+            long enqueueNanos) {
+        return new TerrainWorkerPacket(pushConstants, packedCommands, commandCount,
+                enqueueNanos, true,
+                frameId, frameSlot, kindOrdinal, kind, colorFormat, depthFormat, hasStencil,
+                viewportX, viewportY, viewportWidth, viewportHeight, flipFrontFace,
+                frontFaceCwOrCcw, shadingRateSupported, pipelineLayout, axisPipeline,
+                generalPipeline, axisDescriptorSet, generalDescriptorSet, axisIndexBuffer,
+                axisIndexType, generalIndexBuffer, generalIndexType);
+    }
+
+    private TerrainWorkerPacket(
+            byte[] pushConstants,
+            int[] packedCommands,
+            int commandCount,
+            long enqueueNanos,
+            boolean adoptPushConstants,
+            long frameId,
+            int frameSlot,
+            int kindOrdinal,
+            TerrainPassKind kind,
+            int colorFormat,
+            int depthFormat,
+            boolean hasStencil,
+            int viewportX,
+            int viewportY,
+            int viewportWidth,
+            int viewportHeight,
+            boolean flipFrontFace,
+            int frontFaceCwOrCcw,
+            boolean shadingRateSupported,
+            long pipelineLayout,
+            long axisPipeline,
+            long generalPipeline,
+            long axisDescriptorSet,
+            long generalDescriptorSet,
+            long axisIndexBuffer,
+            int axisIndexType,
+            long generalIndexBuffer,
+            int generalIndexType) {
         this.frameId = frameId;
         this.frameSlot = frameSlot;
         this.kindOrdinal = kindOrdinal;
@@ -107,7 +191,8 @@ public final class TerrainWorkerPacket {
         this.axisIndexType = axisIndexType;
         this.generalIndexBuffer = generalIndexBuffer;
         this.generalIndexType = generalIndexType;
-        this.pushConstants = pushConstants == null ? new byte[0] : pushConstants.clone();
+        this.pushConstants = pushConstants == null ? new byte[0]
+                : adoptPushConstants ? pushConstants : pushConstants.clone();
         int len = Math.max(0, commandCount) * 4;
         if (packedCommands == null || len == 0) {
             this.packedCommands = new int[0];
