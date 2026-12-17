@@ -956,6 +956,20 @@ public final class VulkanSwapchain {
      */
     private static int[] readBackBlock(VulkanContext context, long image, int format, int width, int height, int x, int y,
             int blockWidth, int blockHeight) {
+        return readBackBlock(context, image, format, width, height, x, y, blockWidth, blockHeight,
+                VK_NULL_HANDLE, null);
+    }
+
+    /**
+     * As the nine-argument form, but the copy's one-shot submission waits on {@code waitSemaphore}
+     * (the acquire semaphore of the image being read) before it transitions the image, and
+     * {@code submittedFlag} (when non-null) is set once that submission has been queued. A readback
+     * of a just-acquired swapchain image must use this form: the bare form's submission transitions
+     * the image outside the acquire synchronization, which is the
+     * UNASSIGNED-non-acquired-swapchain-image-used seat measured in leg q-facet-v040-2133b (#1494).
+     */
+    private static int[] readBackBlock(VulkanContext context, long image, int format, int width, int height, int x, int y,
+            int blockWidth, int blockHeight, long waitSemaphore, boolean[] submittedFlag) {
         long buffer = VK_NULL_HANDLE;
         long memory = VK_NULL_HANDLE;
         long setupStartedNanos = System.nanoTime();
@@ -1030,7 +1044,18 @@ public final class VulkanSwapchain {
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, null,
                     null, backToPresent);
-            context.endCommands(commands);
+            if (waitSemaphore != VK_NULL_HANDLE) {
+                // #1494: the copy transitions a just-acquired swapchain image, so its submission
+                // must wait the acquire semaphore (at the stages the copy's barrier covers) -
+                // a bare submission here is the UNASSIGNED-non-acquired seat.
+                context.endCommands(commands, waitSemaphore,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+            } else {
+                context.endCommands(commands);
+            }
+            if (submittedFlag != null) {
+                submittedFlag[0] = true;
+            }
             submitFinishedNanos = System.nanoTime();
 
             long mapStarted = System.nanoTime();
@@ -2470,11 +2495,15 @@ public final class VulkanSwapchain {
             long image = this.images[index.get(0)];
             // #1494: settle a pending black audit against this image now, while it is acquired
             // and still holds the content it presented (see facet$settleBlackAuditsOnAcquire).
+            // The settle readback waits this acquire itself when it fires; if it consumed the
+            // wait, every later wait on the same signal in this call is dropped (the flag).
+            boolean[] settleConsumedAcquire = new boolean[1];
             facet$settleBlackAuditsOnAcquire(image, index.get(0),
                     this.imageInitialized != null && index.get(0) >= 0
                             && index.get(0) < this.imageInitialized.length
                             && this.imageInitialized[index.get(0)]
-                            ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED);
+                            ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED,
+                    null, acquire, settleConsumedAcquire);
             facet$noteAcquireOwner(stack, acquire, index.get(0));
             if (renderFinished == VK_NULL_HANDLE) {
                 renderFinished = renderFinishedFor(stack, index.get(0));
@@ -2513,10 +2542,12 @@ public final class VulkanSwapchain {
                 // validation messages disappear, they come from the command recording (the layout transitions and the
                 // blit); if they stay, they come from the acquire/present semaphore usage itself.
                 VkPresentInfoKHR bare = VkPresentInfoKHR.calloc(stack).sType$Default()
-                        .pWaitSemaphores(stack.longs(acquire))
                         .swapchainCount(1)
                         .pSwapchains(stack.longs(this.swapchain))
                         .pImageIndices(index);
+                if (!settleConsumedAcquire[0]) {
+                    bare.pWaitSemaphores(stack.longs(acquire));
+                }
                 int bareResult = this.context.queueAccess().present(this.context.queue(), bare);
                 this.lastPresentedImageIndex = index.get(0);
                 return "present image (no record): presented image " + index.get(0) + " (" + bareResult + ")";
@@ -2544,6 +2575,7 @@ public final class VulkanSwapchain {
                     || !this.pendingDumpPaths.isEmpty() || this.presentTraces < 3;
             long submitStartedNanos = System.nanoTime();
             if (!FRESH_SEMAPHORES && !syncDiagnosticsDue
+                    && !settleConsumedAcquire[0]
                     && bridgeWaitSemaphore == VK_NULL_HANDLE
                     && bridgeDoneSemaphore == VK_NULL_HANDLE
                     && this.context.facet$canAsyncComposedPresent()) {
@@ -2566,7 +2598,7 @@ public final class VulkanSwapchain {
                 this.lastPresentSucceeded = true;
                 return formatBlitPresentResult(width, height, index.get(0), VK_SUCCESS);
             }
-            this.presentWaitSemaphores[0] = acquire;
+            this.presentWaitSemaphores[0] = settleConsumedAcquire[0] ? VK_NULL_HANDLE : acquire;
             this.presentWaitSemaphores[1] = bridgeWaitSemaphore;
             this.presentSignalSemaphores[0] = renderFinished;
             this.presentSignalSemaphores[1] = bridgeDoneSemaphore;
@@ -3146,7 +3178,50 @@ public final class VulkanSwapchain {
      * verdict (the image still holds the presented content; an acquire does not clear) and removes
      * the instrument from the error census.
      */
+    /**
+     * {@return the semaphore the settle readback's submission must wait}: the acquire semaphore of
+     * the image being settled, when a settle actually fires and one was offered. Pure, so the
+     * contract test can execute the decision device-free.
+     */
+    static long blackAuditSettleWaitSemaphore(boolean settleFires, long acquireSemaphore) {
+        return settleFires ? acquireSemaphore : VK_NULL_HANDLE;
+    }
+
+    /**
+     * {@return whether a settle consumed the acquire wait}: a settle fired, an acquire semaphore
+     * was offered, and the readback submission that waits it was actually queued. Only then may
+     * the caller drop its own wait on the same signal (a binary semaphore signal is waited once).
+     * Pure, so the contract test can execute the decision device-free.
+     */
+    static boolean blackAuditSettleConsumesAcquire(boolean settleFires, long acquireSemaphore,
+            boolean readbackSubmitted) {
+        return settleFires && acquireSemaphore != VK_NULL_HANDLE && readbackSubmitted;
+    }
+
     void facet$settleBlackAuditsOnAcquire(long acquiredImage, int acquiredIndex, int acquiredInitialLayout) {
+        facet$settleBlackAuditsOnAcquire(acquiredImage, acquiredIndex, acquiredInitialLayout,
+                null, VK_NULL_HANDLE, null);
+    }
+
+    /**
+     * #1494: as the three-argument form, but the settle readback is kept inside the acquire
+     * synchronization. The image being settled was just acquired and no submission has waited its
+     * acquire semaphore yet, so the readback's own submission must wait it - the bare readback
+     * submission that used to run here transitioned the image outside the acquire synchronization
+     * and drew UNASSIGNED-non-acquired-swapchain-image-used on the audited image (leg
+     * q-facet-v040-2133b: the error fired on the audited image in the line immediately before the
+     * REREAD verdict). The wait is consumed exactly once: {@code borrowTarget} (the direct path)
+     * hands its pending acquire wait out consume-on-read and takes it back if the readback never
+     * reached the queue; {@code ownAcquire} (the composed path) is this caller's own semaphore,
+     * and {@code ownAcquireConsumed} reports a consumption so the caller drops its later wait on
+     * the same signal. A second settle on the same acquire offers no semaphore: the first
+     * settle's submission waited the signal and this path waits for its completion, so queue
+     * order already covers it.
+     */
+    void facet$settleBlackAuditsOnAcquire(long acquiredImage, int acquiredIndex, int acquiredInitialLayout,
+            GllessFrameTarget borrowTarget, long ownAcquire, boolean[] ownAcquireConsumed) {
+        long pendingOwnAcquire = ownAcquire;
+        boolean borrowWaitTaken = false;
         if (this.flickerBlackAuditImage != VK_NULL_HANDLE
                 && blackAuditSettlesOnAcquire(this.flickerBlackAuditImage, this.flickerBlackAuditIndex,
                         acquiredImage, acquiredIndex, acquiredInitialLayout)) {
@@ -3159,7 +3234,26 @@ public final class VulkanSwapchain {
             this.flickerBlackAuditIndex = -1;
             this.flickerBlackAuditPath = null;
             this.flickerBlackAuditSourceImage = VK_NULL_HANDLE;
-            facet$settleBlackAudit(auditImage, auditFrame, null, auditPath, auditSource);
+            long offered = borrowTarget != null
+                    ? (borrowWaitTaken ? VK_NULL_HANDLE : borrowTarget.presentAcquireSemaphore())
+                    : pendingOwnAcquire;
+            if (borrowTarget != null && offered != VK_NULL_HANDLE) {
+                borrowWaitTaken = true;
+            }
+            boolean[] submitted = new boolean[1];
+            facet$settleBlackAudit(auditImage, auditFrame, null, auditPath, auditSource,
+                    blackAuditSettleWaitSemaphore(true, offered), submitted);
+            if (blackAuditSettleConsumesAcquire(true, offered, submitted[0])) {
+                if (borrowTarget == null) {
+                    pendingOwnAcquire = VK_NULL_HANDLE;
+                    if (ownAcquireConsumed != null) {
+                        ownAcquireConsumed[0] = true;
+                    }
+                }
+            } else if (borrowTarget != null && offered != VK_NULL_HANDLE && !submitted[0]) {
+                borrowTarget.facet$restorePresentAcquireWait();
+                borrowWaitTaken = false;
+            }
         }
         if (this.flickerBlackAuditPrevImage != VK_NULL_HANDLE
                 && blackAuditSettlesOnAcquire(this.flickerBlackAuditPrevImage, this.flickerBlackAuditPrevIndex,
@@ -3173,7 +3267,22 @@ public final class VulkanSwapchain {
             this.flickerBlackAuditPrevIndex = -1;
             this.flickerBlackAuditPrevPath = null;
             this.flickerBlackAuditPrevSourceImage = VK_NULL_HANDLE;
-            facet$settleBlackAudit(auditImage, auditFrame, "prev", auditPath, auditSource);
+            long offered = borrowTarget != null
+                    ? (borrowWaitTaken ? VK_NULL_HANDLE : borrowTarget.presentAcquireSemaphore())
+                    : pendingOwnAcquire;
+            if (borrowTarget != null && offered != VK_NULL_HANDLE) {
+                borrowWaitTaken = true;
+            }
+            boolean[] submitted = new boolean[1];
+            facet$settleBlackAudit(auditImage, auditFrame, "prev", auditPath, auditSource,
+                    blackAuditSettleWaitSemaphore(true, offered), submitted);
+            if (blackAuditSettleConsumesAcquire(true, offered, submitted[0])) {
+                if (borrowTarget == null && ownAcquireConsumed != null) {
+                    ownAcquireConsumed[0] = true;
+                }
+            } else if (borrowTarget != null && offered != VK_NULL_HANDLE && !submitted[0]) {
+                borrowTarget.facet$restorePresentAcquireWait();
+            }
         }
     }
 
@@ -3193,11 +3302,16 @@ public final class VulkanSwapchain {
      */
     private void facet$settleBlackAudit(long auditImage, long auditFrame, String member,
             String path, long sourceImage) {
+        facet$settleBlackAudit(auditImage, auditFrame, member, path, sourceImage, VK_NULL_HANDLE, null);
+    }
+
+    private void facet$settleBlackAudit(long auditImage, long auditFrame, String member,
+            String path, long sourceImage, long waitSemaphore, boolean[] submittedFlag) {
         String memberTag = member == null ? "" : " member=" + member;
         String pathTag = " path=" + (path == null ? "unknown" : path)
                 + " unassignedNonAcquired=" + ValidationSupport.facet$unassignedNonAcquiredCount();
         int[] reread = readBackBlock(this.context, auditImage, this.format, this.width,
-                this.height, 0, 0, this.width, this.height);
+                this.height, 0, 0, this.width, this.height, waitSemaphore, submittedFlag);
         if (reread == null) {
             System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD" + memberTag + " frame=" + auditFrame
                     + " image=0x" + Long.toHexString(auditImage) + " readback=null" + pathTag);

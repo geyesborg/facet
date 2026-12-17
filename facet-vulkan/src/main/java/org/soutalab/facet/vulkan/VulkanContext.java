@@ -2440,6 +2440,20 @@ public final class VulkanContext {
      * Render thread only.
      */
     public void endCommands(VkCommandBuffer commandBuffer) {
+        endCommands(commandBuffer, VK_NULL_HANDLE, 0);
+    }
+
+    /**
+     * As {@link #endCommands(VkCommandBuffer)}, but the one-shot submission waits on
+     * {@code waitSemaphore} at {@code waitDstStageMask} before executing. This is the only
+     * one-shot form allowed to touch a swapchain image whose acquire has not been waited yet
+     * (#1494): a bare submit that transitions an acquired image without waiting its acquire
+     * semaphore is exactly what the validation layer reports as
+     * UNASSIGNED-non-acquired-swapchain-image-used. The caller owns the wait's consumption:
+     * a semaphore signal is waited exactly once, so whoever passes one in here must not let
+     * any other submission wait the same signal.
+     */
+    public void endCommands(VkCommandBuffer commandBuffer, long waitSemaphore, int waitDstStageMask) {
         if (commandBuffer == null) {
             throw new IllegalArgumentException("commandBuffer must not be null");
         }
@@ -2454,6 +2468,11 @@ public final class VulkanContext {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType$Default()
                         .pCommandBuffers(stack.pointers(commandBuffer));
+                if (waitSemaphore != VK_NULL_HANDLE) {
+                    submit.waitSemaphoreCount(1)
+                            .pWaitSemaphores(stack.longs(waitSemaphore))
+                            .pWaitDstStageMask(stack.ints(waitDstStageMask));
+                }
                 // BH-27: the submit gets its own fence and this path waits on that fence, not on the whole queue.
                 // The queue-wide idle it used to do (twice per copy, once in beginCommands and once here) drained
                 // every other submission in flight, so every upload and every present serialised the renderer against

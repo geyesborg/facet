@@ -713,7 +713,8 @@ final class PresentSwapchain {
             // #1494: settle a pending black audit against the just-borrowed image, before any
             // pass records into it (see VulkanSwapchain.facet$settleBlackAuditsOnAcquire).
             funnel.swapchain.facet$settleBlackAuditsOnAcquire(target.borrowedPresentImage().image(),
-                    target.borrowedPresentImage().index(), target.borrowedPresentImage().initialLayout());
+                    target.borrowedPresentImage().index(), target.borrowedPresentImage().initialLayout(),
+                    target, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, null);
         }
         if (acquireStartNanos != 0L) {
             FrameBudgetTimings.addAcquireWait(System.nanoTime() - acquireStartNanos);
