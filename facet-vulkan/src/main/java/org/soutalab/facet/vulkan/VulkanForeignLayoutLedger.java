@@ -489,10 +489,12 @@ final class VulkanForeignLayoutLedger {
                 if (ownedFrameReconcileLogs < SHARED_LAYOUT_LOGS
                         || ownedFrameReconciles % SHARED_LAYOUT_PERIODIC == 0) {
                     ownedFrameReconcileLogs++;
+                    long second = System.currentTimeMillis() / 1000L;
                     System.out.println("[Facet] FACET_OWNED_LAYOUT_RECONCILE image=0x"
                             + Long.toHexString(image)
                             + " ledgerWas=" + ledgerWas + " owner=" + ownerLayout
-                            + " count=" + ownedFrameReconciles);
+                            + " count=" + ownedFrameReconciles + " eventSecond=" + second);
+                    Discrim1494WalkProbe.reconcile(second);
                 }
             }
         }

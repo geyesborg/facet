@@ -68,6 +68,23 @@ class Discrim1494WalkProbeContractTest {
                 "the borrow branch keeps its own instrument; this probe covers the other paths");
     }
 
+    @Test
+    void exhaustedWindowKeepsBothSidesWithoutReplayingOtherSeconds() {
+        var lines = new java.util.ArrayList<String>();
+        var window = new Discrim1494WalkProbe.Window(1);
+        window.record(0, "startup", lines::add);
+        window.record(0, "old", lines::add);
+        window.record(7, "lost", lines::add);
+        window.record(7, "before", lines::add);
+        window.select(7, "path", lines::add);
+        window.select(7, "path", lines::add);
+        window.record(7, "after", lines::add);
+        window.record(8, "quiet", lines::add);
+        assertEquals(java.util.List.of("startup",
+                "[Facet] FACET_WALK_TRUNCATED kind=path before=1 second=7",
+                "before eventSecond=7", "after eventSecond=7"), lines);
+    }
+
     private static String methodSlice(String source, String signature, int window) {
         int start = source.indexOf(signature);
         assertTrue(start >= 0, "signature not found: " + signature);

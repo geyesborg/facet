@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import java.util.ArrayDeque;
+import java.util.function.Consumer;
 import org.soutalab.facet.core.FacetDebugFlags;
 
 /**
@@ -32,8 +34,69 @@ public final class Discrim1494WalkProbe {
     public static final String PATH_NORMAL_SAMPLE = "NORMAL_SAMPLE";
     private static final int PATH_LIMIT = 2048;
     private static final int SKIP_LIMIT = 512;
-    private static int pathLines;
-    private static int skipLines;
+    private static final Window paths = new Window(PATH_LIMIT);
+    private static final Window skips = new Window(SKIP_LIMIT);
+
+    // After the startup budget, retain the tail until the ledger selects this
+    // wall-clock second. Keep path and cache-hit traffic independent.
+    static final class Window {
+        private final ArrayDeque<String> tail = new ArrayDeque<>();
+        private final int limit;
+        private int startup;
+        private long second = Long.MIN_VALUE;
+        private int lost;
+        private int live;
+        private boolean selected;
+
+        Window(int limit) {
+            this.limit = limit;
+        }
+
+        private void advance(long now) {
+            if (second == now) return;
+            second = now;
+            tail.clear();
+            lost = live = 0;
+            selected = false;
+        }
+
+        void record(long now, String line, Consumer<String> out) {
+            advance(now);
+            if (startup < limit) {
+                startup++;
+                out.accept(line);
+            } else if (!selected) {
+                if (tail.size() == limit) {
+                    tail.removeFirst();
+                    lost++;
+                }
+                tail.addLast(line);
+            } else if (live < limit) {
+                live++;
+                out.accept(line + " eventSecond=" + second);
+            } else if (live == limit) {
+                live++;
+                out.accept("[Facet] FACET_WALK_TRUNCATED after=true second=" + second + " firstLost=" + line);
+            }
+        }
+
+        void select(long now, String kind, Consumer<String> out) {
+            advance(now);
+            if (selected) return;
+            selected = true;
+            if (lost > 0) {
+                out.accept("[Facet] FACET_WALK_TRUNCATED kind=" + kind + " before=" + lost + " second=" + second);
+            }
+            while (!tail.isEmpty()) out.accept(tail.removeFirst() + " eventSecond=" + second);
+        }
+    }
+
+    static synchronized void reconcile(long second) {
+        if (!enabled()) return;
+        paths.select(second, "path", System.out::println);
+        skips.select(second, "skip", System.out::println);
+    }
+
     private static boolean enabledCache;
     private static boolean enabledChecked;
 
@@ -65,9 +128,8 @@ public final class Discrim1494WalkProbe {
     public static synchronized void logWalkPath(long frameId, int entryKey, String path,
             long publishedImage, long frameColorImage, long ownedImage, boolean borrowLive,
             boolean depthName, int ledgerConfirmed, int destinationLayout, long cmd) {
-        if (!enabled() || pathLines >= PATH_LIMIT) return;
-        pathLines++;
-        System.out.println("[Facet] FACET_WALK_PATH frame=" + frameId
+        if (!enabled()) return;
+        paths.record(System.currentTimeMillis() / 1000L, "[Facet] FACET_WALK_PATH frame=" + frameId
                 + " name=" + entryKey
                 + " path=" + path
                 + " published=0x" + Long.toHexString(publishedImage)
@@ -81,14 +143,13 @@ public final class Discrim1494WalkProbe {
                 + "(" + ledgerConfirmed + ")"
                 + " dest=" + Discrim1957Probe.layoutName(destinationLayout)
                 + "(" + destinationLayout + ")"
-                + " cmd=0x" + Long.toHexString(cmd));
+                + " cmd=0x" + Long.toHexString(cmd), System.out::println);
     }
 
     public static synchronized void logWalkSkipped(long frameId, long cmd) {
-        if (!enabled() || skipLines >= SKIP_LIMIT) return;
-        skipLines++;
-        System.out.println("[Facet] FACET_WALK_SKIPPED frame=" + frameId
+        if (!enabled()) return;
+        skips.record(System.currentTimeMillis() / 1000L, "[Facet] FACET_WALK_SKIPPED frame=" + frameId
                 + " reason=sampledWalkStillValid"
-                + " cmd=0x" + Long.toHexString(cmd));
+                + " cmd=0x" + Long.toHexString(cmd), System.out::println);
     }
 }
