@@ -614,6 +614,26 @@ public final class VulkanContext {
      * destroys the old {@code VkBuffer}. Resolving at flush time is what makes that transparent instead of dangling
      * (the first attempt recorded the handle and lost the device: plan.md 0.224).
      */
+    // Serialized by facet$flushUploads. Only the prefixes populated this batch are read.
+    private UploadScratch uploadScratch = new UploadScratch(0);
+    private final long[] uploadResult = new long[3];
+
+    static final class UploadScratch {
+        final long[] destinations, sources, distinctDestinations, distinctSources;
+
+        UploadScratch(int size) {
+            destinations = new long[size];
+            sources = new long[size];
+            distinctDestinations = new long[size];
+            distinctSources = new long[size];
+        }
+
+        UploadScratch ensureCapacity(int count) {
+            int capacity = destinations.length;
+            return count <= capacity ? this : new UploadScratch(Math.max(count, capacity + capacity / 2));
+        }
+    }
+
     private final java.util.List<PendingUpload> pendingUploads = new java.util.ArrayList<PendingUpload>();
     private final java.util.ArrayDeque<PendingUpload> pendingUploadPool = new java.util.ArrayDeque<PendingUpload>();
     private static final int PENDING_UPLOAD_POOL_CAP = 1024;
@@ -7727,7 +7747,7 @@ public final class VulkanContext {
             // explicitly visible to TRANSFER_READ (defensive against Windows AMD LLPC/AMDVLK staging cache
             // visibility, issue #422).
             if (framePrelude) {
-                facet$recordPreludeBarrier2(commandBuffer, stack, facet$preludePreBarrier2());
+                facet$recordPreludeBarrier2(commandBuffer, stack, PRELUDE_PRE_MASKS);
             } else {
                 org.lwjgl.vulkan.VkMemoryBarrier.Buffer preCopyBarrier =
                         org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
@@ -7752,8 +7772,9 @@ public final class VulkanContext {
             // preserved, so overlapping writes to the same buffer still land in order. The
             // destinations are visited in first-appearance order.
             int pendingCount = this.pendingUploads.size();
-            long[] destinations = new long[pendingCount];
-            long[] sources = new long[pendingCount];
+            uploadScratch = uploadScratch.ensureCapacity(pendingCount);
+            long[] destinations = uploadScratch.destinations;
+            long[] sources = uploadScratch.sources;
             for (int i = 0; i < pendingCount; i++) {
                 // Resolved here, not at record time: a growth between the two replaced the handle, and the offset
                 // stayed valid, so the copy belongs in the buffer the object has now. A destination that is gone
@@ -7774,7 +7795,7 @@ public final class VulkanContext {
                 long namedSource = this.pendingUploads.get(i).sourceBuffer;
                 sources[i] = namedSource != VK_NULL_HANDLE ? namedSource : this.uploadRingBuffer;
             }
-            long[] distinctDestinations = new long[pendingCount];
+            long[] distinctDestinations = uploadScratch.distinctDestinations;
             int distinctCount = 0;
             for (int i = 0; i < pendingCount; i++) {
                 long destination = destinations[i];
@@ -7792,7 +7813,7 @@ public final class VulkanContext {
                     distinctDestinations[distinctCount++] = destination;
                 }
             }
-            long[] distinctSources = new long[pendingCount];
+            long[] distinctSources = uploadScratch.distinctSources;
             for (int d = 0; d < distinctCount; d++) {
                 long batchDestination = distinctDestinations[d];
                 int sourceCount = 0;
@@ -7869,7 +7890,7 @@ public final class VulkanContext {
             // The copies are transfer writes; making them available to every later stage here means the caller's
             // submission needs no barrier of its own. One barrier per batch, not per copy.
             if (framePrelude) {
-                facet$recordPreludeBarrier2(commandBuffer, stack, facet$preludePostBarrier2());
+                facet$recordPreludeBarrier2(commandBuffer, stack, PRELUDE_POST_MASKS);
             } else {
                 org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier = org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
                 barrier.get(0).sType$Default()
@@ -7883,7 +7904,11 @@ public final class VulkanContext {
                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
             }
         }
-        return new long[] {copies, recordedBytes, uploadSlotMask};
+        // Both callers consume all fields immediately under the same monitor.
+        uploadResult[0] = copies;
+        uploadResult[1] = recordedBytes;
+        uploadResult[2] = uploadSlotMask;
+        return uploadResult;
     }
 
     /**
@@ -7892,13 +7917,15 @@ public final class VulkanContext {
      * the ring (and any earlier reader of a recycled destination range) complete before the copies read.
      */
     static long[] facet$preludePreBarrier2() {
-        return new long[] {
+        return PRELUDE_PRE_MASKS.clone();
+    }
+
+    private static final long[] PRELUDE_PRE_MASKS = {
                 VK13.VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT
                         | VK13.VK_PIPELINE_STAGE_2_HOST_BIT,
                 VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT | VK13.VK_ACCESS_2_HOST_WRITE_BIT,
                 VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                 VK13.VK_ACCESS_2_TRANSFER_READ_BIT | VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT};
-    }
 
     /**
      * The prelude's closing barrier in synchronization-2 flags: {srcStage, srcAccess, dstStage, dstAccess}.
@@ -7907,7 +7934,10 @@ public final class VulkanContext {
      * a barrier of its own.
      */
     static long[] facet$preludePostBarrier2() {
-        return new long[] {
+        return PRELUDE_POST_MASKS.clone();
+    }
+
+    private static final long[] PRELUDE_POST_MASKS = {
                 VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
                 VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
                 VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
@@ -7915,7 +7945,6 @@ public final class VulkanContext {
                         | VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_UNIFORM_READ_BIT
                         | VK13.VK_ACCESS_2_TRANSFER_READ_BIT | VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT
                         | VK13.VK_ACCESS_2_MEMORY_READ_BIT};
-    }
 
     /** Records one global memory barrier through vkCmdPipelineBarrier2. */
     private static void facet$recordPreludeBarrier2(VkCommandBuffer commandBuffer, MemoryStack stack,
