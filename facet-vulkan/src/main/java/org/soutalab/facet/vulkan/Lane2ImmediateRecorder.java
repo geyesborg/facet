@@ -21556,6 +21556,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         + "," + round3(this.currentGroupModelView[5]) + ")"
                         + " mvT=(" + round3(this.currentGroupModelView[12]) + ","
                         + round3(this.currentGroupModelView[13]) + ")"
+                        + " mvIdentity=" + System.identityHashCode(modelView)
                         + " liveScale=(" + round3(this.glModelView[0]) + "," + round3(this.glModelView[5]) + ")");
             }
             // The panorama's six faces, in full and in order, because their *union* is the contract: vanilla's
@@ -23811,6 +23812,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** How many format-2 groups the #1724 font group path probe has printed. */
     int fontGroupPathProbeLogged;
+    int fontDrawPathProbeLogged;
 
     /** How many particle batches have printed their light coordinates. */
     int lightCoordLogged;
@@ -28562,6 +28564,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             // family's fallback since the per-group forms were deleted.
                             fallbackDrawn = facet$drawGroupDirect(group, mesh, prepared, push);
                         }
+                    }
+                    if (FontGlyphProbe.armed() && this.fontDrawPathProbeLogged < 400
+                            && group.formatId == 2) {
+                        // Issue #1724 draw-site probe, the draw twin of FACET_FONT_GROUP_PATH: the push block
+                        // for this group was filled from group.projection/group.modelView above, and the stored
+                        // arrays are never written after close (static audit, facet-1724draw-1218), so the values
+                        // read here are the values the push carried. The line is emitted after the route is
+                        // decided because the route (batch capture vs direct twin vs dropped) is only known
+                        // here, not at the push write. Pairing key against the close line is
+                        // (frame, mvIdentity, mvScale): identity or scale disagreement means the matrix that
+                        // reached the push was not the stored one. Bounded and off unless the probe is armed.
+                        this.fontDrawPathProbeLogged++;
+                        System.out.println("[Facet] FACET_FONT_DRAW_PATH frame=" + this.frame.frameId
+                                + " route=" + (batchCaptured ? "batch" : (fallbackDrawn ? "direct" : "dropped"))
+                                + " mvIdentity=" + System.identityHashCode(group.modelView)
+                                + " mvScale=(" + round3(group.modelView[0]) + "," + round3(group.modelView[1])
+                                + "," + round3(group.modelView[4]) + "," + round3(group.modelView[5]) + ")"
+                                + " mvT=(" + round3(group.modelView[12]) + "," + round3(group.modelView[13]) + ")");
                     }
                     if (this.selectionMatrixDump != null && fallbackDrawn
                             && group.formatId == VulkanImmediateFormats.POSITION_COLOR
