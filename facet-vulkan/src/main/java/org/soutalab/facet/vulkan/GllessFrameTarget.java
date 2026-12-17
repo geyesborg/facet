@@ -568,6 +568,18 @@ public final class GllessFrameTarget implements FrameImageTarget {
         }
     }
 
+    /*
+     * #1879: the frame-level recording snapshot. beginFrame() captures the owner state before any
+     * recording of this frame advances it, and abandonFrame() rolls back to it, because an abandoned
+     * frame's recordings are discarded without ever reaching the queue. Before this wiring the
+     * rollback existed only on the Lane 2 window-flush seats: a first acquire recorded into a frame
+     * that was then discarded (the coordinator's stall branch, a refused submit, a fence-wait
+     * abandon) left the tracked layout at COLOR_RENDER_LAYOUT while the real image stayed UNDEFINED,
+     * and every later acquire took the self-transition fast path and never re-recorded the transition.
+     */
+    private RecordingSnapshot frameRecordingSnapshot;
+    private boolean frameRecordingSnapshotArmed;
+
     @Override
     public void beginFrame() {
         checkAlive();
@@ -575,8 +587,19 @@ public final class GllessFrameTarget implements FrameImageTarget {
             this.frameOpen = false;
             this.abandonedFrames++;
             this.lastAbandonReason = "beginFrame found the previous frame open";
+            rollbackFrameRecording();
         }
+        this.frameRecordingSnapshot = snapshotRecording(this.frameRecordingSnapshot);
+        this.frameRecordingSnapshotArmed = true;
         this.frameOpen = true;
+    }
+
+    /** Rolls the owner state back to the {@link #beginFrame()} snapshot and disarms it, if armed. */
+    private void rollbackFrameRecording() {
+        if (this.frameRecordingSnapshotArmed) {
+            this.frameRecordingSnapshotArmed = false;
+            rollbackRecording(this.frameRecordingSnapshot);
+        }
     }
 
     @Override
@@ -604,6 +627,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             this.frameOpen = false;
             this.abandonedFrames++;
             this.lastAbandonReason = reason;
+            // #1879: the abandoned frame's recordings are discarded, so the owner state they
+            // advanced (above all a first acquire's tracked layout) goes back with them.
+            rollbackFrameRecording();
         }
     }
 
