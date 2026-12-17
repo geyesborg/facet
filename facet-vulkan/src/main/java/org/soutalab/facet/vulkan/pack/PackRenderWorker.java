@@ -283,6 +283,22 @@ public final class PackRenderWorker implements AutoCloseable {
         // reallocated per pack frame (#1822). The sinks are backend-final, so
         // only the snapshot ever changes between frames.
         private SnapshotPackTerrainDriver reusableSnapshotDriver;
+        // Worker-thread only: one splice cursor rebound to each recorded frame via
+        // PackSegmentSpliceCursor.beginFrame, so the per-frame holder arrays and the
+        // capturing splice lambda are not reallocated per pack frame (#1822).
+        private static final PackSegmentSpliceCursor.SegmentOps SEGMENT_OPS =
+                new PackSegmentSpliceCursor.SegmentOps() {
+                    @Override
+                    public void endPrimary(VkCommandBuffer cmd) {
+                        VulkanPrimaryBatchBackend.endPrimary(cmd);
+                    }
+
+                    @Override
+                    public void beginPrimary(VkCommandBuffer cmd) {
+                        VulkanPrimaryBatchBackend.beginPrimary(cmd);
+                    }
+                };
+        private final PackSegmentSpliceCursor spliceCursor = new PackSegmentSpliceCursor(SEGMENT_OPS);
         private final long[] commandPools;
         private final VkCommandBuffer[][] primarySegments;
         private boolean poolsInitialized;
@@ -352,22 +368,11 @@ public final class PackRenderWorker implements AutoCloseable {
             executor.setWorkerOwnerThread(workerThread);
             int slot = Math.floorMod(packet.frameSlot, frameSlots);
             VkCommandBuffer[] segments = primarySegments[slot];
-            int[] nextSegment = { 1 };
             PackCommandBatch.Builder batchBuilder = new PackCommandBatch.Builder(packet.frameId, slot);
-            VkCommandBuffer[] activeCmd = { segments[0] };
+            spliceCursor.beginFrame(segments, batchBuilder);
 
-            beginPrimary(activeCmd[0]);
-            PackCommandBatch.SpliceTarget workerSpliceTarget = (currentCmd, cachedPrimary) -> {
-                if (cachedPrimary == null || nextSegment[0] >= segments.length) {
-                    return null;
-                }
-                endPrimary(currentCmd);
-                batchBuilder.appendSplicedPair(currentCmd, cachedPrimary);
-                VkCommandBuffer next = segments[nextSegment[0]++];
-                beginPrimary(next);
-                activeCmd[0] = next;
-                return next;
-            };
+            beginPrimary(spliceCursor.active());
+            PackCommandBatch.SpliceTarget workerSpliceTarget = spliceCursor;
 
             SnapshotPackTerrainDriver snapshotDriver = null;
             if (packet.terrainSnapshot != null) {
@@ -390,7 +395,7 @@ public final class PackRenderWorker implements AutoCloseable {
             executor.setActiveTerrainDriverOverride(snapshotDriver);
             try {
                 recorded = executor.executeFrame(
-                        activeCmd[0], packet.frameContext, packet.environment,
+                        spliceCursor.active(), packet.frameContext, packet.environment,
                         packet.frameId, slot);
                 finalCompleted = executor.lastFrameFinalCompleted();
             } finally {
@@ -399,8 +404,8 @@ public final class PackRenderWorker implements AutoCloseable {
                 executor.setActiveFrameState(null);
                 executor.setActiveTerrainDriverOverride(null);
             }
-            endPrimary(activeCmd[0]);
-            batchBuilder.appendEndedSegment(activeCmd[0]);
+            endPrimary(spliceCursor.active());
+            batchBuilder.appendEndedSegment(spliceCursor.active());
             long end = System.nanoTime();
             return new PackFrameBracket.RecordingOutcome(
                     packet.frameId, slot, recorded, finalCompleted,
