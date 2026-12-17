@@ -126,6 +126,60 @@ class OwnedFrameReconcileDiagnosticsContractTest {
     }
 
     @Test
+    void ownerNoteSwallowedByAnExistingPendingStillMovesTheConfirmedFact() {
+        long image = 0x12082105L;
+        long cmd = 0x120821E1L;
+        // The q-2103 leg's exact journal shape: the wrapper-side transition put a pending
+        // {COLOR_ATTACHMENT -> SHADER_READ_ONLY} entry on an open recording without going
+        // through noteExternalForeignLayout (so no NOTE_EXTERNAL was journaled), the owner's
+        // materialize advance to SHADER_READ_ONLY_OPTIMAL then noted itself through
+        // noteExternalForeignLayout - which read the pending target back as the current
+        // layout and returned early - and that recording was never committed through the
+        // ledger before the reconcile. Journal at rejection: OWNER_ADVANCE only, no
+        // NOTE_EXTERNAL / COMMIT / DROP, ownerEverCommitted=false, lastDropped=-1.
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VulkanForeignLayoutLedger.registerOwnedFrameImage(image,
+                () -> VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        try {
+            VulkanGlTexture.beginLayoutRecording(cmd, "present recording");
+            VulkanGlTexture.noteForeignTransition(cmd, image,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VulkanGlTexture.noteExternalForeignLayout(cmd, image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+            assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VulkanGlTexture.foreignLayoutOf(image),
+                    "the owner's note moves the confirmed fact even when an existing pending "
+                            + "made the note look redundant - the q-2103 seat");
+            assertTrue(VulkanForeignLayoutLedger.facet$ownedJournal().contains("NOTE_CONFIRMED"),
+                    "the swallowed note leaves a journal trace: "
+                            + VulkanForeignLayoutLedger.facet$ownedJournal());
+        } finally {
+            VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
+        }
+    }
+
+    @Test
+    void ownerNoteBeforeAnyDeclarationDeclaresTheOwnedFact() {
+        long image = 0x12082106L;
+        long cmd = 0x120821F1L;
+        // Declaration branch of the same seat: the owner's note arrives before any wrapper
+        // declared the owned frame image. Dropping it left the ledger with no fact at all.
+        VulkanForeignLayoutLedger.registerOwnedFrameImage(image,
+                () -> VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        try {
+            VulkanGlTexture.noteExternalForeignLayout(cmd, image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VulkanGlTexture.foreignLayoutOf(image),
+                    "the owned image's owner note declares the fact instead of being dropped");
+        } finally {
+            VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
+        }
+    }
+
+    @Test
     void rejectionAfterAnOvertakenCommitKeepsTheExecutedAdvanceVisible() {
         long image = 0x12082103L;
         long cmdA = 0x120821A3L;
