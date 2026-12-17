@@ -433,6 +433,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final List<String> alternateOutputsScratch = new ArrayList<>();
     private final List<PackFrameEnvironment.ShadowBlockEntity> shadowGatherScratch =
             new ArrayList<>();
+    /** Fill cursor for the in-flight shadow gather (#1822 next33); see drawShadowWindow. */
+    private int shadowGatherFill;
     private final Map<String, Long> stageHandlesScratch = new LinkedHashMap<>();
     private final ArrayList<PackDescriptorManager.Write> writesScratch = new ArrayList<>();
     private final ArrayList<PackDescriptorManager.Write> diffWritesScratch = new ArrayList<>();
@@ -3029,7 +3031,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         // the gathered count, and reports it on that call (BH10-3) - and to a
         // shadow pass whose directives keep block entities on.
         List<PackFrameEnvironment.ShadowBlockEntity> entities = shadowGatherScratch;
-        entities.clear();
+        // The scratch slots are re-armed in place (#1822 next33): the gathered
+        // list is consumed synchronously by drawShadow below - its only reader
+        // records the size - and no element is retained, so a per-entity record
+        // allocation per gather was pure waste. Slots past this gather's count
+        // are trimmed after the gather, before the list is handed over.
+        shadowGatherFill = 0;
         if (shouldGatherShadowBlockEntities(translucentPhase, pass.renderBlockEntities(),
                 PackFrameCorrespondence.PRINT)) {
             // The gather walks the shadow frustum itself for telemetry only (B-6b):
@@ -3037,8 +3044,17 @@ public final class PackFrameExecutor implements AutoCloseable {
             // from the captured TESR inputs, so normal frames skip the synchronized
             // world walk and per-BE object allocations.
             activeTerrainDriver().gatherShadowBlockEntities(env.shadowFrustum(),
-                    (x, y, z, typeId) -> entities.add(
-                            new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
+                    (x, y, z, typeId) -> {
+                        if (shadowGatherFill < entities.size()) {
+                            entities.get(shadowGatherFill).set(x, y, z, typeId);
+                        } else {
+                            entities.add(new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId));
+                        }
+                        shadowGatherFill++;
+                    });
+        }
+        while (entities.size() > shadowGatherFill) {
+            entities.remove(entities.size() - 1);
         }
         env.lane2().drawShadow(cmd,
                 stageTarget("shadow", targets, slot), entities, translucentPhase);
