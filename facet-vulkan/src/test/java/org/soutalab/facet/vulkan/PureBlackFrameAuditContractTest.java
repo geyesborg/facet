@@ -52,7 +52,7 @@ class PureBlackFrameAuditContractTest {
 
     @Test
     void blackAuditSettlesOnlyOnReacquireOfTheSameImageInPresentSrc() {
-        int presentSrc = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        int presentSrc = org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
         int undefined = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED;
         assertTrue(VulkanSwapchain.blackAuditSettlesOnAcquire(0xA0L, 1, 0xA0L, 1, presentSrc),
                 "same handle, same index, back in PRESENT_SRC -> settle at this acquire");
