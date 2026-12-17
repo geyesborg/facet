@@ -168,6 +168,8 @@ class PackAttachmentReadbackContractTest {
         assertEquals(4, PackAttachmentReadbackProbe.texelBytes(VK10.VK_FORMAT_D32_SFLOAT_S8_UINT));
         assertEquals(2, PackAttachmentReadbackProbe.texelBytes(VK10.VK_FORMAT_D16_UNORM));
         assertEquals(4, PackAttachmentReadbackProbe.texelBytes(VK10.VK_FORMAT_R8G8B8A8_UNORM));
+        assertEquals(4, PackAttachmentReadbackProbe.texelBytes(
+                VK10.VK_FORMAT_B10G11R11_UFLOAT_PACK32));
         assertEquals(8, PackAttachmentReadbackProbe.texelBytes(VK10.VK_FORMAT_R16G16B16A16_SFLOAT));
         assertEquals(16, PackAttachmentReadbackProbe.texelBytes(VK10.VK_FORMAT_R32G32B32A32_SFLOAT));
         assertEquals(0, PackAttachmentReadbackProbe.texelBytes(VK10.VK_FORMAT_UNDEFINED));
@@ -192,6 +194,32 @@ class PackAttachmentReadbackContractTest {
         assertEquals(0.0f, values[0], EPS);
         assertEquals(1.0f, values[1], EPS);
         assertEquals(32768.0f / 65535.0f, values[2], EPS);
+    }
+
+    @Test
+    void decodeB10G11R11TakesTheLargestComponent() {
+        // R=1.0 (ufloat11: exponent 15, mantissa 0), G=0.5 (exponent 14),
+        // B=2.0 (ufloat10: exponent 16) in one packed word, plus an
+        // all-zero texel and an R-only subnormal texel.
+        int packed = (15 << 6) | ((14 << 6) << 11) | ((16 << 5) << 22);
+        int subnormalR = 1; // smallest ufloat11 subnormal: 2^-20
+        byte[] bytes = new byte[12];
+        putInt(bytes, 0, packed);
+        putInt(bytes, 4, 0);
+        putInt(bytes, 8, subnormalR);
+        float[] values = PackAttachmentReadbackProbe.decode(
+                bytes, 0, VK10.VK_FORMAT_B10G11R11_UFLOAT_PACK32, 3);
+        assertEquals(2.0f, values[0], EPS);
+        assertEquals(0.0f, values[1], EPS,
+                "an all-zero packed texel decodes to exactly zero");
+        assertEquals((float) Math.pow(2.0, -20), values[2], EPS);
+    }
+
+    private static void putInt(byte[] bytes, int offset, int value) {
+        bytes[offset] = (byte) value;
+        bytes[offset + 1] = (byte) (value >>> 8);
+        bytes[offset + 2] = (byte) (value >>> 16);
+        bytes[offset + 3] = (byte) (value >>> 24);
     }
 
     @Test

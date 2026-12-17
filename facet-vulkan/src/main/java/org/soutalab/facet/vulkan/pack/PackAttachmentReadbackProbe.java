@@ -81,9 +81,11 @@ import java.util.Map;
  * a capture point and region (texel-wise equality at eps, equality against
  * the range-flipped counterpart {@code 1 - value}, mean and max absolute
  * difference). Depth formats with a known scalar decode (D32_SFLOAT,
- * D32_SFLOAT_S8_UINT, D16_UNORM, D16_UNORM_S8_UINT) decode to floats; any
- * other format is reported raw (first word per texel) and takes no part in
- * pair comparisons.
+ * D32_SFLOAT_S8_UINT, D16_UNORM, D16_UNORM_S8_UINT) decode to floats, and
+ * B10G11R11_UFLOAT_PACK32 (the usual colortex0 format) decodes to its
+ * largest unsigned-float component, so a zero scalar means an all-zero
+ * texel; any other format is reported raw (first word per texel) and
+ * takes no part in pair comparisons.
  */
 final class PackAttachmentReadbackProbe implements AutoCloseable {
 
@@ -372,7 +374,8 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
                  VK10.VK_FORMAT_B8G8R8A8_SRGB, VK10.VK_FORMAT_A2R10G10B10_UNORM_PACK32,
                  VK10.VK_FORMAT_R16G16_UNORM, VK10.VK_FORMAT_R16G16_SNORM,
                  VK10.VK_FORMAT_R16G16_SFLOAT, VK10.VK_FORMAT_R32_UINT, VK10.VK_FORMAT_R32_SINT,
-                 VK10.VK_FORMAT_R32_SFLOAT, VK10.VK_FORMAT_X8_D24_UNORM_PACK32,
+                 VK10.VK_FORMAT_R32_SFLOAT, VK10.VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+                 VK10.VK_FORMAT_X8_D24_UNORM_PACK32,
                  VK10.VK_FORMAT_D24_UNORM_S8_UINT, VK10.VK_FORMAT_D32_SFLOAT,
                  VK10.VK_FORMAT_D32_SFLOAT_S8_UINT -> 4;
             case VK10.VK_FORMAT_R16G16B16A16_UNORM, VK10.VK_FORMAT_R16G16B16A16_SNORM,
@@ -405,11 +408,48 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
                     values[i] = raw / 65535.0f;
                 }
             }
+            case VK10.VK_FORMAT_B10G11R11_UFLOAT_PACK32 -> {
+                for (int i = 0; i < texels; i++) {
+                    int word = littleEndianInt(bytes, offset + i * 4);
+                    values[i] = decodeB10G11R11MaxComponent(word);
+                }
+            }
             default -> {
                 return null;
             }
         }
         return values;
+    }
+
+    /**
+     * Decodes one B10G11R11_UFLOAT_PACK32 texel to a scalar: the largest
+     * of its three unsigned-float components (R and G carry 11 bits -
+     * 6 mantissa / 5 exponent - B carries 10 bits, 5/5). The scalar keeps
+     * the statistics meaningful for a colour target whose question is
+     * "did anything non-zero land here": a texel decodes to exactly 0.0
+     * only when all three components are zero, and the region max is the
+     * brightest component written anywhere in the region.
+     */
+    static float decodeB10G11R11MaxComponent(int word) {
+        float r = decodeUfloat(word & 0x7FF, 6);
+        float g = decodeUfloat((word >>> 11) & 0x7FF, 6);
+        float b = decodeUfloat((word >>> 22) & 0x3FF, 5);
+        return Math.max(r, Math.max(g, b));
+    }
+
+    /** One unsigned-float field (5 exponent bits, bias 15) to a float. */
+    private static float decodeUfloat(int bits, int mantissaBits) {
+        int exponent = bits >>> mantissaBits;
+        int mantissa = bits & ((1 << mantissaBits) - 1);
+        if (exponent == 0) {
+            // Subnormal (or zero): mantissa * 2^-14 / 2^mantissaBits.
+            return (float) (mantissa * Math.pow(2.0, -14 - mantissaBits));
+        }
+        if (exponent == 0x1F) {
+            return mantissa == 0 ? Float.POSITIVE_INFINITY : Float.NaN;
+        }
+        return (float) ((1.0 + mantissa / (double) (1 << mantissaBits))
+                * Math.pow(2.0, exponent - 15));
     }
 
     /** The first 32-bit word of each texel, for formats without a scalar decode. */
@@ -715,6 +755,7 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
             case VK10.VK_FORMAT_R8G8B8A8_UNORM -> "R8G8B8A8_UNORM";
             case VK10.VK_FORMAT_R16G16B16A16_SFLOAT -> "R16G16B16A16_SFLOAT";
             case VK10.VK_FORMAT_R32_SFLOAT -> "R32_SFLOAT";
+            case VK10.VK_FORMAT_B10G11R11_UFLOAT_PACK32 -> "B10G11R11_UFLOAT_PACK32";
             default -> "VK_FORMAT_" + vkFormat;
         };
     }
