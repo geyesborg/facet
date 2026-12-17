@@ -282,6 +282,7 @@ public final class WorldSectionSnapshot {
         int shadeWord = dynMeta[record * 4 + 3];
         out.shade = shadeWord & 0xFF;
         out.alpha = (shadeWord >>> 8) & 0xFF;
+        out.bakedLight = (shadeWord >>> 16) & 0xFF;
         System.arraycopy(dynUvs, record * 4, out.uvPacked, 0, 4);
         out.cullFace = dynCullFaces[record];
         out.layerFace = dynLayerFaces[record];
@@ -378,6 +379,7 @@ public final class WorldSectionSnapshot {
         int shadeWord = beMeta[record * 4 + 3];
         out.shade = shadeWord & 0xFF;
         out.alpha = (shadeWord >>> 8) & 0xFF;
+        out.bakedLight = (shadeWord >>> 16) & 0xFF;
         System.arraycopy(beUvs, record * 4, out.uvPacked, 0, 4);
         out.cullFace = beCullFaces[record];
         out.layerFace = beLayerFaces[record];

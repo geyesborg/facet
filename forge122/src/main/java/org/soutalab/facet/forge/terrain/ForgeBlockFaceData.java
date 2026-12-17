@@ -1812,9 +1812,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 int variantClass = t.layer[id] == TerrainLayer.SOLID.ordinal() ? variantClassOf(model, state, dir) : FaceVariants.NONE;
                 FaceLook[] looks = variants == 1 || variantClass != FaceVariants.NONE ? null
                         : faceLooksOf(t, sprites, model, state, dir, variants);
-                if (looks != null || ((variants == 1 || variantClass != FaceVariants.NONE)
+                // A face whose quads carry baked light leaves the axis board: an axis cell has
+                // no per-face light, so only the general record can keep the brighter of it and
+                // the world light (CTM's emissive layers).
+                boolean bakedLit = anyBakedLight(quads);
+                if (!bakedLit && (looks != null || ((variants == 1 || variantClass != FaceVariants.NONE)
                         && faceRoutesToAxisInGrid(quads, dir, sprites)
-                        && !ctmNeedsGeneral(t, block, quads.get(0), dir))) {
+                        && !ctmNeedsGeneral(t, block, quads.get(0), dir)))) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
@@ -1823,7 +1827,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     t.faceAlpha[id * 6 + dir] = (byte) bakedAlphaByte(quad);
                     t.faceVariantClass[id * 6 + dir] = (byte) variantClass;
                     t.faceLooks[id * 6 + dir] = looks == ONE_LOOK ? null : looks;
-                } else if (faceRoutesToAxisWithOverlayInGrid(quads, dir, sprites)
+                } else if (!bakedLit && faceRoutesToAxisWithOverlayInGrid(quads, dir, sprites)
                         && !ctmNeedsGeneral(t, block, quads.get(0), dir)
                         && !ctmNeedsGeneral(t, block, quads.get(1), dir)
                         && allVariantsMatchAxisOverlay(t, sprites, model, state, block, dir, variants, quads)) {
@@ -2415,6 +2419,63 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return true;
     }
 
+    /**
+     * The light a quad's model baked into its lightmap element (UV index 1, the element
+     * Forge's {@code VertexLighterFlat} reads), as a {@link BlockFaceData#packBakedLight}
+     * pair, or 0 when the format has no such element or it holds no light. Each channel is
+     * the brightest corner's level: the record keeps one pair per quad, and the baker this
+     * exists for (CTM's {@code Quad.rebake}) writes the same value at all four corners.
+     * Forge's float unit is {@code level * 0x20 / 0xFFFF}, the unit its lighter compares
+     * the world light in. Package-private for the contract test.
+     */
+    static int bakedLight(BakedQuad quad) {
+        int[] vertexData = quad.getVertexData();
+        VertexFormat format = quad.getFormat();
+        VertexFormatElement lightElement = null;
+        int lightByteOffset = -1;
+        int elementByteOffset = 0;
+        for (VertexFormatElement element : format.getElements()) {
+            if (element.getUsage() == VertexFormatElement.EnumUsage.UV && element.getIndex() == 1) {
+                lightElement = element;
+                lightByteOffset = elementByteOffset;
+            }
+            elementByteOffset += element.getSize();
+        }
+        if (lightElement == null || lightElement.getElementCount() < 2
+                || vertexData.length < format.getIntegerSize() * 4) {
+            return 0;
+        }
+        int strideBytes = format.getSize();
+        int componentSize = lightElement.getType().getSize();
+        int mask = (256 << (8 * (componentSize - 1))) - 1;
+        int[] levels = new int[2];
+        for (int corner = 0; corner < 4; corner++) {
+            for (int i = 0; i < 2; i++) {
+                int pos = corner * strideBytes + lightByteOffset + componentSize * i;
+                int index = pos >> 2;
+                int offset = pos & 3;
+                int bits = vertexData[index] >>> (offset * 8);
+                if ((pos + componentSize - 1) / 4 != index) {
+                    bits |= vertexData[index + 1] << ((4 - offset) * 8);
+                }
+                float value = decodePackedComponent(lightElement.getType(), bits & mask, mask);
+                int level = Math.round(value * (0xFFFF / (float) 0x20));
+                levels[i] = Math.max(levels[i], Math.max(0, Math.min(15, level)));
+            }
+        }
+        return BlockFaceData.packBakedLight(levels[0], levels[1]);
+    }
+
+    /** Whether any quad of a face carries a baked light (see {@link #bakedLight}). */
+    static boolean anyBakedLight(List<BakedQuad> quads) {
+        for (BakedQuad quad : quads) {
+            if (bakedLight(quad) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** One packed vertex component as a float, in {@code LightUtil.unpack}'s convention. */
     private static float decodePackedComponent(VertexFormatElement.EnumType type,
                                                int bits, int mask) {
@@ -2774,7 +2835,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         meta.add(sprites.indexFor(quad.getSprite()));
         meta.add(normalPacked);
         meta.add(quad.getTintIndex());
-        meta.add(diffuseShadeByte(quad) | (bakedAlphaByte(quad) << 8));
+        meta.add(diffuseShadeByte(quad) | (bakedAlphaByte(quad) << 8) | (bakedLight(quad) << 16));
 
         float[] cornerUv = new float[8];
         boolean hasUv = extractAtlasUvs(quad, cornerUv);
@@ -3287,6 +3348,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int shadeWord = quads.meta[quadIndex * 4 + 3];
         out.shade = shadeWord & 0xFF;
         out.alpha = (shadeWord >>> 8) & 0xFF;
+        out.bakedLight = (shadeWord >>> 16) & 0xFF;
         out.noGreedyWhenPack = noGreedy[state];
         System.arraycopy(quads.uvs, quadIndex * 4, out.uvPacked, 0, 4);
         out.cullFace = quads.cullFaces[quadIndex];

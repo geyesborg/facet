@@ -34,7 +34,7 @@ class SectionMesherTest {
     private static final int GLASS = 3;
     private static final int LEAVES = 4;
     private static final int TINT = 5;
-    private static final int MODEL = 6;
+    static final int MODEL = 6;
     private static final int SWAY = 7;
     private static final int FLUID = 8;
     // Row 9 belongs to SectionMesherFacingCullTest's ESCAPED state (it configures the
@@ -66,6 +66,8 @@ class SectionMesherTest {
             int[] quadUvs = null;
             /** Per-quad cull facing (TerrainDirs index), parallel to quads; null = all -1. */
             int[] quadCullFaces = null;
+            /** Per-quad baked light ({@code BlockFaceData.packBakedLight}), parallel to quads; null = none. */
+            int[] quadBakedLight = null;
             /** Per-quad AO layer facing (TerrainDirs index), parallel to quads; null = all -1. */
             int[] quadLayerFaces = null;
             float ao = 1.0f;
@@ -317,6 +319,8 @@ class SectionMesherTest {
                     ? rows[state].quadCullFaces[quadIndex] : -1;
             out.layerFace = rows[state].quadLayerFaces != null
                     ? rows[state].quadLayerFaces[quadIndex] : -1;
+            out.bakedLight = rows[state].quadBakedLight != null
+                    ? rows[state].quadBakedLight[quadIndex] : 0;
         }
     }
 
@@ -329,11 +333,11 @@ class SectionMesherTest {
     }
 
     /** Sets a cell by section-local coordinates (0..15). */
-    private static void set(WorldSectionSnapshot snap, int x, int y, int z, int state) {
+    static void set(WorldSectionSnapshot snap, int x, int y, int z, int state) {
         snap.states()[WorldSectionSnapshot.index(x + 1, y + 1, z + 1)] = state;
     }
 
-    private static MeshBuffers mesh(WorldSectionSnapshot snap, BlockFaceData data, MesherOptions options) {
+    static MeshBuffers mesh(WorldSectionSnapshot snap, BlockFaceData data, MesherOptions options) {
         MeshBuffers out = new MeshBuffers();
         new SectionMesher().mesh(snap, data, options, out);
         return out;
