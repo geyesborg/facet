@@ -52,6 +52,22 @@ final class ZeroCopyStaging {
      * descriptor to the buffers. Returns false - leaving the buffers unstaged -
      * when the build cannot or should not travel the staged path.
      */
+    private static long axisRunLength(int layer, int[] axisCounts) {
+        return (long) axisCounts[layer] * PackedAxisQuad.BYTE_SIZE;
+    }
+
+    private static long generalRunLength(int layer, int[] generalCounts) {
+        return (long) generalCounts[layer] * GeneralQuad.BYTE_SIZE;
+    }
+
+    private static long axisLightRunLength(int layer, int[] axisCounts) {
+        return (long) axisCounts[layer] * 8L;
+    }
+
+    private static long generalLightRunLength(int layer, int[] generalCounts) {
+        return (long) generalCounts[layer] * 8L;
+    }
+
     static boolean tryStage(MeshBuffers buffers, StagingChunkPool pool) {
         if (!buffers.faceBucketsPrepared() || buffers.translucentMeta() == null) {
             UNPREPARED.incrementAndGet();
@@ -76,19 +92,15 @@ final class ZeroCopyStaging {
         long midBytes = (long) midColumn.length * Float.BYTES;
         long midBlockBytes = (long) midBlockColumn.length * Integer.BYTES;
 
-        long[] axisRunLengths = new long[TerrainSectionStore.LAYER_COUNT];
-        long[] generalRunLengths = new long[TerrainSectionStore.LAYER_COUNT];
-        long[] lightRunLengths = new long[TerrainSectionStore.LAYER_COUNT * 2];
+        // Run lengths are pure scratch: they only feed the total and the
+        // cursor advances below, and never escape into StagedSectionUpload
+        // (only the run offsets do). Compute them inline instead of
+        // allocating three long[] arrays per staged section.
         long total = 0L;
         for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
-            axisRunLengths[layer] = (long) axisCounts[layer] * PackedAxisQuad.BYTE_SIZE;
-            generalRunLengths[layer] = (long) generalCounts[layer] * GeneralQuad.BYTE_SIZE;
-            lightRunLengths[layer] = (long) axisCounts[layer] * 8L;
-            lightRunLengths[TerrainSectionStore.LAYER_COUNT + layer] =
-                    (long) generalCounts[layer] * 8L;
-            total += axisRunLengths[layer] + generalRunLengths[layer]
-                    + lightRunLengths[layer]
-                    + lightRunLengths[TerrainSectionStore.LAYER_COUNT + layer];
+            total += axisRunLength(layer, axisCounts) + generalRunLength(layer, generalCounts)
+                    + axisLightRunLength(layer, axisCounts)
+                    + generalLightRunLength(layer, generalCounts);
         }
         total += auxPaddedBytes + midBytes + midBlockBytes;
 
@@ -117,7 +129,7 @@ final class ZeroCopyStaging {
                 MemorySegment.copy(buffers.axisWords(layer), 0, segment, ValueLayout.JAVA_INT,
                         cursor, axisCounts[layer] * 4);
             }
-            cursor += axisRunLengths[layer];
+            cursor += axisRunLength(layer, axisCounts);
         }
         for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
             generalRunOffsets[layer] = base + cursor;
@@ -125,7 +137,7 @@ final class ZeroCopyStaging {
                 MemorySegment.copy(buffers.generalWords(layer), 0, segment, ValueLayout.JAVA_INT,
                         cursor, generalCounts[layer] * GeneralQuad.WORD_COUNT);
             }
-            cursor += generalRunLengths[layer];
+            cursor += generalRunLength(layer, generalCounts);
         }
         for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
             lightRunOffsets[layer] = base + cursor;
@@ -133,7 +145,7 @@ final class ZeroCopyStaging {
                 MemorySegment.copy(buffers.axisLightArray(layer), 0, segment, ValueLayout.JAVA_INT,
                         cursor, axisCounts[layer] * 2);
             }
-            cursor += lightRunLengths[layer];
+            cursor += axisLightRunLength(layer, axisCounts);
         }
         for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
             int run = TerrainSectionStore.LAYER_COUNT + layer;
@@ -142,7 +154,7 @@ final class ZeroCopyStaging {
                 MemorySegment.copy(buffers.generalLightArray(layer), 0, segment, ValueLayout.JAVA_INT,
                         cursor, generalCounts[layer] * 2);
             }
-            cursor += lightRunLengths[run];
+            cursor += generalLightRunLength(layer, generalCounts);
         }
         long auxRunOffset = -1L;
         if (auxBytes > 0L) {

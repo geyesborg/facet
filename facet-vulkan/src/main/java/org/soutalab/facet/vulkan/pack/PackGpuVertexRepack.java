@@ -248,8 +248,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
         /**
          * The byte-exact half of equality across both representations: two heap
-         * keys compare as arrays; anything involving a span compares through
-         * memory segments, so a ring-backed key and a heap key over identical
+         * keys compare as arrays; anything involving a span compares byte by
+         * byte through the backing store, so a ring-backed key and a heap key over identical
          * bytes are equal (the cross-frame probe reads retained heap keys
          * while the new frame's inputs may be span-backed, and the reverse).
          * {@link #equals} has already matched {@code byteLength} by the time
@@ -262,22 +262,32 @@ final class PackGpuVertexRepack implements AutoCloseable {
             if (this.byteLength == 0) {
                 return true;
             }
-            java.lang.foreign.MemorySegment a = byteSegment();
-            java.lang.foreign.MemorySegment b = other.byteSegment();
-            return a != null && b != null && a.mismatch(b) == -1L;
+            // Compare byte by byte through the backing store instead of
+            // materializing MemorySegments: the span form used to allocate a
+            // fresh Arena.ofAuto() (plus two segment views) on every equality
+            // check involving a span-backed key, and equality runs per
+            // captured draw per frame on the dedup path.
+            if (!hasByteBacking() || !other.hasByteBacking()) {
+                return false;
+            }
+            for (int i = 0; i < this.byteLength; i++) {
+                if (this.byteAt(i) != other.byteAt(i)) {
+                    return false;
+                }
+            }
+            return true;
         }
 
-        /** This key's vertex bytes as a segment, whichever store backs them. */
-        private java.lang.foreign.MemorySegment byteSegment() {
-            if (this.bytes != null) {
-                return java.lang.foreign.MemorySegment.ofArray(this.bytes);
-            }
-            if (this.spanAddress != 0L && this.byteLength > 0) {
-                return java.lang.foreign.MemorySegment.ofAddress(this.spanAddress)
-                        .reinterpret(this.byteLength,
-                                java.lang.foreign.Arena.ofAuto(), null);
-            }
-            return null;
+        /** Whether this key's bytes can be read (heap array or live span). */
+        private boolean hasByteBacking() {
+            return this.bytes != null || this.spanAddress != 0L;
+        }
+
+        /** Byte {@code i} of this key's vertex bytes, whichever store backs them. */
+        private byte byteAt(int i) {
+            return this.bytes != null
+                    ? this.bytes[i]
+                    : MemoryUtil.memGetByte(this.spanAddress + i);
         }
 
         /**
