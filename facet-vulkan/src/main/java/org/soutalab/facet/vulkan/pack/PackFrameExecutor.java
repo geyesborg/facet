@@ -3780,6 +3780,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         boolean namesAligned = outputs != null && nonDepthOutputs == colors;
         List<ActiveRenderTargets.RenderTargetView> updated = null;
+        // The no-spec fallback is the same pure value for every attachment;
+        // build it once per call instead of once per attachment (#1822).
+        AttachmentBlendSpec opaqueFallback = covering == null ? AttachmentBlendSpec.opaque() : null;
         int outIdx = 0;
         for (int colorIdx = 0; colorIdx < colors; colorIdx++) {
             String outputName = null;
@@ -3795,7 +3798,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             ActiveRenderTargets.RenderTargetView view = origColors.get(colorIdx);
             AttachmentBlendSpec state = covering != null
                     ? covering.forAttachment(colorIdx)
-                    : AttachmentBlendSpec.opaque();
+                    : opaqueFallback;
             boolean writtenByShader = fragmentOutputMask < 0
                     || (colorIdx < 31 && (fragmentOutputMask & (1 << colorIdx)) != 0);
             boolean flipped = !namesAligned
@@ -3810,17 +3813,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912. The
                 // fullscreen pipeline key reads formats from these views, so
                 // the UNDEFINED here is what keys the matching variant.
-                next = new ActiveRenderTargets.RenderTargetView(
-                        0L, 0,
-                        ActiveRenderTargets.LoadOp.DONT_CARE,
-                        ActiveRenderTargets.StoreOp.DONT_CARE);
+                // The value is a pure constant, so every nulled slot in every
+                // pass shares the one instance (#1822).
+                next = PackAttachments.NULL_COLOR_VIEW;
             } else if (view.imageViewHandle() != 0L
                     && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
                     && (state.colorWriteMask() == 0 || (!writtenByShader && !flipped))) {
-                next = new ActiveRenderTargets.RenderTargetView(
-                        0L, 0,
-                        ActiveRenderTargets.LoadOp.DONT_CARE,
-                        ActiveRenderTargets.StoreOp.DONT_CARE);
+                // Same pure-constant nulled value as the dead-output branch
+                // above: share the one instance instead of allocating (#1822).
+                next = PackAttachments.NULL_COLOR_VIEW;
             } else if (fullViewport
                     && writtenByShader
                     && view.imageViewHandle() != 0L
@@ -3868,11 +3869,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
         List<ActiveRenderTargets.RenderTargetView> updated = null;
+        // Same pure fallback value for every attachment; build once (#1822).
+        AttachmentBlendSpec opaqueFallback = covering == null ? AttachmentBlendSpec.opaque() : null;
         for (int colorIdx = 0; colorIdx < colors; colorIdx++) {
             ActiveRenderTargets.RenderTargetView view = origColors.get(colorIdx);
             AttachmentBlendSpec state = covering != null
                     ? covering.forAttachment(colorIdx)
-                    : AttachmentBlendSpec.opaque();
+                    : opaqueFallback;
             if (view.imageViewHandle() != 0L
                     && !state.blendEnabled()
                     && state.colorWriteMask() == AttachmentBlendSpec.WRITE_RGBA
