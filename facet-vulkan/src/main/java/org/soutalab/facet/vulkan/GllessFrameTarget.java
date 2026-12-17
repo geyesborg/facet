@@ -378,6 +378,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             target.depthAllocation = depth.allocation;
             target.depthView = depth.view;
             target.depthStencilView = depth.attachmentView;
+            // #1879: splash can submit a reader before the first frame recording reaches
+            // the queue. Establish the owned layout before any recorder can advance it.
+            target.initializeFrameImageForSampling();
             return target;
         } catch (RuntimeException | LinkageError error) {
             target.delete();
