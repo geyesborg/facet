@@ -48,9 +48,10 @@ class FrameDiscardRollbackContractTest {
     /** An unconstructed target with the two collaborators snapshotRecording dereferences wired up. */
     private static GllessFrameTarget shell() throws ReflectiveOperationException {
         GllessFrameTarget target = TestInstances.allocate(GllessFrameTarget.class);
-        java.lang.reflect.Constructor<GllessFrameTarget.Pair> pairConstructor =
-                GllessFrameTarget.Pair.class.getDeclaredConstructor(
-                        GllessFrameTarget.class, String.class, boolean.class);
+        // Pair is a private inner class: load and construct it reflectively, no compile-time name.
+        Class<?> pairClass = Class.forName("org.soutalab.facet.vulkan.GllessFrameTarget$Pair");
+        java.lang.reflect.Constructor<?> pairConstructor = pairClass.getDeclaredConstructor(
+                GllessFrameTarget.class, String.class, boolean.class);
         pairConstructor.setAccessible(true);
         setField(target, "defaultPair", pairConstructor.newInstance(target, "default", false));
         setField(target, "chainPairs",
