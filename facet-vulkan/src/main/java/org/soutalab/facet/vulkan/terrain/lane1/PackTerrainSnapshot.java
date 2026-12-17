@@ -74,6 +74,31 @@ public final class PackTerrainSnapshot {
             List<ShadowBlockEntitySnapshot> shadowBlockEntities,
             boolean mainGpuIndirectArmed,
             boolean shadowGpuIndirectArmed) {
+        this(frameId, frameSlot, slotTable, mainView, shadowView, shadowCulling,
+                shadowGateDistance, fetchBuffers, shadowBlockEntities,
+                mainGpuIndirectArmed, shadowGpuIndirectArmed, false);
+    }
+
+    /**
+     * Ownership-taking form: when {@code takeOwnership} is set the caller hands
+     * over a list it created for this snapshot alone and will never touch again
+     * (the {@link #captureFrom} gather), so the defensive copy the public form
+     * makes is skipped and only the unmodifiable view is allocated. Without it
+     * the list is defensively copied, exactly as the public constructors do.
+     */
+    PackTerrainSnapshot(
+            long frameId,
+            int frameSlot,
+            TerrainSectionStore.SlotTableSnapshot slotTable,
+            ViewSnapshot mainView,
+            ViewSnapshot shadowView,
+            ShadowCulling shadowCulling,
+            float shadowGateDistance,
+            TerrainFetchBuffers fetchBuffers,
+            List<ShadowBlockEntitySnapshot> shadowBlockEntities,
+            boolean mainGpuIndirectArmed,
+            boolean shadowGpuIndirectArmed,
+            boolean takeOwnership) {
         this.frameId = frameId;
         this.frameSlot = frameSlot;
         this.slotTable = Objects.requireNonNull(slotTable, "slotTable");
@@ -84,7 +109,9 @@ public final class PackTerrainSnapshot {
         this.fetchBuffers = fetchBuffers;
         this.shadowBlockEntities = shadowBlockEntities == null || shadowBlockEntities.isEmpty()
                 ? List.of()
-                : Collections.unmodifiableList(new ArrayList<>(shadowBlockEntities));
+                : takeOwnership
+                        ? Collections.unmodifiableList(shadowBlockEntities)
+                        : Collections.unmodifiableList(new ArrayList<>(shadowBlockEntities));
         this.mainGpuIndirectArmed = mainGpuIndirectArmed;
         this.shadowGpuIndirectArmed = shadowGpuIndirectArmed;
     }
@@ -137,6 +164,9 @@ public final class PackTerrainSnapshot {
             }
         }
         TerrainSectionStore.SlotTableSnapshot table = world.store().captureSlotTableSnapshot();
+        // The gathered list was created above for this snapshot alone and is
+        // never touched after this call, so the snapshot takes ownership of
+        // it instead of paying a second defensive copy per frame (#1822).
         return new PackTerrainSnapshot(
                 frameId,
                 frameSlot,
@@ -148,7 +178,8 @@ public final class PackTerrainSnapshot {
                 fetchBuffers,
                 gathered,
                 mainGpuIndirectArmed,
-                shadowGpuIndirectArmed);
+                shadowGpuIndirectArmed,
+                true);
     }
 
     public long frameId() {
