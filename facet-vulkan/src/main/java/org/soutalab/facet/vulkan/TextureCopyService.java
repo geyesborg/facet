@@ -355,6 +355,8 @@ public final class TextureCopyService {
     private int copyReadLogs;
     /** Bounded lines for reads refused because the image is a non-default-format chain pair (QUEUE 404, R10). */
     private int formatRefusedReadLogs;
+    /** Bounded lines for reads refused because the resting layout names no defined content (#1879). */
+    private int undefinedRestingReadLogs;
     private int copyCallerLogs;
     /** Bounded lines for the window-alpha predicate's live inputs (see {@link #windowAlphaSource(int, long)}). */
     private int windowAlphaProbeLogs;
@@ -2351,6 +2353,12 @@ public final class TextureCopyService {
      */
     public float[] readDepthRectangle(long depthImage, int x, int y, int width, int height, int depthFormat,
             int readLayout, int restoreLayout) {
+        // The restore barrier below names restoreLayout as its newLayout, which the spec forbids
+        // for UNDEFINED / PREINITIALIZED (VUID-VkImageMemoryBarrier-newLayout-01198): an image
+        // resting in one of those layouts holds no defined content to read or restore to.
+        if (!facet$readbackRestoreLayoutUsable(restoreLayout)) {
+            return null;
+        }
         long buffer = org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
         long memory = org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
         // Only a confirmed submission may free the buffer: see releaseOrQuarantine (#364).
@@ -2505,6 +2513,19 @@ public final class TextureCopyService {
         return org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
     }
 
+    /**
+     * {@return whether a readback may restore an image to {@code layout}: every layout except
+     * the two that name no defined content. UNDEFINED and PREINITIALIZED are legal as a
+     * barrier's oldLayout but never as its newLayout
+     * (VUID-VkImageMemoryBarrier-newLayout-01198), so a read whose resting layout is one of
+     * them cannot complete its barrier pair and must be refused before any barrier is
+     * recorded. Device-free so the contract test executes it directly.
+     */
+    static boolean facet$readbackRestoreLayoutUsable(int layout) {
+        return layout != org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED
+                && layout != org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_PREINITIALIZED;
+    }
+
     /** Reads using the tracked frame layout, falling back to GENERAL for non-frame images. */
     public int[] readImageRectangle(long image, int x, int y, int width, int height) {
         return readImageRectangle(image, x, y, width, height, facet$readRestingLayout(image));
@@ -2530,6 +2551,27 @@ public final class TextureCopyService {
      */
     public int[] readImageRectangle(long image, int x, int y, int width, int height, int restingLayout,
             int mipLevel) {
+        // A resting layout of UNDEFINED (or PREINITIALIZED) names an image with no defined
+        // content: the frame colour image sits in UNDEFINED from its creation until the first
+        // acquire notes the render layout, and the splash probe and the routed reads pass that
+        // tracked value straight through (facet$readRestingLayout, Lane2ImmediateRecorder's
+        // splash read). Reading anyway would record this method's restore barrier with
+        // newLayout=UNDEFINED, which the spec forbids
+        // (VUID-VkImageMemoryBarrier-newLayout-01198, measured on the #1879 gvcr3 leg: the
+        // error follows the frame image's FACET_COPY_READ at each splash present, and the
+        // image is left tracked as UNDEFINED for the next descriptor that expects the render
+        // layout, VUID-vkCmdDraw-None-09600). Refuse the read instead: every caller already
+        // handles null as "no readback" (rule R10), and an undefined image has no pixels
+        // worth returning.
+        if (!facet$readbackRestoreLayoutUsable(restingLayout)) {
+            if (this.undefinedRestingReadLogs < 2) {
+                this.undefinedRestingReadLogs++;
+                System.out.println("[Facet] FACET_COPY_READ_REFUSED image=0x" + Long.toHexString(image)
+                        + " restingLayout=" + restingLayout
+                        + " (the image holds no defined content in that layout; no readback)");
+            }
+            return null;
+        }
         // This read expands 4 bytes per pixel (the buffer below is w*h*4). An image the frame target owns
         // in a format class that is not a 4-byte UNORM (QUEUE 404: a chain pair in a float class) does not
         // have 4-byte pixels: reading it this way would return half the bytes with wrong values, which is
