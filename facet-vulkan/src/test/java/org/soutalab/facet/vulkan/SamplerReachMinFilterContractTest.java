@@ -75,8 +75,8 @@ class SamplerReachMinFilterContractTest {
         set(texture, "samplerMaxLod", 4);
         setBoolean(texture, "nearestFilter");
         setBoolean(texture, "nearestMinFilter");
-        setBoolean(texture, "wrapRepeatU");
-        setBoolean(texture, "wrapRepeatV");
+        set(texture, "addressModeU", SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_REPEAT);
+        set(texture, "addressModeV", SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_REPEAT);
         setLong(texture, "sampler", 40L);
         // The first switch builds the second sampler; stand in for that one build.
         setLong(texture, "spareSampler", 10L);
