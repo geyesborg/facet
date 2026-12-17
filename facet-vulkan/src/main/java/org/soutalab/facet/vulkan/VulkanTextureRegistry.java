@@ -1190,15 +1190,15 @@ public final class VulkanTextureRegistry {
         VulkanGlTexture shared;
         try {
             boolean nearest = nearestFilterOf(glTextureId);
-            boolean repeatU = textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S)
-                    == org.lwjgl.opengl.GL11.GL_REPEAT;
-            boolean repeatV = textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T)
-                    == org.lwjgl.opengl.GL11.GL_REPEAT;
+            int modeU = SamplerWrapMode.addressModeOf(
+                    textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S));
+            int modeV = SamplerWrapMode.addressModeOf(
+                    textureParameter(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
             shared = directGlAspects == 0
                     ? VulkanGlTexture.shareExternalDepth(this.context, image, view, width, height, declaredLayout,
-                            nearest, nearestMin, repeatU, repeatV, compareEnable, compareOp)
+                            nearest, nearestMin, modeU, modeV, compareEnable, compareOp)
                     : VulkanGlTexture.shareDirectGlDepthAttachment(this.context, image, view, width, height,
-                            directGlAspects, nearest, nearestMin, repeatU, repeatV, compareEnable, compareOp);
+                            directGlAspects, nearest, nearestMin, modeU, modeV, compareEnable, compareOp);
         } catch (RuntimeException | LinkageError error) {
             this.failureCount++;
             this.lastFailure = "external depth image for GL texture " + glTextureId + ": " + error;
@@ -1578,7 +1578,8 @@ public final class VulkanTextureRegistry {
         // (id-collision census 2026-11-30, section A). forgetTexture retires the name.
         GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.TEXTURE);
         VulkanGlTexture texture = VulkanGlTexture.create(this.context, width, height, nearestFilter,
-                false, false, colorAttachment);
+                SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, colorAttachment);
         // Every door that creates or fills a mirror arms the R-125 write journal before the
         // fill runs (see fillFromCapture): a fill that lands before the journal watches the
         // image is a write the record can never see.
@@ -1639,8 +1640,8 @@ public final class VulkanTextureRegistry {
         try {
             texture = VulkanGlTexture.create(this.context, width, height,
                     nearestFilterFor(glTextureId, 0, 0, width, height),
-                    wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S),
-                    wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
+                    wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S),
+                    wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
         } catch (RuntimeException | LinkageError error) {
             this.failureCount++;
             this.lastFailure = "materializing GL texture " + glTextureId + ": " + error;
@@ -2134,8 +2135,8 @@ public final class VulkanTextureRegistry {
                     return false;
                 }
                 VulkanGlTexture texture = VulkanGlTexture.create(this.context, extent[0], extent[1], nearestFilter,
-                        wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S),
-                        wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
+                        wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S),
+                        wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
                 entry = facet$installEntry(glTextureId, extent[0], extent[1], texture);
                 this.mutations++;
         facet$dropMemoFor(glTextureId);
@@ -2206,8 +2207,8 @@ public final class VulkanTextureRegistry {
             VulkanGlTexture texture = entry != null ? entry.texture : null;
             boolean newlyCreated = false;
             if (texture == null) {
-                boolean wrapS = wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S);
-                boolean wrapT = wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T);
+                int wrapS = wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S);
+                int wrapT = wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T);
                 texture = VulkanGlTexture.create(this.context, width, height, nearestFilter, wrapS, wrapT);
                 newlyCreated = true;
             }
@@ -2420,8 +2421,8 @@ public final class VulkanTextureRegistry {
                         + " for GL texture " + glTextureId + ", whose size no source answers");
                 return false;
             }
-            boolean wrapS = wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S);
-            boolean wrapT = wrapRepeats(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T);
+            int wrapS = wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S);
+            int wrapT = wrapAddressMode(glTextureId, org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T);
             try {
                 VulkanGlTexture created = VulkanGlTexture.create(this.context, textureWidth, textureHeight,
                         nearestFilterFor(glTextureId, x, y, width, height), wrapS, wrapT);
@@ -3756,13 +3757,14 @@ public final class VulkanTextureRegistry {
     }
 
     /**
-     * {@return whether the named GL texture wraps by repeating on this axis}.
+     * {@return the {@code VkSamplerAddressMode} the named GL texture wraps with on this axis}, mapped through
+     * {@link SamplerWrapMode#addressModeOf}.
      * <p>
      * Read from the texture object itself rather than the currently bound unit: an announcement names its texture, so
-     * a bind-side query would read whatever happened to be bound. On any failure the safe answer is clamp, which is
-     * what the mirror used before wrap modes were carried over at all.
+     * a bind-side query would read whatever happened to be bound. On any failure the safe answer is clamp-to-edge,
+     * which is what the mirror used before wrap modes were carried over at all.
      */
-    private static boolean wrapRepeats(int glTextureId, int pname) {
+    private static int wrapAddressMode(int glTextureId, int pname) {
         try {
             if (!captureStore().textureParameterRecorded(glTextureId, pname)) {
                 // Nothing was recorded for this pname, so the answer is GL's context default - which for WRAP_S/T is
@@ -3770,10 +3772,9 @@ public final class VulkanTextureRegistry {
                 // Counted so a texture that relied on the default is distinguishable from one set to REPEAT.
                 wrapDefaultsUsed++;
             }
-            return textureParameter(glTextureId, pname)
-                    == org.lwjgl.opengl.GL11.GL_REPEAT;
+            return SamplerWrapMode.addressModeOf(textureParameter(glTextureId, pname));
         } catch (RuntimeException | LinkageError error) {
-            return false;
+            return SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         }
     }
 }

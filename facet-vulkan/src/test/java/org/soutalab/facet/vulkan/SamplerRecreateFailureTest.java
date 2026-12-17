@@ -108,16 +108,18 @@ class SamplerRecreateFailureTest {
 
         int confirm = source.indexOf("public void confirmSamplerStateFromRecord(int glTextureId)");
         assertTrue(confirm >= 0, "confirmSamplerStateFromRecord is declared");
-        String body = source.substring(confirm, confirm + 12000);
+        // Window must cover the whole confirm body under CRLF checkouts too:
+        // at 12000 the restore's throw fell past the end on Windows.
+        String body = source.substring(confirm, confirm + 16000);
 
         assertTrue(body.contains("catch (RuntimeException failure)"),
                 "the parameter rebuild catches the create failure");
-        int restore = body.indexOf("this.wrapRepeatU = prevWrapRepeatU;");
+        int restore = body.indexOf("this.addressModeU = prevAddressModeU;");
         assertTrue(restore >= 0, "the catch restores the previous parameter fields");
         assertTrue(body.indexOf("throw failure;", restore) > restore,
                 "the failure propagates after the restore, so the caller sees the rebuild did not happen");
 
-        int headEnd = body.indexOf("boolean repeatU =");
+        int headEnd = body.indexOf("int modeU =");
         assertTrue(headEnd > 0, "the record lookups are present");
         assertTrue(!body.substring(0, headEnd).contains("this.confirmedParameterVersion = parameterVersion;"),
                 "the recorded version is not consumed at the head, before the rebuild: consuming it there"
