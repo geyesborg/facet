@@ -740,6 +740,15 @@ public final class RenderTargetRegistry {
                 throw new IllegalArgumentException("named target kind " + kind
                         + " is incompatible with format class " + formatClass);
             }
+            // DEPTH24_STENCIL8 stays in the enum as frame-depth vocabulary (VulkanDepthFormat) and for the
+            // bytesPerPixel census, but it is not a servable named-target format: the named-target view,
+            // layout transitions and attachment carry the depth aspect only, so the stencil plane would be
+            // left untransitioned and undefined while the ledger records the whole image at the depth layout.
+            if (formatClass == TargetFormatClass.DEPTH24_STENCIL8) {
+                throw new IllegalArgumentException("named target format class DEPTH24_STENCIL8 is not servable:"
+                        + " its stencil aspect is not carried through the named-target view, transitions or"
+                        + " attachment; use DEPTH32_FLOAT");
+            }
             if (!Float.isFinite(clearRed) || !Float.isFinite(clearGreen) || !Float.isFinite(clearBlue)
                     || !Float.isFinite(clearAlpha) || !Float.isFinite(clearDepth)
                     || clearDepth < 0.0f || clearDepth > 1.0f) {

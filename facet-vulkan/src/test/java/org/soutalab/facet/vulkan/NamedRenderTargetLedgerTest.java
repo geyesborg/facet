@@ -62,6 +62,27 @@ class NamedRenderTargetLedgerTest {
     }
 
     @Test
+    void refusesDepth24Stencil8NamedTargetsButServesDepth32Float() {
+        // The stencil aspect is not carried through the named-target view, transitions or attachment,
+        // so DEPTH24_STENCIL8 is refused at declaration for both depth kinds.
+        assertThrows(IllegalArgumentException.class, () -> NamedTargetSpec.depth(
+                "stencil_depth", TargetFormatClass.DEPTH24_STENCIL8, TargetSizing.scaled(1.0f),
+                TargetClearPolicy.CLEAR_EACH_FRAME));
+        assertThrows(IllegalArgumentException.class, () -> NamedTargetSpec.shadowDepth(
+                "stencil_shadow", TargetFormatClass.DEPTH24_STENCIL8, TargetSizing.fixed(1024, 1024),
+                TargetClearPolicy.CLEAR_EACH_FRAME));
+
+        // No over-refusal: DEPTH32_FLOAT remains a servable depth class and declares cleanly.
+        NamedTargetSpec depth = NamedTargetSpec.depth(
+                "scene_depth", TargetFormatClass.DEPTH32_FLOAT, TargetSizing.scaled(1.0f),
+                TargetClearPolicy.CLEAR_EACH_FRAME);
+        assertEquals(TargetFormatClass.DEPTH32_FLOAT, depth.formatClass());
+        RenderTargetRegistry registry = new RenderTargetRegistry();
+        registry.declareNamedTarget(depth);
+        assertEquals(1, registry.namedTargetCount());
+    }
+
+    @Test
     void declaresShadowAndScaledTargetsAndPublishesWithoutTouchingGlNames() {
         RenderTargetRegistry registry = new RenderTargetRegistry();
         PublishedFrameTextures published = new PublishedFrameTextures();
