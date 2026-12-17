@@ -1569,8 +1569,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         VK13.vkCmdPipelineBarrier2(cmd, VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barriers));
         BackendCallCounters.noteBarrier();
 
+        // Trusted-array build (#1822): the stream + intermediate list shape paid a
+        // second backing array in the record's defensive copy on every resume.
+        List<ActiveRenderTargets.RenderTargetView> mainColors = main.colorAttachments();
+        ActiveRenderTargets.RenderTargetView[] resumedColors =
+                new ActiveRenderTargets.RenderTargetView[mainColors.size()];
+        for (int i = 0; i < resumedColors.length; i++) {
+            resumedColors[i] = loadView(mainColors.get(i));
+        }
         ActiveRenderTargets resumed = new ActiveRenderTargets(
-                main.colorAttachments().stream().map(VulkanDirectGlSink::loadView).toList(),
+                ActiveRenderTargets.immutableColorList(resumedColors, resumedColors.length),
                 main.depthAttachment() == null ? null : loadView(main.depthAttachment()),
                 main.width(), main.height());
         DirectGlFrameBridge.MainImages images = DirectGlFrameBridge.mainImages();
@@ -3213,13 +3221,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             FboRec rec = new FboRec();
             rec.colorImages = new FramebufferImage[colorIds.length];
             rec.colorViews = new long[colorIds.length];
-            List<ActiveRenderTargets.RenderTargetView> colorViews = new ArrayList<>(colorIds.length);
+            // Trusted-array build (#1822): one view per point, filled by index below,
+            // so the record's defensive copy keeps this array instead of copying a list.
+            ActiveRenderTargets.RenderTargetView[] colorViews =
+                    new ActiveRenderTargets.RenderTargetView[colorIds.length];
             boolean anyColor = false;
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 for (int point = 0; point < colorIds.length; point++) {
                     long colorTextureId = colorIds[point];
                     if (colorTextureId == 0) {
-                        colorViews.add(NO_ATTACHMENT);
+                        colorViews[point] = NO_ATTACHMENT;
                         continue;
                     }
                     TextureRec colorRec = textureRecs.get(colorTextureId);
@@ -3230,7 +3241,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         rec.colorImages[point] = new FramebufferImage(colorTexture.image(), colorRec.format,
                                 VK10.VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                         rec.colorViews[point] = view;
-                        colorViews.add(targetView(view, colorRec.format));
+                        colorViews[point] = targetView(view, colorRec.format);
                     } else {
                         VulkanGlTexture ext = textures.existingExternal((int) colorTextureId);
                         int format = ext.format();
@@ -3239,7 +3250,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                         rec.colorImages[point] = new FramebufferImage(ext.image(), format,
                                 VK10.VK_IMAGE_ASPECT_COLOR_BIT, ext.samplingLayout(), ext, (int) colorTextureId);
                         rec.colorViews[point] = view;
-                        colorViews.add(targetView(view, format));
+                        colorViews[point] = targetView(view, format);
                     }
                     anyColor = true;
                 }
@@ -3257,7 +3268,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             if (!anyColor && depthView == null) {
                 return 0;
             }
-            rec.targets = new ActiveRenderTargets(colorViews, depthView, width, height);
+            rec.targets = new ActiveRenderTargets(
+                    ActiveRenderTargets.immutableColorList(colorViews, colorViews.length),
+                    depthView, width, height);
             long id = nextFramebufferId++;
             framebuffers.put(id, rec);
             return id;
@@ -3730,11 +3743,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * already established {@link #routingSatisfied} for the routing.
      */
     static ActiveRenderTargets routedTargets(ActiveRenderTargets points, int[] routing) {
-        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(routing.length);
-        for (int point : routing) {
-            colors.add(point < 0 ? NO_ATTACHMENT : points.colorAttachments().get(point));
+        // Trusted-array build (#1822): this runs per draw/clear on a guest
+        // framebuffer, so the ArrayList + defensive-copy shape paid two backing
+        // arrays per call for a list the record could have kept as-is.
+        ActiveRenderTargets.RenderTargetView[] colors =
+                new ActiveRenderTargets.RenderTargetView[routing.length];
+        for (int i = 0; i < routing.length; i++) {
+            int point = routing[i];
+            colors[i] = point < 0 ? NO_ATTACHMENT : points.colorAttachments().get(point);
         }
-        return new ActiveRenderTargets(colors, points.depthAttachment(), points.width(), points.height());
+        return new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(colors, colors.length),
+                points.depthAttachment(), points.width(), points.height());
     }
 
     /**
@@ -3799,16 +3819,18 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private boolean refreshStaleExternalAttachments(FboRec fbo) {
         int width = fbo.targets.width();
         int height = fbo.targets.height();
-        List<ActiveRenderTargets.RenderTargetView> updatedViews = new ArrayList<>(fbo.colorImages.length);
+        // Trusted-array build (#1822): one view per point, filled by index below.
+        ActiveRenderTargets.RenderTargetView[] updatedViews =
+                new ActiveRenderTargets.RenderTargetView[fbo.colorImages.length];
         try (MemoryStack stack = MemoryStack.stackPush()) {
             for (int point = 0; point < fbo.colorImages.length; point++) {
                 FramebufferImage current = fbo.colorImages[point];
                 if (current == null) {
-                    updatedViews.add(NO_ATTACHMENT);
+                    updatedViews[point] = NO_ATTACHMENT;
                     continue;
                 }
                 if (current.externalTexture() == null) {
-                    updatedViews.add(fbo.targets.colorAttachments().get(point));
+                    updatedViews[point] = fbo.targets.colorAttachments().get(point);
                     continue;
                 }
                 VulkanGlTexture live = resolveExternalColorAttachment(current.externalGlTextureId());
@@ -3816,7 +3838,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     return false;
                 }
                 if (live == current.externalTexture()) {
-                    updatedViews.add(fbo.targets.colorAttachments().get(point));
+                    updatedViews[point] = fbo.targets.colorAttachments().get(point);
                     continue;
                 }
                 int format = live.format();
@@ -3837,14 +3859,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 fbo.colorImages[point] = new FramebufferImage(live.image(), format,
                         VK10.VK_IMAGE_ASPECT_COLOR_BIT, live.samplingLayout(), live, current.externalGlTextureId());
                 fbo.colorViews[point] = newView;
-                updatedViews.add(targetView(newView, format));
+                updatedViews[point] = targetView(newView, format);
             }
         }
         if (fbo.colorImages.length > 0) {
             fbo.color = fbo.colorImages[0];
             fbo.colorView = fbo.colorViews[0];
         }
-        fbo.targets = new ActiveRenderTargets(updatedViews, fbo.targets.depthAttachment(), width, height);
+        fbo.targets = new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(updatedViews, updatedViews.length),
+                fbo.targets.depthAttachment(), width, height);
         return true;
     }
 
