@@ -542,7 +542,12 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long timingSpansUnavailable;
     private final java.util.Set<String> diagnosticSkipStages;
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
-    private final Map<String, Long> timingSumsScratch = new LinkedHashMap<>();
+    private final StageTimingSums timingSumsScratch = new StageTimingSums();
+    // Prefixed (parent-aggregated) labels currently published in stageTimingsNanos, tracked
+    // explicitly so a later harvest can drop stale sub-spans with plain Map.remove calls
+    // instead of a keySet().removeIf iterator (next25 census rank 21).
+    private final String[] publishedPrefixedLabels = new String[64];
+    private int publishedPrefixedCount;
     // SHADOW83 §4 window aggregate for the pack shadow stage, accumulated per harvested frame in
     // readBackTimings and reset when GpuPassTimingReport actually prints: rendered frames are those
     // whose harvest held a real shadow span (before the synthetic reuse 0 is inserted); reuse frames
@@ -7329,18 +7334,31 @@ public final class PackFrameExecutor implements AutoCloseable {
         return index;
     }
 
+    // Rank 3 (next25 census): the prefixed label is a String concatenation allocated once
+    // per harvested span. Passes are plan-owned and reused every frame, so the label is
+    // resolved once per distinct pass (by value, in a weak map so dead plans do not pin it)
+    // and the identical String instance is reused as the sums key afterwards.
+    private static final Map<PackExecutionPlan.OrderedPass, String> TIMING_LABEL_CACHE =
+            new java.util.WeakHashMap<>();
+
     static String timingLabel(PackExecutionPlan.OrderedPass pass) {
+        String cached = TIMING_LABEL_CACHE.get(pass);
+        if (cached != null) {
+            return cached;
+        }
         String stage = stageNameOf(pass);
+        String label;
         if (stage.equals("composite")) {
-            return COMPOSITE_TIMING_PREFIX + pass.name();
+            label = COMPOSITE_TIMING_PREFIX + pass.name();
+        } else if (stage.equals("deferred")) {
+            label = DEFERRED_TIMING_PREFIX + pass.name();
+        } else if (stage.equals("gbuffers")) {
+            label = GBUFFERS_TIMING_PREFIX + pass.name();
+        } else {
+            label = stage;
         }
-        if (stage.equals("deferred")) {
-            return DEFERRED_TIMING_PREFIX + pass.name();
-        }
-        if (stage.equals("gbuffers")) {
-            return GBUFFERS_TIMING_PREFIX + pass.name();
-        }
-        return stage;
+        TIMING_LABEL_CACHE.put(pass, label);
+        return label;
     }
 
     private void recordStageSpan(String label, int startQuery, int endQuery) {
@@ -7379,6 +7397,148 @@ public final class PackFrameExecutor implements AutoCloseable {
             sums.merge("deferred", delta, Long::sum);
         } else if (label.startsWith(GBUFFERS_TIMING_PREFIX)) {
             sums.merge("gbuffers", delta, Long::sum);
+        }
+    }
+
+    /**
+     * Primitive per-harvest accumulator for stage timings (next25 census rank 1):
+     * the old scratch was a {@code Map<String, Long>} cleared every frame, so every
+     * merge boxed its delta and result and every distinct label recreated its map
+     * entry (~1.7-2.2 KB/frame). This scratch keeps labels and primitive sums in
+     * parallel arrays that are reused across frames; boxing happens only in
+     * {@link #putAllInto(Map)}, once per distinct final label. The label count per
+     * harvest is bounded by the span count plus the three parent totals, so the
+     * linear scan is a handful of comparisons.
+     */
+    static final class StageTimingSums {
+        private String[] labels = new String[64];
+        private long[] values = new long[64];
+        private int count;
+
+        void clear() {
+            for (int i = 0; i < count; i++) {
+                labels[i] = null;
+            }
+            count = 0;
+        }
+
+        int size() {
+            return count;
+        }
+
+        String labelAt(int index) {
+            return labels[index];
+        }
+
+        private int indexOf(String label) {
+            for (int i = 0; i < count; i++) {
+                if (labels[i].equals(label)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private void addRaw(String label, long delta) {
+            int index = indexOf(label);
+            if (index >= 0) {
+                values[index] += delta;
+                return;
+            }
+            if (count == labels.length) {
+                labels = java.util.Arrays.copyOf(labels, labels.length * 2);
+                values = java.util.Arrays.copyOf(values, values.length * 2);
+            }
+            labels[count] = label;
+            values[count] = delta;
+            count++;
+        }
+
+        void add(String label, long delta) {
+            addRaw(label, delta);
+            if (label.startsWith(COMPOSITE_TIMING_PREFIX)) {
+                addRaw("composite", delta);
+            } else if (label.startsWith(DEFERRED_TIMING_PREFIX)) {
+                addRaw("deferred", delta);
+            } else if (label.startsWith(GBUFFERS_TIMING_PREFIX)) {
+                addRaw("gbuffers", delta);
+            }
+        }
+
+        boolean containsKey(String label) {
+            return indexOf(label) >= 0;
+        }
+
+        Long get(String label) {
+            int index = indexOf(label);
+            return index >= 0 ? Long.valueOf(values[index]) : null;
+        }
+
+        void put(String label, long value) {
+            int index = indexOf(label);
+            if (index >= 0) {
+                values[index] = value;
+            } else {
+                addRaw(label, value);
+            }
+        }
+
+        long getOrDefault(String label, long defaultValue) {
+            int index = indexOf(label);
+            return index >= 0 ? values[index] : defaultValue;
+        }
+
+        void putAllInto(Map<String, Long> target) {
+            for (int i = 0; i < count; i++) {
+                target.put(labels[i], Long.valueOf(values[i]));
+            }
+        }
+    }
+
+    static void mergeStageTiming(StageTimingSums sums, String label, long delta) {
+        if (sums == null) {
+            throw new NullPointerException("sums");
+        }
+        if (label == null) {
+            throw new NullPointerException("label");
+        }
+        sums.add(label, delta);
+    }
+
+    private void removePublishedPrefixedTimings(String prefix) {
+        int kept = 0;
+        for (int i = 0; i < publishedPrefixedCount; i++) {
+            String label = publishedPrefixedLabels[i];
+            if (label.startsWith(prefix)) {
+                stageTimingsNanos.remove(label);
+            } else {
+                publishedPrefixedLabels[kept++] = label;
+            }
+        }
+        for (int i = kept; i < publishedPrefixedCount; i++) {
+            publishedPrefixedLabels[i] = null;
+        }
+        publishedPrefixedCount = kept;
+    }
+
+    private void trackPublishedPrefixedTimings(StageTimingSums sums) {
+        for (int i = 0; i < sums.size(); i++) {
+            String label = sums.labelAt(i);
+            if (!label.startsWith(COMPOSITE_TIMING_PREFIX)
+                    && !label.startsWith(DEFERRED_TIMING_PREFIX)
+                    && !label.startsWith(GBUFFERS_TIMING_PREFIX)) {
+                continue;
+            }
+            boolean tracked = false;
+            for (int j = 0; j < publishedPrefixedCount; j++) {
+                if (publishedPrefixedLabels[j].equals(label)) {
+                    tracked = true;
+                    break;
+                }
+            }
+            if (!tracked && publishedPrefixedCount < publishedPrefixedLabels.length) {
+                publishedPrefixedLabels[publishedPrefixedCount++] = label;
+            }
         }
     }
 
@@ -7425,7 +7585,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (result != VK_SUCCESS && result != org.lwjgl.vulkan.VK10.VK_NOT_READY) {
                 return;
             }
-            Map<String, Long> sums = timingSumsScratch;
+            StageTimingSums sums = timingSumsScratch;
             sums.clear();
             for (int i = 0; i < spanCount; i++) {
                 int start = spanStarts[i] - slotBase;
@@ -7451,13 +7611,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             if (sums.containsKey("composite")) {
                 // Keep the total and all visible sub-spans from the same harvest.
-                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(COMPOSITE_TIMING_PREFIX));
+                removePublishedPrefixedTimings(COMPOSITE_TIMING_PREFIX);
             }
             if (sums.containsKey("deferred")) {
-                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(DEFERRED_TIMING_PREFIX));
+                removePublishedPrefixedTimings(DEFERRED_TIMING_PREFIX);
             }
             if (sums.containsKey("gbuffers")) {
-                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(GBUFFERS_TIMING_PREFIX));
+                removePublishedPrefixedTimings(GBUFFERS_TIMING_PREFIX);
             }
             if (pack.terrainPrograms().hasShadowPass()) {
                 // Judge the real span BEFORE the synthetic 0 below is inserted: a present "shadow"
@@ -7485,17 +7645,24 @@ public final class PackFrameExecutor implements AutoCloseable {
             // part. A stage absent from the harvest stays -1 (unmeasured); the shadow entry
             // above already carries a real 0 for reuse frames by the time this runs.
             long gpuFullscreen = -1L;
-            for (String stage : new String[] {"deferred", "composite", "final"}) {
-                Long stageNanos = sums.get(stage);
-                if (stageNanos != null) {
-                    gpuFullscreen = (gpuFullscreen < 0L ? 0L : gpuFullscreen) + stageNanos.longValue();
-                }
+            long deferredNanos = sums.getOrDefault("deferred", -1L);
+            if (deferredNanos >= 0L) {
+                gpuFullscreen = (gpuFullscreen < 0L ? 0L : gpuFullscreen) + deferredNanos;
+            }
+            long compositeNanos = sums.getOrDefault("composite", -1L);
+            if (compositeNanos >= 0L) {
+                gpuFullscreen = (gpuFullscreen < 0L ? 0L : gpuFullscreen) + compositeNanos;
+            }
+            long finalNanos = sums.getOrDefault("final", -1L);
+            if (finalNanos >= 0L) {
+                gpuFullscreen = (gpuFullscreen < 0L ? 0L : gpuFullscreen) + finalNanos;
             }
             org.soutalab.facet.vulkan.FrameTailTimings.notePackGpuTimings(
                     sums.getOrDefault("shadow", -1L),
                     sums.getOrDefault("gbuffers", -1L),
                     gpuFullscreen);
-            stageTimingsNanos.putAll(sums);
+            sums.putAllInto(stageTimingsNanos);
+            trackPublishedPrefixedTimings(sums);
             pendingSpanCounts[slot] = 0;
         }
     }
