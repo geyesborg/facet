@@ -46,10 +46,22 @@ public final class PackCommandBatch {
 
     public PackCommandBatch(long frameId, int frameSlot,
                             List<VkCommandBuffer> primaryBuffers, int spliceCount) {
+        this(frameId, frameSlot, primaryBuffers, spliceCount, false);
+    }
+
+    /**
+     * Ownership-taking form for {@link Builder#build()}: when {@code takeOwnership} is set the
+     * caller hands over its list and must never touch it again (the builder enforces this by
+     * going spent), so the defensive copy the public constructor performs can be skipped.
+     */
+    private PackCommandBatch(long frameId, int frameSlot,
+                             List<VkCommandBuffer> primaryBuffers, int spliceCount,
+                             boolean takeOwnership) {
         this.frameId = frameId;
         this.frameSlot = frameSlot;
         Objects.requireNonNull(primaryBuffers, "primaryBuffers");
-        this.primaryBuffers = Collections.unmodifiableList(new ArrayList<>(primaryBuffers));
+        this.primaryBuffers = Collections.unmodifiableList(
+                takeOwnership ? primaryBuffers : new ArrayList<>(primaryBuffers));
         this.spliceCount = Math.max(0, spliceCount);
     }
 
@@ -93,19 +105,28 @@ public final class PackCommandBatch {
         private final int frameSlot;
         private final List<VkCommandBuffer> buffers = new ArrayList<>(4);
         private int splices;
+        private boolean built;
 
         public Builder(long frameId, int frameSlot) {
             this.frameId = frameId;
             this.frameSlot = frameSlot;
         }
 
+        private void requireNotBuilt() {
+            if (built) {
+                throw new IllegalStateException("PackCommandBatch.Builder already built");
+            }
+        }
+
         public void appendEndedSegment(VkCommandBuffer endedSegment) {
+            requireNotBuilt();
             if (endedSegment != null) {
                 buffers.add(endedSegment);
             }
         }
 
         public void appendSplicedPair(VkCommandBuffer endedCurrent, VkCommandBuffer cachedPrimary) {
+            requireNotBuilt();
             if (endedCurrent != null) {
                 buffers.add(endedCurrent);
             }
@@ -123,8 +144,15 @@ public final class PackCommandBatch {
             return splices;
         }
 
+        /**
+         * Builds the batch by transferring ownership of the builder's list (no copy). The
+         * builder is single-use: after this call it is spent and any further append or build
+         * throws, so the transferred list can never be mutated through the builder.
+         */
         public PackCommandBatch build() {
-            return new PackCommandBatch(frameId, frameSlot, buffers, splices);
+            requireNotBuilt();
+            built = true;
+            return new PackCommandBatch(frameId, frameSlot, buffers, splices, true);
         }
     }
 }
