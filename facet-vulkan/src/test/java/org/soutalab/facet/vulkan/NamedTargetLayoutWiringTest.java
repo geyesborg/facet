@@ -63,14 +63,24 @@ class NamedTargetLayoutWiringTest {
     }
 
     @Test
-    void theCoordinatorCommitsTheRecordingWithTheForeignImageOne() throws IOException {
+    void theCoordinatorCommitsTheNamedRecordingInBookkeepingAndDefersTheForeignOneToTheFlush()
+            throws IOException {
+        // #1494 (LedgerCommitOrderContractTest): the foreign-image recording must NOT be
+        // committed in the submission bookkeeping - the frame submission only joins the
+        // deferred batch there, and committing ahead of the batch flush inverted commit
+        // order against queue order for the owned frame image. The named-target recording
+        // keeps its bookkeeping commit; the foreign one is committed by the batch flush.
         String coordinator = Files.readString(findRepoFile(MAIN + "FrameCoordinator.java"));
         String bookkeeping = methodSlice(coordinator, "private void facet$noteSubmissionBookkeeping(", 4000);
         int foreign = bookkeeping.indexOf("VulkanGlTexture.commitLayoutRecording(this.commandBuffer);");
         int named = bookkeeping.indexOf("this.funnel.targetRegistry.commitNamedTargetLayoutRecording(this.commandBuffer.address());");
-        assertTrue(foreign >= 0, "the foreign-image recording is committed in the submission bookkeeping");
-        assertTrue(named > foreign,
-                "the named-target recording is committed at the same acceptance point");
+        assertTrue(foreign < 0,
+                "the foreign-image recording is not committed in the submission bookkeeping (#1494)");
+        assertTrue(named >= 0,
+                "the named-target recording is committed in the submission bookkeeping");
+        String context = Files.readString(findRepoFile(MAIN + "VulkanContext.java"));
+        assertTrue(context.contains("VulkanGlTexture.commitLayoutRecording(entry.commandBuffer);"),
+                "the batch flush commits the foreign-image recordings in batch order");
     }
 
 

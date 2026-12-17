@@ -105,11 +105,14 @@ class PresentTransitionFoldContractTest {
                 "both owned entry points and the reclaim clear set the flag explicitly");
         assertEquals(2, count(context, "entry.externalBuffer = true;"),
                 "both external entry points (immediate and deferred pack batch) mark entries as borrowed");
-        // The flush's layout-recording commit/abandon loops skip external entries: their owner
-        // recorded the transitions itself, so there is no GL layout recording to settle.
+        // The flush's layout-recording ABANDON loop still skips external entries: their owner
+        // recorded the transitions itself, so there is no GL layout recording to drop. The
+        // COMMIT loop no longer skips them (#1494): coordinator splice buffers ride as
+        // external entries but carry a foreign-layout recording, and skipping theirs left
+        // the owned frame image's confirmed layout to be settled out of queue order.
         String flush = window(context, "public void facet$flushBatchedSubmits()", 6000);
-        assertEquals(2, count(flush, "entry.commandBuffer != null && !entry.externalBuffer"),
-                "both flush loops skip the layout-recording settle for external entries");
+        assertEquals(1, count(flush, "entry.commandBuffer != null && !entry.externalBuffer"),
+                "only the flush abandon loop skips the layout-recording settle for external entries");
     }
 
     /**

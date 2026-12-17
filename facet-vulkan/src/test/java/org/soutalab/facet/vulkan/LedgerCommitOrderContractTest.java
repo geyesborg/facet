@@ -48,25 +48,25 @@ class LedgerCommitOrderContractTest {
         try {
             // Queue order: the one-shot recording moves the image to SHADER_READ_ONLY first,
             // the frame recording moves it back to COLOR_ATTACHMENT second.
-            VulkanGlTexture.beginLayoutRecording(oneShotCmd, "commit-order contract one-shot");
-            VulkanGlTexture.noteExternalForeignLayout(oneShotCmd, image,
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            VulkanGlTexture.beginLayoutRecording(frameCmd, "commit-order contract frame");
-            VulkanGlTexture.noteExternalForeignLayout(frameCmd, image,
-                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            VulkanForeignLayoutLedger.beginLayoutRecording(oneShotCmd, "commit-order contract one-shot");
+            VulkanForeignLayoutLedger.noteForeignTransition(oneShotCmd, image,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VulkanForeignLayoutLedger.beginLayoutRecording(frameCmd, "commit-order contract frame");
+            VulkanForeignLayoutLedger.noteForeignTransition(frameCmd, image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 
             // The old shape committed the frame recording at queue time and the one-shot at
             // flush time: the ledger would end at SHADER_READ_ONLY_OPTIMAL although the queue
             // left the image in COLOR_ATTACHMENT_OPTIMAL. Committing in queue order - the
             // batch flush's order - ends at the executed layout.
-            VulkanGlTexture.commitLayoutRecording(oneShotCmd);
-            VulkanGlTexture.commitLayoutRecording(frameCmd);
+            VulkanForeignLayoutLedger.commitLayoutRecording(oneShotCmd);
+            VulkanForeignLayoutLedger.commitLayoutRecording(frameCmd);
             assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                    VulkanGlTexture.foreignLayoutOf(image),
+                    VulkanForeignLayoutLedger.foreignLayoutOf(image),
                     "confirmed must follow commit order, so commits must happen in queue order");
         } finally {
-            VulkanGlTexture.abandonLayoutRecording(oneShotCmd, "contract cleanup");
-            VulkanGlTexture.abandonLayoutRecording(frameCmd, "contract cleanup");
+            VulkanForeignLayoutLedger.abandonLayoutRecording(oneShotCmd, "contract cleanup");
+            VulkanForeignLayoutLedger.abandonLayoutRecording(frameCmd, "contract cleanup");
         }
     }
 
