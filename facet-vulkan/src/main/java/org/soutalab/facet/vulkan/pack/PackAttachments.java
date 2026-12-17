@@ -125,6 +125,7 @@ final class PackAttachments implements AutoCloseable {
          */
         private ActiveRenderTargets.RenderTargetView cachedClearView;
         private ActiveRenderTargets.RenderTargetView cachedLoadView;
+        private ActiveRenderTargets.RenderTargetView cachedDontCareView;
 
         /** The attachment view of this image with the given format and load choice, cached per image. */
         ActiveRenderTargets.RenderTargetView attachmentView(int format, boolean clear) {
@@ -140,6 +141,29 @@ final class PackAttachments implements AutoCloseable {
                 } else {
                     cachedLoadView = cached;
                 }
+            }
+            return cached;
+        }
+
+        /**
+         * The {@code DONT_CARE}-load variant of this image's attachment view (#1822):
+         * the load-op-only rewrite the fullscreen optimizers apply to a view is a pure
+         * function of (view handle, format, store op), so the result is cached per image
+         * exactly like {@link #attachmentView} - the handle check makes a stale entry
+         * unreachable, because a (re)bound or destroyed image presents a different handle
+         * and rebuilds instead of returning it.
+         */
+        ActiveRenderTargets.RenderTargetView dontCareView(
+                int format, ActiveRenderTargets.StoreOp storeOp) {
+            ActiveRenderTargets.RenderTargetView cached = cachedDontCareView;
+            if (cached == null || cached.imageViewHandle() != view
+                    || cached.format() != format || cached.storeOp() != storeOp) {
+                cached = new ActiveRenderTargets.RenderTargetView(
+                        view,
+                        format,
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        storeOp);
+                cachedDontCareView = cached;
             }
             return cached;
         }
@@ -1307,6 +1331,33 @@ final class PackAttachments implements AutoCloseable {
     /** The attachment image view on the read side of a target (used by Lane 4 Tier 1 compose). */
     long readAttachmentView(String name) {
         return readTarget(name).read().view;
+    }
+
+    /**
+     * The cached {@code DONT_CARE}-load variant of the named target's current attachment
+     * view (#1822), for the fullscreen optimizers' load-op-only rewrite. {@code alternate}
+     * selects the same image {@link #activeTargets} built {@code current} from (the write
+     * side of a ping-pong pair when the pass flips the target, the read side otherwise).
+     * Returns {@code null} when the name is unknown or the image behind the name no longer
+     * presents {@code current}'s handle - the caller then falls back to allocating the
+     * rewritten view, so a lookup miss is never a behaviour change.
+     */
+    ActiveRenderTargets.RenderTargetView dontCareAttachmentView(
+            String name, boolean alternate, ActiveRenderTargets.RenderTargetView current) {
+        Target target = targets.get(name);
+        if (target == null) {
+            return null;
+        }
+        return dontCareViewFor(alternate ? target.write() : target.read(), current);
+    }
+
+    /** The per-image cached rewrite behind {@link #dontCareAttachmentView}, split out device-free. */
+    static ActiveRenderTargets.RenderTargetView dontCareViewFor(
+            TargetImage image, ActiveRenderTargets.RenderTargetView current) {
+        if (image == null || current == null || image.view != current.imageViewHandle()) {
+            return null;
+        }
+        return image.dontCareView(current.format(), current.storeOp());
     }
 
     /**
