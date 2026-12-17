@@ -3087,12 +3087,18 @@ public final class VulkanContext {
             throw (LinkageError) submitError;
         }
         // The queue accepted every entry in this batch, so each entry's recorded layout transitions are fact
-        // now. Frame-slot entries were already committed by the coordinator's submission bookkeeping and a
-        // second commit is a no-op; one-shot entries queued through facet$submitDeferred are committed here,
-        // at the one point their submission is known accepted (their recording was opened in beginCommands).
+        // now - and they are committed here, in batch order, for EVERY entry: frame-slot entries, one-shot
+        // entries queued through facet$submitDeferred, and external entries alike. #1494: the coordinator
+        // used to commit frame and splice recordings at queue time, ahead of this flush, so a one-shot
+        // entry queued earlier in the batch but committed here landed its transitions after the frame's in
+        // the ledger while the queue executed it before them - the confirmed layout then mirrored the
+        // real one and the next barrier on the owned frame image declared a stale oldLayout
+        // (VUID-VkImageMemoryBarrier-oldLayout-01197, in both directions at pause open). A true external
+        // entry (S5-D1) carries no GL layout recording - its owner recorded the transitions itself - so
+        // committing it here is a no-op; the coordinator's splice buffers ride as external entries but DO
+        // carry a recording, and this loop is the one place theirs is committed in queue order.
         for (DeferredSubmit entry : entries) {
-            // External entries (S5-D1) are skipped for the same reason as on the failure path above.
-            if (entry.commandBuffer != null && !entry.externalBuffer) {
+            if (entry.commandBuffer != null) {
                 VulkanGlTexture.commitLayoutRecording(entry.commandBuffer);
             }
         }
@@ -3283,7 +3289,7 @@ public final class VulkanContext {
             }
         }
         for (DeferredSubmit entry : entries) {
-            if (entry.commandBuffer != null && !entry.externalBuffer) {
+            if (entry.commandBuffer != null) {
                 VulkanGlTexture.commitLayoutRecording(entry.commandBuffer);
             }
         }
@@ -3292,6 +3298,8 @@ public final class VulkanContext {
             flushHook.run();
         }
         final long batchTimelineValue = batch.timelineValue;
+        // (the commit loop above covers every entry, external ones included - see
+        // facet$flushBatchedSubmits for the #1494 ordering rule)
         submitter.enqueue(batch, entries, swapchainHandle, borrowed, renderFinished);
         submitHiZReduction(reduction, batchTimelineValue);
     }
@@ -3333,7 +3341,7 @@ public final class VulkanContext {
                 }
             }
             for (DeferredSubmit entry : entries) {
-                if (entry.commandBuffer != null && !entry.externalBuffer) {
+                if (entry.commandBuffer != null) {
                     VulkanGlTexture.commitLayoutRecording(entry.commandBuffer);
                 }
             }
