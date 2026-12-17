@@ -71,7 +71,7 @@ class Lane1DynamicRenderingContractTest {
     @DisplayName("Lane1TerrainFrontend pipelines use VkPipelineRenderingCreateInfo keyed by attachment formats")
     void frontendPipelinesUsePipelineRenderingCreateInfo() throws IOException {
         String source = read(FRONTEND);
-        assertTrue(source.contains("private record PipelineKey(int colorFormat, int depthFormat, int kindOrdinal, boolean general,"),
+        assertTrue(source.contains("PipelineKey(int colorFormat, int depthFormat, int kindOrdinal, boolean general,"),
                 "Lane 1 pipeline cache must key on (colorFormat, depthFormat, kindOrdinal, general, ...)");
         assertTrue(source.contains("VkPipelineRenderingCreateInfo"),
                 "Lane 1 pipelines must declare attachment formats via VkPipelineRenderingCreateInfo");

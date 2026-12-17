@@ -699,6 +699,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final Map<Long, Long> shaderModules = new HashMap<>();
     private final Map<PipelineKey, Long> pipelines = new HashMap<>();
 
+    /** The one reusable shell stream handed to the draw stage by {@link #recordPass}. */
+    private final ShellStream shellStream = new ShellStream();
+
     private TerrainSectionStore descStore;
 
     // Per-frame state, written by prepareFrame and consumed by recordPass / push constants.
@@ -840,9 +843,72 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final java.util.concurrent.atomic.AtomicInteger refusedCap =
             new java.util.concurrent.atomic.AtomicInteger();
 
-    private record PipelineKey(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
-                               boolean reversedDepth, boolean noDynLight) {
+    /**
+     * Pipeline cache key (#1822 next30). Mutable on purpose: {@code pipelineFor}
+     * probes the cache through the single reusable {@link #pipelineLookup}
+     * instance and allocates a {@link #copy()} only on a cache miss (an actual
+     * pipeline creation), so the steady-state bind path allocates no key at
+     * all. Stored copies are never mutated after insertion. Same seat shape as
+     * {@code VulkanDirectGlSink}'s PipelineKey.
+     */
+    private static final class PipelineKey {
+        private int colorFormat;
+        private int depthFormat;
+        private int kindOrdinal;
+        private boolean general;
+        private boolean reversedDepth;
+        private boolean noDynLight;
+
+        PipelineKey(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
+                    boolean reversedDepth, boolean noDynLight) {
+            set(colorFormat, depthFormat, kindOrdinal, general, reversedDepth, noDynLight);
+        }
+
+        void set(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
+                 boolean reversedDepth, boolean noDynLight) {
+            this.colorFormat = colorFormat;
+            this.depthFormat = depthFormat;
+            this.kindOrdinal = kindOrdinal;
+            this.general = general;
+            this.reversedDepth = reversedDepth;
+            this.noDynLight = noDynLight;
+        }
+
+        PipelineKey copy() {
+            return new PipelineKey(colorFormat, depthFormat, kindOrdinal, general,
+                    reversedDepth, noDynLight);
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof PipelineKey other)) {
+                return false;
+            }
+            return colorFormat == other.colorFormat
+                    && depthFormat == other.depthFormat
+                    && kindOrdinal == other.kindOrdinal
+                    && general == other.general
+                    && reversedDepth == other.reversedDepth
+                    && noDynLight == other.noDynLight;
+        }
+
+        @Override
+        public int hashCode() {
+            int h = colorFormat;
+            h = 31 * h + depthFormat;
+            h = 31 * h + kindOrdinal;
+            h = 31 * h + (general ? 1 : 0);
+            h = 31 * h + (reversedDepth ? 1 : 0);
+            h = 31 * h + (noDynLight ? 1 : 0);
+            return h;
+        }
     }
+
+    /** Reusable probe key for {@link #pipelineFor}; never stored in the map. */
+    private final PipelineKey pipelineLookup = new PipelineKey(0, 0, 0, false, false, false);
 
     public Lane1TerrainFrontend(VulkanContext context) {
         this.context = context;
@@ -1899,7 +1965,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
             }
         }
-        ShellStream stream = new ShellStream(commandBuffer, colorFormat, depthFormat, slot, kindOrdinal);
+        // #1822 next30: one reusable ShellStream per frontend. recordPass is
+        // synchronized and the draw stage consumes the stream synchronously
+        // inside this call (nothing retains it past the return), so reuse
+        // cannot observe a stale pass; reset() re-arms every field.
+        ShellStream stream = shellStream.reset(commandBuffer, colorFormat, depthFormat, slot, kindOrdinal);
         if (kind.isMain() && drawStage.indirectArmed(frameId)
                 && indirectSlot == slot && indirectCommandBuffer == commandBuffer.address()) {
             drawStage.recordTerrainPassIndirect(stream, kind, axisProgramFor(kindOrdinal), null);
@@ -5094,20 +5164,31 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     /** A command stream whose rendering bracket is a no-op: the backend's shell owns the pass. */
     private final class ShellStream implements VulkanCommandStream {
-        private final VkCommandBuffer commandBuffer;
-        private final int colorFormat;
-        private final int depthFormat;
-        private final int slot;
-        private final int kindOrdinal;
+        private VkCommandBuffer commandBuffer;
+        private int colorFormat;
+        private int depthFormat;
+        private int slot;
+        private int kindOrdinal;
         /** The program this stream most recently bound in full; see the dedupe in {@link #bindTerrainProgram}. */
         private TerrainStageProgram boundProgram;
 
-        ShellStream(VkCommandBuffer commandBuffer, int colorFormat, int depthFormat, int slot, int kindOrdinal) {
+        ShellStream() {
+        }
+
+        /**
+         * Re-arms this stream for one pass (#1822 next30). {@code boundProgram}
+         * resets with the pass: the bind dedupe it feeds must never outlive
+         * the pass, exactly as with the fresh instance this replaces.
+         */
+        ShellStream reset(VkCommandBuffer commandBuffer, int colorFormat, int depthFormat,
+                          int slot, int kindOrdinal) {
             this.commandBuffer = commandBuffer;
             this.colorFormat = colorFormat;
             this.depthFormat = depthFormat;
             this.slot = slot;
             this.kindOrdinal = kindOrdinal;
+            this.boundProgram = null;
+            return this;
         }
 
         VkCommandBuffer commandBuffer() {
@@ -5563,11 +5644,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         boolean noDynLight = program == axisNoLightPrograms[kindOrdinal]
                 || program == generalNoLightPrograms[kindOrdinal];
-        PipelineKey key = new PipelineKey(colorFormat, depthFormat, kindOrdinal, general, reversedDepth, noDynLight);
-        Long cached = pipelines.get(key);
+        pipelineLookup.set(colorFormat, depthFormat, kindOrdinal, general, reversedDepth, noDynLight);
+        Long cached = pipelines.get(pipelineLookup);
         if (cached != null) {
             return cached;
         }
+        PipelineKey key = pipelineLookup.copy();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
             stages.get(0)
