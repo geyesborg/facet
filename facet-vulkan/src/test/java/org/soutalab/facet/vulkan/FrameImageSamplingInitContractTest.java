@@ -145,6 +145,18 @@ class FrameImageSamplingInitContractTest {
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
+    // Factory route ordering is the contract. The decision table above covers the live guard.
+    @Test
+    void bootstrapPrecedesEscapeToAnyFrameRecorder() throws IOException {
+        String source = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GllessFrameTarget.java"));
+        int create = source.indexOf("GllessFrameTarget target = new GllessFrameTarget(");
+        int ready = source.indexOf("target.colorView = color.view;", create);
+        int submit = source.indexOf("target.initializeFrameImageForSampling();", create);
+        int escape = source.indexOf("return target;", create);
+        assertTrue(create >= 0 && ready > create && submit > ready && escape > submit);
+    }
+
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);
         if (Files.exists(direct)) {
