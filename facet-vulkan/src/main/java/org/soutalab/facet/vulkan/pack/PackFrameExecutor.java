@@ -3900,6 +3900,53 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Per-swapchain-image cache of the {@code DONT_CARE}-load colour view the
+     * swapchain optimizer rewrites to (#1822). The rewritten view is a pure
+     * function of (image view handle, format, store op), and a swapchain has
+     * only a handful of images, so a tiny linear-scan table serves every
+     * rewritten final pass the same instance instead of allocating a new
+     * 32 B {@code RenderTargetView} per pass - the same per-image caching
+     * pattern as {@code PackAttachments.TargetImage.dontCareView}, without a
+     * boxed-key map lookup on the frame path. A handle re-presented with a
+     * different format or store op rebuilds its slot, so a stale entry is
+     * never returned.
+     */
+    static final class SwapchainDontCareViewCache {
+        private static final int CAPACITY = 8;
+        private final long[] handles = new long[CAPACITY];
+        private final ActiveRenderTargets.RenderTargetView[] views =
+                new ActiveRenderTargets.RenderTargetView[CAPACITY];
+        private int size;
+
+        ActiveRenderTargets.RenderTargetView dontCareView(
+                ActiveRenderTargets.RenderTargetView current) {
+            long handle = current.imageViewHandle();
+            for (int i = 0; i < size; i++) {
+                if (handles[i] == handle) {
+                    ActiveRenderTargets.RenderTargetView cached = views[i];
+                    if (cached.format() == current.format()
+                            && cached.storeOp() == current.storeOp()) {
+                        return cached;
+                    }
+                    cached = new ActiveRenderTargets.RenderTargetView(handle, current.format(),
+                            ActiveRenderTargets.LoadOp.DONT_CARE, current.storeOp());
+                    views[i] = cached;
+                    return cached;
+                }
+            }
+            ActiveRenderTargets.RenderTargetView created =
+                    new ActiveRenderTargets.RenderTargetView(handle, current.format(),
+                            ActiveRenderTargets.LoadOp.DONT_CARE, current.storeOp());
+            if (size < CAPACITY) {
+                handles[size] = handle;
+                views[size] = created;
+                size++;
+            }
+            return created;
+        }
+    }
+
+    /**
      * Rewrites {@code FinalPass} swapchain colour attachment {@code LoadOp} to
      * {@code DONT_CARE} when the pass is full-viewport, opaque (blending off, full RGBA
      * write mask), and its fragment shader has no discard. Never nulls the image view or
@@ -3910,6 +3957,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             BlendStateSpec blendSpec,
             boolean fullViewport,
             boolean fragmentHasDiscard) {
+        return optimizeSwapchainColorTargets(swapchain, blendSpec, fullViewport,
+                fragmentHasDiscard, null);
+    }
+
+    static ActiveRenderTargets optimizeSwapchainColorTargets(
+            ActiveRenderTargets swapchain,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard,
+            SwapchainDontCareViewCache dontCareViews) {
         if (swapchain == null || !fullViewport || fragmentHasDiscard) {
             return swapchain;
         }
@@ -3935,9 +3992,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (updated == null) {
                     updated = new ArrayList<>(origColors);
                 }
-                updated.set(colorIdx, new ActiveRenderTargets.RenderTargetView(
-                        view.imageViewHandle(), view.format(),
-                        ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
+                updated.set(colorIdx, dontCareViews != null
+                        ? dontCareViews.dontCareView(view)
+                        : new ActiveRenderTargets.RenderTargetView(
+                                view.imageViewHandle(), view.format(),
+                                ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
             }
         }
         if (updated == null) {
@@ -4122,6 +4181,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     static final String READ_ONLY_DEPTH_EARLY_Z_PROBE = "facet.pack.readOnlyDepthEarlyZ";
 
     private final Map<String, String> earlyZDepthTargetCache = new HashMap<>();
+    private final SwapchainDontCareViewCache swapchainDontCareViews =
+            new SwapchainDontCareViewCache();
     private final Map<String, Boolean> fragCoordZReadCache = new HashMap<>();
 
     /**
@@ -4602,7 +4663,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean hasDiscard = info == null || info.fragmentHasDiscard;
             boolean fullViewport = viewport == null || viewport.isFull();
             transitionProgramInputs(cmd, key);
-            targets = optimizeSwapchainColorTargets(swapchain, blendSpec, fullViewport, hasDiscard);
+            targets = optimizeSwapchainColorTargets(swapchain, blendSpec, fullViewport, hasDiscard,
+                    swapchainDontCareViews);
         } else {
             targets = attachments.activeTargets(outputs, true, flipTargets);
             boolean fullViewport = viewport == null || viewport.isFull();
