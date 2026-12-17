@@ -1,0 +1,120 @@
+package org.soutalab.facet.vulkan;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+/**
+ * Regression contracts for the #1494 follow-up diagnostics (facet-2082follow-1217).
+ * <p>
+ * The facet-2082leg-1217 acceptance leg (main tip {@code 78ab4c609}, which already contains
+ * PR #1941's corroboration gate and PR #1946's queue-order commit) still recorded one
+ * {@code FACET_OWNED_LAYOUT_RECONCILE_REJECTED} (ledgerWas=2, owner=5) followed by two
+ * VUID-VkImageMemoryBarrier-oldLayout-01197 errors in opposite directions on the owned frame
+ * image. The first validation error is the discriminator PR #1941's seat cannot explain: the
+ * barrier after the rejection declared COLOR_ATTACHMENT_OPTIMAL while the validation layer's
+ * previous known layout was SHADER_READ_ONLY_OPTIMAL, so the owner's advance to
+ * SHADER_READ_ONLY_OPTIMAL had in fact executed on the queue and the ledger's confirmed fact -
+ * not the owner record - was the stale one. The corroboration gate cannot tell that seat apart
+ * from PR #1941's abandoned recording (whose move never executed), because by reconcile time
+ * neither leaves an open pending note.
+ * <p>
+ * The ledger therefore keeps two pieces of commit/drop history per image -
+ * {@link VulkanForeignLayoutLedger#facet$everCommittedLayout} and
+ * {@link VulkanForeignLayoutLedger#facet$lastDroppedLayout} - and prints them on the rejection
+ * line, so the next leg's rejection says which seat it hit: {@code ownerEverCommitted=true}
+ * means the owner's move reached the queue and the confirmed fact was lost or overtaken
+ * afterwards; {@code ownerEverCommitted=false} with {@code lastDropped=<owner layout>} is
+ * PR #1941's abandoned-recording seat. The behavioural tests below execute the production
+ * ledger path device-free and judge by return values and ledger state.
+ */
+class OwnedFrameReconcileDiagnosticsContractTest {
+
+    @Test
+    void committedHistorySurvivesAStaleCommitOvertake() {
+        long image = 0x12082101L;
+        long cmdA = 0x120821A1L;
+        long cmdB = 0x120821B1L;
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        // Recording A carries the owner's advance to SHADER_READ_ONLY_OPTIMAL.
+        VulkanGlTexture.beginLayoutRecording(cmdA, "owner advance");
+        VulkanGlTexture.noteExternalForeignLayout(cmdA, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        // Recording B, opened independently, chains through SHADER_READ_ONLY_OPTIMAL back to
+        // COLOR_ATTACHMENT_OPTIMAL (two barriers, net effect COLOR_ATTACHMENT_OPTIMAL).
+        VulkanGlTexture.beginLayoutRecording(cmdB, "stale chain");
+        VulkanGlTexture.noteExternalForeignLayout(cmdB, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VulkanGlTexture.noteExternalForeignLayout(cmdB, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+        VulkanGlTexture.commitLayoutRecording(cmdA);
+        assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VulkanGlTexture.foreignLayoutOf(image),
+                "committing the owner's advance moves the confirmed fact");
+        assertTrue(VulkanForeignLayoutLedger.facet$everCommittedLayout(image,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                "the commit history remembers the owner's advance reached the queue");
+
+        VulkanGlTexture.commitLayoutRecording(cmdB);
+        assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VulkanGlTexture.foreignLayoutOf(image),
+                "a later commit of the stale recording overtakes the confirmed fact - the 2082 seat shape");
+        assertTrue(VulkanForeignLayoutLedger.facet$everCommittedLayout(image,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                "the overtake does not erase the evidence that the advance was once committed");
+        assertEquals(-1, VulkanForeignLayoutLedger.facet$lastDroppedLayout(image),
+                "nothing was dropped in this sequence");
+    }
+
+    @Test
+    void droppedHistoryRecordsAnAbandonedTargetThatWasNeverCommitted() {
+        long image = 0x12082102L;
+        long cmd = 0x120821C1L;
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VulkanGlTexture.beginLayoutRecording(cmd, "materialize recording");
+        VulkanGlTexture.noteExternalForeignLayout(cmd, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        // Re-opening a recording on the same handle abandons the previous one (PR #1941's seat).
+        VulkanGlTexture.beginLayoutRecording(cmd, "next recording");
+
+        assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VulkanForeignLayoutLedger.facet$lastDroppedLayout(image),
+                "the dropped pending target is recorded for the rejection line");
+        assertFalse(VulkanForeignLayoutLedger.facet$everCommittedLayout(image,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                "an abandoned advance was never committed, unlike the 2082 seat");
+        assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VulkanGlTexture.foreignLayoutOf(image),
+                "the confirmed fact is untouched by the drop");
+    }
+
+    @Test
+    void rejectionAfterAnOvertakenCommitKeepsTheExecutedAdvanceVisible() {
+        long image = 0x12082103L;
+        long cmdA = 0x120821A3L;
+        long cmdB = 0x120821B3L;
+        AtomicInteger ownerLayout = new AtomicInteger(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VulkanGlTexture.beginLayoutRecording(cmdA, "owner advance");
+        VulkanGlTexture.noteExternalForeignLayout(cmdA, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VulkanGlTexture.beginLayoutRecording(cmdB, "stale chain");
+        VulkanGlTexture.noteExternalForeignLayout(cmdB, image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        VulkanGlTexture.noteExternalForeignLayout(cmdB, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VulkanGlTexture.commitLayoutRecording(cmdA);
+        VulkanGlTexture.commitLayoutRecording(cmdB);
+
+        VulkanForeignLayoutLedger.registerOwnedFrameImage(image, ownerLayout::get);
+        try {
+            boolean changed = VulkanGlTexture.reconcileOwnedFrameFromOwner(image);
+            assertFalse(changed,
+                    "with no open recording left, the gate still rejects - the diagnostics, not the "
+                            + "verdict, are what this change adds");
+            assertTrue(VulkanForeignLayoutLedger.facet$everCommittedLayout(image,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                    "but the rejection now carries proof the owner's advance was once committed, "
+                            + "so the next leg can tell the overtake seat from PR #1941's abandon seat");
+        } finally {
+            VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
+        }
+    }
+}
