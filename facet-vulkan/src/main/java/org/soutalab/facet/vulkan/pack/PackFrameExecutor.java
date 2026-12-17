@@ -583,6 +583,25 @@ public final class PackFrameExecutor implements AutoCloseable {
             .m22(0.5f).m32(0.5f);
     private final org.joml.Matrix4f packViewProjScratch = new org.joml.Matrix4f();
     private final float[] packViewProjArr = new float[16];
+
+    /**
+     * Computes the pack main view-projection ({@code VK_Z_REMAP * projection * modelView})
+     * into caller-owned scratch: {@code scratchMatrix} receives the product and {@code out}
+     * (length 16) receives its elements. Allocates nothing; the consumer of {@code out}
+     * must copy synchronously and must not retain the array (the terrain frontend's
+     * {@code prepareMainViewProj} consumer array-copies it in place). Shared by the
+     * synchronous execute path and the per-frame snapshot capture path (#1822), which
+     * previously allocated a fresh {@code Matrix4f} and {@code float[16]} every frame.
+     *
+     * @return {@code out}
+     */
+    static float[] computePackMainViewProj(org.joml.Matrix4f projection,
+                                           org.joml.Matrix4f modelView,
+                                           org.joml.Matrix4f scratchMatrix,
+                                           float[] out) {
+        VK_Z_REMAP.mul(projection, scratchMatrix).mul(modelView).get(out);
+        return out;
+    }
     /** S-4 shadow map reuse controller and scratch buffers for matrix save/restore on reuse frames. */
     private final ShadowMapReuseController shadowReuse;
     /** Frames with a shadow decision so far; drives the FACET_SHADOW_CACHE summary cadence. */
@@ -1599,10 +1618,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean shadowGpuIndirectArmed = false;
             if (env != null) {
                 driver.prepareMainView(env.mainCamera(), env.mainFrustum(), frameId);
-                float[] mainViewProj = new float[16];
-                VK_Z_REMAP.mul(pack.frameState().gbufferProjection, new org.joml.Matrix4f())
-                        .mul(pack.frameState().gbufferModelView)
-                        .get(mainViewProj);
+                float[] mainViewProj = computePackMainViewProj(
+                        pack.frameState().gbufferProjection, pack.frameState().gbufferModelView,
+                        packViewProjScratch, packViewProjArr);
                 driver.prepareMainViewProj(mainViewProj);
                 driver.supplyFrameDescriptors(frameSlot);
                 boolean hasShadowView = env.shadowCamera() != null && env.shadowFrustum() != null;
@@ -1904,9 +1922,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.vulkan.FramePassTimings.end("packUniforms");
         org.soutalab.facet.vulkan.FramePassTimings.begin("packPrepView");
         activeTerrain.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
-        VK_Z_REMAP.mul(frameState().gbufferProjection, packViewProjScratch)
-                .mul(frameState().gbufferModelView)
-                .get(packViewProjArr);
+        computePackMainViewProj(frameState().gbufferProjection, frameState().gbufferModelView,
+                packViewProjScratch, packViewProjArr);
         activeTerrain.prepareMainViewProj(packViewProjArr);
         org.soutalab.facet.core.lod.PackLodDriver activeLod = this.lodDriver;
         if (activeLod != null && activeLod.isLodActive()) {
