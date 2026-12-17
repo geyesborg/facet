@@ -48,7 +48,9 @@ class PackCacheHitSideEffectsContractTest {
     @DisplayName("K-12: material resolution sets its own resolving program key")
     void materialResolutionSetsItsOwnKey() throws IOException {
         String body = methodBody(read(EXECUTOR),
-                "private List<PackDescriptorManager.Write> resolveMaterialWrites(");
+                "private List<PackDescriptorManager.Write> resolveMaterialWrites(\n"
+                + "            String programKey, PackFrameEnvironment env,\n"
+                + "            long drawImageView, long drawSampler, boolean hasDrawTexture) {");
         assertTrue(body.contains("resolvingProgramKey = programKey;"),
                 "resolveMaterialWrites names its own program at the LOD seat");
     }
@@ -79,7 +81,9 @@ class PackCacheHitSideEffectsContractTest {
     @DisplayName("K-13: material resolution never feeds the frame-set capture")
     void materialResolutionDisarmsCapture() throws IOException {
         String body = methodBody(read(EXECUTOR),
-                "private List<PackDescriptorManager.Write> resolveMaterialWrites(");
+                "private List<PackDescriptorManager.Write> resolveMaterialWrites(\n"
+                + "            String programKey, PackFrameEnvironment env,\n"
+                + "            long drawImageView, long drawSampler, boolean hasDrawTexture) {");
         assertTrue(body.contains("capturingFallbacks = false;"),
                 "material notes are live per call and must not be replayed");
     }
