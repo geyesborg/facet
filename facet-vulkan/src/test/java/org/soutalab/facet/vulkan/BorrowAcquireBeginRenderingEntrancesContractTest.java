@@ -68,6 +68,24 @@ class BorrowAcquireBeginRenderingEntrancesContractTest {
     }
 
     @Test
+    void hudCacheCompositeRecordsBorrowAcquireAheadOfItsBegin() throws IOException {
+        // The residue measured after PR #1950 (facet-1950accept2-1217 leg, 10 hits):
+        // the composite funnel records no transition of its destination view, so a
+        // caller whose acquire landed in another buffer of the frame left the
+        // borrowed image at PRESENT_SRC_KHR for this begin.
+        String source = source("HudCacheCompositePass.java");
+        assertAcquireAheadOfBegin(source, "vkCmdBeginRendering(cmd, rendering);",
+                "HudCacheCompositePass.recordInto");
+    }
+
+    @Test
+    void maskedClearDrawRecordsBorrowAcquireAheadOfItsColorBegin() throws IOException {
+        String source = source("MaskedClearDraw.java");
+        assertAcquireAheadOfBegin(source, "vkCmdBeginRendering(cmd, rendering);",
+                "MaskedClearDraw.recordDynamic");
+    }
+
+    @Test
     void lane2SpliceResumesRecordBorrowAcquireAheadOfTheirBegins() throws IOException {
         String source = source("Lane2ImmediateRecorder.java");
         assertAcquireAheadOfBegin(source, "VK13.vkCmdBeginRendering(this.frame.commandBuffer, resume)",

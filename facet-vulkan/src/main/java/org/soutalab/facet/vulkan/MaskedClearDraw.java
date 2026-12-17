@@ -300,6 +300,18 @@ final class MaskedClearDraw {
                         .extent(org.lwjgl.vulkan.VkExtent2D.calloc(stack).set(width, height)))
                 .layerCount(1)
                 .pColorAttachments(attachments);
+        // Issue #1879, the 09592 residue after PR #1950: a masked clear that declares
+        // COLOR_ATTACHMENT_OPTIMAL over the borrowed present view must carry the
+        // present-borrow acquire in this very buffer first, exactly as PR #1950's
+        // funnels do. The GENERAL seats are untouched: the acquire would move the
+        // image to the render layout, which a GENERAL begin does not declare. The
+        // helper is view-guarded, so owned views never touch the borrow.
+        if (imageLayout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+            for (long colorView : colorViews) {
+                org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                        cmd, colorView);
+            }
+        }
         vkCmdBeginRendering(cmd, rendering);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         setViewportAndScissor(cmd, stack, 0, 0, width, height);
