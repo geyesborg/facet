@@ -40,7 +40,8 @@ class ImmediateCurrentColorFormatContractTest {
             VulkanImmediateFormats.POSITION,
             VulkanImmediateFormats.POSITION_TEX_NORMAL,
             VulkanImmediateFormats.POSITION_NORMAL,
-            VulkanImmediateFormats.POSITION_TEX_NORMAL_FLOAT);
+            VulkanImmediateFormats.POSITION_TEX_NORMAL_FLOAT,
+            VulkanImmediateFormats.COMBINE4);
 
     @Test
     void colorlessAndItemFormatsUseCurrentColor() {
@@ -59,7 +60,6 @@ class ImmediateCurrentColorFormatContractTest {
         assertFalse(VulkanImmediateFormats.usesCurrentColor(VulkanImmediateFormats.PARTICLE));
         assertFalse(VulkanImmediateFormats.usesCurrentColor(VulkanImmediateFormats.POSITION_TEX_COLOR_NORMAL));
         assertFalse(VulkanImmediateFormats.usesCurrentColor(VulkanImmediateFormats.POSITION_COLOR_TEXGEN));
-        assertFalse(VulkanImmediateFormats.usesCurrentColor(VulkanImmediateFormats.COMBINE4));
     }
 
     @Test
