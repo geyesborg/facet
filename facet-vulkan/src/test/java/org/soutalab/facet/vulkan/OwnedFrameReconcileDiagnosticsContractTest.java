@@ -89,6 +89,43 @@ class OwnedFrameReconcileDiagnosticsContractTest {
     }
 
     @Test
+    void journalSeparatesTheReplacedPendingSeatFromTheUnnotedOwnerWrite() {
+        long image = 0x12082104L;
+        long cmd = 0x120821D1L;
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VulkanForeignLayoutLedger.registerOwnedFrameImage(image,
+                () -> VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        try {
+            // One recording: the owner's advance to SHADER_READ_ONLY_OPTIMAL is noted, then a
+            // later transition in the SAME recording replaces the pending entry, and the commit
+            // applies (and remembers) only the final target. This reproduces the q-2101 leg's
+            // exact signature - ownerEverCommitted=false, lastDropped=-1, confirmed=2, owner=5 -
+            // which the two history counters alone cannot tell apart from an owner write that
+            // never reached the ledger at all.
+            VulkanGlTexture.beginLayoutRecording(cmd, "materialize then re-attach");
+            VulkanGlTexture.noteExternalForeignLayout(cmd, image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            VulkanGlTexture.noteExternalForeignLayout(cmd, image,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            VulkanGlTexture.commitLayoutRecording(cmd);
+
+            assertFalse(VulkanForeignLayoutLedger.facet$everCommittedLayout(image,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+            assertEquals(-1, VulkanForeignLayoutLedger.facet$lastDroppedLayout(image));
+            String journal = VulkanForeignLayoutLedger.facet$ownedJournal();
+            assertTrue(journal.contains("NOTE_EXTERNAL") && journal.contains("to="
+                            + VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                    "the journal keeps the advance's note even though the commit forgot it: "
+                            + journal);
+            assertTrue(journal.contains("COMMIT") && journal.contains("appliedTo="
+                            + VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL),
+                    "and the commit that applied only the replacement target: " + journal);
+        } finally {
+            VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
+        }
+    }
+
+    @Test
     void rejectionAfterAnOvertakenCommitKeepsTheExecutedAdvanceVisible() {
         long image = 0x12082103L;
         long cmdA = 0x120821A3L;
