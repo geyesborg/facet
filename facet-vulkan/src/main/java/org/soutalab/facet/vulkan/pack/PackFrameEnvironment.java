@@ -21,8 +21,68 @@ import java.util.Optional;
  */
 public interface PackFrameEnvironment {
 
-    /** One block entity the terrain driver gathered inside the shadow frustum (gap G-7). */
-    record ShadowBlockEntity(int blockX, int blockY, int blockZ, int blockEntityTypeId) {
+    /**
+     * One block entity the terrain driver gathered inside the shadow frustum (gap G-7).
+     * A mutable carrier with the record's accessor shape and value equality, like
+     * {@code LightGridBuilder.PointLight} (#1822 next33): the executor's shadow gather
+     * re-arms the slots of its reused scratch list through {@link #set} instead of
+     * allocating one record per gathered entity per gather, because the only consumer
+     * ({@code PackLane2Windows.drawShadow}) reads the gathered list's size
+     * synchronously and retains no element - and the no-op {@code Lane2Windows.NONE}
+     * ignores the list entirely. Callers must not retain an instance obtained from a
+     * reused slot. The public constructor still allocates a standalone instance, for
+     * tests and oracles that hold values side by side.
+     */
+    final class ShadowBlockEntity {
+        private int blockX;
+        private int blockY;
+        private int blockZ;
+        private int blockEntityTypeId;
+
+        public ShadowBlockEntity(int blockX, int blockY, int blockZ, int blockEntityTypeId) {
+            set(blockX, blockY, blockZ, blockEntityTypeId);
+        }
+
+        public void set(int blockX, int blockY, int blockZ, int blockEntityTypeId) {
+            this.blockX = blockX;
+            this.blockY = blockY;
+            this.blockZ = blockZ;
+            this.blockEntityTypeId = blockEntityTypeId;
+        }
+
+        public int blockX() { return this.blockX; }
+        public int blockY() { return this.blockY; }
+        public int blockZ() { return this.blockZ; }
+        public int blockEntityTypeId() { return this.blockEntityTypeId; }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof ShadowBlockEntity that)) {
+                return false;
+            }
+            return this.blockX == that.blockX && this.blockY == that.blockY
+                    && this.blockZ == that.blockZ
+                    && this.blockEntityTypeId == that.blockEntityTypeId;
+        }
+
+        @Override
+        public int hashCode() {
+            int h = this.blockX;
+            h = 31 * h + this.blockY;
+            h = 31 * h + this.blockZ;
+            h = 31 * h + this.blockEntityTypeId;
+            return h;
+        }
+
+        @Override
+        public String toString() {
+            return "ShadowBlockEntity[blockX=" + this.blockX + ", blockY=" + this.blockY
+                    + ", blockZ=" + this.blockZ
+                    + ", blockEntityTypeId=" + this.blockEntityTypeId + "]";
+        }
     }
 
     /** A texture resolved outside the plan: everything a combined-sampler write needs. */
