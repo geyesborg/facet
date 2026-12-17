@@ -2177,6 +2177,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                     vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
                 }
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
+                if (attachmentReadback != null && !gbuffer.translucent()) {
+                    // The probe's gbuffers-terrain exit seat (issue #1879):
+                    // the opaque half has just written the G-buffer targets,
+                    // before the depth snapshot and any deferred pass reads
+                    // or flips them. colortex2 (gnormal) read here separates
+                    // "the gbuffers stage never wrote it" from "deferred1
+                    // sampled a different image than the one written".
+                    attachmentReadback.capturePoint(cmd, attachments,
+                            PackAttachmentReadbackProbe.Point.GBUFFERS_TERRAIN_EXIT, slot, ctx.frameId());
+                }
                 if (recordGbufStats) {
                     vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1);
                     statsGbufRecorded[slot] = true;
@@ -2215,6 +2225,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
                         deferred.viewport(), deferred.halfResPlan(), deferred.deadOutputs());
+                if (attachmentReadback != null) {
+                    // The probe's deferred exit seat (issue #1879): the
+                    // deferred pass's own output (colortex0 for deferred1)
+                    // as that pass left it, before the translucent half,
+                    // the hand and the composite head can touch it.
+                    attachmentReadback.capturePoint(cmd, attachments,
+                            PackAttachmentReadbackProbe.Point.DEFERRED_EXIT, slot, ctx.frameId());
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
                     // The probe's composite-head seat: the configured

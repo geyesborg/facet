@@ -143,6 +143,15 @@ class PackAttachmentReadbackContractTest {
     }
 
     @Test
+    void configSelectsThe1879DiscriminationPoints() {
+        PackAttachmentReadbackProbe.Config config = PackAttachmentReadbackProbe.parseConfig(
+                "colortex0,colortex2", null, "gbuffersTerrainExit,deferredExit", 0, 4, 256);
+        assertEquals(EnumSet.of(PackAttachmentReadbackProbe.Point.GBUFFERS_TERRAIN_EXIT,
+                PackAttachmentReadbackProbe.Point.DEFERRED_EXIT), config.points(),
+                "the #1879 (a)/(b) discrimination seats are selectable by name");
+    }
+
+    @Test
     void configClampsNegativeWindowValuesToZero() {
         PackAttachmentReadbackProbe.Config config =
                 PackAttachmentReadbackProbe.parseConfig(null, null, null, -3, -1, -9);
@@ -409,5 +418,32 @@ class PackAttachmentReadbackContractTest {
                 "the composite-head capture covers the composite, final and fallback seats");
         assertTrue(occurrences(executor, "attachmentReadback != null") >= 5,
                 "every probe seat is null-guarded, so a disarmed executor records nothing");
+    }
+
+    @Test
+    void capturesLandAtTheGbuffersTerrainExitAndTheDeferredExit() throws IOException {
+        String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
+        int gbufferStage = executor.indexOf(
+                "runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);");
+        int terrainExit = executor.indexOf(
+                "PackAttachmentReadbackProbe.Point.GBUFFERS_TERRAIN_EXIT");
+        assertTrue(gbufferStage >= 0 && terrainExit > gbufferStage,
+                "the terrain-exit capture rides immediately after the gbuffer stage");
+        assertTrue(executor.contains("!gbuffer.translucent()"),
+                "only the opaque half carries the terrain-exit seat; the translucent "
+                        + "half draws over the deferred-lit scene and would re-read it");
+        // Anchor on the dispatch chain's own branch headers (with the
+        // pattern variable and brace): the bare instanceof text also
+        // occurs in earlier seat-planning code, where a first-occurrence
+        // search would land before the deferred exit seat.
+        int deferredStage = executor.indexOf(
+                "else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {");
+        int deferredExit = executor.indexOf("PackAttachmentReadbackProbe.Point.DEFERRED_EXIT");
+        int compositeStage = executor.indexOf(
+                "else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {");
+        assertTrue(deferredStage >= 0 && deferredExit > deferredStage
+                        && compositeStage > deferredExit,
+                "the deferred-exit capture sits between the deferred branch and the "
+                        + "composite branch, so it reads the deferred output untouched");
     }
 }
