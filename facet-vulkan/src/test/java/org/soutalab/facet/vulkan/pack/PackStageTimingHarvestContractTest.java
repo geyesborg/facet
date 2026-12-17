@@ -255,7 +255,7 @@ class PackStageTimingHarvestContractTest {
         assertThrows(NullPointerException.class,
                 () -> PackFrameExecutor.mergeStageTiming(sums, null, 1L));
         assertThrows(NullPointerException.class,
-                () -> PackFrameExecutor.mergeStageTiming(null, "shadow", 1L));
+                () -> PackFrameExecutor.mergeStageTiming((Map<String, Long>) null, "shadow", 1L));
     }
 
     @Test
