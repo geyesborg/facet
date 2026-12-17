@@ -220,6 +220,11 @@ public final class DirectGlExecutor {
 
     public void colorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         this.runtime.stateTracker.colorMask(red, green, blue, alpha);
+        // Lane 2 ledger mirror (#1822), the blendColor precedent below: attrib-stack restores
+        // call the executor directly, bypassing the GLSM setters, and the Lane 2 clear seats
+        // (FramebufferClearState) read the mask from NativeRasterState alone.
+        org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
+                (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
     }
 
     /** Indexed colour mask: buffer 0 lands on the live mask; higher indices are
@@ -321,6 +326,10 @@ public final class DirectGlExecutor {
 
     public void clearStencil(int s) {
         this.runtime.stateTracker.clearStencil(s);
+        // Lane 2 latch mirror (#1822), as clearColor above: attrib-stack restores call the
+        // executor directly, bypassing the GLSM setter that wrote the latch, so Lane 2's
+        // queued clears snapshotted a stale stencil value.
+        org.soutalab.facet.vulkan.FramebufferClearState.current().clearStencil(s);
     }
 
     public void clear(int mask) {

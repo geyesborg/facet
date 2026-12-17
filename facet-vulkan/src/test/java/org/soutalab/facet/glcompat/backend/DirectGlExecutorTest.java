@@ -433,6 +433,31 @@ final class DirectGlExecutorTest {
     }
 
     @Test
+    void clearStencilAndColorMaskMirrorIntoTheLane2Ledgers() {
+        // #1822: attrib-stack restores call the executor directly, bypassing the GLSM
+        // setters, so the executor itself must move the Lane 2 ledgers - the clear-stencil
+        // latch and the raster colour mask the clear seats read - or Lane 2 snapshots stale
+        // values after a restore.
+        DirectGlExecutor executor = executorWith(new FakeSink());
+        FramebufferClearState latch = FramebufferClearState.current();
+        NativeRasterState raster = NativeRasterState.current();
+        try {
+            executor.clearStencil(7);
+            assertEquals(7, latch.stencil());
+            executor.clearStencil(3); // restore-shaped second write
+            assertEquals(3, latch.stencil());
+
+            executor.colorMask(true, false, true, false);
+            assertEquals(0x5, raster.colorMask());
+            executor.colorMask(false, false, false, true); // restore-shaped second write
+            assertEquals(0x8, raster.colorMask());
+        } finally {
+            latch.clearStencil(0);
+            raster.colorMask(0xF);
+        }
+    }
+
+    @Test
     void clearAndClearBufferUseTheDrawTargetAndCurrentScissor() {
         FakeSink sink = new FakeSink();
         DirectGlExecutor executor = executorWith(sink);
