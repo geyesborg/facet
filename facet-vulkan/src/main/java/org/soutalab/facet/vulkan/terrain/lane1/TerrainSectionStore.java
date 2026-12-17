@@ -1614,6 +1614,41 @@ public final class TerrainSectionStore {
     private SlotTableSnapshot cachedSlotTableSnapshot;
     private long cachedSlotTableSnapshotKey = Long.MIN_VALUE;
 
+    // #1822 seat-1 discriminator: mutation-key change counter for the clone below.
+    // Opt-in via -Dfacet.debug.slotTableSnapshotCounter=true; when off, the only cost
+    // is one static boolean read per capture. When on, every 600 captures one summary
+    // line is printed: calls (= captureSlotTableSnapshot invocations, one per packed
+    // frame), keyChanges (invocations that paid the 8-array clone) and cloneBytes
+    // (shallow array bytes cloned on those changes: 4 B per reference/int element,
+    // 1 B per boolean element, plus a 16 B header per array - element payloads of the
+    // nested arrays are shared with the live tables and are not cloned).
+    private static boolean slotTableSnapshotCounterEnabled =
+            Boolean.getBoolean("facet.debug.slotTableSnapshotCounter");
+
+    /** Test hook: toggle the #1822 counter without a JVM property. */
+    static void setSlotTableSnapshotCounterEnabledForTest(boolean enabled) {
+        slotTableSnapshotCounterEnabled = enabled;
+    }
+    private static final java.util.concurrent.atomic.AtomicLong SNAPSHOT_CALLS =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong SNAPSHOT_KEY_CHANGES =
+            new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.atomic.AtomicLong SNAPSHOT_CLONE_BYTES =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** #1822 counter readings (all zero unless the counter property is on). */
+    public static long[] slotTableSnapshotCounterReadings() {
+        return new long[]{
+                SNAPSHOT_CALLS.get(), SNAPSHOT_KEY_CHANGES.get(), SNAPSHOT_CLONE_BYTES.get()};
+    }
+
+    /** Test hook: zero the #1822 counter readings. */
+    public static void resetSlotTableSnapshotCounter() {
+        SNAPSHOT_CALLS.set(0L);
+        SNAPSHOT_KEY_CHANGES.set(0L);
+        SNAPSHOT_CLONE_BYTES.set(0L);
+    }
+
     /**
      * Captures a consistent, defensively cloned {@link SlotTableSnapshot} under this store's
      * monitor (P-3). Unlike {@link #slotView()}, the returned snapshot never aliases live arrays
@@ -1634,11 +1669,28 @@ public final class TerrainSectionStore {
                 ^ (translucentGeneration * 0xC2B2AE3D27D4EB4FL);
         SlotTableSnapshot cached = cachedSlotTableSnapshot;
         if (cached != null && cachedSlotTableSnapshotKey == key) {
+            if (slotTableSnapshotCounterEnabled) {
+                long calls = SNAPSHOT_CALLS.incrementAndGet();
+                if (calls % 600L == 0L) {
+                    printSlotTableSnapshotCounter(calls);
+                }
+            }
             return cached;
         }
         int hw = slotHighWater;
         int ac = activeCount;
         int tc = translucentCount;
+        if (slotTableSnapshotCounterEnabled) {
+            long calls = SNAPSHOT_CALLS.incrementAndGet();
+            SNAPSHOT_KEY_CHANGES.incrementAndGet();
+            // Shallow bytes of the 8 arrays cloned below (see field comment).
+            SNAPSHOT_CLONE_BYTES.addAndGet(
+                    8L * 16L + 4L * hw + 4L * hw + 4L * hw + 4L * hw
+                            + hw + 12L * hw + 4L * ac + 4L * tc);
+            if (calls % 600L == 0L) {
+                printSlotTableSnapshotCounter(calls);
+            }
+        }
         SectionDesc[] descsCopy = Arrays.copyOf(slotDescs, hw);
         LayerRange[][] layersCopy = Arrays.copyOf(slotLayers, hw);
         int[][] faceCountsCopy = Arrays.copyOf(slotFaceCounts, hw);
@@ -1665,6 +1717,16 @@ public final class TerrainSectionStore {
         cachedSlotTableSnapshot = snapshot;
         cachedSlotTableSnapshotKey = key;
         return snapshot;
+    }
+
+    private static void printSlotTableSnapshotCounter(long calls) {
+        long changes = SNAPSHOT_KEY_CHANGES.get();
+        long bytes = SNAPSHOT_CLONE_BYTES.get();
+        System.out.println("[Facet] FACET_SLOTTABLE_SNAPSHOT_COUNTER calls=" + calls
+                + " keyChanges=" + changes
+                + " cloneBytes=" + bytes
+                + " changesPerCall=" + (calls == 0L ? 0.0d : (double) changes / (double) calls)
+                + " bytesPerChange=" + (changes == 0L ? 0L : bytes / changes));
     }
 
     public synchronized long slotMutationSeq() {

@@ -108,4 +108,36 @@ class SlotTableSnapshotMemoContractTest {
         org.junit.jupiter.api.Assertions.assertTrue(descAfter.hasAuxiliaryColumn(),
                 "the fresh snapshot carries the rewritten descriptor, not the stale clone");
     }
+
+    @Test
+    void mutationKeyCounterCountsOnlyKeyChangesAndTheirCloneBytes() {
+        TerrainSectionStore store = newStore();
+        store.upload(3, 1, 2, geometry(2, new short[0]), 1L);
+        TerrainSectionStore.setSlotTableSnapshotCounterEnabledForTest(true);
+        TerrainSectionStore.resetSlotTableSnapshotCounter();
+        try {
+            store.captureSlotTableSnapshot();
+            store.captureSlotTableSnapshot();
+            store.captureSlotTableSnapshot();
+            long[] readings = TerrainSectionStore.slotTableSnapshotCounterReadings();
+            assertEquals(3L, readings[0], "every capture is counted");
+            assertEquals(1L, readings[1],
+                    "only the first capture after the uploads pays the clone");
+            // One section resident: hw=1, ac=1, tc=0 ->
+            // 8 headers (128) + 4 ref arrays (16) + coplanar (1) + coords (12)
+            // + active (4) + translucent (0) = 161 shallow bytes.
+            assertEquals(161L, readings[2], "clone bytes follow the shallow array sizes");
+
+            store.upload(0, 0, 0, geometry(4, new short[0]), 1L);
+            store.captureSlotTableSnapshot();
+            readings = TerrainSectionStore.slotTableSnapshotCounterReadings();
+            assertEquals(4L, readings[0]);
+            assertEquals(2L, readings[1], "a mutation bumps the change count exactly once");
+            // hw=2, ac=2, tc=0 -> 128 + 8+8+8+8 + 2 + 24 + 8 + 0 = 194.
+            assertEquals(161L + 194L, readings[2]);
+        } finally {
+            TerrainSectionStore.setSlotTableSnapshotCounterEnabledForTest(false);
+            TerrainSectionStore.resetSlotTableSnapshotCounter();
+        }
+    }
 }
