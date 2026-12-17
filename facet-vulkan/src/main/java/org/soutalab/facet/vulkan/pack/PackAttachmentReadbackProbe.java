@@ -67,8 +67,8 @@ import java.util.Map;
  *       centre-cropped to fit; the printed line always carries the
  *       effective pixel rectangle actually read;</li>
  *   <li>{@code -Dfacet.debug.packAttachmentReadbackPoints}: comma list of
- *       {@code afterCopy,beforeHand,afterHand,compositeHead}, default
- *       all;</li>
+ *       {@code gbuffersTerrainExit,afterCopy,deferredExit,beforeHand,
+ *       afterHand,compositeHead}, default all;</li>
  *   <li>{@code -Dfacet.debug.packAttachmentReadbackDumpLimit}: regions
  *       with at most this many texels also print every value (default
  *       256).</li>
@@ -89,7 +89,9 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
 
     /** The frame points a capture can bind to, in capture order. */
     enum Point {
+        GBUFFERS_TERRAIN_EXIT("gbuffersTerrainExit"),
         AFTER_COPY("afterCopy"),
+        DEFERRED_EXIT("deferredExit"),
         BEFORE_HAND("beforeHand"),
         AFTER_HAND("afterHand"),
         COMPOSITE_HEAD("compositeHead");
