@@ -38,11 +38,37 @@ final class ShadowCullGpuParams {
     static final int UBO_BYTES = 384;
     static final int PUSH_BYTES = 16;
 
-    record Packed(int faceKeepMask) {
+    /**
+     * The packed result: the SOLID face keep mask for the push constants. A mutable
+     * carrier with the record's accessor shape (#1822 next32): {@link #pack} returns
+     * the per-thread scratch instance re-armed on every call, because both call sites
+     * in {@code Lane1TerrainFrontend} consume it synchronously inside the recording
+     * method (the push constants are written before the method returns) and retain
+     * nothing, and no second {@code pack} call intervenes between a call site's
+     * {@code pack} and its use. Callers must not retain the returned instance.
+     */
+    static final class Packed {
+        private int faceKeepMask;
+
+        Packed(int faceKeepMask) {
+            this.faceKeepMask = faceKeepMask;
+        }
+
+        void set(int faceKeepMask) {
+            this.faceKeepMask = faceKeepMask;
+        }
+
+        int faceKeepMask() {
+            return this.faceKeepMask;
+        }
+
         ByteBuffer writePushConstants(ByteBuffer push, int sectionCount, int regionStride) {
             return push.putInt(sectionCount).putInt(regionStride).putInt(faceKeepMask).putInt(0).flip();
         }
     }
+
+    private static final ThreadLocal<Packed> PACKED_SCRATCH =
+            ThreadLocal.withInitial(() -> new Packed(0));
 
     record AxisRun(int firstQuad, int quadCount) {}
 
@@ -160,7 +186,9 @@ final class ShadowCullGpuParams {
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 8L, mainOrigin.fracZ());
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 12L, safeZoneSq);
 
-        return new Packed(faceKeepMask(shadowPose));
+        Packed packed = PACKED_SCRATCH.get();
+        packed.set(faceKeepMask(shadowPose));
+        return packed;
     }
 
     /** Keeps faces whose outward normal opposes the shadow pose's forward direction. */
