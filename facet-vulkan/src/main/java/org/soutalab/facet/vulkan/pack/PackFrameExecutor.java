@@ -1692,7 +1692,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (hasShadowView) {
                     driver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                             env.shadowDistance(), frameId);
-                    for (PackExecutionPlan.OrderedPass.ShadowPass shadowPass : shadowPasses) {
+                    for (int shadowPassIdx = 0; shadowPassIdx < shadowPasses.size(); shadowPassIdx++) {
+                        var shadowPass = shadowPasses.get(shadowPassIdx);
                         driver.prepareShadowDistanceGate(
                                 shadowPass.terrainCullDistance(env.shadowDistance()));
                         driver.prepareShadowCulling(shadowPass.culling());
@@ -1896,8 +1897,10 @@ public final class PackFrameExecutor implements AutoCloseable {
             // main-view draw per captured input, plus one shadow draw per caster
             // (BH10-4).
             int windowDrawDemand = 0;
-            for (org.soutalab.facet.core.shader.Lane2CaptureLedger.Input input
-                    : windows.session().ledger().inputs()) {
+            java.util.List<org.soutalab.facet.core.shader.Lane2CaptureLedger.Input> ledgerInputs =
+                    windows.session().ledger().inputs();
+            for (int inputIdx = 0; inputIdx < ledgerInputs.size(); inputIdx++) {
+                var input = ledgerInputs.get(inputIdx);
                 windowDrawDemand++;
                 if (input.castsShadow()) {
                     windowDrawDemand++;
@@ -2008,7 +2011,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             activeTerrain.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
             // D-5: every ShadowPass prepares, in plan order (resolved at construction).
-            for (PackExecutionPlan.OrderedPass.ShadowPass shadowPass : shadowPasses) {
+            for (int shadowPassIdx = 0; shadowPassIdx < shadowPasses.size(); shadowPassIdx++) {
+                var shadowPass = shadowPasses.get(shadowPassIdx);
                 activeTerrain.prepareShadowDistanceGate(
                         shadowPass.terrainCullDistance(env.shadowDistance()));
                 activeTerrain.prepareShadowCulling(shadowPass.culling());
@@ -2080,7 +2084,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // shadow/gbuffer work ahead of them. Passes the loop will divert to
         // the half-res path are skipped - their requests are built from the
         // half-res targets, not these.
-        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+        java.util.List<PackExecutionPlan.OrderedPass> prewarmPasses = pack.executionPlan().passes();
+        for (int passIdx2 = 0; passIdx2 < prewarmPasses.size(); passIdx2++) {
+            var pass = prewarmPasses.get(passIdx2);
             if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
                 prewarmFullscreenPipeline(passKey(begin.name()), begin.program().orElse(null),
                         begin.outputTargets(), null);
@@ -2678,18 +2684,21 @@ public final class PackFrameExecutor implements AutoCloseable {
                                   long seatFrameId, int seatFrameSlot,
                                   boolean captureTerrainSnapshot, int activeShadowCasters) {
         applyBarrier(cmd, pass.barrier());
-        for (String input : pass.inputTargets()) {
+        for (int inputIdx = 0; inputIdx < pass.inputTargets().size(); inputIdx++) {
+            var input = pass.inputTargets().get(inputIdx);
             attachments.transitionReadToSampled(cmd, input);
         }
         // Every attachment the stage's programs bind is transitioned here, ahead
         // of any rendering scope: descriptor resolution itself records no
         // transitions, so a storage-bound target reaches its GENERAL layout
         // here or nowhere (the renderpass-barrier seat).
-        for (TerrainPassKind kind : pass.terrainKinds()) {
+        for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+            var kind = pass.terrainKinds().get(kindIdx);
             transitionProgramInputs(cmd, terrainKey(kind));
             transitionProgramInputs(cmd, terrainGeneralKey(kind));
         }
-        for (String output : pass.outputTargets()) {
+        for (int outputIdx = 0; outputIdx < pass.outputTargets().size(); outputIdx++) {
+            var output = pass.outputTargets().get(outputIdx);
             attachments.transitionWriteToAttachment(cmd, output);
         }
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
@@ -2735,7 +2744,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         stream.beginRendering(clear);
         boolean inScope = true;
         try {
-            for (TerrainPassKind kind : pass.terrainKinds()) {
+            for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+                var kind = pass.terrainKinds().get(kindIdx);
                 if (kind == TerrainPassKind.SHADOW_TRANSLUCENT) {
                     continue;
                 }
@@ -2765,7 +2775,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 inScope = true;
             }
             drawShadowWindow(cmd, load, slot, env, pass, true);
-            for (TerrainPassKind kind : pass.terrainKinds()) {
+            for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+                var kind = pass.terrainKinds().get(kindIdx);
                 if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
                     continue;
                 }
@@ -2797,7 +2808,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                                               int slot, PackFrameEnvironment env,
                                               long seatFrameId, int seatFrameSlot) {
         applyBarrier(cmd, pass.barrier());
-        for (String input : pass.inputTargets()) {
+        for (int inputIdx = 0; inputIdx < pass.inputTargets().size(); inputIdx++) {
+            var input = pass.inputTargets().get(inputIdx);
             attachments.transitionReadToSampled(cmd, input);
         }
         if (pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)) {
@@ -2832,7 +2844,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     inScope = true;
                 }
                 drawShadowWindow(cmd, load, slot, env, pass, true);
-                for (TerrainPassKind kind : pass.terrainKinds()) {
+                for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+                    var kind = pass.terrainKinds().get(kindIdx);
                     if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
                         continue;
                     }
@@ -3028,12 +3041,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    long seatFrameId, int seatFrameSlot) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("gbPrep");
         applyBarrier(cmd, pass.barrier());
-        for (String input : pass.inputTargets()) {
+        for (int inputIdx = 0; inputIdx < pass.inputTargets().size(); inputIdx++) {
+            var input = pass.inputTargets().get(inputIdx);
             attachments.transitionReadToSampled(cmd, input);
         }
         // Binding-driven transitions for the stage's programs, ahead of any
         // rendering scope (see runShadowStage).
-        for (TerrainPassKind kind : pass.terrainKinds()) {
+        for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+            var kind = pass.terrainKinds().get(kindIdx);
             transitionProgramInputs(cmd, terrainKey(kind));
             transitionProgramInputs(cmd, terrainGeneralKey(kind));
         }
@@ -3053,7 +3068,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             // picture from scratch, so it needs no snapshot.
             attachments.copyReadsToOwnWrites(cmd, alternateOutputs);
         }
-        for (String output : pass.outputTargets()) {
+        for (int outputIdx = 0; outputIdx < pass.outputTargets().size(); outputIdx++) {
+            var output = pass.outputTargets().get(outputIdx);
             if (activeColors != null && !output.startsWith("depthtex")
                     && !activeColors.contains(output)) {
                 continue;
@@ -3130,7 +3146,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 try {
                     terrainBindMode = TerrainBindMode.DEPTH_PREPASS;
                     stream.setCoarseShadingRateAllowed(false);
-                    for (TerrainPassKind kind : pass.terrainKinds()) {
+                    for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+                        var kind = pass.terrainKinds().get(kindIdx);
                         boolean prepassKind = (kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass)
                                 || (kind == TerrainPassKind.MAIN_CUTOUT && mainCutoutDepthPrepass);
                         if (!prepassKind) {
@@ -3141,7 +3158,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                             activeTerrainDriver().recordTerrainDrawsInScope(stream, kind, program);
                         }
                     }
-                    for (TerrainPassKind kind : pass.terrainKinds()) {
+                    for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+                        var kind = pass.terrainKinds().get(kindIdx);
                         var program = pack.terrainPrograms().programOrNull(kind);
                         if (program == null) {
                             continue;
@@ -3158,7 +3176,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             } else {
                 try {
-                    for (TerrainPassKind kind : pass.terrainKinds()) {
+                    for (int kindIdx = 0; kindIdx < pass.terrainKinds().size(); kindIdx++) {
+                        var kind = pass.terrainKinds().get(kindIdx);
                         var program = pack.terrainPrograms().programOrNull(kind);
                         if (program != null) {
                             stream.setCoarseShadingRateLevel(0);
@@ -3227,7 +3246,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private void runHandStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.HandPass pass,
                               int slot, PackFrameEnvironment env) {
         applyBarrier(cmd, pass.barrier());
-        for (String input : pass.inputTargets()) {
+        for (int inputIdx = 0; inputIdx < pass.inputTargets().size(); inputIdx++) {
+            var input = pass.inputTargets().get(inputIdx);
             attachments.transitionReadToSampled(cmd, input);
         }
         java.util.Set<String> activeColors = handActiveColors;
@@ -3243,7 +3263,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (alternateOutputs.contains("depthtex0")) {
             attachments.copyReadToOwnWrite(cmd, "depthtex0");
         }
-        for (String output : pass.outputTargets()) {
+        for (int outputIdx = 0; outputIdx < pass.outputTargets().size(); outputIdx++) {
+            var output = pass.outputTargets().get(outputIdx);
             if (activeColors != null && !output.startsWith("depthtex")
                     && !activeColors.contains(output)) {
                 continue;
@@ -3299,7 +3320,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                                             java.util.Collection<String> activeColors) {
         List<String> alternate = alternateOutputsScratch;
         alternate.clear();
-        for (String output : outputs) {
+        for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+            var output = outputs.get(outputIdx);
             if (activeColors != null && !output.startsWith("depthtex")
                     && !activeColors.contains(output)) {
                 continue;
@@ -3467,7 +3489,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
         List<Integer> colorFormats = new ArrayList<>();
-        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+        for (int viewIdx = 0; viewIdx < targets.colorAttachments().size(); viewIdx++) {
+            var view = targets.colorAttachments().get(viewIdx);
             colorFormats.add(view.format());
         }
         // The factory caches by this string, so the formats ride in it: a scope
@@ -3523,7 +3546,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         float[][] clearColors = lane1ClearColors(outputs.size());
         float clearDepth = 1.0f;
         int colorIndex = 0;
-        for (String output : outputs) {
+        for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+            var output = outputs.get(outputIdx);
             var spec = attachments.specOrNull(output);
             if (spec == null) {
                 continue;
@@ -3592,7 +3616,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private it.unimi.dsi.fastutil.ints.IntArrayList scopeColorFormatsOf(
             ActiveRenderTargets targets) {
         scopeColorFormatsScratch.clear();
-        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+        for (int viewIdx = 0; viewIdx < targets.colorAttachments().size(); viewIdx++) {
+            var view = targets.colorAttachments().get(viewIdx);
             scopeColorFormatsScratch.add(view.format());
         }
         return scopeColorFormatsScratch;
@@ -3844,7 +3869,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean includeLoad = !fragmentHasDiscard;
         int nonDepthOutputs = 0;
         if (outputs != null) {
-            for (String outputName : outputs) {
+            for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+                var outputName = outputs.get(outputIdx);
                 if (!outputName.startsWith("depthtex") && !outputName.startsWith("shadowtex")) {
                     nonDepthOutputs++;
                 }
@@ -4150,7 +4176,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             return false;
         }
         int colorCount = 0;
-        for (String output : outputs) {
+        for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+            var output = outputs.get(outputIdx);
             var spec = attachments.specOrNull(output);
             if (spec != null && !PackAttachments.isDepth(spec)) {
                 colorCount++;
@@ -4767,7 +4794,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     && isOpaqueFullOverwrite(key, outputs, blendSpec);
             // Dead outputs are dropped to VK_NULL_HANDLE and never touched by
             // the rendering scope, so skip their attachment layout transitions.
-            for (String output : outputs) {
+            for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+                var output = outputs.get(outputIdx);
                 if (deadOutputs != null && deadOutputs.contains(output)) {
                     continue;
                 }
@@ -4796,7 +4824,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
         if (pipeline == 0L) {
             List<Integer> colorFormats = new ArrayList<>();
-            for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+            for (int viewIdx = 0; viewIdx < targets.colorAttachments().size(); viewIdx++) {
+                var view = targets.colorAttachments().get(viewIdx);
                 colorFormats.add(view.format());
             }
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
@@ -5214,7 +5243,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             fullscreenClearColorsScratch = grown;
         }
         int colorIndex = 0;
-        for (String output : outputs) {
+        for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+            var output = outputs.get(outputIdx);
             var spec = attachments.specOrNull(output);
             if (spec != null && !PackAttachments.isDepth(spec)) {
                 if (clearColors[colorIndex] == null) {
@@ -5313,7 +5343,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         // is transitioned here, ahead of the dispatch.
         transitionProgramInputs(cmd, key);
         bindSet(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, key, slot, env, slice);
-        for (String output : outputs) {
+        for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+            var output = outputs.get(outputIdx);
             attachments.noteStorageWrite(output);
         }
         // The dispatch consumes the transitions above: they land first (P0-1).
@@ -5450,7 +5481,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     attachments::has, programKey, mipmappedInputsByProgram);
             graphTransitionPlans.put(programKey, ops);
         }
-        for (CompiledPackGraph.TransitionOp op : ops) {
+        for (int opIdx = 0; opIdx < ops.size(); opIdx++) {
+            var op = ops.get(opIdx);
             switch (op.kind()) {
                 case STORAGE_IMAGE -> attachments.transitionReadToGeneral(cmd, op.name());
                 case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER -> {
