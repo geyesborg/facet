@@ -135,6 +135,21 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
         return this;
     }
 
+    // Single-entry widening memo (#1822 next25): the per-frame target
+    // optimizers in PackFrameExecutor call covering(scopeColourCount) for
+    // every fullscreen / final pass, and a program whose declared spec is
+    // narrower than the scope re-paid the widening - an ArrayList copy, the
+    // record constructor's List.copyOf, and the new record - on every call.
+    // The widened value is a pure function of (this, attachmentCount) and
+    // this record is immutable, so the last widening is safe to share. The
+    // cell is keyed by identity: a race can only lose the memo (one extra
+    // widening), never hand back a wrong spec, because a hit requires the
+    // exact same source instance and count. Volatile fields publish the
+    // result; the source is written last as the commit field and read first.
+    private static volatile BlendStateSpec widenMemoSource;
+    private static volatile int widenMemoCount = -1;
+    private static volatile BlendStateSpec widenMemoResult;
+
     public BlendStateSpec covering(int attachmentCount) {
         if (attachmentCount < 0) {
             throw new IllegalArgumentException("attachmentCount must not be negative");
@@ -142,10 +157,23 @@ public record BlendStateSpec(List<AttachmentBlendSpec> attachments) {
         if (attachments.size() >= attachmentCount) {
             return this;
         }
-        List<AttachmentBlendSpec> widened = new java.util.ArrayList<>(attachments);
-        while (widened.size() < attachmentCount) {
-            widened.add(AttachmentBlendSpec.noWrite());
+        if (widenMemoSource == this && widenMemoCount == attachmentCount) {
+            BlendStateSpec memo = widenMemoResult;
+            if (memo != null) {
+                return memo;
+            }
         }
-        return new BlendStateSpec(widened);
+        // Plain-array widening: the trusted array is the only backing store.
+        // List.of(array) is already immutable, so the compact constructor's
+        // List.copyOf keeps it as-is instead of copying a second time.
+        AttachmentBlendSpec[] widened = attachments.toArray(
+                new AttachmentBlendSpec[attachmentCount]);
+        java.util.Arrays.fill(widened, attachments.size(), attachmentCount,
+                AttachmentBlendSpec.noWrite());
+        BlendStateSpec result = new BlendStateSpec(List.of(widened));
+        widenMemoResult = result;
+        widenMemoCount = attachmentCount;
+        widenMemoSource = this;
+        return result;
     }
 }
