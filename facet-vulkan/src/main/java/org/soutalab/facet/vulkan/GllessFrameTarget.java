@@ -831,6 +831,13 @@ public final class GllessFrameTarget implements FrameImageTarget {
     @Override
     public void noteColorImageLayout(int layout) {
         this.colorImageLayout = layout;
+        // #1494 q-2102 journal: this single-argument form is the owner-side write that carries
+        // no ledger note (the walk's sampling-side report in PresentSwapchain and the present
+        // fold's reports go through it), so the ledger journal records it explicitly - otherwise
+        // an owner advance through here is invisible to every ledger-side diagnostic.
+        VulkanForeignLayoutLedger.facet$journalOwned("OWNER_NOTE layout=" + layout
+                + " borrowLive=" + hasLivePresentBorrow()
+                + " ownedSaved=" + this.ownedColorImageLayout);
     }
 
     /**
@@ -3814,6 +3821,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         Discrim1957Probe.logOwner("materialize-post", ownedImage,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true, cmdAddr);
         this.ownedColorImageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VulkanForeignLayoutLedger.facet$journalOwned("OWNER_ADVANCE site=materializeBorrowedColorToOwned"
+                + " layout=" + VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         VulkanGlTexture.noteExternalForeignLayout(command, ownedImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         return true;
     }

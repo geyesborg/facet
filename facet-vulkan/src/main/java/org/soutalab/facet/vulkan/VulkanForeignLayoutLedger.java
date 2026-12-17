@@ -140,6 +140,10 @@ final class VulkanForeignLayoutLedger {
                 for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
                         : previous.pending.long2ObjectEntrySet()) {
                     LAST_DROPPED_LAYOUT.put(entry.getLongKey(), entry.getValue()[1]);
+                    if (isOwnedFrameImage(entry.getLongKey())) {
+                        facet$journalOwned("DROP_REOPEN cmd=0x" + Long.toHexString(commandBuffer)
+                                + " token=" + previous.id + " droppedTo=" + entry.getValue()[1]);
+                    }
                     VulkanGlTexture.ForeignLayoutState state = FOREIGN_STATES.get(entry.getLongKey());
                     if (state != null && state.openPending > 0) {
                         state.openPending--;
@@ -191,6 +195,10 @@ final class VulkanForeignLayoutLedger {
                 COMMITTED_LAYOUT_HISTORY
                         .computeIfAbsent(entry.getLongKey(), key -> new java.util.HashSet<>())
                         .add(entry.getValue()[1]);
+                if (isOwnedFrameImage(entry.getLongKey())) {
+                    facet$journalOwned("COMMIT cmd=0x" + Long.toHexString(address)
+                            + " token=" + recording.id + " appliedTo=" + entry.getValue()[1]);
+                }
                 if (state.openPending > 0) {
                     state.openPending--;
                 }
@@ -239,6 +247,10 @@ final class VulkanForeignLayoutLedger {
                 for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
                         : recording.pending.long2ObjectEntrySet()) {
                     LAST_DROPPED_LAYOUT.put(entry.getLongKey(), entry.getValue()[1]);
+                    if (isOwnedFrameImage(entry.getLongKey())) {
+                        facet$journalOwned("DROP_ABANDON cmd=0x" + Long.toHexString(address)
+                                + " token=" + recording.id + " droppedTo=" + entry.getValue()[1]);
+                    }
                     VulkanGlTexture.ForeignLayoutState state = FOREIGN_STATES.get(entry.getLongKey());
                     if (state != null && state.openPending > 0) {
                         state.openPending--;
@@ -347,6 +359,12 @@ final class VulkanForeignLayoutLedger {
                 return;
             }
             noteForeignTransition(commandBuffer, image, oldLayout, newLayout);
+            if (isOwnedFrameImage(image)) {
+                LayoutRecording recording = RECORDINGS.get(commandBuffer);
+                facet$journalOwned("NOTE_EXTERNAL cmd=0x" + Long.toHexString(commandBuffer)
+                        + " token=" + (recording == null ? -1 : recording.id)
+                        + " from=" + oldLayout + " to=" + newLayout);
+            }
         }
     }
 
@@ -370,6 +388,9 @@ final class VulkanForeignLayoutLedger {
                     .computeIfAbsent(image, key -> new java.util.HashSet<>())
                     .add(newLayout);
             foreignLayoutEpoch++;
+            if (isOwnedFrameImage(image)) {
+                facet$journalOwned("NOTE_CONFIRMED to=" + newLayout);
+            }
         }
     }
 
@@ -452,6 +473,42 @@ final class VulkanForeignLayoutLedger {
             new java.util.HashMap<>();
     /** The last pending target dropped for an image when a recording was abandoned or re-opened. */
     private static final java.util.Map<Long, Integer> LAST_DROPPED_LAYOUT = new java.util.HashMap<>();
+    /**
+     * Bounded journal of every ledger-visible event for the registered owned frame image
+     * (#1494 q-2102 follow-up): the q-2101 acceptance leg's rejection carried
+     * {@code ownerEverCommitted=false lastDropped=-1}, a signature three different seats share -
+     * an owner advance written with no ledger note at all, a pending note replaced by a later
+     * transition in the same recording before its commit (the commit then applies and remembers
+     * only the final target), and a note placed on a recording that was removed by a path that
+     * is neither commit nor abandon. The journal keeps the last events with their recording
+     * tokens, and the rejection line prints it, so one leg run names the seat instead of the
+     * signature. Only events for the registered owned image are kept, so the cost is bounded
+     * and unrelated images pay nothing.
+     */
+    private static final int OWNED_JOURNAL_CAPACITY = 24;
+    private static final java.util.ArrayDeque<String> OWNED_JOURNAL = new java.util.ArrayDeque<>();
+
+    /** Appends one event to the owned image's journal; called only for that image's events. */
+    static void facet$journalOwned(String event) {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            while (OWNED_JOURNAL.size() >= OWNED_JOURNAL_CAPACITY) {
+                OWNED_JOURNAL.pollFirst();
+            }
+            OWNED_JOURNAL.addLast(event);
+        }
+    }
+
+    /** {@return the owned image's journal, oldest first, for the rejection line and contracts}. */
+    static String facet$ownedJournal() {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            return String.join(" | ", OWNED_JOURNAL);
+        }
+    }
+
+    /** Whether {@code image} is the registered owned frame image (journal scope). */
+    private static boolean isOwnedFrameImage(long image) {
+        return image != 0L && image == ownedFrameImage;
+    }
     private static int ownedFrameReconcileRejectionLogs;
     /** Choke-point reconciles that changed the confirmed fact (the divergence count a leg can read). */
     static long ownedFrameReconciles;
@@ -597,7 +654,8 @@ final class VulkanForeignLayoutLedger {
                             + " ledgerWas=" + ledgerWas + " owner=" + ownerLayout
                             + " ownerEverCommitted=" + facet$everCommittedLayout(image, ownerLayout)
                             + " lastDropped=" + facet$lastDroppedLayout(image)
-                            + " count=" + ownedFrameReconcileRejections);
+                            + " count=" + ownedFrameReconcileRejections
+                            + " journal=[" + facet$ownedJournal() + "]");
                 }
             }
             if (applier != null) {
