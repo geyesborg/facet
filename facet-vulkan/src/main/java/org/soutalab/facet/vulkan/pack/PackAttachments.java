@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.lwjgl.vulkan.VK13.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
@@ -1757,6 +1758,61 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
+     * Value-keyed memo for the pure {@link ActiveRenderTargets} transforms
+     * below (#1822). {@link #deriveLoadVariant} and
+     * {@link #discardUnusedColorAttachments} are pure functions of their
+     * inputs, and the shadow stage rebuilds a value-equal input on every
+     * frame in steady state (the views come from the per-image caches in
+     * {@link TargetImage}), so a small memo serves the previously built
+     * result instance instead of re-allocating the list, the rewritten
+     * views, the {@code ActiveRenderTargets} and its defensive list copy
+     * on every stage. Keys are compared by value (records and lists), so
+     * any component change misses and rebuilds - a stale result is never
+     * returned. The result is immutable, so sharing one instance across
+     * frames is safe. Capacity covers the shadow stage's alternating
+     * clear/load inputs with room to spare; eviction is round-robin and
+     * only ever costs a rebuild. Synchronized because the transforms are
+     * static; contention is one short lookup per shadow stage.
+     */
+    static final class TargetsTransformMemo {
+        private static final int CAPACITY = 4;
+
+        private record Entry(ActiveRenderTargets input, List<String> outputTargets,
+                             Set<String> deadColorTargets, ActiveRenderTargets result) {
+        }
+
+        private final Entry[] entries = new Entry[CAPACITY];
+        private int size;
+        private int victim;
+
+        synchronized ActiveRenderTargets lookup(ActiveRenderTargets input,
+                                                List<String> outputTargets,
+                                                Set<String> deadColorTargets) {
+            for (int i = 0; i < size; i++) {
+                Entry entry = entries[i];
+                if (entry.input().equals(input)
+                        && Objects.equals(entry.outputTargets(), outputTargets)
+                        && Objects.equals(entry.deadColorTargets(), deadColorTargets)) {
+                    return entry.result();
+                }
+            }
+            return null;
+        }
+
+        synchronized void store(ActiveRenderTargets input, List<String> outputTargets,
+                                Set<String> deadColorTargets, ActiveRenderTargets result) {
+            entries[victim] = new Entry(input, outputTargets, deadColorTargets, result);
+            victim = (victim + 1) % CAPACITY;
+            if (size < CAPACITY) {
+                size++;
+            }
+        }
+    }
+
+    private static final TargetsTransformMemo LOAD_VARIANT_MEMO = new TargetsTransformMemo();
+    private static final TargetsTransformMemo DISCARD_UNUSED_MEMO = new TargetsTransformMemo();
+
+    /**
      * Rewrites every colour attachment whose load op is {@code CLEAR} to
      * {@code DONT_CARE} (C-3a): a fullscreen pass that is opaque (blending off,
      * full RGBA write mask on every attachment it declares) and covers its whole
@@ -1838,6 +1894,11 @@ final class PackAttachments implements AutoCloseable {
         if (foundColors != colorCount || !needsChange) {
             return targets;
         }
+        ActiveRenderTargets memoized = DISCARD_UNUSED_MEMO.lookup(
+                targets, outputTargets, deadColorTargets);
+        if (memoized != null) {
+            return memoized;
+        }
         List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(colorCount);
         int colorIdx = 0;
         for (int i = 0; i < outputTargets.size(); i++) {
@@ -1855,8 +1916,10 @@ final class PackAttachments implements AutoCloseable {
                 }
             }
         }
-        return new ActiveRenderTargets(colors, targets.depthAttachment(),
+        ActiveRenderTargets result = new ActiveRenderTargets(colors, targets.depthAttachment(),
                 targets.width(), targets.height());
+        DISCARD_UNUSED_MEMO.store(targets, outputTargets, deadColorTargets, result);
+        return result;
     }
 
     /**
@@ -1884,6 +1947,10 @@ final class PackAttachments implements AutoCloseable {
         if (!needsChange) {
             return targets;
         }
+        ActiveRenderTargets memoized = LOAD_VARIANT_MEMO.lookup(targets, null, null);
+        if (memoized != null) {
+            return memoized;
+        }
         List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             ActiveRenderTargets.RenderTargetView view = current.get(i);
@@ -1898,7 +1965,10 @@ final class PackAttachments implements AutoCloseable {
             depth = new ActiveRenderTargets.RenderTargetView(depth.imageViewHandle(),
                     depth.format(), ActiveRenderTargets.LoadOp.LOAD, depth.storeOp());
         }
-        return new ActiveRenderTargets(colors, depth, targets.width(), targets.height());
+        ActiveRenderTargets result = new ActiveRenderTargets(colors, depth,
+                targets.width(), targets.height());
+        LOAD_VARIANT_MEMO.store(targets, null, null, result);
+        return result;
     }
 
     /**
