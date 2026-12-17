@@ -34,7 +34,9 @@ class BlackAuditSettleAcquireWaitContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java";
 
     private static String read(String path) throws IOException {
-        return new String(Files.readAllBytes(findRepoFile(path)), StandardCharsets.UTF_8);
+        // Windows checkouts hand the file back with CRLF endings; the pins are written against LF.
+        return new String(Files.readAllBytes(findRepoFile(path)), StandardCharsets.UTF_8)
+                .replace("\r\n", "\n");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
