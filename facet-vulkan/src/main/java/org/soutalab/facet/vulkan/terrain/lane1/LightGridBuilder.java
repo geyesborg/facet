@@ -110,8 +110,66 @@ public final class LightGridBuilder {
         }
     }
 
-    /** The build result: how many lights were placed, and the grid origin (block coordinates). */
-    public record Result(int lightCount, int originX, int originY, int originZ) {
+    /**
+     * The build result: how many lights were placed, and the grid origin (block coordinates).
+     * A mutable carrier with the record's accessor shape and value equality, like
+     * {@link PointLight}: {@link #build} and {@link #emptyResult} return the per-thread
+     * scratch's single instance re-armed through {@link #set} (#1822 next32), because every
+     * caller in the tree extracts the four ints synchronously and retains nothing - the
+     * frontend copies them into its own fields before any other build can run on its
+     * thread. Callers must not retain the returned instance. The public constructor
+     * still allocates a standalone instance, for tests and oracles that hold two
+     * results side by side.
+     */
+    public static final class Result {
+        private int lightCount;
+        private int originX;
+        private int originY;
+        private int originZ;
+
+        public Result(int lightCount, int originX, int originY, int originZ) {
+            set(lightCount, originX, originY, originZ);
+        }
+
+        public void set(int lightCount, int originX, int originY, int originZ) {
+            this.lightCount = lightCount;
+            this.originX = originX;
+            this.originY = originY;
+            this.originZ = originZ;
+        }
+
+        Result setAndReturn(int lightCount, int originX, int originY, int originZ) {
+            set(lightCount, originX, originY, originZ);
+            return this;
+        }
+
+        public int lightCount() { return this.lightCount; }
+        public int originX() { return this.originX; }
+        public int originY() { return this.originY; }
+        public int originZ() { return this.originZ; }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof Result that)) {
+                return false;
+            }
+            return this.lightCount == that.lightCount && this.originX == that.originX
+                    && this.originY == that.originY && this.originZ == that.originZ;
+        }
+
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(this.lightCount, this.originX, this.originY, this.originZ);
+        }
+
+        @Override
+        public String toString() {
+            return "Result[lightCount=" + this.lightCount + ", originX=" + this.originX
+                    + ", originY=" + this.originY + ", originZ=" + this.originZ + "]";
+        }
     }
 
     private LightGridBuilder() {
@@ -125,7 +183,7 @@ public final class LightGridBuilder {
         int originX = sectionFloor(centerX) - (CLUSTER_X / 2) * CELL_BLOCKS;
         int originY = sectionFloor(centerY) - (CLUSTER_Y / 2) * CELL_BLOCKS;
         int originZ = sectionFloor(centerZ) - (CLUSTER_Z / 2) * CELL_BLOCKS;
-        return new Result(0, originX, originY, originZ);
+        return SCRATCH.get().result.setAndReturn(0, originX, originY, originZ);
     }
 
     /**
@@ -233,11 +291,12 @@ public final class LightGridBuilder {
         if (placed > 0) {
             MemorySegment.copy(uboWords, 0, ubo, ValueLayout.JAVA_FLOAT, 0L, placed * 8);
         }
-        return new Result(placed, originX, originY, originZ);
+        return scratch.result.setAndReturn(placed, originX, originY, originZ);
     }
 
     /** Ranking workspace, one per thread, grown to the largest build seen and kept. */
     private static final class Scratch {
+        final Result result = new Result(0, 0, 0, 0);
         PointLight[] ranked = new PointLight[64];
         PointLight[] auxRanked = new PointLight[64];
         float[] scores = new float[64];

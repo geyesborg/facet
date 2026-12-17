@@ -5691,7 +5691,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (fills.isEmpty()) {
             return;
         }
-        for (PackSsboArena.PendingZeroFill fill : fills) {
+        // #1822 next32: index loop - the drained list is consumed synchronously
+        // here and discarded, so the for-each iterator is pure per-call waste
+        // on the frames that owe fills.
+        for (int i = 0; i < fills.size(); i++) {
+            PackSsboArena.PendingZeroFill fill = fills.get(i);
             vkCmdFillBuffer(cmd, fill.buffer(), 0L, fill.sizeBytes(), 0);
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -5772,8 +5776,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 java.util.List<PackTextures.FallbackReason> notes =
                         info.fallbackNotesBySlotSlice[flag];
                 if (notes != null) {
-                    for (PackTextures.FallbackReason reason : notes) {
-                        PackTextures.noteFallback(reason, currentFrameId);
+                    // #1822 next32: index loop - the stored notes list itself is
+                    // retained beside the snapshot (see the capture below) and
+                    // stays; only the replay's iterator allocation goes.
+                    for (int i = 0; i < notes.size(); i++) {
+                        PackTextures.noteFallback(notes.get(i), currentFrameId);
                     }
                 }
                 lastPreparedSet0 = set;
@@ -5912,8 +5919,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             // K-13, as on a U-2 stamp hit: replay the resolution's fallback
             // notes so the census keeps its per-resolution counting.
             if (variant.fallbackNotes != null) {
-                for (PackTextures.FallbackReason reason : variant.fallbackNotes) {
-                    PackTextures.noteFallback(reason, currentFrameId);
+                // #1822 next32: index loop, as in bindSet - the variant's notes
+                // list is retained for the variant's lifetime and stays; only
+                // the replay's iterator allocation goes.
+                for (int i = 0; i < variant.fallbackNotes.size(); i++) {
+                    PackTextures.noteFallback(variant.fallbackNotes.get(i), currentFrameId);
                 }
             }
             lastPreparedSet0 = variant.set;

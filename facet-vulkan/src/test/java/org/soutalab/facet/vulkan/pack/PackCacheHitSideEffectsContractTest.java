@@ -95,7 +95,7 @@ class PackCacheHitSideEffectsContractTest {
         assertTrue(body.contains("info.fallbackNotesBySlotSlice[flag]"),
                 "bindSet keeps the resolution's notes per (slot, slice)");
         int hit = body.indexOf("info.resolvedStampBySlotSlice[flag] == stamp");
-        int replay = body.indexOf("PackTextures.noteFallback(reason, currentFrameId);", hit);
+        int replay = body.indexOf("PackTextures.noteFallback(notes.get(i), currentFrameId);", hit);
         int resolve = body.indexOf("resolveWrites(programKey, slot, env, slice)");
         assertTrue(hit >= 0 && replay > hit && resolve > replay,
                 "the cache-hit branch replays the stored notes before returning");
