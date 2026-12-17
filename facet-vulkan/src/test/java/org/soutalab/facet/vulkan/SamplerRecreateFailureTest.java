@@ -108,7 +108,9 @@ class SamplerRecreateFailureTest {
 
         int confirm = source.indexOf("public void confirmSamplerStateFromRecord(int glTextureId)");
         assertTrue(confirm >= 0, "confirmSamplerStateFromRecord is declared");
-        String body = source.substring(confirm, confirm + 12000);
+        // Window must cover the whole confirm body under CRLF checkouts too:
+        // at 12000 the restore's throw fell past the end on Windows.
+        String body = source.substring(confirm, confirm + 16000);
 
         assertTrue(body.contains("catch (RuntimeException failure)"),
                 "the parameter rebuild catches the create failure");
