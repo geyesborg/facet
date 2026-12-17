@@ -58,7 +58,9 @@ def brace_body(src, start):
 def main():
     src = BACKEND.read_text(encoding='utf-8')
     begin = src.index('void drawPendingImmediate(Long onlyTarget)')
-    end = src.index('boolean groupViewportNarrowed', begin)
+    # The checked region runs to the end of drawPendingImmediateForTarget, whose group loop this pins; its end is
+    # found from its own braces rather than from a declaration that happens to follow it.
+    _, end = brace_body(src, src.index('void drawPendingImmediateForTarget(long target)', begin))
     method = src[begin:end]
     checks = []
 
