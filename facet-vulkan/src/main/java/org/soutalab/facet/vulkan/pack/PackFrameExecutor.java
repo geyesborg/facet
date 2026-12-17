@@ -3823,7 +3823,10 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         boolean namesAligned = outputs != null && nonDepthOutputs == colors;
-        List<ActiveRenderTargets.RenderTargetView> updated = null;
+        // Lazily filled plain array, finished through the trusted-list
+        // factory: the old ArrayList copy plus the record's List.copyOf paid
+        // for two backing arrays on every rewritten pass (#1822).
+        ActiveRenderTargets.RenderTargetView[] updated = null;
         // The no-spec fallback is the same pure value for every attachment;
         // build it once per call instead of once per attachment (#1822).
         AttachmentBlendSpec opaqueFallback = covering == null ? AttachmentBlendSpec.opaque() : null;
@@ -3887,16 +3890,17 @@ public final class PackFrameExecutor implements AutoCloseable {
 
             if (next != view) {
                 if (updated == null) {
-                    updated = new ArrayList<>(origColors);
+                    updated = origColors.toArray(new ActiveRenderTargets.RenderTargetView[0]);
                 }
-                updated.set(colorIdx, next);
+                updated[colorIdx] = next;
             }
         }
         if (updated == null) {
             return targets;
         }
-        return new ActiveRenderTargets(updated, targets.depthAttachment(),
-                targets.width(), targets.height());
+        return new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(updated, updated.length),
+                targets.depthAttachment(), targets.width(), targets.height());
     }
 
     /**
@@ -3976,7 +3980,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             return swapchain;
         }
         BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
-        List<ActiveRenderTargets.RenderTargetView> updated = null;
+        // Same trusted-array shape as optimizeFullscreenColorTargets (#1822).
+        ActiveRenderTargets.RenderTargetView[] updated = null;
         // Same pure fallback value for every attachment; build once (#1822).
         AttachmentBlendSpec opaqueFallback = covering == null ? AttachmentBlendSpec.opaque() : null;
         for (int colorIdx = 0; colorIdx < colors; colorIdx++) {
@@ -3990,20 +3995,21 @@ public final class PackFrameExecutor implements AutoCloseable {
                     && (view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
                         || view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR)) {
                 if (updated == null) {
-                    updated = new ArrayList<>(origColors);
+                    updated = origColors.toArray(new ActiveRenderTargets.RenderTargetView[0]);
                 }
-                updated.set(colorIdx, dontCareViews != null
+                updated[colorIdx] = dontCareViews != null
                         ? dontCareViews.dontCareView(view)
                         : new ActiveRenderTargets.RenderTargetView(
                                 view.imageViewHandle(), view.format(),
-                                ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
+                                ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp());
             }
         }
         if (updated == null) {
             return swapchain;
         }
-        return new ActiveRenderTargets(updated, swapchain.depthAttachment(),
-                swapchain.width(), swapchain.height());
+        return new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(updated, updated.length),
+                swapchain.depthAttachment(), swapchain.width(), swapchain.height());
     }
 
     /**
