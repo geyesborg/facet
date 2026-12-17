@@ -179,6 +179,7 @@ public final class FacetDebugFlags {
             "facet.debug.quadCensusSections",
             "facet.debug.samplerResolve",
             "facet.debug.samplingResolveTrace",
+            "facet.debug.slotTableSnapshotCounter",
             "facet.quickbench.capture",
             "facet.quickbench.captureMax",
             "facet.debug.skipDrawCalls",

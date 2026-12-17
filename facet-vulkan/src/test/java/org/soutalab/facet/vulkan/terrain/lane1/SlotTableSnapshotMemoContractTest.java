@@ -108,4 +108,46 @@ class SlotTableSnapshotMemoContractTest {
         org.junit.jupiter.api.Assertions.assertTrue(descAfter.hasAuxiliaryColumn(),
                 "the fresh snapshot carries the rewritten descriptor, not the stale clone");
     }
+
+    /**
+     * Shallow bytes of the eight arrays {@code captureSlotTableSnapshot} clones,
+     * derived from the snapshot's own recorded sizes: a 16 B header per array,
+     * 4 B per reference/int element, 1 B per boolean element, and the coords
+     * array at three ints per slot. The region allocator's span decides
+     * slotHighWater, so the expectation is computed, not pinned to a geometry.
+     */
+    private static long shallowCloneBytes(TerrainSectionStore.SlotTableSnapshot snapshot) {
+        long hw = snapshot.slotHighWater();
+        return 8L * 16L + 4L * hw + 4L * hw + 4L * hw + 4L * hw
+                + hw + 12L * hw + 4L * snapshot.activeCount() + 4L * snapshot.translucentCount();
+    }
+
+    @Test
+    void mutationKeyCounterCountsOnlyKeyChangesAndTheirCloneBytes() {
+        TerrainSectionStore store = newStore();
+        store.upload(3, 1, 2, geometry(2, new short[0]), 1L);
+        TerrainSectionStore.setSlotTableSnapshotCounterEnabledForTest(true);
+        TerrainSectionStore.resetSlotTableSnapshotCounter();
+        try {
+            TerrainSectionStore.SlotTableSnapshot first = store.captureSlotTableSnapshot();
+            store.captureSlotTableSnapshot();
+            store.captureSlotTableSnapshot();
+            long[] readings = TerrainSectionStore.slotTableSnapshotCounterReadings();
+            assertEquals(3L, readings[0], "every capture is counted");
+            assertEquals(1L, readings[1],
+                    "only the first capture after the uploads pays the clone");
+            long firstBytes = shallowCloneBytes(first);
+            assertEquals(firstBytes, readings[2], "clone bytes follow the shallow array sizes");
+
+            store.upload(0, 0, 0, geometry(4, new short[0]), 1L);
+            TerrainSectionStore.SlotTableSnapshot second = store.captureSlotTableSnapshot();
+            readings = TerrainSectionStore.slotTableSnapshotCounterReadings();
+            assertEquals(4L, readings[0]);
+            assertEquals(2L, readings[1], "a mutation bumps the change count exactly once");
+            assertEquals(firstBytes + shallowCloneBytes(second), readings[2]);
+        } finally {
+            TerrainSectionStore.setSlotTableSnapshotCounterEnabledForTest(false);
+            TerrainSectionStore.resetSlotTableSnapshotCounter();
+        }
+    }
 }
