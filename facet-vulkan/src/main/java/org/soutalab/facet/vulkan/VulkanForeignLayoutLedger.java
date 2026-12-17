@@ -707,6 +707,41 @@ final class VulkanForeignLayoutLedger {
     }
 
     /**
+     * {@return the {@code oldLayout} an owner-side barrier recorder may declare for {@code image}}:
+     * the confirmed fact, after the choke-point reconcile has had its say over the owner's tracked
+     * record ({@code ownerTrackedLayout}).
+     * <p>
+     * The frame target's own acquire recorder ({@code GllessFrameTarget.recordLayoutBarriers})
+     * records its colour barrier directly from the owner's tracked layout field and never passes
+     * through {@code VulkanGlTexture.transitionForeignLayout}, so the choke-point reconcile inside
+     * that method cannot repair a stale owner record before this barrier reads it - and the
+     * acquire's own {@code noteColorImageLayout} report resets the record right after the barrier,
+     * erasing the divergence before any wrapper transition can see it. The q-2105 acceptance leg
+     * (facet-1494recover-1218) measured exactly that shape: one VUID-01197 at pause open declaring
+     * {@code SHADER_READ_ONLY_OPTIMAL} over an image resting in {@code COLOR_ATTACHMENT_OPTIMAL},
+     * with zero FACET_OWNED_LAYOUT_RECONCILE and zero REJECTED lines in the whole run. Running the
+     * reconcile here first applies the same corroboration rule as at the choke point: a
+     * corroborated owner advance syncs the confirmed fact (the 2014 acceptance shape), an
+     * uncorroborated one is rejected and the owner record is repaired through the registered sink,
+     * and in both cases the two records agree afterwards, so the confirmed fact is the layout a
+     * barrier recorded now may declare. Any other image (including the borrowed swapchain image
+     * the target names while a present borrow is live) keeps the caller's tracked layout.
+     * Device-free and package-private so the rule can be tested without a GPU.
+     */
+    static int facet$ownedBarrierSourceLayout(long image, int ownerTrackedLayout) {
+        synchronized (VulkanForeignLayoutLedger.class) {
+            if (image == 0L || image != ownedFrameImage || ownedFrameLayoutSource == null) {
+                return ownerTrackedLayout;
+            }
+        }
+        reconcileOwnedFrameFromOwner(image);
+        synchronized (VulkanForeignLayoutLedger.class) {
+            VulkanGlTexture.ForeignLayoutState state = FOREIGN_STATES.get(image);
+            return state == null ? ownerTrackedLayout : state.confirmed;
+        }
+    }
+
+    /**
      * Whether the shared fact alone answers "the image is already in {@code wanted}".
      * <p>
      * True only when the accepted layout is {@code wanted} <em>and</em> no open recording holds a pending transition

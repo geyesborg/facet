@@ -180,6 +180,71 @@ class OwnedFrameReconcileDiagnosticsContractTest {
     }
 
     @Test
+    void acquireBarrierSourceLayoutRepairsAStaleOwnerRecord() {
+        long image = 0x12082107L;
+        // The q-2105 acceptance shape (facet-1494recover-1218): the owner's tracked record
+        // stands at SHADER_READ_ONLY_OPTIMAL, advanced at record time by a sampling report
+        // whose move never reached the image, while the confirmed fact and the image rest at
+        // COLOR_ATTACHMENT_OPTIMAL and no open recording corroborates the advance. The frame
+        // target's acquire recorder declares its barrier's oldLayout from that tracked record
+        // without passing through transitionForeignLayout, so the source layout it may declare
+        // is the confirmed fact, and the stale record is repaired through the sink.
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        java.util.concurrent.atomic.AtomicInteger repairedTo =
+                new java.util.concurrent.atomic.AtomicInteger(-1);
+        VulkanForeignLayoutLedger.registerOwnedFrameImage(image,
+                () -> VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, repairedTo::set);
+        try {
+            assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VulkanForeignLayoutLedger.facet$ownedBarrierSourceLayout(image,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                    "an uncorroborated owner advance is not a layout a barrier may declare");
+            assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, repairedTo.get(),
+                    "the stale owner record is repaired to the confirmed fact");
+            assertEquals(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VulkanGlTexture.foreignLayoutOf(image));
+        } finally {
+            VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
+        }
+    }
+
+    @Test
+    void acquireBarrierSourceLayoutFollowsACorroboratedOwnerAdvance() {
+        long image = 0x12082108L;
+        long cmd = 0x12082109L;
+        // The 2014 acceptance shape: the owner's advance is corroborated by a pending
+        // transition on an open recording, so the confirmed fact syncs to it and the acquire
+        // barrier may declare the owner's layout.
+        VulkanGlTexture.declareForeignImage(image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        VulkanForeignLayoutLedger.registerOwnedFrameImage(image,
+                () -> VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        try {
+            VulkanGlTexture.beginLayoutRecording(cmd, "acquire seat test recording");
+            VulkanGlTexture.noteForeignTransition(cmd, image,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VulkanForeignLayoutLedger.facet$ownedBarrierSourceLayout(image,
+                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                    "a corroborated owner advance moves the confirmed fact the barrier declares");
+            assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VulkanGlTexture.foreignLayoutOf(image));
+        } finally {
+            VulkanForeignLayoutLedger.abandonLayoutRecording(cmd, "test cleanup");
+            VulkanForeignLayoutLedger.clearOwnedFrameImage(image);
+        }
+    }
+
+    @Test
+    void acquireBarrierSourceLayoutLeavesOtherImagesAlone() {
+        long image = 0x1208210AL;
+        assertEquals(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VulkanForeignLayoutLedger.facet$ownedBarrierSourceLayout(image,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL),
+                "an image that is not the registered owned frame image keeps the tracked layout");
+    }
+
+    @Test
     void rejectionAfterAnOvertakenCommitKeepsTheExecutedAdvanceVisible() {
         long image = 0x12082103L;
         long cmdA = 0x120821A3L;

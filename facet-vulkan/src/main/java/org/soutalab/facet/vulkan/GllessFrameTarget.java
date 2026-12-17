@@ -2294,6 +2294,19 @@ public final class GllessFrameTarget implements FrameImageTarget {
     private void recordLayoutBarriers(VkCommandBuffer command, boolean release) {
         boolean first = this.firstAcquire && !release;
         int colorOldLayout = release ? COLOR_RENDER_LAYOUT : this.colorImageLayout;
+        if (!release) {
+            // #1494 q-2105 seat: this recorder is the one owner-side barrier path that never
+            // passes through VulkanGlTexture.transitionForeignLayout, so the choke-point
+            // reconcile there cannot repair a stale tracked layout before this barrier declares
+            // it - and the acquire's noteColorImageLayout right after this call resets the
+            // record, hiding the divergence from every later reconcile (the q-2105 leg's 01197
+            // came with zero RECONCILE and zero REJECTED lines). For the owned colour image,
+            // take the barrier's source layout from the ledger's confirmed fact after the
+            // reconcile has judged the tracked record; any other image (the borrowed swapchain
+            // image while a borrow is live) keeps the tracked layout unchanged.
+            colorOldLayout = VulkanForeignLayoutLedger.facet$ownedBarrierSourceLayout(
+                    colorImage(), colorOldLayout);
+        }
         int colorNewLayout = COLOR_RENDER_LAYOUT;
         int depthOldLayout = release ? DEPTH_RENDER_LAYOUT : this.depthImageLayout;
         int srcStage = layoutBarrierSourceStages(release, first);
