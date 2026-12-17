@@ -601,6 +601,16 @@ public final class VulkanSwapchain {
     private long flickerBlackAuditImage;
     /** The finished-frame id the pending black audit was taken on. */
     private long flickerBlackAuditFrame = -1L;
+    /**
+     * #1494: the same audit for the pair's first member. The sampler kept only that member's pixels
+     * (for the change count), never its image, so a pure-black first member could not be audited at
+     * all: leg q-facet-v040-2119 measured the black frame on the first member (frame 103) and the
+     * audit stayed silent. The first member's image is registered here when it is sampled, and the
+     * next present settles it through the same deferred re-read as the second member's.
+     */
+    private long flickerBlackAuditPrevImage;
+    /** The finished-frame id the pending first-member black audit was taken on. */
+    private long flickerBlackAuditPrevFrame = -1L;
 
     /** {@return how many of the first {@code count} pixels have zero red, green and blue channels}. */
     static long facet$countPureBlackPixels(int[] pixels, int count) {
@@ -3071,6 +3081,38 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * #1494: settles one pending black audit by re-reading the audited image on the present after
+     * the audit was taken, while that image still holds the content it presented. {@code member} is
+     * {@code null} for the pair's second member (the original audit) and {@code "prev"} for the
+     * first member, and is printed on the re-read lines so a leg can tell the two apart; the
+     * {@code stillBlack} verdict separates "the image was presented black" (a frame-production
+     * seat) from "the first readback saw no content" (an instrument/ordering artefact).
+     */
+    private void facet$settleBlackAudit(long auditImage, long auditFrame, String member, long image) {
+        String memberTag = member == null ? "" : " member=" + member;
+        if (auditImage == image) {
+            System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD_SKIPPED" + memberTag
+                    + " frame=" + auditFrame
+                    + " image=0x" + Long.toHexString(auditImage)
+                    + " (the same image is being presented again; its content is no longer the"
+                    + " audited frame's)");
+            return;
+        }
+        int[] reread = readBackBlock(this.context, auditImage, this.format, this.width,
+                this.height, 0, 0, this.width, this.height);
+        if (reread == null) {
+            System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD" + memberTag + " frame=" + auditFrame
+                    + " image=0x" + Long.toHexString(auditImage) + " readback=null");
+        } else {
+            long black = facet$countPureBlackPixels(reread, reread.length);
+            System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD" + memberTag + " frame=" + auditFrame
+                    + " image=0x" + Long.toHexString(auditImage)
+                    + " blackPixels=" + black + "/" + reread.length
+                    + " stillBlack=" + facet$isPureBlackFrame(reread, reread.length));
+        }
+    }
+
+    /**
      * Runs the present diagnostics against an image that is in {@code VK_IMAGE_LAYOUT_PRESENT_SRC_KHR}
      * and still owned by this thread (submitted, not yet presented): the flicker pair, the pending
      * presented-image dumps, the readback mean and the first presents' handle traces. Shared by the
@@ -3135,25 +3177,17 @@ public final class VulkanSwapchain {
             long auditFrame = this.flickerBlackAuditFrame;
             this.flickerBlackAuditImage = VK_NULL_HANDLE;
             this.flickerBlackAuditFrame = -1L;
-            if (auditImage == image) {
-                System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD_SKIPPED frame=" + auditFrame
-                        + " image=0x" + Long.toHexString(auditImage)
-                        + " (the same image is being presented again; its content is no longer the"
-                        + " audited frame's)");
-            } else {
-                int[] reread = readBackBlock(this.context, auditImage, this.format, this.width,
-                        this.height, 0, 0, this.width, this.height);
-                if (reread == null) {
-                    System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD frame=" + auditFrame
-                            + " image=0x" + Long.toHexString(auditImage) + " readback=null");
-                } else {
-                    long black = facet$countPureBlackPixels(reread, reread.length);
-                    System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD frame=" + auditFrame
-                            + " image=0x" + Long.toHexString(auditImage)
-                            + " blackPixels=" + black + "/" + reread.length
-                            + " stillBlack=" + facet$isPureBlackFrame(reread, reread.length));
-                }
-            }
+            facet$settleBlackAudit(auditImage, auditFrame, null, image);
+        }
+        if (FLICKER_SAMPLE && this.flickerBlackAuditPrevImage != VK_NULL_HANDLE) {
+            // #1494: settle the pending first-member audit the same way. It was registered when
+            // the first member was sampled (the previous present), so this re-read still sees the
+            // content that member presented, before its image can be re-acquired.
+            long auditImage = this.flickerBlackAuditPrevImage;
+            long auditFrame = this.flickerBlackAuditPrevFrame;
+            this.flickerBlackAuditPrevImage = VK_NULL_HANDLE;
+            this.flickerBlackAuditPrevFrame = -1L;
+            facet$settleBlackAudit(auditImage, auditFrame, "prev", image);
         }
         boolean flickerDue = FLICKER_SAMPLE && this.flickerSamples < 2 * FLICKER_PAIRS
                 && (FLICKER_ARM_ONLY
@@ -3175,6 +3209,22 @@ public final class VulkanSwapchain {
                 this.flickerSamples++;
                 if (this.flickerPrevious == null) {
                     this.flickerPrevious = pixels;
+                    if (facet$isPureBlackFrame(pixels, pixels.length)) {
+                        // #1494: the pair's first member can be the black one (leg
+                        // q-facet-v040-2119: the black frame sat on the first member and the
+                        // audit below, which only judges the second member, never fired).
+                        // Register its image for the same deferred re-read, settled at the top
+                        // of the next present.
+                        this.flickerBlackAuditPrevImage = image;
+                        this.flickerBlackAuditPrevFrame =
+                                org.soutalab.facet.vulkan.FrameCoordinator.lastFinishedFrameId;
+                        System.out.println("[Facet] FACET_FLICKER_BLACK_AUDIT member=prev present="
+                                + this.flickerSeen
+                                + " frame=" + this.flickerBlackAuditPrevFrame
+                                + " imageIndex=" + imageIndex
+                                + " image=0x" + Long.toHexString(image)
+                                + " blackPixels=" + pixels.length + "/" + pixels.length);
+                    }
                 } else {
                     long changed = 0L;
                     int maxDelta = 0;
