@@ -122,9 +122,44 @@ class PureBlackFrameAuditContractTest {
                 "a pure-black first member must register its image for the deferred re-read");
         assertTrue(source.contains("FACET_FLICKER_BLACK_AUDIT member=prev"),
                 "the first member's audit line must be distinguishable from the second member's");
-        assertTrue(source.contains("facet$settleBlackAudit(auditImage, auditFrame, \"prev\")"),
+        assertTrue(source.contains("facet$settleBlackAudit(auditImage, auditFrame, \"prev\", auditPath, auditSource)"),
                 "the pending first-member audit must be settled at that image's re-acquire");
         assertTrue(source.contains("\" member=\" + member"),
                 "the re-read lines must carry the member tag so stillBlack is attributable");
+    }
+
+    @Test
+    void unassignedNonAcquiredClassifierMatchesOnlyThatMessage() {
+        assertTrue(ValidationSupport.facet$isUnassignedNonAcquired(
+                "UNASSIGNED-non-acquired-swapchain-image-used", null));
+        assertTrue(ValidationSupport.facet$isUnassignedNonAcquired(null,
+                "the image was used with UNASSIGNED-non-acquired-swapchain-image-used"));
+        assertFalse(ValidationSupport.facet$isUnassignedNonAcquired("VUID-01197", "some other error"));
+        assertFalse(ValidationSupport.facet$isUnassignedNonAcquired(null, null));
+        assertEquals(0L, ValidationSupport.facet$unassignedNonAcquiredCount(),
+                "no messenger runs in a device-free test, so the count starts at zero");
+    }
+
+    @Test
+    void auditRecordsPresentPathAndBlitSourceForTheSeparation() throws IOException {
+        // q-facet-v040-2128 preregistered separation: the settle must name the audited frame's
+        // present path, judge the composed path's blit source, and carry the UNASSIGNED count.
+        String source = Files.readString(findRepoFile(SWAPCHAIN));
+        assertTrue(source.contains("facet$presentDiagnostics(image, index.get(0), acquire, renderFinished, \"composed\", sourceImage)"),
+                "the blit present must hand its path and blit source to the diagnostics");
+        assertTrue(source.contains("facet$presentDiagnostics(image, imageIndex, VK_NULL_HANDLE, renderFinished, \"direct\", VK_NULL_HANDLE)"),
+                "the direct present must hand its path (and no blit source) to the diagnostics");
+        assertTrue(source.contains("this.flickerBlackAuditPath = presentPath"),
+                "a pure-black second member must register its present path");
+        assertTrue(source.contains("this.flickerBlackAuditPrevPath = presentPath"),
+                "a pure-black first member must register its present path");
+        assertTrue(source.contains("FACET_FLICKER_BLACK_SOURCE"),
+                "a composed audit must emit the blit source verdict at settle");
+        assertTrue(source.contains("sourceStillBlack="),
+                "the source verdict must be a pure-black judgement through the shared helper's shape");
+        assertTrue(source.contains("ValidationSupport.facet$unassignedNonAcquiredCount()"),
+                "the settle line must carry the UNASSIGNED-non-acquired count");
+        assertTrue(source.contains("unassignedNonAcquired="),
+                "the settle line must name the UNASSIGNED-non-acquired count");
     }
 }

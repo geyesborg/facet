@@ -615,6 +615,27 @@ public final class VulkanSwapchain {
     private long flickerBlackAuditPrevFrame = -1L;
     /** The swapchain image index the pending first-member black audit was taken on. */
     private int flickerBlackAuditPrevIndex = -1;
+    /**
+     * #1494 separation (leg q-facet-v040-2128, preregistered): the present path that carried the
+     * pending second-member audit's frame - {@code "composed"} (blit from the game's own frame
+     * target) or {@code "direct"} (borrowed swapchain image presented as-is). The REREAD verdict
+     * alone cannot separate (A) a composed frame whose source was already black from (B) a direct
+     * present whose content never reached the image, so the path is recorded at registration and
+     * printed at settle.
+     */
+    private String flickerBlackAuditPath;
+    /**
+     * #1494: for a composed audit, the blit source image (the game's own frame target) the audited
+     * frame was copied from, re-read at settle alongside the swapchain image. Zero on the direct
+     * path, which has no blit source. The source is a live frame target, so its settle-time content
+     * is the newest frame written into it, not necessarily the audited frame's: the verdict is a
+     * bound, read together with {@code stillBlack}, not a standalone proof.
+     */
+    private long flickerBlackAuditSourceImage;
+    /** The present path that carried the pending first-member audit's frame. */
+    private String flickerBlackAuditPrevPath;
+    /** For a composed first-member audit, its blit source image; zero on the direct path. */
+    private long flickerBlackAuditPrevSourceImage;
 
     /** {@return how many of the first {@code count} pixels have zero red, green and blue channels}. */
     static long facet$countPureBlackPixels(int[] pixels, int count) {
@@ -2576,7 +2597,7 @@ public final class VulkanSwapchain {
                     .swapchainCount(1)
                     .pSwapchains(stack.longs(this.swapchain))
                     .pImageIndices(index);
-            facet$presentDiagnostics(image, index.get(0), acquire, renderFinished);
+            facet$presentDiagnostics(image, index.get(0), acquire, renderFinished, "composed", sourceImage);
             long queueStartedNanos = System.nanoTime();
             int presented = this.context.queueAccess().present(this.context.queue(), present);
             this.lastPresentedImageIndex = index.get(0);
@@ -3025,7 +3046,7 @@ public final class VulkanSwapchain {
             this.lastPresentSubmitDone = true;
             this.lastPresentSucceeded = false;
             try {
-                facet$presentDiagnostics(image, imageIndex, VK_NULL_HANDLE, renderFinished);
+                facet$presentDiagnostics(image, imageIndex, VK_NULL_HANDLE, renderFinished, "direct", VK_NULL_HANDLE);
             } catch (RuntimeException diagnosticsFailure) {
                 // The diagnostics only observe the submitted image; they must never decide the present.
                 // A throw here would escape with renderFinished already signalled by the transition
@@ -3131,36 +3152,76 @@ public final class VulkanSwapchain {
                         acquiredImage, acquiredIndex, acquiredInitialLayout)) {
             long auditImage = this.flickerBlackAuditImage;
             long auditFrame = this.flickerBlackAuditFrame;
+            String auditPath = this.flickerBlackAuditPath;
+            long auditSource = this.flickerBlackAuditSourceImage;
             this.flickerBlackAuditImage = VK_NULL_HANDLE;
             this.flickerBlackAuditFrame = -1L;
             this.flickerBlackAuditIndex = -1;
-            facet$settleBlackAudit(auditImage, auditFrame, null);
+            this.flickerBlackAuditPath = null;
+            this.flickerBlackAuditSourceImage = VK_NULL_HANDLE;
+            facet$settleBlackAudit(auditImage, auditFrame, null, auditPath, auditSource);
         }
         if (this.flickerBlackAuditPrevImage != VK_NULL_HANDLE
                 && blackAuditSettlesOnAcquire(this.flickerBlackAuditPrevImage, this.flickerBlackAuditPrevIndex,
                         acquiredImage, acquiredIndex, acquiredInitialLayout)) {
             long auditImage = this.flickerBlackAuditPrevImage;
             long auditFrame = this.flickerBlackAuditPrevFrame;
+            String auditPath = this.flickerBlackAuditPrevPath;
+            long auditSource = this.flickerBlackAuditPrevSourceImage;
             this.flickerBlackAuditPrevImage = VK_NULL_HANDLE;
             this.flickerBlackAuditPrevFrame = -1L;
             this.flickerBlackAuditPrevIndex = -1;
-            facet$settleBlackAudit(auditImage, auditFrame, "prev");
+            this.flickerBlackAuditPrevPath = null;
+            this.flickerBlackAuditPrevSourceImage = VK_NULL_HANDLE;
+            facet$settleBlackAudit(auditImage, auditFrame, "prev", auditPath, auditSource);
         }
     }
 
     private void facet$settleBlackAudit(long auditImage, long auditFrame, String member) {
+        facet$settleBlackAudit(auditImage, auditFrame, member, null, VK_NULL_HANDLE);
+    }
+
+    /**
+     * #1494 separation settle: as the three-argument form, plus the audited frame's present path.
+     * Reading table (preregistered in leg q-facet-v040-2128): {@code composed} with a pure-black
+     * blit source is (A) the composed source was already black; {@code composed} with a non-black
+     * source puts the seat in the blit/present itself; {@code direct} with {@code stillBlack=true}
+     * is (B) the direct present's content never reached the image. The REREAD line also carries
+     * the running count of UNASSIGNED-non-acquired validation messages, which the re-acquire
+     * settle (PR #1988) was expected to leave at zero; a non-zero count is a production seat, not
+     * an instrument artefact.
+     */
+    private void facet$settleBlackAudit(long auditImage, long auditFrame, String member,
+            String path, long sourceImage) {
         String memberTag = member == null ? "" : " member=" + member;
+        String pathTag = " path=" + (path == null ? "unknown" : path)
+                + " unassignedNonAcquired=" + ValidationSupport.facet$unassignedNonAcquiredCount();
         int[] reread = readBackBlock(this.context, auditImage, this.format, this.width,
                 this.height, 0, 0, this.width, this.height);
         if (reread == null) {
             System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD" + memberTag + " frame=" + auditFrame
-                    + " image=0x" + Long.toHexString(auditImage) + " readback=null");
+                    + " image=0x" + Long.toHexString(auditImage) + " readback=null" + pathTag);
         } else {
             long black = facet$countPureBlackPixels(reread, reread.length);
             System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD" + memberTag + " frame=" + auditFrame
                     + " image=0x" + Long.toHexString(auditImage)
                     + " blackPixels=" + black + "/" + reread.length
-                    + " stillBlack=" + facet$isPureBlackFrame(reread, reread.length));
+                    + " stillBlack=" + facet$isPureBlackFrame(reread, reread.length)
+                    + pathTag);
+        }
+        if ("composed".equals(path) && sourceImage != VK_NULL_HANDLE) {
+            int[] source = readBackBlock(this.context, sourceImage, this.format, this.width,
+                    this.height, 0, 0, this.width, this.height);
+            if (source == null) {
+                System.out.println("[Facet] FACET_FLICKER_BLACK_SOURCE" + memberTag + " frame=" + auditFrame
+                        + " sourceImage=0x" + Long.toHexString(sourceImage) + " readback=null");
+            } else {
+                long sourceBlack = facet$countPureBlackPixels(source, source.length);
+                System.out.println("[Facet] FACET_FLICKER_BLACK_SOURCE" + memberTag + " frame=" + auditFrame
+                        + " sourceImage=0x" + Long.toHexString(sourceImage)
+                        + " sourceBlackPixels=" + sourceBlack + "/" + source.length
+                        + " sourceStillBlack=" + facet$isPureBlackFrame(source, source.length));
+            }
         }
     }
 
@@ -3172,7 +3233,8 @@ public final class VulkanSwapchain {
      * (which reaches it through its pre-recorded final transition), so a leg's verification instruments
      * measure the same thing on both paths.
      */
-    private void facet$presentDiagnostics(long image, int imageIndex, long acquire, long renderFinished) {
+    private void facet$presentDiagnostics(long image, int imageIndex, long acquire, long renderFinished,
+            String presentPath, long presentSourceImage) {
         // Read the blitted image back before it is presented, so "the screen shows the frame" becomes a
         // measurement instead of an inference: the mean of a small centre patch of the presented image is compared
         // against the same patch of the game's frame in the caller's log.
@@ -3254,6 +3316,8 @@ public final class VulkanSwapchain {
                         // of the next present.
                         this.flickerBlackAuditPrevImage = image;
                         this.flickerBlackAuditPrevIndex = imageIndex;
+                        this.flickerBlackAuditPrevPath = presentPath;
+                        this.flickerBlackAuditPrevSourceImage = presentSourceImage;
                         this.flickerBlackAuditPrevFrame =
                                 org.soutalab.facet.vulkan.FrameCoordinator.lastFinishedFrameId;
                         System.out.println("[Facet] FACET_FLICKER_BLACK_AUDIT member=prev present="
@@ -3261,6 +3325,7 @@ public final class VulkanSwapchain {
                                 + " frame=" + this.flickerBlackAuditPrevFrame
                                 + " imageIndex=" + imageIndex
                                 + " image=0x" + Long.toHexString(image)
+                                + " path=" + presentPath
                                 + " blackPixels=" + pixels.length + "/" + pixels.length);
                     }
                 } else {
@@ -3288,12 +3353,15 @@ public final class VulkanSwapchain {
                         // "the image was presented black" from "the readback saw no content".
                         this.flickerBlackAuditImage = image;
                         this.flickerBlackAuditIndex = imageIndex;
+                        this.flickerBlackAuditPath = presentPath;
+                        this.flickerBlackAuditSourceImage = presentSourceImage;
                         this.flickerBlackAuditFrame =
                                 org.soutalab.facet.vulkan.FrameCoordinator.lastFinishedFrameId;
                         System.out.println("[Facet] FACET_FLICKER_BLACK_AUDIT present=" + this.flickerSeen
                                 + " frame=" + this.flickerBlackAuditFrame
                                 + " imageIndex=" + imageIndex
                                 + " image=0x" + Long.toHexString(image)
+                                + " path=" + presentPath
                                 + " blackPixels=" + count + "/" + count);
                     }
                     if (FLICKER_DUMP && changed > this.flickerWorstChanged) {

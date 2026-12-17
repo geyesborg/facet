@@ -28,6 +28,27 @@ final class ValidationSupport {
     private static long messenger;
 
     /**
+     * #1494: how many UNASSIGNED-non-acquired-swapchain-image-used validation messages the
+     * messenger has delivered this run. The black-frame audit's settle line reads this count: the
+     * re-acquire settle (PR #1988) removed the instrument's own uses of non-acquired images, so a
+     * non-zero count at settle time is a production seat, and the count is how a leg proves it
+     * stayed zero instead of merely not printing.
+     */
+    private static final java.util.concurrent.atomic.AtomicLong UNASSIGNED_NON_ACQUIRED =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** {@return whether a validation message is the UNASSIGNED-non-acquired use of a swapchain image}. */
+    static boolean facet$isUnassignedNonAcquired(String identifier, String message) {
+        return (identifier != null && identifier.contains("UNASSIGNED-non-acquired"))
+                || (message != null && message.contains("UNASSIGNED-non-acquired"));
+    }
+
+    /** {@return how many UNASSIGNED-non-acquired messages the messenger has delivered so far}. */
+    static long facet$unassignedNonAcquiredCount() {
+        return UNASSIGNED_NON_ACQUIRED.get();
+    }
+
+    /**
      * Adds the validation layer and the debug-utils messenger to the instance create info. Only reached when
      * the harness asked for the layer, so a normal run enables no layer and no instance extension at all.
      */
@@ -63,6 +84,9 @@ final class ValidationSupport {
                 severityName = "VERBOSE";
             }
             String identifier = idName != null && !idName.isEmpty() ? idName : Long.toString(idNumber);
+            if (facet$isUnassignedNonAcquired(identifier, message)) {
+                UNASSIGNED_NON_ACQUIRED.incrementAndGet();
+            }
             String single = message == null ? "" : message.replace('\n', ' ').replace('\r', ' ').trim();
             System.err.println("Facet Vulkan validation: severity=" + severityName + " id=" + identifier + " " + single);
             if (VulkanGlTexture.LAYOUT_TRACE && (identifier.contains("09600") || identifier.contains("01197"))) {
