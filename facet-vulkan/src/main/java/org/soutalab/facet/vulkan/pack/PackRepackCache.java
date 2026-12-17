@@ -301,7 +301,7 @@ final class PackRepackCache implements AutoCloseable {
         }
     }
 
-    private record RetiredBuffer(PackGpuBuffer buffer, long retiredAtFrame) {
+    record RetiredBuffer(PackGpuBuffer buffer, long retiredAtFrame) {
     }
 
     private record PendingUpload(CacheKey ownedKey, PackGpuBuffer staging,
@@ -376,13 +376,36 @@ final class PackRepackCache implements AutoCloseable {
         prevFrameHashes = currFrameHashes;
         tmp.clear();
         currFrameHashes = tmp;
-        retired.removeIf(r -> {
-            if (frameSerial - r.retiredAtFrame() > framesInFlight) {
-                r.buffer().close();
-                return true;
+        sweepRetiredBuffers(retired, frameSerial, framesInFlight,
+                PackRepackCache::closeRetiredBuffer);
+    }
+
+    /**
+     * Removes and closes every retired buffer whose retirement is more than
+     * {@code framesInFlight} frames behind {@code currentSerial} (#1822). The
+     * {@code removeIf} lambda this replaces captured {@code this} (it read the
+     * {@code frameSerial} / {@code framesInFlight} fields), so it allocated on
+     * every {@code beginFrame}; this forward loop with a non-capturing static
+     * method-reference closer allocates nothing. Expiry is strict (a delta of
+     * exactly {@code framesInFlight} survives) and survivors keep their order,
+     * exactly as {@code removeIf} behaved.
+     */
+    static void sweepRetiredBuffers(java.util.List<RetiredBuffer> retired, long currentSerial,
+                                    int framesInFlight,
+                                    java.util.function.Consumer<RetiredBuffer> closer) {
+        for (int i = 0; i < retired.size();) {
+            RetiredBuffer entry = retired.get(i);
+            if (currentSerial - entry.retiredAtFrame() > framesInFlight) {
+                retired.remove(i);
+                closer.accept(entry);
+            } else {
+                i++;
             }
-            return false;
-        });
+        }
+    }
+
+    private static void closeRetiredBuffer(RetiredBuffer entry) {
+        entry.buffer().close();
     }
 
     private int resolveAttrHash(List<PackVertexRepack.Attribute> attributes) {
