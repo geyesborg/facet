@@ -176,15 +176,17 @@ class PackDescriptorZeroAllocContractTest {
     }
 
     @Test
-    @DisplayName("bindWindowDrawSets probes cachedMaterialSet before ResolvedTexture / resolveMaterialWrites")
+    @DisplayName("bindWindowDrawSets probes cachedMaterialSet before resolveMaterialWrites, with no ResolvedTexture allocation (#1822 next30)")
     void bindWindowDrawSetsUsesFastPath() throws IOException {
         String body = methodBody(read(EXECUTOR),
                 "boolean bindWindowDrawSets(VkCommandBuffer cmd, MemoryStack stack,");
         int probe = body.indexOf("descriptors.cachedMaterialSet(programName, textureView, textureSampler)");
         int alloc = body.indexOf("new PackFrameEnvironment.ResolvedTexture(");
         int resolve = body.indexOf("resolveMaterialWrites(");
-        assertTrue(probe >= 0 && alloc > probe && resolve > probe,
-                "cachedMaterialSet fast path runs ahead of ResolvedTexture allocation and resolveMaterialWrites");
+        assertTrue(probe >= 0 && resolve > probe,
+                "cachedMaterialSet fast path runs ahead of resolveMaterialWrites");
+        assertEquals(-1, alloc,
+                "the miss path must not box the texture into a ResolvedTexture record (#1822 next30 rank 25)");
     }
 
     @Test

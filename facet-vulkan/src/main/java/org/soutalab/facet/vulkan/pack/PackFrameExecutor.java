@@ -5271,6 +5271,37 @@ public final class PackFrameExecutor implements AutoCloseable {
      * resolves against the frame state's fog colour; every other target uses
      * its spec colour unchanged.
      */
+    /**
+     * Reusable command stream for the LOD tier-1 compose pass (#1822 next30,
+     * census rank 26): the anonymous {@code VulkanCommandStream} this replaces
+     * allocated per compose call. The callee
+     * ({@code Lane4LodFrontend.recordPackComposePass}) only calls
+     * {@code nativeCommandBuffer()} / {@code frameSlot()} / {@code frameId()}
+     * synchronously, so one executor-owned instance re-armed per call is
+     * indistinguishable from a fresh one.
+     */
+    private static final class LodComposeStream implements VulkanCommandStream {
+        private long commandBufferAddress;
+        private int slot;
+        private long frame;
+
+        LodComposeStream reset(long commandBufferAddress, int slot, long frame) {
+            this.commandBufferAddress = commandBufferAddress;
+            this.slot = slot;
+            this.frame = frame;
+            return this;
+        }
+
+        @Override public long nativeCommandBuffer() { return commandBufferAddress; }
+        @Override public void beginRendering(ActiveRenderTargets targets) {}
+        @Override public void endRendering() {}
+        @Override public void bindTerrainProgram(org.soutalab.facet.core.shader.TerrainStageProgram p) {}
+        @Override public int frameSlot() { return slot; }
+        @Override public long frameId() { return frame; }
+    }
+
+    private final LodComposeStream lodComposeStream = new LodComposeStream();
+
     private void runLodTier1Compose(VkCommandBuffer cmd,
                                     org.soutalab.facet.core.lod.PackLodDriver driver,
                                     int seatFrameSlot,
@@ -5310,14 +5341,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         float fogEnd = Math.max(128.0f, fs.farPlane);
         float fogStart = fogEnd * 0.55f;
 
-        VulkanCommandStream stream = new VulkanCommandStream() {
-            @Override public long nativeCommandBuffer() { return cmd.address(); }
-            @Override public void beginRendering(ActiveRenderTargets targets) {}
-            @Override public void endRendering() {}
-            @Override public void bindTerrainProgram(org.soutalab.facet.core.shader.TerrainStageProgram p) {}
-            @Override public int frameSlot() { return seatFrameSlot; }
-            @Override public long frameId() { return seatFrameId; }
-        };
+        // #1822 next26->30: the compose stream is the executor's one reusable
+        // LodComposeStream, re-armed per call; recordPackComposePass consumes
+        // it synchronously and retains nothing.
+        VulkanCommandStream stream = lodComposeStream.reset(cmd.address(), seatFrameSlot, seatFrameId);
 
         driver.recordPackComposePass(
                 stream, seatFrameSlot, null,
@@ -6325,6 +6352,20 @@ public final class PackFrameExecutor implements AutoCloseable {
     private List<PackDescriptorManager.Write> resolveMaterialWrites(
             String programKey, PackFrameEnvironment env,
             PackFrameEnvironment.ResolvedTexture drawTexture) {
+        return resolveMaterialWrites(programKey, env,
+                drawTexture != null ? drawTexture.imageView() : 0L,
+                drawTexture != null ? drawTexture.sampler() : 0L,
+                drawTexture != null);
+    }
+
+    /**
+     * Primitive form (#1822 next30, census rank 25): the window-draw seat
+     * already carries the texture as two longs, so it no longer boxes them
+     * into a {@code ResolvedTexture} record per material-set cache miss.
+     */
+    private List<PackDescriptorManager.Write> resolveMaterialWrites(
+            String programKey, PackFrameEnvironment env,
+            long drawImageView, long drawSampler, boolean hasDrawTexture) {
         // K-12: material resolution reads resolvingProgramKey at the
         // imageWriteInto sampler LOD seat, so it must name its own program -
         // never whatever program resolved last. Before U-2 the bindSet call
@@ -6349,7 +6390,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             writes.add(imageWriteInto(borrowWriteSlot(materialWriteSlotPool, writes.size()),
                     binding, info.nameByBinding.get(binding.binding()),
                     info.shadowByBinding.getOrDefault(binding.binding(), false),
-                    env, drawTexture,
+                    env, drawImageView, drawSampler, hasDrawTexture,
                     info.imageTypeByBinding.get(binding.binding()), info.textureStage));
         }
         return writes;
@@ -6431,6 +6472,18 @@ public final class PackFrameExecutor implements AutoCloseable {
             PackFrameEnvironment env, PackFrameEnvironment.ResolvedTexture drawTexture,
             String declaredType,
             org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
+        return imageWriteInto(slot, binding, name, shadowSampler, env,
+                drawTexture != null ? drawTexture.imageView() : 0L,
+                drawTexture != null ? drawTexture.sampler() : 0L,
+                drawTexture != null, declaredType, textureStage);
+    }
+
+    private PackDescriptorManager.Write imageWriteInto(
+            PackDescriptorManager.Write slot,
+            PackDescriptorManager.LayoutBinding binding, String name, boolean shadowSampler,
+            PackFrameEnvironment env, long drawImageView, long drawSampler, boolean hasDrawTexture,
+            String declaredType,
+            org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
         DescriptorBindingPlan.Kind kind = binding.kind();
         if (kind == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
             if (name != null && attachments.has(name)) {
@@ -6446,10 +6499,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                     textures.storagePlaceholder(declaredType).imageView());
         }
         if (kind == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
-            if (drawTexture != null && name != null
+            if (hasDrawTexture && name != null
                     && PackFrameEnvironment.isAtlasTextureName(name)) {
                 return slot.setSampledImage(binding.binding(),
-                        drawTexture.imageView());
+                        drawImageView);
             }
             if (name != null) {
                 PackTextures.TextureImage custom = textures.customForStage(textureStage, name);
@@ -6495,10 +6548,10 @@ public final class PackFrameExecutor implements AutoCloseable {
             return slot.setSampledImage(binding.binding(),
                     textures.fallback(declaredType).imageView());
         }
-        if (drawTexture != null && name != null
+        if (hasDrawTexture && name != null
                 && PackFrameEnvironment.isAtlasTextureName(name)) {
             return slot.setCombinedImage(binding.binding(),
-                    drawTexture.imageView(), drawTexture.sampler());
+                    drawImageView, drawSampler);
         }
         if (name != null) {
             PackTextures.TextureImage custom = textures.customForStage(textureStage, name);
@@ -7198,11 +7251,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                         ? descriptors.cachedMaterialSet(programName, textureView, textureSampler)
                         : 0L;
                 if (set == 0L) {
-                    PackFrameEnvironment.ResolvedTexture drawTexture = textureView != 0L
-                            ? new PackFrameEnvironment.ResolvedTexture(textureView, textureSampler)
-                            : null;
                     List<PackDescriptorManager.Write> writes =
-                            resolveMaterialWrites(programName, env, drawTexture);
+                            resolveMaterialWrites(programName, env,
+                                    textureView, textureSampler, textureView != 0L);
                     if (writes.isEmpty()) {
                         if (!set0Same) {
                             diffWindowProgram = null;
