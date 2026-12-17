@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.terrain;
 
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
+import org.soutalab.facet.vulkan.terrain.lane1.EmptyColumns;
 import org.soutalab.facet.vulkan.terrain.lane1.StagedSectionUpload;
 import org.soutalab.facet.vulkan.terrain.lane1.TerrainSectionStore;
 
@@ -694,7 +695,7 @@ public final class MeshBuffers {
      */
     public short[] auxColumn() {
         if (!auxEnabled) {
-            return new short[0];
+            return EmptyColumns.SHORTS;
         }
         short[] out = new short[axisTotal() + generalTotal()];
         int cursor = 0;
@@ -716,7 +717,7 @@ public final class MeshBuffers {
      */
     public int[] midBlockColumn() {
         if (!midBlockEnabled) {
-            return new int[0];
+            return EmptyColumns.INTS;
         }
         int[] out = new int[(axisTotal() + generalTotal()) * 4];
         int cursor = 0;
@@ -739,7 +740,7 @@ public final class MeshBuffers {
      */
     public float[] midTexCoordColumn() {
         if (!midEnabled) {
-            return new float[0];
+            return EmptyColumns.FLOATS;
         }
         float[] out = new float[(axisTotal() + generalTotal()) * 2];
         int cursor = 0;

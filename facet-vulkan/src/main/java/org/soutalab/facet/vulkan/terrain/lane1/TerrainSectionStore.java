@@ -1128,10 +1128,14 @@ public final class TerrainSectionStore {
         // the same geometry after this call and reads the unpermuted column.
         // Final-form Step 1's clone removal was tried at integration and reverted
         // on exactly this evidence: ownership of the handed arrays does not
-        // transfer, they are the upload's working storage.
-        resident.mcEntityIds = mcEntityIds == null ? null : mcEntityIds.clone();
-        resident.midTexCoords = midTexCoords == null ? null : midTexCoords.clone();
-        resident.midBlock = midBlock == null ? null : midBlock.clone();
+        // transfer, they are the upload's working storage. An empty column has
+        // nothing to permute or own, so it is retained as the shared empty array.
+        resident.mcEntityIds = mcEntityIds == null ? null
+                : mcEntityIds.length == 0 ? EmptyColumns.SHORTS : mcEntityIds.clone();
+        resident.midTexCoords = midTexCoords == null ? null
+                : midTexCoords.length == 0 ? EmptyColumns.FLOATS : midTexCoords.clone();
+        resident.midBlock = midBlock == null ? null
+                : midBlock.length == 0 ? EmptyColumns.INTS : midBlock.clone();
 
         io.beginGeometry(axisOffset, axisBytes, generalOffset, generalBytes);
         int axisCursor = 0;

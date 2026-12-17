@@ -273,7 +273,7 @@ public record SectionGeometryRaw(
      */
     public short[] concatenatedAux() {
         if (!auxEnabled) {
-            return new short[0];
+            return EmptyColumns.SHORTS;
         }
         short[] out = new short[axisQuadCount() + generalQuadCount()];
         int cursor = 0;
@@ -295,7 +295,7 @@ public record SectionGeometryRaw(
      */
     public int[] midBlockColumn() {
         if (!midBlockEnabled) {
-            return new int[0];
+            return EmptyColumns.INTS;
         }
         int[] out = new int[(axisQuadCount() + generalQuadCount()) * 4];
         int cursor = 0;
@@ -317,7 +317,7 @@ public record SectionGeometryRaw(
      */
     public float[] midTexCoords() {
         if (!midEnabled) {
-            return new float[0];
+            return EmptyColumns.FLOATS;
         }
         float[] out = new float[(axisQuadCount() + generalQuadCount()) * 2];
         int cursor = 0;
