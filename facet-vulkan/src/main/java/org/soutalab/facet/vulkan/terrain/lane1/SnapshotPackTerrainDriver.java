@@ -32,7 +32,9 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
 
     private static final int PACKED_STRIDE = 4; // [indexCount, firstQuad, sectionSlot, streamKind]
 
-    private final PackTerrainSnapshot snapshot;
+    // Non-final: a worker-owned driver is rebound to each frame's snapshot via
+    // {@link #rebind} so its scratch arrays survive across frames (#1822).
+    private PackTerrainSnapshot snapshot;
     private final TerrainDrawStage.DrawSink drawSink;
     private final TerrainDrawStage.IndirectDrawSink indirectSink;
     // Sized to the full sweep table: TerrainCullStage.shadowPlaneSweep only
@@ -53,6 +55,24 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
         this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
         this.drawSink = drawSink;
         this.indirectSink = indirectSink;
+    }
+
+    /**
+     * Rebinds this driver to the next frame's frozen snapshot, so a single
+     * worker-owned instance (and its sweep / packed scratch) is reused across
+     * pack frames instead of being reallocated per frame (#1822).
+     *
+     * <p>Worker-thread only: the caller must guarantee no terrain pass is in
+     * flight on this driver. Per-frame observable state
+     * ({@link #lastEmittedDrawCount}) is reset here. The scratch arrays are
+     * deliberately kept: {@code recordTerrainDrawsInScope} rewrites every
+     * packed entry it reads before reading it, and the shadow sweep table is
+     * fully rewritten by {@code TerrainCullStage.shadowPlaneSweep} on each
+     * use, so no state from the previous snapshot can leak into the next.
+     */
+    public void rebind(PackTerrainSnapshot nextSnapshot) {
+        this.snapshot = Objects.requireNonNull(nextSnapshot, "snapshot");
+        this.lastEmittedDrawCount = 0;
     }
 
     public PackTerrainSnapshot snapshot() {

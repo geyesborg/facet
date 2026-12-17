@@ -278,6 +278,11 @@ public final class PackRenderWorker implements AutoCloseable {
         private final TerrainDrawStage.DrawSink terrainDrawSink;
         private final TerrainDrawStage.IndirectDrawSink terrainIndirectSink;
         private final int frameSlots;
+        // Worker-thread only: one driver rebound to each packet's snapshot via
+        // SnapshotPackTerrainDriver.rebind, so its sweep/packed scratch is not
+        // reallocated per pack frame (#1822). The sinks are backend-final, so
+        // only the snapshot ever changes between frames.
+        private SnapshotPackTerrainDriver reusableSnapshotDriver;
         private final long[] commandPools;
         private final VkCommandBuffer[][] primarySegments;
         private boolean poolsInitialized;
@@ -364,10 +369,16 @@ public final class PackRenderWorker implements AutoCloseable {
                 return next;
             };
 
-            SnapshotPackTerrainDriver snapshotDriver = packet.terrainSnapshot != null
-                    ? new SnapshotPackTerrainDriver(
-                            packet.terrainSnapshot, terrainDrawSink, terrainIndirectSink)
-                    : null;
+            SnapshotPackTerrainDriver snapshotDriver = null;
+            if (packet.terrainSnapshot != null) {
+                if (reusableSnapshotDriver == null) {
+                    reusableSnapshotDriver = new SnapshotPackTerrainDriver(
+                            packet.terrainSnapshot, terrainDrawSink, terrainIndirectSink);
+                } else {
+                    reusableSnapshotDriver.rebind(packet.terrainSnapshot);
+                }
+                snapshotDriver = reusableSnapshotDriver;
+            }
 
             long start = System.nanoTime();
             boolean recorded;
