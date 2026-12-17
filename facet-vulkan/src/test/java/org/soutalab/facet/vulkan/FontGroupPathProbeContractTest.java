@@ -46,6 +46,41 @@ class FontGroupPathProbeContractTest {
                 "the line pairs the group's stored model-view with the live mirror at close");
     }
 
+    @Test
+    @DisplayName("the close line carries the stored array identity so it can be paired with the draw line")
+    void closeLineCarriesStoredIdentity() throws IOException {
+        String source = backendSource();
+        int start = source.indexOf("FACET_FONT_GROUP_PATH");
+        assertTrue(start >= 0, "the probe emission exists");
+        String line = source.substring(start, source.indexOf(";", start));
+        assertTrue(line.contains("mvIdentity=") && line.contains("System.identityHashCode(modelView)"),
+                "the close line identifies the stored (post-share) model-view array, not the scratch");
+    }
+
+    @Test
+    @DisplayName("the #1724 draw probe emits one gated, bounded, format-2-only line per drawn group with its route")
+    void drawProbeShape() throws IOException {
+        String source = backendSource();
+        int start = source.indexOf("FACET_FONT_DRAW_PATH");
+        assertTrue(start >= 0, "the draw probe emission exists");
+        String region = source.substring(Math.max(0, start - 1600), start);
+        assertTrue(region.contains("FontGlyphProbe.armed()"),
+                "the draw probe is gated on the font glyph probe, so it is off unless armed");
+        assertTrue(region.contains("this.fontDrawPathProbeLogged < 400"),
+                "the draw probe is bounded, so an armed leg cannot flood the log");
+        assertTrue(region.contains("group.formatId == 2"),
+                "the draw probe only fires for format-2 groups, the font family");
+        String line = source.substring(start, source.indexOf(";", start));
+        assertTrue(line.contains("this.frame.frameId"),
+                "the draw line carries the frame id, one half of the pairing key");
+        assertTrue(line.contains("System.identityHashCode(group.modelView)"),
+                "the draw line identifies the stored model-view array it read");
+        assertTrue(line.contains("group.modelView[0]") && line.contains("group.modelView[5]"),
+                "the draw line carries the draw-moment model-view scale");
+        assertTrue(line.contains("\"batch\"") && line.contains("\"direct\""),
+                "the draw line attributes the group to the batch capture route or the direct route");
+    }
+
     private static String backendSource() throws IOException {
         Path file = findRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
