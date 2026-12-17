@@ -122,7 +122,8 @@ class PureBlackFrameAuditContractTest {
                 "a pure-black first member must register its image for the deferred re-read");
         assertTrue(source.contains("FACET_FLICKER_BLACK_AUDIT member=prev"),
                 "the first member's audit line must be distinguishable from the second member's");
-        assertTrue(source.contains("facet$settleBlackAudit(auditImage, auditFrame, \"prev\", auditPath, auditSource)"),
+        assertTrue(source.contains("facet$settleBlackAudit(auditImage, auditFrame, \"prev\", auditPath, auditSource,\n"
+                        + "                    blackAuditSettleWaitSemaphore(true, offered), submitted)"),
                 "the pending first-member audit must be settled at that image's re-acquire");
         assertTrue(source.contains("\" member=\" + member"),
                 "the re-read lines must carry the member tag so stillBlack is attributable");

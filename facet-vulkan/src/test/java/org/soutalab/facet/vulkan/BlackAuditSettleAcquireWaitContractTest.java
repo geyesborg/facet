@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,7 +34,20 @@ class BlackAuditSettleAcquireWaitContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java";
 
     private static String read(String path) throws IOException {
-        return new String(Files.readAllBytes(Paths.get(path)), StandardCharsets.UTF_8);
+        return new String(Files.readAllBytes(findRepoFile(path)), StandardCharsets.UTF_8);
+    }
+
+    /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
     }
 
     private static String window(String source, String marker, int length) {
