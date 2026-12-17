@@ -1288,6 +1288,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return;
         }
         if (this.commandState.recording()) throw new IllegalStateException("nested begin on backend command buffer");
+        // #1879: capture the frame target's owner state before this frame's recording advances it;
+        // the discard seats of facet$finishFrameBuffer roll back to exactly this point.
+        if (this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget) {
+            this.frameRecordingSnapshot = gllessTarget.snapshotRecording(this.frameRecordingSnapshot);
+            this.frameRecordingSnapshotArmed = true;
+        }
         // OPT-08's ownership half: a recording takes the next frame slot, and only that slot's submission has to have
         // completed - the other slots may still be executing, which is the overlap the pipelined step needs. With one
         // buffer there was no such choice: the previous submission always had to finish first.
@@ -1778,6 +1784,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // with it (the rollback form); recording it into a buffer that is about to be reset would be a
             // barrier for draws that will never exist.
             if (this.funnel.frameTarget instanceof GllessFrameTarget stalledTarget) {
+                // #1879: the whole unified recording is discarded, so every owner-state advance it
+                // recorded (a first acquire's tracked layout above all) is rolled back first; the
+                // deferred-release drop then applies on the rolled-back state, as before.
+                facet$rollbackFrameRecording();
                 stalledTarget.dropDeferredRelease();
             }
             return;
@@ -1897,6 +1907,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             if (foldedTarget != null && layoutBeforePresentFold >= 0) {
                 foldedTarget.noteColorImageLayout(layoutBeforePresentFold);
             }
+            // #1879: the recording is left pending for the next beginCommands to abandon, so the
+            // owner state its acquires advanced goes back to the beginFrame snapshot - restoring
+            // only the present-fold note above left a first acquire's tracked layout ahead of the
+            // real image, which stayed UNDEFINED while every later acquire self-transitioned.
+            facet$rollbackFrameRecording();
             // The submission never reached the queue, so the borrow's acquire wait consumed
             // above is still owed: hand it back (BH1-2), as on the direct submit path.
             if (waitArray != null) {
@@ -1904,6 +1919,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             }
             throw failure;
         }
+        // The submission reached the queue: the recording's owner-state advances are now true,
+        // so the #1879 rollback snapshot for this frame is spent.
+        this.frameRecordingSnapshotArmed = false;
         if (hiZReduction != null) {
             this.context.facet$afterHiZSeedSubmit(hiZReduction);
         }
@@ -3543,6 +3561,24 @@ public void setLastFrameReachedQueue(boolean reached) {
      */
     boolean frameBufferOpen;
     volatile Thread frameBufferOwnerThread;
+    /*
+     * #1879: snapshot of the frame target's owner state taken at this frame's beginFrame, so the
+     * two discard seats of facet$finishFrameBuffer (the gpuStalled branch and the refused-submit
+     * catch) can roll the state back when the frame's recording never reaches the queue. Without
+     * it, a discarded first acquire left the target's tracked layout ahead of the real image and
+     * no later acquire ever re-recorded the transition out of UNDEFINED.
+     */
+    private GllessFrameTarget.RecordingSnapshot frameRecordingSnapshot;
+    private boolean frameRecordingSnapshotArmed;
+
+    /** Rolls the frame target's owner state back to the beginFrame snapshot, if one is armed. */
+    private void facet$rollbackFrameRecording() {
+        if (this.frameRecordingSnapshotArmed
+                && this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget) {
+            this.frameRecordingSnapshotArmed = false;
+            gllessTarget.rollbackRecording(this.frameRecordingSnapshot);
+        }
+    }
 
     /**
      * Whether the window being recorded moved the frame image into its attachment layout.
