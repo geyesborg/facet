@@ -4964,8 +4964,12 @@ public void setLastFrameReachedQueue(boolean reached) {
         this.worldEndHiZSkippedThisFrame = false;
         // #1542: Never let an unconsumed deferred depth-only main clear (e.g. from the previous
         // frame's HUD setupOverlayRendering()) cross a frame boundary and wipe Lane 1 terrain depth
-        // ahead of the first Lane 3 vehicle draw in the new frame.
-        if (this.funnel != null && this.funnel.deferredMainPreClear != null) {
+        // ahead of the first Lane 3 vehicle draw in the new frame. Only a clear parked before the
+        // last present crossed one: a screen with no world clears depth before anything opens its
+        // frame (the native panorama opens it), and dropping that clear left the depth of the
+        // previous screen under the next one.
+        if (this.funnel != null && this.funnel.deferredMainPreClear != null
+                && this.funnel.deferredMainPreClearPresent != this.funnel.facet$presentCount) {
             this.funnel.deferredMainPreClear = null;
             this.funnel.deferredDepthClearsDroppedAtFrameBegin++;
         }

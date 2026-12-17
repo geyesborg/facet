@@ -7358,6 +7358,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** The depth-only main clear deferred onto the next main group (item 29 (a)), or null. */
     volatile QueuedClear deferredMainPreClear;
+    /**
+     * The present count when {@link #deferredMainPreClear} was parked. A clear parked after the last present belongs to
+     * the frame that has not opened yet - on a screen with no world, the game clears depth before anything opens the
+     * frame - so the frame begin keeps it; only a clear parked before that present is a leftover of the previous frame.
+     */
+    int deferredMainPreClearPresent = -1;
     long deferredDepthClearsDroppedAtFrameBegin;
     long deferredDepthClearsDroppedBeforeLane1;
     long lightmapCoordSplits;
@@ -7388,6 +7394,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         int drawFbo = FramebufferBindings.current().drawFramebuffer();
         this.deferredMainPreClear = new QueuedClear(effective, rgba.clone(), depth, channelMask);
+        this.deferredMainPreClearPresent = this.facet$presentCount;
         // The C-03 arm census's deferral seat: a deferred main depth clear now
         // exists for this frame; who consumes it, and in what order against the
         // frame's first Lane 3 main draw, is the census's S1 observation.
