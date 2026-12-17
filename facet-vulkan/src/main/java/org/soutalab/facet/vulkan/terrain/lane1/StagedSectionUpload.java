@@ -75,9 +75,9 @@ public final class StagedSectionUpload {
         this.auxRunPaddedLength = auxRunPaddedLength;
         this.midRunOffset = midRunOffset;
         this.midBlockRunOffset = midBlockRunOffset;
-        this.mcEntityIds = mcEntityIds == null ? new short[0] : mcEntityIds;
-        this.midTexCoords = midTexCoords == null ? new float[0] : midTexCoords;
-        this.midBlock = midBlock == null ? new int[0] : midBlock;
+        this.mcEntityIds = mcEntityIds == null ? EmptyColumns.SHORTS : mcEntityIds;
+        this.midTexCoords = midTexCoords == null ? EmptyColumns.FLOATS : midTexCoords;
+        this.midBlock = midBlock == null ? EmptyColumns.INTS : midBlock;
         this.translucentMeta = Objects.requireNonNull(translucentMeta, "translucentMeta");
         this.faceCounts = Objects.requireNonNull(faceCounts, "faceCounts");
         this.sectionFlags = sectionFlags;
