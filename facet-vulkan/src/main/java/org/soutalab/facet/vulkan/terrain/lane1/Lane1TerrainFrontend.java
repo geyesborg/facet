@@ -1987,7 +1987,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             workerCaptureActive = false;
         }
 
-        TerrainWorkerPacket packet = new TerrainWorkerPacket(
+        // pushBytes is created fresh above, filled by writePushConstants, and never
+        // retained or reused by this method, so the packet adopts it without a clone.
+        TerrainWorkerPacket packet = TerrainWorkerPacket.adoptingPushConstants(
                 this.frameId,
                 slot,
                 kindOrdinal,
