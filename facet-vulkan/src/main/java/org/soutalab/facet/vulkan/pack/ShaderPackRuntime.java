@@ -15,6 +15,7 @@ import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.PackTerrainDriver;
 import org.soutalab.facet.core.shader.WorldPassEndFailures;
 import org.soutalab.facet.shader.ShaderLogger;
+import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
@@ -81,6 +82,25 @@ public final class ShaderPackRuntime {
             new java.util.concurrent.atomic.AtomicReference<>();
 
     private final Path shaderpacksRoot;
+    /**
+     * Per-slot frozen frame states for the pipelined packet path (#1822 alloc8): the live
+     * pack state is copied into the slot's own instance via {@code copyInto} instead of a
+     * fresh {@code deepCopy()} (28 objects) every frame. A slot's instance is only reused
+     * when that slot seats a new frame, which happens after the previous frame on the slot
+     * was drained in {@link #finishSeatedCapture} / {@link #drainPendingPackFrame}, so the
+     * worker never sees its packet's state overwritten mid-flight.
+     */
+    private final ShaderFrameState[] frozenFrameStates = new ShaderFrameState[FRAMES_IN_FLIGHT];
+
+    private ShaderFrameState frozenFrameState(int frameSlot) {
+        int idx = Math.floorMod(frameSlot, frozenFrameStates.length);
+        ShaderFrameState frozen = frozenFrameStates[idx];
+        if (frozen == null) {
+            frozen = new ShaderFrameState();
+            frozenFrameStates[idx] = frozen;
+        }
+        return frozen;
+    }
     private final FacetPackCompiler compiler = new FacetPackCompiler();
     private final Map<String, String> pendingOptionValues = new LinkedHashMap<>();
     private final PackActivationMachine machine;
@@ -594,9 +614,11 @@ public final class ShaderPackRuntime {
             }
             return null;
         }
+        ShaderFrameState frozenState = frozenFrameState(frameSlot);
+        compiledPack.frameState().copyInto(frozenState);
         PackWorkerPacket packet = new PackWorkerPacket(
                 frameId, frameSlot, ctx, PackFrameEnvironmentSnapshot.copyOf(env),
-                terrainSnapshot, depthSeed, compiledPack.frameState().deepCopy());
+                terrainSnapshot, depthSeed, frozenState);
         long mainStart = System.nanoTime();
         PackRenderWorker.Ticket ticket = ensurePackWorker(context).submit(packet);
         if (sink != null && sink.supportsDeferredPackBatch()) {

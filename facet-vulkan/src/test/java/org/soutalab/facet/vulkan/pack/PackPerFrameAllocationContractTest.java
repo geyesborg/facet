@@ -269,4 +269,40 @@ class PackPerFrameAllocationContractTest {
         assertEquals(0L, PackFrameExecutor.shapeKeyOf(0, 0, 0, 0));
         assertFalse(seen.contains(0L));
     }
+
+    // ------------------------------------------------- frame state + wait stages (#1822 alloc8)
+
+    private static final String RUNTIME = ROOT + "pack/ShaderPackRuntime.java";
+    private static final String COORDINATOR = ROOT + "FrameCoordinator.java";
+    private static final String FRAME_STATE =
+            "facet-vulkan/src/main/java/org/soutalab/facet/shader/uniforms/ShaderFrameState.java";
+
+    @Test
+    @DisplayName("runtime: the packet path copies into the per-slot frozen frame state, never deepCopy")
+    void packetFrameStateIsFrozenSlotReuse() throws IOException {
+        String runtime = read(RUNTIME);
+        assertTrue(runtime.contains("frozenFrameStates"),
+                "the runtime holds per-slot frozen frame states");
+        assertTrue(runtime.contains("copyInto(frozenState)"),
+                "the packet path copies the live state into the slot's frozen instance");
+        assertFalse(runtime.contains("frameState().deepCopy()"),
+                "no per-frame deepCopy allocation remains on the packet path");
+        String state = read(FRAME_STATE);
+        assertTrue(state.contains("public void copyInto(ShaderFrameState target)"),
+                "ShaderFrameState offers the allocation-free copy");
+        assertTrue(state.contains("target.biomeIdsByDefine.clear();"),
+                "copyInto clears the target map first so no stale entry carries over");
+    }
+
+    @Test
+    @DisplayName("coordinator: the present-acquire wait stages are one shared constant")
+    void presentAcquireWaitStagesAreConstant() throws IOException {
+        String coordinator = read(COORDINATOR);
+        assertTrue(coordinator.contains("private static final int[] PRESENT_ACQUIRE_WAIT_STAGES"),
+                "the wait stages live in one shared constant");
+        assertFalse(coordinator.contains("stageArray = new int[]"),
+                "no per-submit wait-stage array allocation remains");
+        assertFalse(coordinator.contains("? new int[] {"),
+                "no conditional per-submit wait-stage array allocation remains");
+    }
 }

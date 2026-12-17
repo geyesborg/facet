@@ -63,8 +63,11 @@ final class Dgpu4kDccBarriersAndVramBuffersContractTest {
         String narrowed = "VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT";
         int first = source.indexOf(narrowed);
         assertTrue(first >= 0, "the funnel wait stage is narrowed off ALL_COMMANDS");
-        assertTrue(source.indexOf(narrowed, first + 1) > first,
-                "both funnel submit paths carry the narrowed wait stage");
+        // #1822 alloc8: the narrowed stages live in one shared constant; both funnel
+        // submit paths carry the narrowed wait stage by referencing it.
+        int uses = source.split("PRESENT_ACQUIRE_WAIT_STAGES", -1).length - 1;
+        assertTrue(uses >= 3,
+                "both funnel submit paths carry the narrowed wait stage via the shared constant");
     }
 
     @Test
