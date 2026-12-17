@@ -35,7 +35,11 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
     private final PackTerrainSnapshot snapshot;
     private final TerrainDrawStage.DrawSink drawSink;
     private final TerrainDrawStage.IndirectDrawSink indirectSink;
-    private final double[] shadowPlaneSweepScratch = new double[24];
+    // Sized to the full sweep table: TerrainCullStage.shadowPlaneSweep only
+    // reuses a scratch of SHADOW_SWEEP_TABLE_LENGTH, and the previous 24
+    // doubles never qualified, so every sweep allocated a fresh table (#1822).
+    private final double[] shadowPlaneSweepScratch =
+            new double[TerrainCullStage.SHADOW_SWEEP_TABLE_LENGTH];
     private int[] packedScratch = new int[256];
     private int lastEmittedDrawCount;
 
