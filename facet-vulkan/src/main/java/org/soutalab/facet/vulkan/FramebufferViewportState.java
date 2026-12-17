@@ -25,12 +25,22 @@ public final class FramebufferViewportState {
     }
 
     public void set(int x, int y, int width, int height) {
+        // GL: a negative width/height is INVALID_VALUE and the viewport state is unchanged.
+        if (width < 0 || height < 0) return;
         if (this.x == x && this.y == y && this.width == width && this.height == height && this.seen) return;
         this.x = x; this.y = y; this.width = width; this.height = height;
-        if (width >= 0 && height >= 0 && width <= 0xFFFF && height <= 0xFFFF) {
+        // The packed fields hold signed 16-bit x/y (the decode sign-extends) and unsigned
+        // 16-bit width/height. A rectangle outside that range updates the raw fields but
+        // must not leave a truncated or stale packed form marked seen (#1822): packed()
+        // answers -1 and the caller falls back to querying instead.
+        if (x >= Short.MIN_VALUE && x <= Short.MAX_VALUE
+                && y >= Short.MIN_VALUE && y <= Short.MAX_VALUE
+                && width <= 0xFFFF && height <= 0xFFFF) {
             this.packed = ((long) (x & 0xFFFF) << 48) | ((long) (y & 0xFFFF) << 32)
                     | ((long) (width & 0xFFFF) << 16) | (height & 0xFFFF);
             this.seen = true;
+        } else {
+            this.seen = false;
         }
         this.version++;
     }
@@ -39,6 +49,7 @@ public final class FramebufferViewportState {
      * viewport as seen (the stub's initializeWindowRectangles never recorded the packed form). */
     public void initialize(int x, int y, int width, int height) {
         this.x = x; this.y = y; this.width = width; this.height = height;
+        this.seen = false;
         this.version++;
     }
 
