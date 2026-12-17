@@ -2881,12 +2881,20 @@ public final class VulkanSwapchain {
             // Consume-on-read: the semaphore comes back only when the frame's submissions did not already
             // wait the borrow's acquire, in which case the fallback transition submission takes the wait.
             long unconsumedAcquire = target.presentAcquireSemaphore();
-            if (unconsumedAcquire != VK_NULL_HANDLE && !this.pendingDumpPaths.isEmpty()) {
-                // No frame submission waited the borrow's acquire: this present hands over an image the
-                // frame never touched, so a dump served here reads undefined (measured all-zero, q-1104)
-                // content. Named only on dump presents, where the distinction decides the verdict.
+            if (facet$borrowPresentUntouched(true, unconsumedAcquire)) {
+                // #1494 gate: no frame submission waited the borrow's acquire, so this frame never
+                // touched the borrowed image - presenting it would put a freshly acquired image's
+                // undefined content on screen (measured as the one pure-black frame at pause-open,
+                // q-1104 / facet-1494discrim3). Do not present it: the previous image stays on
+                // screen, and the acquisition is retired through the same recovery as every other
+                // unpresentable acquired image (core Vulkan cannot hand it back unpresented).
                 System.out.println("[Facet] FACET_PRESENT_UNTOUCHED imageIndex=" + imageIndex
-                        + " restingLayout=" + restingLayout);
+                        + " restingLayout=" + restingLayout
+                        + " (the untouched borrow is not presented; the frame is dropped)");
+                abandonAcquiredImage("the frame never touched the borrowed swapchain image (#1494)");
+                target.releasePresentBorrow();
+                return "present image: the frame never touched the borrowed swapchain image, so it is"
+                        + " not presented (the previous image stays on screen; the frame is dropped)";
             }
             boolean foldedIntoFrame = restingLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
                     && unconsumedAcquire == VK_NULL_HANDLE
@@ -3913,6 +3921,18 @@ public final class VulkanSwapchain {
      * every image it handed out is reclaimed with it. Audit #367 found the failure branches simply returning, which leaks
      * one acquired image per occurrence and leaves the acquire semaphore's signal/wait ownership undecided.
      */
+    /**
+     * {@return whether a live present borrow is untouched by this frame}: the borrow's acquire
+     * semaphore came back unconsumed, meaning no submission of this frame ever waited it, so no
+     * submission recorded into the borrowed image either. Such an image still holds a freshly
+     * acquired swapchain image's undefined content and must never be presented (#1494: the
+     * one pure-black frame measured at pause-open). Pure extraction of the decision the direct
+     * present makes, so the contract test can execute it device-free.
+     */
+    static boolean facet$borrowPresentUntouched(boolean borrowLive, long unconsumedAcquireSemaphore) {
+        return borrowLive && unconsumedAcquireSemaphore != VK_NULL_HANDLE;
+    }
+
     static String presentStageDisposition(boolean acquired, boolean recorded, boolean submitted) {
         if (!acquired) {
             return "present";
