@@ -3017,7 +3017,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (!pass.translucent() && attachmentReadback != null) {
             int colorIndex = colorAttachmentIndexOf(pass.outputTargets(),
                     out -> {
-                        var spec = attachments.spec(out);
+                        // specOrNull, not spec: activeTargets skips an output
+                        // whose target entry is missing, so the index mapping
+                        // must skip it too - spec() would throw on it instead
+                        // of letting the target count as "not a colour here".
+                        var spec = attachments.specOrNull(out);
                         return spec == null || PackAttachments.isDepth(spec);
                     }, "colortex2");
             if (colorIndex >= 0 && colorIndex < clear.colorAttachments().size()) {
@@ -3129,6 +3133,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     + " colortex2View=" + seatColortex2View
                     + " colortex2Load=" + seatColortex2Load
                     + " colortex2Active=" + (activeColors == null || activeColors.contains("colortex2"))
+                    + " activeColorsNull=" + (activeColors == null)
+                    + " outputs=" + pass.outputTargets()
                     + " diag=[" + activeTerrainDriver().diagnosticsSummary() + "]");
         }
         alternateOutputs.forEach(attachments::flip);
