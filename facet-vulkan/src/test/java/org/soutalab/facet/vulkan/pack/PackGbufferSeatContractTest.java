@@ -42,6 +42,26 @@ class PackGbufferSeatContractTest {
     }
 
     @Test
+    void complementaryReimaginedGbufferUnionHasNoColortex2() {
+        // Complementary Reimagined r5.9.3: no gbuffers-stage program declares
+        // buffer 2 in DRAWBUFFERS (the union is 0,3,4,6,8); colortex2 is the
+        // TAA history buffer, written only by composite6 (DRAWBUFFERS:32).
+        // "absent" is therefore the correct mapping for the G-buffer scope,
+        // not an index bug.
+        List<String> outputs = List.of(
+                "colortex0", "colortex3", "colortex4", "colortex6", "colortex8", "depthtex0");
+        assertEquals(-1, PackFrameExecutor.colorAttachmentIndexOf(outputs, IS_DEPTH, "colortex2"));
+    }
+
+    @Test
+    void colortex2IsTheSecondColourOfTheTaaCompositeScope() {
+        // composite6 in the same pack: DRAWBUFFERS:32 - colortex3 first,
+        // then the colortex2 history write.
+        List<String> outputs = List.of("colortex3", "colortex2");
+        assertEquals(1, PackFrameExecutor.colorAttachmentIndexOf(outputs, IS_DEPTH, "colortex2"));
+    }
+
+    @Test
     void depthTargetIsNeverAColourIndex() {
         List<String> outputs = List.of("colortex0", "depthtex0", "colortex2");
         assertEquals(-1, PackFrameExecutor.colorAttachmentIndexOf(outputs, IS_DEPTH, "depthtex0"));
