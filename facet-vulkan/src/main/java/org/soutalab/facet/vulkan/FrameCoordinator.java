@@ -52,6 +52,13 @@ import static org.lwjgl.vulkan.VK10.*;
  * typed phase contexts.
  */
 public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.PackFrameSink {
+    /** Present-acquire wait stages for the deferred/direct submits: one shared constant -
+     * the stage array is only ever read (element-wise into the submit info), never mutated,
+     * so the per-submit {@code new int[]{...}} (1-3 per frame) is gone (#1822 alloc8). */
+    private static final int[] PRESENT_ACQUIRE_WAIT_STAGES = {
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+    };
+
 
     final VulkanContext context;
     final BackendDiagnostics reports;
@@ -379,9 +386,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         VkCommandBuffer next = auxRow[used];
         DirectGlFrameBridge.closeConverterRendering(current);
         long[] waitArray = facet$presentAcquireWait();
-        int[] stageArray = waitArray != null ? new int[] {
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-        } : null;
+        int[] stageArray = waitArray != null ? PRESENT_ACQUIRE_WAIT_STAGES : null;
         try {
             check(vkEndCommandBuffer(current), "vkEndCommandBuffer(splice)");
             VulkanGlTexture.commitLayoutRecording(current);
@@ -429,9 +434,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         VkCommandBuffer next = auxRow[used];
         DirectGlFrameBridge.closeConverterRendering(current);
         long[] waitArray = facet$presentAcquireWait();
-        int[] stageArray = waitArray != null ? new int[] {
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-        } : null;
+        int[] stageArray = waitArray != null ? PRESENT_ACQUIRE_WAIT_STAGES : null;
         try {
             check(vkEndCommandBuffer(current), "vkEndCommandBuffer(batchSplice)");
             VulkanGlTexture.commitLayoutRecording(current);
@@ -489,9 +492,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         VkCommandBuffer next = auxRow[used];
         DirectGlFrameBridge.closeConverterRendering(current);
         long[] waitArray = facet$presentAcquireWait();
-        int[] stageArray = waitArray != null ? new int[] {
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-        } : null;
+        int[] stageArray = waitArray != null ? PRESENT_ACQUIRE_WAIT_STAGES : null;
         try {
             check(vkEndCommandBuffer(current), "vkEndCommandBuffer(deferredPackSplice)");
             VulkanGlTexture.commitLayoutRecording(current);
@@ -1712,9 +1713,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             int[] stageArray = null;
             long[] signalArray = null;
             if (waitArray != null) {
-                stageArray = new int[] {
-                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-                };
+                stageArray = PRESENT_ACQUIRE_WAIT_STAGES;
             }
             try {
                 if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
@@ -1874,9 +1873,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         int[] stageArray = null;
         long[] signalArray = null;
         if (waitArray != null) {
-            stageArray = new int[] {
-                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
-            };
+            stageArray = PRESENT_ACQUIRE_WAIT_STAGES;
         }
         try {
             check(vkEndCommandBuffer(this.commandBuffer), "vkEndCommandBuffer(frame)");
