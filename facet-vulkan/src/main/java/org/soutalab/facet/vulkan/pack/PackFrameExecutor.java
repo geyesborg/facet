@@ -1469,12 +1469,29 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static final Map<String, String> PASS_KEY_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Map<String, String> COMPUTE_KEY_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
+    // get + putIfAbsent instead of computeIfAbsent: the mapping lambda of
+    // computeIfAbsent is allocated on every call, cache hit included, so the
+    // baked-key cache itself was allocating ~24 B per call (#1822). On a
+    // first-sight race two threads may both build the key string; putIfAbsent
+    // keeps the first instance and every caller returns that same instance.
     static String passKey(String passName) {
-        return PASS_KEY_CACHE.computeIfAbsent(passName, name -> "pass:" + name);
+        String key = PASS_KEY_CACHE.get(passName);
+        if (key == null) {
+            String built = "pass:" + passName;
+            String prior = PASS_KEY_CACHE.putIfAbsent(passName, built);
+            key = prior != null ? prior : built;
+        }
+        return key;
     }
 
     static String computeKey(String passName) {
-        return COMPUTE_KEY_CACHE.computeIfAbsent(passName, name -> "compute:" + name);
+        String key = COMPUTE_KEY_CACHE.get(passName);
+        if (key == null) {
+            String built = "compute:" + passName;
+            String prior = COMPUTE_KEY_CACHE.putIfAbsent(passName, built);
+            key = prior != null ? prior : built;
+        }
+        return key;
     }
 
     // ------------------------------------------------------ rendering depth contract
