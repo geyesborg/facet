@@ -75,10 +75,10 @@ public final class PackFrameEnvironmentSnapshot implements PackFrameEnvironment 
                 source.swapchainTargets(),
                 source.weather(),
                 source.lane2(),
-                source.texture("tex").orElse(null),
-                source.texture("lightmap").orElse(null),
-                source.texture("normals").orElse(null),
-                source.texture("specular").orElse(null));
+                source.textureOrNull("tex"),
+                source.textureOrNull("lightmap"),
+                source.textureOrNull("normals"),
+                source.textureOrNull("specular"));
     }
 
     @Override
@@ -124,5 +124,10 @@ public final class PackFrameEnvironmentSnapshot implements PackFrameEnvironment 
     @Override
     public Optional<ResolvedTexture> texture(String name) {
         return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap, normals, specular);
+    }
+
+    @Override
+    public ResolvedTexture textureOrNull(String name) {
+        return PackFrameEnvironment.resolveOutsidePlanOrNull(name, atlas, lightmap, normals, specular);
     }
 }
