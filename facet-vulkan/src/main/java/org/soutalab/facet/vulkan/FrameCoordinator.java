@@ -588,6 +588,42 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return borrowed && layout != GllessFrameTarget.COLOR_RENDER_LAYOUT;
     }
 
+    /**
+     * Records the present-borrow acquire at the head of the command buffer that is about to
+     * {@code vkCmdBeginRendering} on the borrowed image itself (issue #1879, the 09592 first-cycle seat).
+     * <p>
+     * {@link #applyWaitingMainClearAny} only reaches the coordinator's own buffer (its sole caller is the
+     * DirectGL resume), so a first rendering recorded into a different buffer - the Lane 1 terrain stream's
+     * buffer or the pipelined worker buffer that adopted a Lane 2 pass - began rendering while the tracked
+     * layout still rested at {@code PRESENT_SRC_KHR}, because no acquire for that image had been recorded
+     * into any earlier-submitted buffer of the cycle. Recording the acquire here, in the very buffer that
+     * declares the attachment layout and ahead of its begin, makes the transition part of that buffer's own
+     * submission, so the ordering no longer depends on another buffer's submit landing first.
+     * <p>
+     * The caller names the colour view it is about to attach; the acquire records only when that view is
+     * the frame target's current (borrowed) colour view, so passes over owned images (shadow and
+     * off-target terrain) never touch the borrow. Once one buffer has recorded it, the tracked layout has
+     * advanced to the render layout and every later caller in the cycle is a no-op.
+     *
+     * @param buffer           the command buffer about to begin rendering (any buffer, not only the coordinator's)
+     * @param colorViewHandle  the colour attachment view the caller is about to render into
+     */
+    public static void recordBorrowAcquireAtBeginRenderingAny(VkCommandBuffer buffer, long colorViewHandle) {
+        FrameCoordinator authority = packWindowAuthority;
+        if (authority == null || buffer == null || colorViewHandle == 0L || authority.funnel == null
+                || !(authority.funnel.frameTarget instanceof GllessFrameTarget target)) {
+            return;
+        }
+        if (target.colorView() != colorViewHandle
+                || !needsBorrowAcquire(target.hasLivePresentBorrow(), target.colorImageLayout())) {
+            return;
+        }
+        if (buffer == authority.commandBuffer) {
+            authority.closeMainCoalescedPassIfOpen();
+        }
+        target.recordAcquireBarriers(buffer);
+    }
+
     /** What a frame-target clear seat must do with a clear it is about to record. */
     enum PackClearGate {
         /** Record the clear: no pack frame is involved. */
