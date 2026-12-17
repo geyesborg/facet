@@ -72,14 +72,39 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
 
     @Test
     void untouchedBorrowPresentGateDecisionTable() {
-        assertTrue(VulkanSwapchain.facet$borrowPresentUntouched(true, 42L),
-                "live borrow with an unconsumed acquire semaphore -> untouched, do not present");
-        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(true, 0L),
-                "live borrow whose acquire was consumed by a frame submission -> touched, present");
-        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(false, 42L),
+        // Decision table: semaphore consumption x borrowed-written fact. The semaphore is
+        // consume-on-read and is handed to the first submission whatever image it touches, so
+        // it must never decide the gate; only the borrowed-written fact does (#1494 residual).
+        assertTrue(VulkanSwapchain.facet$borrowPresentUntouched(true, 42L, false),
+                "live borrow, semaphore unconsumed, borrowed never written -> untouched");
+        assertTrue(VulkanSwapchain.facet$borrowPresentUntouched(true, 0L, false),
+                "live borrow, semaphore consumed by an owned-image submission, borrowed never written -> untouched");
+        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(true, 42L, true),
+                "live borrow, borrowed written -> touched, present");
+        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(true, 0L, true),
+                "live borrow, semaphore consumed and borrowed written -> touched, present");
+        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(false, 42L, false),
                 "no live borrow -> the direct-present gate does not apply");
-        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(false, 0L),
+        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(false, 0L, false),
                 "no live borrow and no semaphore -> nothing to gate");
+    }
+
+    @Test
+    void recordingSnapshotCoversOwnedColorLayoutAndBorrowedWritten() throws IOException {
+        String targetSrc = readRepoFile("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GllessFrameTarget.java");
+        String snapBody = methodWindow(targetSrc, "public RecordingSnapshot snapshotRecording(RecordingSnapshot snapshot)", 3000);
+        assertTrue(snapBody.contains("snapshot.ownedColorImageLayout = this.ownedColorImageLayout;"),
+                "snapshotRecording must save ownedColorImageLayout so a discarded recording cannot leave it advanced");
+        assertTrue(snapBody.contains("snapshot.borrowedColorWritten = this.borrowedColorWritten;"),
+                "snapshotRecording must save the borrowed-written fact");
+        String rollBody = methodWindow(targetSrc, "public void rollbackRecording(RecordingSnapshot snapshot)", 2000);
+        assertTrue(rollBody.contains("this.ownedColorImageLayout = snapshot.ownedColorImageLayout;"),
+                "rollbackRecording must restore ownedColorImageLayout (the VUID-01197 residual seat)");
+        assertTrue(rollBody.contains("this.borrowedColorWritten = snapshot.borrowedColorWritten;"),
+                "rollbackRecording must restore the borrowed-written fact");
+        String acquireBody = methodWindow(targetSrc, "public void recordAcquireBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached)", 3000);
+        assertTrue(acquireBody.contains("this.borrowedColorWritten = true;"),
+                "recordAcquireBarriers must set the borrowed-written fact for attached windows under a live borrow");
     }
 
     // Source-shape check (allowed per AGENTS.md: the wiring itself is the contract - the
@@ -92,7 +117,8 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java");
         String body = methodWindow(swapchainSrc, "private String facet$presentDirect(FrameImageTarget target)", 16000);
         int consume = body.indexOf("long unconsumedAcquire = target.presentAcquireSemaphore();");
-        int gate = body.indexOf("facet$borrowPresentUntouched(true, unconsumedAcquire)");
+        int gate = body.indexOf("facet$borrowPresentUntouched(true, unconsumedAcquire, borrowedWritten)");
+        assertTrue(body.contains("FACET_PRESENT_TOUCH_AUDIT"), "presentDirect must emit the touch audit instrument");
         int retire = body.indexOf("abandonAcquiredImage(\"the frame never touched the borrowed swapchain image (#1494)\")");
         int transition = body.indexOf("preRecordedPresentTransitionBuffer(imageIndex, restingLayout)");
         int present = body.indexOf("presentEngine().present(borrowed, renderFinished)");

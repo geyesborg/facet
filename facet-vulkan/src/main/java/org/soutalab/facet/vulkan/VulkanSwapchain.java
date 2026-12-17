@@ -2881,7 +2881,12 @@ public final class VulkanSwapchain {
             // Consume-on-read: the semaphore comes back only when the frame's submissions did not already
             // wait the borrow's acquire, in which case the fallback transition submission takes the wait.
             long unconsumedAcquire = target.presentAcquireSemaphore();
-            if (facet$borrowPresentUntouched(true, unconsumedAcquire)) {
+            boolean borrowedWritten = target.facet$borrowedColorWritten();
+            System.out.println("[Facet] FACET_PRESENT_TOUCH_AUDIT imageIndex=" + imageIndex
+                    + " unconsumedAcquire=" + (unconsumedAcquire != VK_NULL_HANDLE)
+                    + " borrowedWritten=" + borrowedWritten
+                    + " restingLayout=" + restingLayout);
+            if (facet$borrowPresentUntouched(true, unconsumedAcquire, borrowedWritten)) {
                 // #1494 gate: no frame submission waited the borrow's acquire, so this frame never
                 // touched the borrowed image - presenting it would put a freshly acquired image's
                 // undefined content on screen (measured as the one pure-black frame at pause-open,
@@ -3922,15 +3927,19 @@ public final class VulkanSwapchain {
      * one acquired image per occurrence and leaves the acquire semaphore's signal/wait ownership undecided.
      */
     /**
-     * {@return whether a live present borrow is untouched by this frame}: the borrow's acquire
-     * semaphore came back unconsumed, meaning no submission of this frame ever waited it, so no
-     * submission recorded into the borrowed image either. Such an image still holds a freshly
+     * {@return whether a live present borrow is untouched by this frame}: no pass of this frame
+     * recorded with the borrowed image attached, as the target's explicit borrowed-written fact
+     * reports. The acquire semaphore's state is carried only for the audit line: it is consumed by
+     * the first submission after the borrow whatever image that submission touches (an owned-image
+     * sampling submission consumed it in the measured pause-open frame), so it must never decide
+     * this predicate. Such an untouched image still holds a freshly
      * acquired swapchain image's undefined content and must never be presented (#1494: the
      * one pure-black frame measured at pause-open). Pure extraction of the decision the direct
      * present makes, so the contract test can execute it device-free.
      */
-    static boolean facet$borrowPresentUntouched(boolean borrowLive, long unconsumedAcquireSemaphore) {
-        return borrowLive && unconsumedAcquireSemaphore != VK_NULL_HANDLE;
+    static boolean facet$borrowPresentUntouched(boolean borrowLive, long unconsumedAcquireSemaphore,
+            boolean borrowedWritten) {
+        return borrowLive && !borrowedWritten;
     }
 
     static String presentStageDisposition(boolean acquired, boolean recorded, boolean submitted) {
