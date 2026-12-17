@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Contract for the #1494 black-frame audit in {@link VulkanSwapchain}: the pure pixel counting the
  * audit decision delegates to is executed directly here, and the device-bound wiring (audit line on
- * a pure-black sampled frame, deferred re-read of the same image on the next present) is pinned by
+ * a pure-black sampled frame, deferred re-read of the same image on its re-acquire) is pinned by
  * source shape, the established form for device-bound guards in this suite (see
  * {@code LandedFixGuardContractTest}).
  */
@@ -47,6 +48,41 @@ class PureBlackFrameAuditContractTest {
         assertTrue(VulkanSwapchain.facet$isPureBlackFrame(pixels, 1));
         assertFalse(VulkanSwapchain.facet$isPureBlackFrame(pixels, 0));
         assertFalse(VulkanSwapchain.facet$isPureBlackFrame(pixels, pixels.length));
+    }
+
+    @Test
+    void blackAuditSettlesOnlyOnReacquireOfTheSameImageInPresentSrc() {
+        int presentSrc = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        int undefined = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED;
+        assertTrue(VulkanSwapchain.blackAuditSettlesOnAcquire(0xA0L, 1, 0xA0L, 1, presentSrc),
+                "same handle, same index, back in PRESENT_SRC -> settle at this acquire");
+        assertFalse(VulkanSwapchain.blackAuditSettlesOnAcquire(0xA0L, 1, 0xB0L, 1, presentSrc),
+                "a different image at the same index (new generation) must not settle the audit");
+        assertFalse(VulkanSwapchain.blackAuditSettlesOnAcquire(0xA0L, 1, 0xA0L, 2, presentSrc),
+                "the same handle under a different index must not settle the audit");
+        assertFalse(VulkanSwapchain.blackAuditSettlesOnAcquire(0xA0L, 1, 0xA0L, 1, undefined),
+                "an image acquired for the first time (UNDEFINED) holds no presented content");
+        assertFalse(VulkanSwapchain.blackAuditSettlesOnAcquire(0L, -1, 0xA0L, 1, presentSrc),
+                "no pending audit -> nothing settles");
+    }
+
+    // Source-shape check (allowed per AGENTS.md: the wiring itself is the contract - the
+    // re-read must never again run from the present diagnostics, where the audited image has
+    // already been presented and is no longer acquired; it must run from the acquire seats).
+    @Test
+    void blackAuditRereadIsWiredToAcquireSeatsNotPresentDiagnostics() throws IOException {
+        String src = new String(Files.readAllBytes(findRepoFile(SWAPCHAIN)), StandardCharsets.UTF_8);
+        String diagnostics = src.substring(src.indexOf("private void facet$presentDiagnostics("),
+                src.indexOf("private void facet$presentDiagnostics(") + 20000);
+        assertFalse(diagnostics.contains("facet$settleBlackAudit("),
+                "present diagnostics must not re-read a presented (non-acquired) swapchain image");
+        assertTrue(src.contains("facet$settleBlackAuditsOnAcquire(image, index.get(0),"),
+                "the composed present must settle the audit at its own acquire");
+        String presentSwapchain = new String(Files.readAllBytes(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java")),
+                StandardCharsets.UTF_8);
+        assertTrue(presentSwapchain.contains("facet$settleBlackAuditsOnAcquire(target.borrowedPresentImage().image(),"),
+                "the direct present's borrow seat must settle the audit right after the borrow");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */

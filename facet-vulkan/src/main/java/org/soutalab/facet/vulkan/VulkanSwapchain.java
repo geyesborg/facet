@@ -593,7 +593,7 @@ public final class VulkanSwapchain {
     private int flickerReadbackNulls;
     /**
      * #1494 black-frame audit: the swapchain image whose flicker readback measured pure black, kept
-     * so the next present can re-read the same image before it is re-acquired. A re-read that is no
+     * so its re-acquire can re-read the same image while it is legally held again. A re-read that is no
      * longer black proves the first readback did not see the image's presented content (an
      * instrument/ordering artefact); a re-read that is still black proves the image itself was
      * presented black (a frame-production seat). Zero when no audit is pending.
@@ -601,6 +601,8 @@ public final class VulkanSwapchain {
     private long flickerBlackAuditImage;
     /** The finished-frame id the pending black audit was taken on. */
     private long flickerBlackAuditFrame = -1L;
+    /** The swapchain image index the pending black audit was taken on; settlement waits for that index's re-acquire. */
+    private int flickerBlackAuditIndex = -1;
     /**
      * #1494: the same audit for the pair's first member. The sampler kept only that member's pixels
      * (for the change count), never its image, so a pure-black first member could not be audited at
@@ -611,6 +613,8 @@ public final class VulkanSwapchain {
     private long flickerBlackAuditPrevImage;
     /** The finished-frame id the pending first-member black audit was taken on. */
     private long flickerBlackAuditPrevFrame = -1L;
+    /** The swapchain image index the pending first-member black audit was taken on. */
+    private int flickerBlackAuditPrevIndex = -1;
 
     /** {@return how many of the first {@code count} pixels have zero red, green and blue channels}. */
     static long facet$countPureBlackPixels(int[] pixels, int count) {
@@ -2443,6 +2447,13 @@ public final class VulkanSwapchain {
                 return "present image: vkAcquireNextImageKHR returned " + result;
             }
             long image = this.images[index.get(0)];
+            // #1494: settle a pending black audit against this image now, while it is acquired
+            // and still holds the content it presented (see facet$settleBlackAuditsOnAcquire).
+            facet$settleBlackAuditsOnAcquire(image, index.get(0),
+                    this.imageInitialized != null && index.get(0) >= 0
+                            && index.get(0) < this.imageInitialized.length
+                            && this.imageInitialized[index.get(0)]
+                            ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED);
             facet$noteAcquireOwner(stack, acquire, index.get(0));
             if (renderFinished == VK_NULL_HANDLE) {
                 renderFinished = renderFinishedFor(stack, index.get(0));
@@ -3081,23 +3092,64 @@ public final class VulkanSwapchain {
     }
 
     /**
-     * #1494: settles one pending black audit by re-reading the audited image on the present after
-     * the audit was taken, while that image still holds the content it presented. {@code member} is
+     * #1494: settles one pending black audit by re-reading the audited image at its re-acquire,
+     * while that image still holds the content it presented. {@code member} is
      * {@code null} for the pair's second member (the original audit) and {@code "prev"} for the
      * first member, and is printed on the re-read lines so a leg can tell the two apart; the
      * {@code stillBlack} verdict separates "the image was presented black" (a frame-production
      * seat) from "the first readback saw no content" (an instrument/ordering artefact).
      */
-    private void facet$settleBlackAudit(long auditImage, long auditFrame, String member, long image) {
-        String memberTag = member == null ? "" : " member=" + member;
-        if (auditImage == image) {
-            System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD_SKIPPED" + memberTag
-                    + " frame=" + auditFrame
-                    + " image=0x" + Long.toHexString(auditImage)
-                    + " (the same image is being presented again; its content is no longer the"
-                    + " audited frame's)");
-            return;
+    /**
+     * {@return whether a pending black audit settles on this acquire}: the acquired image is the
+     * audited image itself (same handle, same index) and it comes back in
+     * {@code VK_IMAGE_LAYOUT_PRESENT_SRC_KHR}, i.e. it was presented at least once and not yet
+     * re-recorded, so its content is still the audited frame's. Pure, so the contract test can
+     * execute the decision device-free.
+     */
+    static boolean blackAuditSettlesOnAcquire(long auditImage, int auditIndex, long acquiredImage,
+            int acquiredIndex, int acquiredInitialLayout) {
+        return auditImage != VK_NULL_HANDLE && auditImage == acquiredImage && auditIndex == acquiredIndex
+                && acquiredInitialLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    }
+
+    /**
+     * #1494: settles any pending black audit whose image this acquire just handed back, called
+     * from the acquire sites (the composed present's own acquire and the direct present's borrow)
+     * before anything records into the image. This is the only legal seat for the re-read: the
+     * previous shape re-read the image at the NEXT present, after vkQueuePresentKHR had returned
+     * it to the presentation engine - a copy from an image that has not been acquired, which is
+     * exactly the UNASSIGNED-non-acquired-swapchain-image-used this class's own dump rule (see
+     * {@link #requestPresentedImageDump}) forbids, and which leg q-facet-v040-2124 measured in the
+     * black frame's own second. That made the instrument a suspect in its own measurement: the
+     * error could no longer be attributed to frame production. Settling at re-acquire keeps the
+     * verdict (the image still holds the presented content; an acquire does not clear) and removes
+     * the instrument from the error census.
+     */
+    void facet$settleBlackAuditsOnAcquire(long acquiredImage, int acquiredIndex, int acquiredInitialLayout) {
+        if (this.flickerBlackAuditImage != VK_NULL_HANDLE
+                && blackAuditSettlesOnAcquire(this.flickerBlackAuditImage, this.flickerBlackAuditIndex,
+                        acquiredImage, acquiredIndex, acquiredInitialLayout)) {
+            long auditImage = this.flickerBlackAuditImage;
+            long auditFrame = this.flickerBlackAuditFrame;
+            this.flickerBlackAuditImage = VK_NULL_HANDLE;
+            this.flickerBlackAuditFrame = -1L;
+            this.flickerBlackAuditIndex = -1;
+            facet$settleBlackAudit(auditImage, auditFrame, null);
         }
+        if (this.flickerBlackAuditPrevImage != VK_NULL_HANDLE
+                && blackAuditSettlesOnAcquire(this.flickerBlackAuditPrevImage, this.flickerBlackAuditPrevIndex,
+                        acquiredImage, acquiredIndex, acquiredInitialLayout)) {
+            long auditImage = this.flickerBlackAuditPrevImage;
+            long auditFrame = this.flickerBlackAuditPrevFrame;
+            this.flickerBlackAuditPrevImage = VK_NULL_HANDLE;
+            this.flickerBlackAuditPrevFrame = -1L;
+            this.flickerBlackAuditPrevIndex = -1;
+            facet$settleBlackAudit(auditImage, auditFrame, "prev");
+        }
+    }
+
+    private void facet$settleBlackAudit(long auditImage, long auditFrame, String member) {
+        String memberTag = member == null ? "" : " member=" + member;
         int[] reread = readBackBlock(this.context, auditImage, this.format, this.width,
                 this.height, 0, 0, this.width, this.height);
         if (reread == null) {
@@ -3169,26 +3221,11 @@ public final class VulkanSwapchain {
             this.flickerWorstChanged = -1L;
             System.out.println("[Facet] FACET_FLICKER_ARMED present=" + this.presentCount);
         }
-        if (FLICKER_SAMPLE && this.flickerBlackAuditImage != VK_NULL_HANDLE) {
-            // #1494: settle the pending black audit against the same image, re-read now - one present
-            // later, before the image can be re-acquired (the swapchain cycles its other images
-            // first), so the content read here is still the content that was presented.
-            long auditImage = this.flickerBlackAuditImage;
-            long auditFrame = this.flickerBlackAuditFrame;
-            this.flickerBlackAuditImage = VK_NULL_HANDLE;
-            this.flickerBlackAuditFrame = -1L;
-            facet$settleBlackAudit(auditImage, auditFrame, null, image);
-        }
-        if (FLICKER_SAMPLE && this.flickerBlackAuditPrevImage != VK_NULL_HANDLE) {
-            // #1494: settle the pending first-member audit the same way. It was registered when
-            // the first member was sampled (the previous present), so this re-read still sees the
-            // content that member presented, before its image can be re-acquired.
-            long auditImage = this.flickerBlackAuditPrevImage;
-            long auditFrame = this.flickerBlackAuditPrevFrame;
-            this.flickerBlackAuditPrevImage = VK_NULL_HANDLE;
-            this.flickerBlackAuditPrevFrame = -1L;
-            facet$settleBlackAudit(auditImage, auditFrame, "prev", image);
-        }
+        // #1494: a pending black audit is NOT settled here. After its present the audited image
+        // belongs to the presentation engine, and re-reading it from this seat produced
+        // UNASSIGNED-non-acquired-swapchain-image-used in leg q-facet-v040-2124. The audit settles
+        // at the image's re-acquire instead (facet$settleBlackAuditsOnAcquire), where the content
+        // is still the presented frame's and the access is legal.
         boolean flickerDue = FLICKER_SAMPLE && this.flickerSamples < 2 * FLICKER_PAIRS
                 && (FLICKER_ARM_ONLY
                         ? this.flickerArmed
@@ -3216,6 +3253,7 @@ public final class VulkanSwapchain {
                         // Register its image for the same deferred re-read, settled at the top
                         // of the next present.
                         this.flickerBlackAuditPrevImage = image;
+                        this.flickerBlackAuditPrevIndex = imageIndex;
                         this.flickerBlackAuditPrevFrame =
                                 org.soutalab.facet.vulkan.FrameCoordinator.lastFinishedFrameId;
                         System.out.println("[Facet] FACET_FLICKER_BLACK_AUDIT member=prev present="
@@ -3249,6 +3287,7 @@ public final class VulkanSwapchain {
                         // for the next present's re-read (see the audit block above), which separates
                         // "the image was presented black" from "the readback saw no content".
                         this.flickerBlackAuditImage = image;
+                        this.flickerBlackAuditIndex = imageIndex;
                         this.flickerBlackAuditFrame =
                                 org.soutalab.facet.vulkan.FrameCoordinator.lastFinishedFrameId;
                         System.out.println("[Facet] FACET_FLICKER_BLACK_AUDIT present=" + this.flickerSeen
