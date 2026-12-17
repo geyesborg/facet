@@ -257,9 +257,12 @@ public final class VulkanGlTexture {
     private long lastBlitGeneration = Long.MIN_VALUE;
     /** Whether the sampler magnifies with NEAREST (block atlas) or LINEAR (light map). */
     private boolean nearestFilter;
-    /** The source GL texture's wrap on each axis: {@code true} for GL_REPEAT, {@code false} for a clamp mode. */
-    private boolean wrapRepeatU;
-    private boolean wrapRepeatV;
+    /**
+     * The source GL texture's wrap on each axis as a {@code VkSamplerAddressMode} (see {@link SamplerWrapMode}).
+     * Defaults to CLAMP_TO_EDGE, the historical answer the create overloads without a wrap serve.
+     */
+    private int addressModeU = SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    private int addressModeV = SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     /**
      * Whether the min filter is NEAREST (with a linear mip mode) rather than LINEAR. Kept apart from
      * {@link #nearestFilter} (the magnification decision) because the record reports the two pnames separately and
@@ -813,29 +816,31 @@ public final class VulkanGlTexture {
      *                      OpenGL texture is filtered linearly
      */
     public static VulkanGlTexture create(VulkanContext context, int width, int height, boolean nearestFilter) {
-        return create(context, width, height, nearestFilter, false, false);
+        return create(context, width, height, nearestFilter, SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
     }
 
     /**
      * @param nearestFilter {@code true} for the pixel-art block atlas, {@code false} for the light map, whose
      *                      OpenGL texture is filtered linearly
-     * @param wrapRepeatU   {@code true} when the GL texture repeats on S (GL_REPEAT) rather than clamping
-     * @param wrapRepeatV   {@code true} when the GL texture repeats on T
+     * @param addressModeU  the {@code VkSamplerAddressMode} on U, from the GL texture's wrap on S
+     *                      (see {@link SamplerWrapMode#addressModeOf})
+     * @param addressModeV  the {@code VkSamplerAddressMode} on V, from the GL texture's wrap on T
      */
     public static VulkanGlTexture create(VulkanContext context, int width, int height, boolean nearestFilter,
-            boolean wrapRepeatU, boolean wrapRepeatV) {
-        return create(context, width, height, nearestFilter, wrapRepeatU, wrapRepeatV, false);
+            int addressModeU, int addressModeV) {
+        return create(context, width, height, nearestFilter, addressModeU, addressModeV, false);
     }
 
     static VulkanGlTexture create(VulkanContext context, int width, int height, boolean nearestFilter,
-            boolean wrapRepeatU, boolean wrapRepeatV, boolean colorAttachment) {
+            int addressModeU, int addressModeV, boolean colorAttachment) {
         if (context == null) {
             throw new NullPointerException("context");
         }
         VulkanGlTexture result = new VulkanGlTexture(context);
         result.nearestFilter = nearestFilter;
-        result.wrapRepeatU = wrapRepeatU;
-        result.wrapRepeatV = wrapRepeatV;
+        result.addressModeU = addressModeU;
+        result.addressModeV = addressModeV;
         result.nearestMinFilter = nearestFilter;
         result.colorAttachment = colorAttachment;
         try {
@@ -897,7 +902,8 @@ public final class VulkanGlTexture {
         // full-screen quad whose texture coordinates span 0..1 exactly, so filtering and wrapping only matter at the
         // edges - and there clamping is what the reference does.
         return shareExternalInternal(context, image, view, width, height, declaredLayout,
-                VK_IMAGE_ASPECT_COLOR_BIT, false, false, false, false, false, VK_COMPARE_OP_NEVER);
+                VK_IMAGE_ASPECT_COLOR_BIT, false, false, SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                SamplerWrapMode.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false, VK_COMPARE_OP_NEVER);
     }
 
     /**
@@ -913,8 +919,10 @@ public final class VulkanGlTexture {
      *
      * @param nearestFilter    whether magnification is NEAREST, from the texture's recorded {@code GL_TEXTURE_MAG_FILTER}
      * @param nearestMinFilter whether minification is NEAREST, from the texture's recorded {@code GL_TEXTURE_MIN_FILTER}
-     * @param wrapRepeatU      whether the U wrap repeats, from the texture's recorded {@code GL_TEXTURE_WRAP_S}
-     * @param wrapRepeatV      whether the V wrap repeats, from the texture's recorded {@code GL_TEXTURE_WRAP_T}
+     * @param addressModeU     the U {@code VkSamplerAddressMode}, mapped from the texture's recorded
+     *                         {@code GL_TEXTURE_WRAP_S} through {@link SamplerWrapMode#addressModeOf}
+     * @param addressModeV     the V {@code VkSamplerAddressMode}, mapped from the texture's recorded
+     *                         {@code GL_TEXTURE_WRAP_T} through {@link SamplerWrapMode#addressModeOf}
      * @param compareEnable    whether the sampler compares, from the texture's recorded {@code GL_TEXTURE_COMPARE_MODE}
      * @param compareOp        the comparison to apply, from the texture's recorded {@code GL_TEXTURE_COMPARE_FUNC}
      * @return the wrapper; drop it with {@link #delete()}, which releases the sampler and touches nothing of the image
@@ -922,33 +930,33 @@ public final class VulkanGlTexture {
      */
     public static VulkanGlTexture shareExternalDepth(VulkanContext context, long image, long view, int width,
             int height, int declaredLayout, boolean nearestFilter, boolean nearestMinFilter,
-            boolean wrapRepeatU, boolean wrapRepeatV, boolean compareEnable, int compareOp) {
+            int addressModeU, int addressModeV, boolean compareEnable, int compareOp) {
         int depthAspect = GllessFrameTarget.facet$depthAspectMask(
                 VulkanDepthFormat.chosen(context.physicalDevice()));
         return shareExternalInternal(context, image, view, width, height, declaredLayout,
-                depthAspect, nearestFilter, nearestMinFilter, wrapRepeatU, wrapRepeatV,
+                depthAspect, nearestFilter, nearestMinFilter, addressModeU, addressModeV,
                 compareEnable, compareOp);
     }
 
     /** Wraps a Lane 3 depth attachment whose first transition will be recorded by its owner. */
     static VulkanGlTexture shareDirectGlDepthAttachment(VulkanContext context, long image, long view,
             int width, int height, int aspects, boolean nearestFilter, boolean nearestMinFilter,
-            boolean wrapRepeatU, boolean wrapRepeatV, boolean compareEnable, int compareOp) {
+            int addressModeU, int addressModeV, boolean compareEnable, int compareOp) {
         return shareExternalInternal(context, image, view, width, height, VK_IMAGE_LAYOUT_UNDEFINED,
-                aspects, nearestFilter, nearestMinFilter, wrapRepeatU, wrapRepeatV, compareEnable, compareOp, true);
+                aspects, nearestFilter, nearestMinFilter, addressModeU, addressModeV, compareEnable, compareOp, true);
     }
 
     /** The one foreign-wrapper construction both factories share; only the aspect and the sampler spec differ. */
     private static VulkanGlTexture shareExternalInternal(VulkanContext context, long image, long view, int width,
             int height, int declaredLayout, int aspect, boolean nearestFilter, boolean nearestMinFilter,
-            boolean wrapRepeatU, boolean wrapRepeatV, boolean compareEnable, int compareOp) {
+            int addressModeU, int addressModeV, boolean compareEnable, int compareOp) {
         return shareExternalInternal(context, image, view, width, height, declaredLayout, aspect,
-                nearestFilter, nearestMinFilter, wrapRepeatU, wrapRepeatV, compareEnable, compareOp, false);
+                nearestFilter, nearestMinFilter, addressModeU, addressModeV, compareEnable, compareOp, false);
     }
 
     private static VulkanGlTexture shareExternalInternal(VulkanContext context, long image, long view, int width,
             int height, int declaredLayout, int aspect, boolean nearestFilter, boolean nearestMinFilter,
-            boolean wrapRepeatU, boolean wrapRepeatV, boolean compareEnable, int compareOp,
+            int addressModeU, int addressModeV, boolean compareEnable, int compareOp,
             boolean allowUninitializedAttachment) {
         if (context == null) {
             throw new NullPointerException("context");
@@ -993,8 +1001,8 @@ public final class VulkanGlTexture {
         result.directGlAttachment = allowUninitializedAttachment;
         result.nearestFilter = nearestFilter;
         result.nearestMinFilter = nearestMinFilter;
-        result.wrapRepeatU = wrapRepeatU;
-        result.wrapRepeatV = wrapRepeatV;
+        result.addressModeU = addressModeU;
+        result.addressModeV = addressModeV;
         result.samplerCompareEnable = compareEnable;
         result.samplerCompareOp = compareOp;
         try {
@@ -2764,7 +2772,7 @@ public final class VulkanGlTexture {
         return "mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
                 + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
                 + " mipmap=" + (this.mipmapNearest ? "NEAREST" : "LINEAR")
-                + " wrap=" + (this.wrapRepeatU ? "REPEAT" : "CLAMP") + "/" + (this.wrapRepeatV ? "REPEAT" : "CLAMP")
+                + " wrap=" + SamplerWrapMode.nameOf(this.addressModeU) + "/" + SamplerWrapMode.nameOf(this.addressModeV)
                 + " maxLod=" + this.samplerMaxLod
                 + " aniso=" + this.samplerAnisotropy;
     }
@@ -2838,10 +2846,12 @@ public final class VulkanGlTexture {
         if (!this.wrapConfirmed) {
             this.wrapConfirmed = true;
         }
-        boolean repeatU = VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
-                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S) == org.lwjgl.opengl.GL11.GL_REPEAT;
-        boolean repeatV = VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
-                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T) == org.lwjgl.opengl.GL11.GL_REPEAT;
+        // The wraps, mapped through SamplerWrapMode so GL_MIRRORED_REPEAT and GL_CLAMP_TO_BORDER keep their
+        // meaning instead of collapsing to a repeat boolean (unrecorded reads GL's initial GL_REPEAT).
+        int modeU = SamplerWrapMode.addressModeOf(VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
+                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_S));
+        int modeV = SamplerWrapMode.addressModeOf(VulkanTextureRegistry.captureStore().textureParameter(glTextureId,
+                org.lwjgl.opengl.GL11.GL_TEXTURE_WRAP_T));
         // The filters, which this method did not consult when it was written for the wrap alone. The ordering that
         // hid them is the same one: a texture's parameters are set after the upload that creates its mirror, and
         // nearestFilterFor falls back to the write-shape inference when nothing is recorded yet - which answers
@@ -2920,7 +2930,7 @@ public final class VulkanGlTexture {
         boolean lodChanges = recordedMinLod != this.samplerMinLodRequest
                 || recordedMaxLod != this.samplerMaxLodRequest
                 || recordedLodBias != this.samplerLodBiasRequest;
-        if (repeatU == this.wrapRepeatU && repeatV == this.wrapRepeatV
+        if (modeU == this.addressModeU && modeV == this.addressModeV
                 && magNearest == this.nearestFilter && minNearest == this.nearestMinFilter
                 && mipmapNearest == this.mipmapNearest && !reachChanges && !anisotropyChanges && !lodChanges) {
             holdReach(nonMipmapMinFilter, this.samplerMaxLod);
@@ -2930,13 +2940,14 @@ public final class VulkanGlTexture {
         String source = "mag=" + (magRecorded ? "record" : "inference") + " min=" + (minRecorded ? "record" : "inference");
         String was = "wasMag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
                 + " wasMin=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
-                + " wasRepeatU=" + this.wrapRepeatU + " wasRepeatV=" + this.wrapRepeatV;
+                + " wasWrapU=" + SamplerWrapMode.nameOf(this.addressModeU)
+                + " wasWrapV=" + SamplerWrapMode.nameOf(this.addressModeV);
         // The replacement is built before anything is mutated or retired. If vkCreateSampler fails, the
         // exception leaves this texture exactly as it was - old sampler live, parameter fields and the
         // confirmed version untouched - and the next lookup retries the rebuild, instead of the texture
         // sampling through sampler 0 for the rest of its life.
-        boolean prevWrapRepeatU = this.wrapRepeatU;
-        boolean prevWrapRepeatV = this.wrapRepeatV;
+        int prevAddressModeU = this.addressModeU;
+        int prevAddressModeV = this.addressModeV;
         boolean prevNearestFilter = this.nearestFilter;
         boolean prevNearestMinFilter = this.nearestMinFilter;
         boolean prevMipmapNearest = this.mipmapNearest;
@@ -2947,8 +2958,8 @@ public final class VulkanGlTexture {
         int reachWas = this.samplerMaxLod;
         int prevReachHeldByMinFilter = this.reachHeldByMinFilter;
         SamplerConfig replaced = samplerConfig();
-        this.wrapRepeatU = repeatU;
-        this.wrapRepeatV = repeatV;
+        this.addressModeU = modeU;
+        this.addressModeV = modeV;
         this.nearestFilter = magNearest;
         this.nearestMinFilter = minNearest;
         this.mipmapNearest = mipmapNearest;
@@ -2966,8 +2977,8 @@ public final class VulkanGlTexture {
         try {
             createdSampler = swapped ? this.spareSampler : createSamplerHandle();
         } catch (RuntimeException failure) {
-            this.wrapRepeatU = prevWrapRepeatU;
-            this.wrapRepeatV = prevWrapRepeatV;
+            this.addressModeU = prevAddressModeU;
+            this.addressModeV = prevAddressModeV;
             this.nearestFilter = prevNearestFilter;
             this.nearestMinFilter = prevNearestMinFilter;
             this.mipmapNearest = prevMipmapNearest;
@@ -3010,8 +3021,8 @@ public final class VulkanGlTexture {
             return;
         }
         SamplerLodRange.Resolved lod = lodResolved();
-        FacetLogLimiter.emit("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " repeatU=" + repeatU
-                + " repeatV=" + repeatV + " mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
+        FacetLogLimiter.emit("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " wrapU=" + SamplerWrapMode.nameOf(modeU)
+                + " wrapV=" + SamplerWrapMode.nameOf(modeV) + " mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
                 + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
                 + " mipmapMode=" + (this.mipmapNearest ? "NEAREST" : "LINEAR") + " maxLod=" + this.samplerMaxLod
                 + " aniso=" + this.samplerAnisotropy
@@ -3071,13 +3082,13 @@ public final class VulkanGlTexture {
     }
 
     /** Everything a texture-parameter change can move in {@link #createSamplerHandle}. */
-    private record SamplerConfig(boolean repeatU, boolean repeatV, boolean magNearest, boolean minNearest,
+    private record SamplerConfig(int addressModeU, int addressModeV, boolean magNearest, boolean minNearest,
             boolean mipmapNearest, float anisotropy, int maxLod, float minLodRequest, float maxLodRequest,
             float lodBiasRequest) {
     }
 
     private SamplerConfig samplerConfig() {
-        return new SamplerConfig(this.wrapRepeatU, this.wrapRepeatV, this.nearestFilter, this.nearestMinFilter,
+        return new SamplerConfig(this.addressModeU, this.addressModeV, this.nearestFilter, this.nearestMinFilter,
                 this.mipmapNearest, this.samplerAnisotropy, this.samplerMaxLod, this.samplerMinLodRequest,
                 this.samplerMaxLodRequest, this.samplerLodBiasRequest);
     }
@@ -3484,10 +3495,11 @@ public final class VulkanGlTexture {
                             : VK_SAMPLER_MIPMAP_MODE_LINEAR)
                     // The wrap mode of the source GL texture, carried through at mirror creation: a repeating
                     // texture (GUI sprites, item icons) that is clamped here samples its edge texels instead.
-                    .addressModeU(this.wrapRepeatU ? VK_SAMPLER_ADDRESS_MODE_REPEAT
-                            : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-                    .addressModeV(this.wrapRepeatV ? VK_SAMPLER_ADDRESS_MODE_REPEAT
-                            : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
+                    // All four core modes are served (SamplerWrapMode). The record carries no
+                    // GL_TEXTURE_BORDER_COLOR, so CLAMP_TO_BORDER borders with the borderColor below, as the
+                    // direct route does.
+                    .addressModeU(this.addressModeU)
+                    .addressModeV(this.addressModeV)
                     .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .mipLodBias(lod.mipLodBias())
                     .anisotropyEnable(anisotropy.enabled())
