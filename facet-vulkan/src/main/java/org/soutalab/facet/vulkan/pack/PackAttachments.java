@@ -75,6 +75,18 @@ import static org.lwjgl.vulkan.VK13.vkGetImageMemoryRequirements;
  */
 final class PackAttachments implements AutoCloseable {
 
+    /**
+     * The shared view emitted for a colour target skipped by an {@code activeColorNames}
+     * filter (#1822): a pure constant value (null handle, UNDEFINED format, DONT_CARE
+     * load/store), so every skipped slot in every pass can share the one instance.
+     */
+    static final ActiveRenderTargets.RenderTargetView NULL_COLOR_VIEW =
+            new ActiveRenderTargets.RenderTargetView(
+                    0L,
+                    0,
+                    ActiveRenderTargets.LoadOp.DONT_CARE,
+                    ActiveRenderTargets.StoreOp.DONT_CARE);
+
     /** One physical image of a target. */
     static final class TargetImage {
         long image;
@@ -104,6 +116,34 @@ final class PackAttachments implements AutoCloseable {
         boolean mipDirty;
         /** P1-5: true when this image aliases slab memory with a disjoint-lifetime target. */
         boolean aliased;
+        /**
+         * Cached attachment views of this image (#1822): an attachment view is a pure
+         * value of (view handle, format, load op) with store always STORE, and the view
+         * handle changes only when the image is (re)bound or destroyed, so keying the
+         * cache on the handle (and format) is exact - a stale entry can never be hit,
+         * because a different handle or format rebuilds instead of returning it.
+         */
+        private ActiveRenderTargets.RenderTargetView cachedClearView;
+        private ActiveRenderTargets.RenderTargetView cachedLoadView;
+
+        /** The attachment view of this image with the given format and load choice, cached per image. */
+        ActiveRenderTargets.RenderTargetView attachmentView(int format, boolean clear) {
+            ActiveRenderTargets.RenderTargetView cached = clear ? cachedClearView : cachedLoadView;
+            if (cached == null || cached.imageViewHandle() != view || cached.format() != format) {
+                cached = new ActiveRenderTargets.RenderTargetView(
+                        view,
+                        format,
+                        clear ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
+                        ActiveRenderTargets.StoreOp.STORE);
+                if (clear) {
+                    cachedClearView = cached;
+                } else {
+                    cachedLoadView = cached;
+                }
+            }
+            return cached;
+        }
+
         TransientAttachmentSlab.Allocation allocation;
         long requirementSize;
         long requirementAlignment;
@@ -1548,11 +1588,7 @@ final class PackAttachments implements AutoCloseable {
             }
             boolean depthTarget = isDepth(target.spec);
             if (!depthTarget && activeColorNames != null && !activeColorNames.contains(name)) {
-                colors.add(new ActiveRenderTargets.RenderTargetView(
-                        0L,
-                        0,
-                        ActiveRenderTargets.LoadOp.DONT_CARE,
-                        ActiveRenderTargets.StoreOp.DONT_CARE));
+                colors.add(NULL_COLOR_VIEW);
                 width = Math.max(width, target.width);
                 height = Math.max(height, target.height);
                 continue;
@@ -1569,11 +1605,8 @@ final class PackAttachments implements AutoCloseable {
                 writeImage.clearArmed = false;
             }
             writeImage.mipDirty = true;
-            ActiveRenderTargets.RenderTargetView view = new ActiveRenderTargets.RenderTargetView(
-                    writeImage.view,
-                    target.spec.format(),
-                    clearThis ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
-                    ActiveRenderTargets.StoreOp.STORE);
+            ActiveRenderTargets.RenderTargetView view =
+                    writeImage.attachmentView(target.spec.format(), clearThis);
             if (depthTarget) {
                 if (depth != null) {
                     throw new IllegalStateException("pack pass outputs " + outputNames
