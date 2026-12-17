@@ -18,13 +18,13 @@ import java.util.function.Consumer;
  */
 public final class Lane1CommandStream implements VulkanCommandStream {
 
-    private final VkCommandBuffer commandBuffer;
-    private final Consumer<TerrainStageProgram> pipelineBinder;
-    private final float[][] clearColors;
-    private final float clearDepth;
-    private final int clearStencil;
-    private final long frameId;
-    private final int frameSlot;
+    private VkCommandBuffer commandBuffer;
+    private Consumer<TerrainStageProgram> pipelineBinder;
+    private float[][] clearColors;
+    private float clearDepth;
+    private int clearStencil;
+    private long frameId;
+    private int frameSlot;
     private int coarseShadingRateLevel = 1;
 
     public void setCoarseShadingRateLevel(int level) {
@@ -54,6 +54,23 @@ public final class Lane1CommandStream implements VulkanCommandStream {
     public Lane1CommandStream(VkCommandBuffer commandBuffer, Consumer<TerrainStageProgram> pipelineBinder,
                               float[][] clearColors, float clearDepth, int clearStencil,
                               long frameId, int frameSlot) {
+        reset(commandBuffer, pipelineBinder, clearColors, clearDepth, clearStencil,
+                frameId, frameSlot);
+    }
+
+    /**
+     * Re-arms this stream for a new stage (#1822 next31, census rank 17). The
+     * executor owns one stream and resets it per stage instead of allocating
+     * one per stage: a stream is consumed synchronously inside its stage's
+     * recording (begin/end rendering and the driver draw callbacks) and no
+     * consumer retains it past the stage, so the next stage may safely reuse
+     * the same object. The coarse shading rate level returns to the
+     * constructor default (1): the G-buffer depth prepass lowers it mid-stage
+     * and that must not leak into the next stage.
+     */
+    public void reset(VkCommandBuffer commandBuffer, Consumer<TerrainStageProgram> pipelineBinder,
+                      float[][] clearColors, float clearDepth, int clearStencil,
+                      long frameId, int frameSlot) {
         this.commandBuffer = commandBuffer;
         this.pipelineBinder = pipelineBinder;
         this.clearColors = clearColors;
@@ -61,6 +78,7 @@ public final class Lane1CommandStream implements VulkanCommandStream {
         this.clearStencil = clearStencil;
         this.frameId = frameId;
         this.frameSlot = frameSlot;
+        this.coarseShadingRateLevel = 1;
     }
 
     @Override
