@@ -21109,6 +21109,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.frame.gpuMark(this.targetRegistry.currentIsMain() ? "win-begin" : "offwin-begin");
         FramePassTimings.begin("winBeginPass");
         BackendCallCounters.noteFboSwitch();
+        // Issue #1879, the 09592 first-cycle seat (the q-facet-v040-2078 leg's residue):
+        // a window that attaches the frame target's borrowed colour view must record the
+        // present-borrow acquire into this buffer ahead of its begin, exactly as PR #1944
+        // did for the Lane 1 stream and the pipelined packet buffer. The helper is
+        // view-guarded, so pair and off-target windows never touch the borrow.
+        org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                this.frame.commandBuffer, passColorViews.get(passColorViews.position()));
         VK13.vkCmdBeginRendering(this.frame.commandBuffer, begin);
         this.openPassColorFormat = passColorFormat;
         this.openPassColorCount = passColorCount;
@@ -25729,6 +25736,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkRenderingInfo resume = facet$cachedWindowRenderingInfo(colorView, depthView, depthFormat,
                         renderWidth, renderHeight, false, false, colorLayout);
+                // Issue #1879: same borrow-acquire seat as the window begin above - the
+                // splice fallback resumes rendering into the borrowed view on this buffer.
+                org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                        this.frame.commandBuffer, colorView);
                 VK13.vkCmdBeginRendering(this.frame.commandBuffer, resume);
                 this.frame.commandState.beginPass(this.activeImmediateTarget);
                 org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
@@ -25765,6 +25776,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkRenderingInfo resume = facet$cachedWindowRenderingInfo(colorView, depthView, depthFormat,
                     renderWidth, renderHeight, false, false, colorLayout);
+            // Issue #1879: same borrow-acquire seat as the window begin above - the
+            // splice resume begins rendering into the borrowed view on the fresh
+            // auxiliary buffer, which reaches the queue through the async present
+            // submitter's batch, so the acquire must be recorded into that buffer.
+            org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                    next, colorView);
             VK13.vkCmdBeginRendering(next, resume);
             this.frame.commandState.beginPass(this.activeImmediateTarget);
             org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(true);
