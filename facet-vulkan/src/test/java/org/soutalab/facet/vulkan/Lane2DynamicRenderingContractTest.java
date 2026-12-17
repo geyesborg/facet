@@ -23,8 +23,13 @@ class Lane2DynamicRenderingContractTest {
         String recorder = readSource("Lane2ImmediateRecorder.java");
         assertFalse(recorder.contains("vkCmdBeginRenderPass"));
         assertFalse(recorder.contains("vkCmdEndRenderPass"));
-        assertTrue(recorder.contains("BackendCallCounters.noteFboSwitch();\n"
-                + "        VK13.vkCmdBeginRendering(this.frame.commandBuffer, begin);"));
+        // The window begin is no longer directly adjacent to noteFboSwitch: PR #1950
+        // records the #1879 present-borrow acquire between them (its ordering is pinned
+        // by BorrowAcquireBeginRenderingEntrancesContractTest), so assert presence of
+        // both seats rather than their exact adjacency.
+        assertTrue(recorder.contains("BackendCallCounters.noteFboSwitch();"));
+        assertTrue(recorder.contains(
+                "VK13.vkCmdBeginRendering(this.frame.commandBuffer, begin);"));
         int submit = recorder.indexOf("void submitOpenFrameBuffer()");
         assertTrue(submit >= 0 && recorder.substring(submit).contains(
                 "VulkanDynamicRendering.endRendering(this.frame.commandBuffer);"));
