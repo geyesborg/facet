@@ -71,6 +71,37 @@ class PauseBlurClearAndBorrowMaterializeContractTest {
     }
 
     @Test
+    void untouchedBorrowPresentGateDecisionTable() {
+        assertTrue(VulkanSwapchain.facet$borrowPresentUntouched(true, 42L),
+                "live borrow with an unconsumed acquire semaphore -> untouched, do not present");
+        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(true, 0L),
+                "live borrow whose acquire was consumed by a frame submission -> touched, present");
+        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(false, 42L),
+                "no live borrow -> the direct-present gate does not apply");
+        assertFalse(VulkanSwapchain.facet$borrowPresentUntouched(false, 0L),
+                "no live borrow and no semaphore -> nothing to gate");
+    }
+
+    // Source-shape check (allowed per AGENTS.md: the wiring itself is the contract - the
+    // gate must sit in facet$presentDirect after the consume-on-read of the acquire
+    // semaphore and before any transition recording or present of the borrowed image,
+    // and an untouched borrow must leave through the retire recovery, never a present).
+    @Test
+    void presentDirectGatesUntouchedBorrowBeforePresenting() throws IOException {
+        String swapchainSrc = readRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java");
+        String body = methodWindow(swapchainSrc, "private String facet$presentDirect(FrameImageTarget target)", 16000);
+        int consume = body.indexOf("long unconsumedAcquire = target.presentAcquireSemaphore();");
+        int gate = body.indexOf("facet$borrowPresentUntouched(true, unconsumedAcquire)");
+        int retire = body.indexOf("abandonAcquiredImage(\"the frame never touched the borrowed swapchain image (#1494)\")");
+        int transition = body.indexOf("preRecordedPresentTransitionBuffer(imageIndex, restingLayout)");
+        int present = body.indexOf("presentEngine().present(borrowed, renderFinished)");
+        assertTrue(consume >= 0 && gate > consume && retire > gate && transition > retire && present > retire,
+                "facet$presentDirect must gate an untouched borrow (retire, no present) after reading "
+                        + "the acquire semaphore and before recording the transition or presenting");
+    }
+
+    @Test
     void borrowMaterializeDecisionTableRequiresAllPreconditions() {
         int transferSrc = SwapchainCreateArguments.USAGE_TRANSFER_SRC;
         assertTrue(GllessFrameTarget.facet$canMaterializeBorrowToOwned(
