@@ -21121,8 +21121,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // #1494 instr: a real pass begin on the borrowed image, with that window's
         // clearTarget (a clear-only such pass writes the fixed (0,0,0,0)).
         if (Discrim1494PresentProbe.enabled() && this.frameTarget != null
-                && this.frameTarget.hasLivePresentBorrow()
-                && this.passAttachedColorImage == this.frameTarget.colorImage()) {
+                && this.frameTarget.facet$borrowedColorImage() != 0L
+                && this.passAttachedColorImage == this.frameTarget.facet$borrowedColorImage()) {
             Discrim1494PresentProbe.noteBorrowPassBegin(hudCacheClear);
         }
         this.openPassColorFormat = passColorFormat;
