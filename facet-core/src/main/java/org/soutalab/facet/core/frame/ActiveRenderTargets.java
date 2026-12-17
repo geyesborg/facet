@@ -1,5 +1,6 @@
 package org.soutalab.facet.core.frame;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -22,6 +23,32 @@ public record ActiveRenderTargets(
         if (width <= 0 || height <= 0) {
             throw new IllegalArgumentException("render area must be positive: " + width + "x" + height);
         }
+    }
+
+    /**
+     * Builds the immutable colour list for a new {@code ActiveRenderTargets} from a
+     * locally built array, without the double copy the usual builder shape pays
+     * (#1822): an {@code ArrayList} plus its backing array, then this record's
+     * defensive {@code List.copyOf} allocating a second array. The returned list
+     * is the one the record constructor keeps as-is - {@code List.copyOf} returns
+     * an already-immutable list unchanged - so the array passed here becomes the
+     * list's only backing store.
+     *
+     * <p>The array is trusted: the caller must fill exactly the first
+     * {@code count} slots with non-null views (the same null rejection
+     * {@code List.copyOf} applies) and must not retain or mutate the array
+     * afterwards. When {@code count} is below the array length the array is
+     * trimmed with a single copy; that is still one array fewer than the
+     * list-plus-copy shape.
+     */
+    public static List<RenderTargetView> immutableColorList(RenderTargetView[] views, int count) {
+        Objects.requireNonNull(views, "views");
+        if (count < 0 || count > views.length) {
+            throw new IllegalArgumentException("count " + count + " outside array of " + views.length);
+        }
+        return count == views.length
+                ? List.of(views)
+                : List.of(Arrays.copyOf(views, count));
     }
 
     /** One attachment of an {@link ActiveRenderTargets}: a view handle, its format, and its load/store ops. */

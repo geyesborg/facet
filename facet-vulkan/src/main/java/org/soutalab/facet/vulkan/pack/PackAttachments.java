@@ -1628,7 +1628,12 @@ final class PackAttachments implements AutoCloseable {
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,
                                       Collection<String> alternateOutputs,
                                       Collection<String> activeColorNames) {
-        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>();
+        // Built into a plain array and handed over through the trusted-list
+        // factory: the old ArrayList + record copyOf shape paid for two
+        // backing arrays and the list object on every pass (#1822).
+        ActiveRenderTargets.RenderTargetView[] colors =
+                new ActiveRenderTargets.RenderTargetView[outputNames.size()];
+        int colorCount = 0;
         ActiveRenderTargets.RenderTargetView depth = null;
         String depthName = null;
         int width = 0;
@@ -1640,7 +1645,7 @@ final class PackAttachments implements AutoCloseable {
             }
             boolean depthTarget = isDepth(target.spec);
             if (!depthTarget && activeColorNames != null && !activeColorNames.contains(name)) {
-                colors.add(NULL_COLOR_VIEW);
+                colors[colorCount++] = NULL_COLOR_VIEW;
                 width = Math.max(width, target.width);
                 height = Math.max(height, target.height);
                 continue;
@@ -1668,7 +1673,7 @@ final class PackAttachments implements AutoCloseable {
                 depth = view;
                 depthName = name;
             } else {
-                colors.add(view);
+                colors[colorCount++] = view;
             }
             width = Math.max(width, target.width);
             height = Math.max(height, target.height);
@@ -1677,7 +1682,8 @@ final class PackAttachments implements AutoCloseable {
             width = viewWidth;
             height = viewHeight;
         }
-        return new ActiveRenderTargets(colors, depth, width, height);
+        return new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(colors, colorCount), depth, width, height);
     }
 
     /** Transitions the write image of a target to an attachment layout. */
@@ -2651,18 +2657,23 @@ final class PackAttachments implements AutoCloseable {
 
     /** Builds an {@link ActiveRenderTargets} scope targeting the given half-res scratch images. */
     ActiveRenderTargets halfResActiveTargets(List<HalfResScratch> scratches) {
-        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(scratches.size());
+        // Same trusted-array build as activeTargets (#1822): the scratch
+        // count is exact, so no ArrayList and no record copyOf copy at all.
+        ActiveRenderTargets.RenderTargetView[] colors =
+                new ActiveRenderTargets.RenderTargetView[scratches.size()];
         int w = Math.max(1, viewWidth / 2);
         int h = Math.max(1, viewHeight / 2);
+        int i = 0;
         for (HalfResScratch s : scratches) {
-            colors.add(new ActiveRenderTargets.RenderTargetView(
+            colors[i++] = new ActiveRenderTargets.RenderTargetView(
                     s.view, s.format,
                     ActiveRenderTargets.LoadOp.DONT_CARE,
-                    ActiveRenderTargets.StoreOp.STORE));
+                    ActiveRenderTargets.StoreOp.STORE);
             w = s.width;
             h = s.height;
         }
-        return new ActiveRenderTargets(colors, null, w, h);
+        return new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(colors, i), null, w, h);
     }
 
     private void destroyImages() {
