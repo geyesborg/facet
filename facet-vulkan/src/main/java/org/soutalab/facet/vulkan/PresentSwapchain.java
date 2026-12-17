@@ -944,6 +944,15 @@ final class PresentSwapchain {
             Lane3FrameTargetCensus.notePresent(presentedCandidateImage, presentedCandidateBorrowed,
                     funnel.frameTarget.colorImage());
             Lane3ArmCensus.notePresent(packetFrameId, presentedCandidateImage);
+            Discrim1494PresentProbe.logPresent(packetFrameId, presentedCandidateImage,
+                    presentedCandidateBorrowed,
+                    funnel.frameTarget.borrowedPresentImage() != null
+                            ? funnel.frameTarget.borrowedPresentImage().image() : 0L,
+                    funnel.frameTarget.colorImage(),
+                    funnel.frameTarget instanceof GllessFrameTarget presentTarget
+                            ? presentTarget.facet$ownedColorImage() : 0L,
+                    funnel.frameTarget instanceof GllessFrameTarget borrowTarget
+                            && borrowTarget.hasLivePresentBorrow());
             if (funnel.frameTarget.borrowedPresentImage() != null) {
                 funnel.lastPresentResult = funnel.swapchain.presentDirect(funnel.frameTarget);
             } else {
@@ -1305,6 +1314,15 @@ final class PresentSwapchain {
             // id, so the per-frame pairing (draws -> submit -> present, and the
             // recorded image against the served image) closes on the frame itself.
             Lane3ArmCensus.notePresent(frame.frameId, presentedCandidateImage);
+            Discrim1494PresentProbe.logPresent(frame.frameId, presentedCandidateImage,
+                    presentedCandidateBorrowed,
+                    funnel.frameTarget.borrowedPresentImage() != null
+                            ? funnel.frameTarget.borrowedPresentImage().image() : 0L,
+                    funnel.frameTarget.colorImage(),
+                    funnel.frameTarget instanceof GllessFrameTarget presentTarget
+                            ? presentTarget.facet$ownedColorImage() : 0L,
+                    funnel.frameTarget instanceof GllessFrameTarget borrowTarget
+                            && borrowTarget.hasLivePresentBorrow());
             if (funnel.frameTarget.borrowedPresentImage() != null) {
                 funnel.lastPresentResult = funnel.swapchain.presentDirect(funnel.frameTarget);
             } else {
