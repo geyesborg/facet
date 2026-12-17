@@ -21142,12 +21142,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         }
         this.activeImmediateTarget = this.targetRegistry.currentIdentity();
-        // The window's pass area stays the frame's extent: a chain pair at its framebuffer's size (the minimap's,
-        // the loading screen's 256x256) is smaller than the window, and narrowing the pass-level viewport and the
-        // group rectangles to it would change what every existing off-target window draws. Only a routed terrain
-        // pass states a different area, and it states its own.
-        this.passAreaWidth = this.targetWidth;
-        this.passAreaHeight = this.targetHeight;
+        // The pass area is the attached image's own extent, which is where Vulkan's render area already stops. It
+        // used to stay the window's extent because the group rule clamped the viewport to the area, so a 256x256
+        // chain pair would have narrowed its draws' mapping; the rule now clamps only the scissor, so the area
+        // bounds what a draw may write and never how it maps. With the window's extent a chain pair taller than
+        // the window (Xaero's 512x512 minimap in an 854x480 window) lost its top rows.
+        this.passAreaWidth = passWidth;
+        this.passAreaHeight = passHeight;
         // #1773 Component B: everything from beginPass to the pass close below runs under a
         // try-finally whose finally closes the pass if it is still open and was not delegated
         // to the coalesced-pass closer, so an exception in the draw loop cannot strand the
@@ -28979,6 +28980,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     static int[] facet$viewportScissorRectInto(int[] viewport, int[] clip, boolean clipEnabled,
             int areaWidth, int areaHeight, int[] out) {
+        // The scissor is the viewport clipped to the drawable: GL clips primitives to the viewport's volume and
+        // the framebuffer bounds the writes, so these are the pixels a draw can touch.
         int x0 = Math.max(0, viewport[0]);
         int yBottom0 = Math.max(0, viewport[1]);
         int x1 = Math.min(areaWidth, viewport[0] + viewport[2]);
@@ -29011,15 +29014,46 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 scissorHeight = 0;
             }
         }
-        out[0] = x0;
-        out[1] = y;
-        out[2] = width;
-        out[3] = height;
+        // The viewport is a mapping, not a clip: GL keeps it as given even where it reaches past the drawable, and
+        // clamping it here squashed the picture instead of clipping it (Xaero's 512x512 map framebuffer in a
+        // 480-row window, a negative origin). It passes through as the raw-GL path issues it
+        // (VulkanDirectGlSink.applyDynamicState); only a rectangle Vulkan cannot take - a non-positive extent, or
+        // one past the device's viewport limits - keeps the clipped form, whose scissor is the same either way.
+        if (facet$viewportPassesThrough(viewport)) {
+            out[0] = viewport[0];
+            out[1] = viewport[1];
+            out[2] = viewport[2];
+            out[3] = viewport[3];
+        } else {
+            out[0] = x0;
+            out[1] = y;
+            out[2] = width;
+            out[3] = height;
+        }
         out[4] = scissorX;
         out[5] = scissorY;
         out[6] = scissorWidth;
         out[7] = scissorHeight;
         return out;
+    }
+
+    /**
+     * {@return whether a GL viewport can be issued to Vulkan as given}: a positive extent within
+     * {@code maxViewportDimensions}, and both edges within the {@code viewportBoundsRange} every device must
+     * support ({@code [-2 * maxDimension, 2 * maxDimension - 1]}).
+     */
+    static boolean facet$viewportPassesThrough(int[] viewport) {
+        int width = viewport[2];
+        int height = viewport[3];
+        int maxWidth = GlDeviceLimits.maxViewportWidth();
+        int maxHeight = GlDeviceLimits.maxViewportHeight();
+        if (width <= 0 || height <= 0 || width > maxWidth || height > maxHeight) {
+            return false;
+        }
+        long bound = 2L * Math.max(maxWidth, maxHeight);
+        long left = viewport[0];
+        long bottom = viewport[1];
+        return left >= -bound && bottom >= -bound && left + width <= bound - 1 && bottom + height <= bound - 1;
     }
 
     /**
@@ -29120,7 +29154,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int scissorY = rect[5];
         int scissorWidth = rect[6];
         int scissorHeight = rect[7];
-        boolean empty = width <= 0 || height <= 0;
+        boolean empty = width <= 0 || height <= 0
+                || x0 >= areaWidth || y >= areaHeight || x0 + width <= 0 || y + height <= 0;
         if (empty) {
             // Nothing of the rectangle is on the drawable; GL would draw nothing either. Counted so an entirely
             // off-target viewport is visible rather than silently empty.

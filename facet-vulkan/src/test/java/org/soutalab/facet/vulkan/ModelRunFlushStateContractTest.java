@@ -78,26 +78,26 @@ class ModelRunFlushStateContractTest {
     }
 
     @Test
-    void oversizeGuiViewportIsClippedToTheDrawable() {
-        // The GUI stage really does ask for 1281 columns on a 1280 target.
-        assertArrayEquals(new int[] {0, 0, 1280, 720, 0, 0, 1280, 720},
+    void oversizeGuiViewportIsKeptAndOnlyTheScissorIsClipped() {
+        // The GUI stage really does ask for 1281 columns on a 1280 target: GL maps 1281 columns and writes 1280.
+        assertArrayEquals(new int[] {0, 0, 1281, 720, 0, 0, 1280, 720},
                 Lane2ImmediateRecorder.facet$viewportScissorRect(
                         new int[] {0, 0, 1281, 720}, null, false, 1280, 720));
     }
 
     @Test
-    void partiallyOffDrawableViewportKeepsOnlyTheIntersection() {
-        assertArrayEquals(new int[] {0, 0, 90, 80, 0, 0, 90, 80},
+    void partiallyOffDrawableViewportKeepsItsMappingAndScissorsTheIntersection() {
+        assertArrayEquals(new int[] {-10, -20, 100, 100, 0, 0, 90, 80},
                 Lane2ImmediateRecorder.facet$viewportScissorRect(
                         new int[] {-10, -20, 100, 100}, null, false, 1280, 720));
     }
 
     @Test
-    void fullyOffDrawableViewportIsAZeroExtentAtItsOrigin() {
+    void fullyOffDrawableViewportKeepsItsMappingAndAZeroScissor() {
         int[] rect = Lane2ImmediateRecorder.facet$viewportScissorRect(
                 new int[] {2000, 0, 100, 100}, null, false, 1280, 720);
-        assertEquals(0, rect[2]);
-        assertEquals(0, rect[3]);
+        assertEquals(100, rect[2]);
+        assertEquals(100, rect[3]);
         assertEquals(0, rect[6]);
         assertEquals(0, rect[7]);
     }

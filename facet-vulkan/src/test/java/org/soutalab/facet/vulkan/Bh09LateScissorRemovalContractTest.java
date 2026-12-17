@@ -191,11 +191,11 @@ class Bh09LateScissorRemovalContractTest {
 
     @Test
     void theCaptureIntersectsTheDrawableClippedViewportNotTheRawOne() {
-        assertArrayEquals(new int[] {0, 0, 300, 250, 200, 200, 100, 50},
+        assertArrayEquals(new int[] {-100, -50, 400, 300, 200, 200, 100, 50},
                 Lane2ImmediateRecorder.facet$viewportScissorRect(
                         new int[] {-100, -50, 400, 300}, new int[] {200, 200, 400, 400},
                         true, 854, 480));
-        assertArrayEquals(new int[] {0, 0, 760, 440, 700, 400, 60, 40},
+        assertArrayEquals(new int[] {0, 0, 854, 480, 700, 400, 60, 40},
                 Lane2ImmediateRecorder.facet$viewportScissorRect(
                         new int[] {0, 0, 854, 480}, new int[] {700, 400, 100, 100},
                         true, 760, 440));
