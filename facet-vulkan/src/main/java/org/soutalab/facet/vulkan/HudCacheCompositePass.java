@@ -232,6 +232,19 @@ final class HudCacheCompositePass {
         ByteBuffer push = stack.malloc(4, PUSH_BYTES);
         writeIdentityPush(push.asFloatBuffer(), dstDisplayOrder);
 
+        // Issue #1879, the 09592 residue after PR #1950 (facet-1950accept2-1217 leg:
+        // 10 hits, every swapchain image, from world entry on): this funnel records no
+        // transition of the destination view ahead of its begin - it relied on every
+        // caller having recorded the present-borrow acquire into this same buffer
+        // first. A caller whose acquire landed in a different buffer of the frame
+        // (or whose tracked-layout check already advanced) leaves the borrowed image
+        // resting at PRESENT_SRC_KHR for this begin. Record the view-guarded borrow
+        // acquire here, in the very buffer that declares the attachment, exactly as
+        // PR #1950 did for the VulkanDynamicRendering funnel; the helper is a no-op
+        // for owned destinations and for a borrow whose acquire already landed in
+        // this buffer's submission order.
+        org.soutalab.facet.vulkan.FrameCoordinator.recordBorrowAcquireAtBeginRenderingAny(
+                cmd, dstColorView);
         BackendCallCounters.noteFboSwitch();
         vkCmdBeginRendering(cmd, rendering);
         try {
