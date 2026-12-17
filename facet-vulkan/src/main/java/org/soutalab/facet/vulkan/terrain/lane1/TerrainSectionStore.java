@@ -1611,12 +1611,31 @@ public final class TerrainSectionStore {
                 new int[0], 0, new int[0], 0, 0);
     }
 
+    private SlotTableSnapshot cachedSlotTableSnapshot;
+    private long cachedSlotTableSnapshotKey = Long.MIN_VALUE;
+
     /**
      * Captures a consistent, defensively cloned {@link SlotTableSnapshot} under this store's
      * monitor (P-3). Unlike {@link #slotView()}, the returned snapshot never aliases live arrays
      * and is safe to hand across threads to a render worker.
+     *
+     * <p>The clone is memoized on the same mutation key {@link #snapshotSlotView()} trusts:
+     * every write to the slot tables funnels through {@code slotPut} / {@code slotRemove}
+     * (each bumps {@code slotMutationSeq}, and their only callers bump {@code generation}
+     * first) or through the requirements switch's replace-in-place path (which advances
+     * {@code slotMutationSeq} by a ring-sized stride). While the key is unchanged the tables
+     * are unchanged, so the previous snapshot - already a private clone that no consumer
+     * mutates - is returned as-is and a steady-state frame clones nothing. The snapshot is
+     * immutable by construction (a record over arrays only this method creates), so sharing
+     * one instance across frames is safe.
      */
     public synchronized SlotTableSnapshot captureSlotTableSnapshot() {
+        long key = slotMutationSeq ^ (generation * 0x9E3779B97F4A7C15L)
+                ^ (translucentGeneration * 0xC2B2AE3D27D4EB4FL);
+        SlotTableSnapshot cached = cachedSlotTableSnapshot;
+        if (cached != null && cachedSlotTableSnapshotKey == key) {
+            return cached;
+        }
         int hw = slotHighWater;
         int ac = activeCount;
         int tc = translucentCount;
@@ -1628,7 +1647,7 @@ public final class TerrainSectionStore {
         int[] coordsCopy = Arrays.copyOf(slotCoords, hw * 3);
         int[] activeCopy = Arrays.copyOf(activeSlots, ac);
         int[] translucentCopy = Arrays.copyOf(translucentSlots, tc);
-        return new SlotTableSnapshot(
+        SlotTableSnapshot snapshot = new SlotTableSnapshot(
                 generation,
                 translucentGeneration,
                 slotMutationSeq,
@@ -1643,6 +1662,9 @@ public final class TerrainSectionStore {
                 translucentCopy,
                 tc,
                 hw);
+        cachedSlotTableSnapshot = snapshot;
+        cachedSlotTableSnapshotKey = key;
+        return snapshot;
     }
 
     public synchronized long slotMutationSeq() {
