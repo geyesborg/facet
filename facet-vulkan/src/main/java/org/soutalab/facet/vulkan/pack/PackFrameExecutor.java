@@ -6480,7 +6480,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final List<RetiredWindowDrawRing> retiredWindowDrawRings = new ArrayList<>();
 
     /** A draw ring replaced by a larger one, with the frame serial at its retirement. */
-    private record RetiredWindowDrawRing(PackGpuBuffer ring, long retiredAtSerial) {
+    record RetiredWindowDrawRing(PackGpuBuffer ring, long retiredAtSerial) {
     }
     private final Map<String, List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute>>
             windowAttributeCache = new HashMap<>();
@@ -6568,13 +6568,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         windowDrawCursor = 0;
         windowFrameSerial++;
         java.util.Arrays.fill(windowDrawTemplateSerial, -1L);
-        retiredWindowDrawRings.removeIf(retired -> {
-            if (windowFrameSerial - retired.retiredAtSerial() > framesInFlight) {
-                retired.ring().close();
-                return true;
-            }
-            return false;
-        });
+        retireExpiredWindowDrawRings(retiredWindowDrawRings, windowFrameSerial, framesInFlight,
+                PackFrameExecutor::closeRetiredWindowDrawRing);
         if (windowDrawDemand > windowDrawCapacity) {
             if (windowDrawRing != null) {
                 retiredWindowDrawRings.add(
@@ -6587,6 +6582,37 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             windowDrawCapacity = grown;
         }
+    }
+
+    // Index loop with a static-method-reference closer instead of removeIf
+    // with a capturing lambda: the lambda captured this (it read
+    // windowFrameSerial and framesInFlight) and was allocated on every
+    // beginWindowFrame call - once per frame on the windows path - even
+    // when no ring had ever retired (#1822). The sweep walks the list in
+    // the same order removeIf did, closes each expired ring as it removes
+    // it, and returns how many rings it removed; the closer is a
+    // non-capturing method reference, so this per-frame path allocates
+    // nothing. A ring is expired exactly when the pre-change predicate
+    // held: currentSerial - retiredAtSerial > framesInFlight.
+    static int retireExpiredWindowDrawRings(List<RetiredWindowDrawRing> rings,
+                                            long currentSerial, int framesInFlight,
+                                            java.util.function.Consumer<RetiredWindowDrawRing> closer) {
+        int removed = 0;
+        for (int i = 0; i < rings.size(); ) {
+            RetiredWindowDrawRing retired = rings.get(i);
+            if (currentSerial - retired.retiredAtSerial() > framesInFlight) {
+                closer.accept(retired);
+                rings.remove(i);
+                removed++;
+            } else {
+                i++;
+            }
+        }
+        return removed;
+    }
+
+    private static void closeRetiredWindowDrawRing(RetiredWindowDrawRing retired) {
+        retired.ring().close();
     }
 
     /**
