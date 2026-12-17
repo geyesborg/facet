@@ -591,6 +591,33 @@ public final class VulkanSwapchain {
     private boolean flickerConfigLogged;
     /** How many due flicker readbacks returned no pixels; reported, never silently dropped. */
     private int flickerReadbackNulls;
+    /**
+     * #1494 black-frame audit: the swapchain image whose flicker readback measured pure black, kept
+     * so the next present can re-read the same image before it is re-acquired. A re-read that is no
+     * longer black proves the first readback did not see the image's presented content (an
+     * instrument/ordering artefact); a re-read that is still black proves the image itself was
+     * presented black (a frame-production seat). Zero when no audit is pending.
+     */
+    private long flickerBlackAuditImage;
+    /** The finished-frame id the pending black audit was taken on. */
+    private long flickerBlackAuditFrame = -1L;
+
+    /** {@return how many of the first {@code count} pixels have zero red, green and blue channels}. */
+    static long facet$countPureBlackPixels(int[] pixels, int count) {
+        long black = 0L;
+        int bound = Math.min(count, pixels.length);
+        for (int i = 0; i < bound; i++) {
+            if ((pixels[i] & 0x00FFFFFF) == 0) {
+                black++;
+            }
+        }
+        return black;
+    }
+
+    /** {@return whether every one of the first {@code count} pixels is pure black (RGB all zero)}. */
+    static boolean facet$isPureBlackFrame(int[] pixels, int count) {
+        return count > 0 && facet$countPureBlackPixels(pixels, count) == count;
+    }
 
     /**
      * Whether the present-count rule samples on this present: past {@code from}, a pair starts every
@@ -3100,6 +3127,34 @@ public final class VulkanSwapchain {
             this.flickerWorstChanged = -1L;
             System.out.println("[Facet] FACET_FLICKER_ARMED present=" + this.presentCount);
         }
+        if (FLICKER_SAMPLE && this.flickerBlackAuditImage != VK_NULL_HANDLE) {
+            // #1494: settle the pending black audit against the same image, re-read now - one present
+            // later, before the image can be re-acquired (the swapchain cycles its other images
+            // first), so the content read here is still the content that was presented.
+            long auditImage = this.flickerBlackAuditImage;
+            long auditFrame = this.flickerBlackAuditFrame;
+            this.flickerBlackAuditImage = VK_NULL_HANDLE;
+            this.flickerBlackAuditFrame = -1L;
+            if (auditImage == image) {
+                System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD_SKIPPED frame=" + auditFrame
+                        + " image=0x" + Long.toHexString(auditImage)
+                        + " (the same image is being presented again; its content is no longer the"
+                        + " audited frame's)");
+            } else {
+                int[] reread = readBackBlock(this.context, auditImage, this.format, this.width,
+                        this.height, 0, 0, this.width, this.height);
+                if (reread == null) {
+                    System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD frame=" + auditFrame
+                            + " image=0x" + Long.toHexString(auditImage) + " readback=null");
+                } else {
+                    long black = facet$countPureBlackPixels(reread, reread.length);
+                    System.out.println("[Facet] FACET_FLICKER_BLACK_REREAD frame=" + auditFrame
+                            + " image=0x" + Long.toHexString(auditImage)
+                            + " blackPixels=" + black + "/" + reread.length
+                            + " stillBlack=" + facet$isPureBlackFrame(reread, reread.length));
+                }
+            }
+        }
         boolean flickerDue = FLICKER_SAMPLE && this.flickerSamples < 2 * FLICKER_PAIRS
                 && (FLICKER_ARM_ONLY
                         ? this.flickerArmed
@@ -3137,6 +3192,20 @@ public final class VulkanSwapchain {
                         if (delta > maxDelta) {
                             maxDelta = delta;
                         }
+                    }
+                    if (facet$isPureBlackFrame(pixels, count)) {
+                        // #1494: a sampled frame that reads back pure black. Name the image here so
+                        // the audit can be tied to the present that carried it, and keep the image
+                        // for the next present's re-read (see the audit block above), which separates
+                        // "the image was presented black" from "the readback saw no content".
+                        this.flickerBlackAuditImage = image;
+                        this.flickerBlackAuditFrame =
+                                org.soutalab.facet.vulkan.FrameCoordinator.lastFinishedFrameId;
+                        System.out.println("[Facet] FACET_FLICKER_BLACK_AUDIT present=" + this.flickerSeen
+                                + " frame=" + this.flickerBlackAuditFrame
+                                + " imageIndex=" + imageIndex
+                                + " image=0x" + Long.toHexString(image)
+                                + " blackPixels=" + count + "/" + count);
                     }
                     if (FLICKER_DUMP && changed > this.flickerWorstChanged) {
                         this.flickerWorstChanged = changed;
