@@ -177,4 +177,28 @@ class PackRepackCacheTest {
             assertEquals(0L, cache.deviceLocalUploads());
         }
     }
+
+    @Test
+    void persistentKeySurvivesCallerMutationAndProbeReuse() {
+        try (var cache = new PackRepackCache(null, null, 2)) {
+            cache.beginFrame();
+            var attrs = cloudsAttrs();
+            byte[] bytes = new byte[128];
+            float[] color = {1, 1, 1, 1};
+            var constants = new PackVertexRepack.DrawConstants(color, null, null);
+            var owned = cache.buildKey(bytes, 8, 7, -1, constants, attrs).copyForPersistence();
+            cache.recordIntraFrame(owned, 42L, 0L, 4);
+            bytes[0] = 1;
+            color[0] = 0;
+            assertNull(cache.lookupProbe(bytes, 8, 7, -1, constants, attrs));
+            color[0] = 1;
+            assertNull(cache.lookupProbe(bytes, 8, 7, -1, constants, attrs));
+            bytes[0] = 0;
+            assertEquals(42L, cache.lookupProbe(bytes, 8, 7, -1, constants, attrs).buffer());
+            try (var arena = java.lang.foreign.Arena.ofConfined()) {
+                var span = arena.allocate(bytes.length);
+                assertEquals(42L, cache.lookupProbe(span, 8, 7, -1, constants, attrs).buffer());
+            }
+        }
+    }
 }

@@ -215,7 +215,7 @@ final class PackRepackCache implements AutoCloseable {
                     constColor, constTex, constLightmap, attributes, attrHash, fastHash);
         }
 
-        private CacheKey copyForPersistence() {
+        CacheKey copyForPersistence() {
             return new CacheKey(
                     Arrays.copyOf(sourceBytes, sourceBytes.length),
                     formatId, drawMode, entityId,
@@ -289,7 +289,11 @@ final class PackRepackCache implements AutoCloseable {
         final long byteSize;
         final Hit hit;
 
-        PersistentEntry(PackGpuBuffer buffer, int vertexCount, long byteSize) {
+        // Only persistence-owned copies may be shared with intraFrame.
+        final CacheKey ownedKey;
+
+        PersistentEntry(CacheKey ownedKey, PackGpuBuffer buffer, int vertexCount, long byteSize) {
+            this.ownedKey = ownedKey;
             this.buffer = buffer;
             this.vertexCount = vertexCount;
             this.byteSize = byteSize;
@@ -417,7 +421,7 @@ final class PackRepackCache implements AutoCloseable {
             PersistentEntry entry = persistent.get(probeKey);
             if (entry != null) {
                 persistentHits++;
-                intraFrame.put(probeKey.snapshot(), entry.hit);
+                intraFrame.put(entry.ownedKey, entry.hit);
                 return entry.hit;
             }
         }
@@ -451,7 +455,7 @@ final class PackRepackCache implements AutoCloseable {
             PersistentEntry entry = persistent.get(probeKey);
             if (entry != null) {
                 persistentHits++;
-                intraFrame.put(probeKey.snapshot(), entry.hit);
+                intraFrame.put(entry.ownedKey, entry.hit);
                 return entry.hit;
             }
         }
@@ -530,7 +534,7 @@ final class PackRepackCache implements AutoCloseable {
                 byteSize, PackGpuBuffer.USAGE_VERTEX);
         MemorySegment.copy(repackedSource, 0L, gpuBuffer.mapped(), 0L, byteSize);
         CacheKey ownedKey = key.copyForPersistence();
-        PersistentEntry entry = new PersistentEntry(gpuBuffer, expandedVertexCount, byteSize);
+        PersistentEntry entry = new PersistentEntry(ownedKey, gpuBuffer, expandedVertexCount, byteSize);
         PersistentEntry prev = persistent.put(ownedKey, entry);
         if (prev != null) {
             persistentBytes -= prev.byteSize;
@@ -558,7 +562,7 @@ final class PackRepackCache implements AutoCloseable {
                 vkCmdCopyBuffer(cmd, u.staging().bufferHandle(), u.deviceBuffer().bufferHandle(), region);
                 retired.add(new RetiredBuffer(u.staging(), frameSerial));
                 evictToFit(u.byteSize());
-                PersistentEntry entry = new PersistentEntry(u.deviceBuffer(), u.vertexCount(), u.byteSize());
+                PersistentEntry entry = new PersistentEntry(u.ownedKey(), u.deviceBuffer(), u.vertexCount(), u.byteSize());
                 PersistentEntry prev = persistent.put(u.ownedKey(), entry);
                 if (prev != null) {
                     persistentBytes -= prev.byteSize;

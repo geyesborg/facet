@@ -9,6 +9,7 @@ import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -152,4 +153,18 @@ class UploadCopyGroupingContractTest {
         }
     }
 
+    @Test
+    void smallerFlushReusesAllGroupingArrays() throws IOException {
+        var scratch = new VulkanContext.UploadScratch(0).ensureCapacity(8);
+        assertSame(scratch, scratch.ensureCapacity(3));
+        assertSame(scratch, scratch.ensureCapacity(8));
+        var grown = scratch.ensureCapacity(9);
+        assertTrue(grown.destinations.length >= 9);
+        assertEquals(grown.destinations.length, grown.sources.length);
+        assertEquals(grown.sources.length, grown.distinctSources.length);
+        assertEquals(grown.sources.length, grown.distinctDestinations.length);
+        String body = flushUploadsBody();
+        assertTrue(body.contains("uploadScratch.ensureCapacity(pendingCount)"));
+        assertTrue(body.contains("return uploadResult;"));
+    }
 }
