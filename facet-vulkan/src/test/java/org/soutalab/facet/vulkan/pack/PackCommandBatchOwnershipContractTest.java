@@ -21,13 +21,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PackCommandBatchOwnershipContractTest {
 
-    private static VkCommandBuffer dummy(long handle) {
+    private static VkCommandBuffer dummy(long handle) throws Exception {
         VkDevice device = TestInstances.allocate(VkDevice.class);
         return new VkCommandBuffer(handle, device);
     }
 
     @Test
-    void buildTransfersEntriesInOrderAndBatchStaysImmutable() {
+    void buildTransfersEntriesInOrderAndBatchStaysImmutable() throws Exception {
         VkCommandBuffer first = dummy(11L);
         VkCommandBuffer cached = dummy(22L);
         VkCommandBuffer last = dummy(33L);
@@ -46,7 +46,7 @@ class PackCommandBatchOwnershipContractTest {
     }
 
     @Test
-    void builderIsSpentAfterBuildSoTransferredListCannotBeMutated() {
+    void builderIsSpentAfterBuildSoTransferredListCannotBeMutated() throws Exception {
         PackCommandBatch.Builder builder = new PackCommandBatch.Builder(8L, 0);
         builder.appendEndedSegment(dummy(55L));
         PackCommandBatch batch = builder.build();
@@ -59,7 +59,7 @@ class PackCommandBatchOwnershipContractTest {
     }
 
     @Test
-    void publicConstructorStillDefensivelyCopiesCallerList() {
+    void publicConstructorStillDefensivelyCopiesCallerList() throws Exception {
         List<VkCommandBuffer> caller = new ArrayList<>();
         caller.add(dummy(99L));
         PackCommandBatch batch = new PackCommandBatch(9L, 1, caller, 0);
