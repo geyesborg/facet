@@ -3162,6 +3162,13 @@ public final class VulkanContext {
             return false;
         }
         DeferredSubmit last = this.pendingBatchedSubmits.get(this.pendingBatchedSubmits.size() - 1);
+        // #1494 instr: name the entry kind/sequence the folded present signal lands on,
+        // so a leg can check it against the entry that carried the borrowed content.
+        if (Discrim1494PresentProbe.enabled()) {
+            Discrim1494PresentProbe.logFoldedSignal(Discrim1494PresentProbe.entryKind(
+                    last.frameSlot >= 0, last.externalBuffer, last.deferredCommandBatch != null),
+                    this.pendingBatchedSubmits.size() - 1, this.pendingBatchedSubmits.size());
+        }
         if (last.signalSemaphores == null || last.signalSemaphores.length == 0) {
             last.signalSemaphores = new long[] {signalSemaphore};
         } else {

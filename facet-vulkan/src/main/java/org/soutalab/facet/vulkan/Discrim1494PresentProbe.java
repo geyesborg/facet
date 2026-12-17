@@ -81,4 +81,84 @@ public final class Discrim1494PresentProbe {
                 + " owned=0x" + Long.toHexString(owned)
                 + " borrowLive=" + borrowLive);
     }
+
+    // --- #1494 discrimination instruments (facet-1494instr-1218) ---
+    // Three facts the earlier instruments could not separate, all recorded only while
+    // this probe is enabled and all bounded/reset at each direct present:
+    // (1) attach *declaration* (GllessFrameTarget.recordAcquireBarriers standing
+    //     borrowedColorWritten) vs a real window pass *begin* on the borrowed image
+    //     (Lane2ImmediateRecorder's vkCmdBeginRendering seat);
+    // (2) which pending-batch entry kind/sequence received a folded present signal
+    //     (VulkanContext.facet$attachPresentSignalToLastPending);
+    // (3) the clearTarget / clear colour of the window pass that began on the
+    //     borrowed image (a clear-only pass writes the fixed (0,0,0,0)).
+    private static int instrLines;
+    private static final int INSTR_LIMIT = 4096;
+    private static int attachDeclares;
+    private static boolean lastAttachClearPending;
+    private static int borrowPassBegins;
+    private static int borrowPassClearOnly;
+    private static boolean lastBorrowPassClearTarget;
+
+    /** Pure: names the pending-batch entry a folded present signal was attached to. */
+    static String entryKind(boolean frameSlot, boolean externalBuffer, boolean deferredBatch) {
+        if (frameSlot) return "FRAME_SLOT";
+        if (externalBuffer) return "EXTERNAL";
+        if (deferredBatch) return "DEFERRED_BATCH";
+        return "PLAIN";
+    }
+
+    /** Pure: the colour a window pass writes when it clears (fixed by the begin-info seat). */
+    static String clearColorText(boolean clearTarget) {
+        return clearTarget ? "(0,0,0,0)" : "none(load)";
+    }
+
+    /** Records an attach declaration on a live borrow: the gate's borrowedWritten fact. */
+    public static synchronized void noteAttachDeclare(boolean clearPending) {
+        if (!enabled()) return;
+        attachDeclares++;
+        lastAttachClearPending = clearPending;
+    }
+
+    /** Records a real window pass begin whose colour attachment is the borrowed image. */
+    public static synchronized void noteBorrowPassBegin(boolean clearTarget) {
+        if (!enabled()) return;
+        borrowPassBegins++;
+        if (clearTarget) borrowPassClearOnly++;
+        lastBorrowPassClearTarget = clearTarget;
+    }
+
+    /** Logs which pending entry received the folded present signal. */
+    public static synchronized void logFoldedSignal(String kind, int index, int pendingCount) {
+        if (!enabled() || instrLines >= INSTR_LIMIT) return;
+        instrLines++;
+        System.out.println("[Facet] FACET_1494_FOLDED_SIGNAL entryKind=" + kind
+                + " entryIndex=" + index + " pendingCount=" + pendingCount);
+    }
+
+    /**
+     * One line at the direct-present seat joining the three discrimination facts with
+     * the gate's own borrowedWritten reading, then resets the per-present counters.
+     */
+    public static synchronized void logPresentInstr(int imageIndex, boolean borrowedWritten,
+            int restingLayout) {
+        if (!enabled()) return;
+        if (instrLines < INSTR_LIMIT) {
+            instrLines++;
+            System.out.println("[Facet] FACET_1494_INSTR imageIndex=" + imageIndex
+                    + " borrowedWritten=" + borrowedWritten
+                    + " attachDeclares=" + attachDeclares
+                    + " attachClearPending=" + lastAttachClearPending
+                    + " borrowPassBegins=" + borrowPassBegins
+                    + " borrowPassClearOnly=" + borrowPassClearOnly
+                    + " lastBorrowPassClearTarget=" + lastBorrowPassClearTarget
+                    + " lastBorrowPassClearColor=" + clearColorText(lastBorrowPassClearTarget)
+                    + " restingLayout=" + restingLayout);
+        }
+        attachDeclares = 0;
+        borrowPassBegins = 0;
+        borrowPassClearOnly = 0;
+        lastAttachClearPending = false;
+        lastBorrowPassClearTarget = false;
+    }
 }

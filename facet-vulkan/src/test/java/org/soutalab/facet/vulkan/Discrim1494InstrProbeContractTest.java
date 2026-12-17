@@ -1,0 +1,48 @@
+package org.soutalab.facet.vulkan;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+/**
+ * Contract test for the #1494 discrimination instruments added to
+ * {@link Discrim1494PresentProbe} (facet-1494instr-1218): the folded-signal entry
+ * naming and the window clear colour naming a discrimination leg reads to separate
+ * candidate C1 (attach declaration + black clear passing the untouched gate) from
+ * C2 (folded signal attached to an entry that is not the content entry).
+ * Pure production decisions, no device required.
+ */
+class Discrim1494InstrProbeContractTest {
+
+    @Test
+    void entryKindNamesFrameSlotEntriesFirst() {
+        assertEquals("FRAME_SLOT", Discrim1494PresentProbe.entryKind(true, false, false));
+        assertEquals("FRAME_SLOT", Discrim1494PresentProbe.entryKind(true, true, true));
+    }
+
+    @Test
+    void entryKindNamesExternalTransitionEntries() {
+        assertEquals("EXTERNAL", Discrim1494PresentProbe.entryKind(false, true, false));
+    }
+
+    @Test
+    void entryKindNamesDeferredBatchEntries() {
+        assertEquals("DEFERRED_BATCH", Discrim1494PresentProbe.entryKind(false, false, true));
+    }
+
+    @Test
+    void entryKindNamesPlainEntries() {
+        assertEquals("PLAIN", Discrim1494PresentProbe.entryKind(false, false, false));
+    }
+
+    @Test
+    void clearColorTextNamesTheFixedBlackClear() {
+        // The C1 hazard shape: a clear-only pass on the borrowed image writes (0,0,0,0).
+        assertEquals("(0,0,0,0)", Discrim1494PresentProbe.clearColorText(true));
+    }
+
+    @Test
+    void clearColorTextNamesLoadAsNoClear() {
+        assertEquals("none(load)", Discrim1494PresentProbe.clearColorText(false));
+    }
+}

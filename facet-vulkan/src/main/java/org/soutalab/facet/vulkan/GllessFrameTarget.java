@@ -1324,6 +1324,13 @@ public final class GllessFrameTarget implements FrameImageTarget {
         if (frameImageAttached) {
             if (hasLivePresentBorrow()) {
                 this.borrowedColorWritten = true;
+                // #1494 instr: record the attach *declaration* separately from any real
+                // pass begin on the borrowed image (Discrim1494PresentProbe), so a leg can
+                // tell a gate pass on declaration alone from content actually recorded.
+                if (Discrim1494PresentProbe.enabled()) {
+                    Discrim1494PresentProbe.noteAttachDeclare(FramebufferClearState.current().hasPending()
+                            || mainClearLatched() || this.neverCleared);
+                }
             }
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;
