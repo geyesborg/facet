@@ -533,4 +533,51 @@ class PackPipelineStage1ContractTest {
         return new PackWorkerPacket(
                 frameId, slot, new FrameContext(frameId, 0, 0.0f), env, null, depthSeed);
     }
+
+    @Test
+    void shaderFrameStateCopyIntoReusesIdentityAndDropsStaleEntries() {
+        org.soutalab.facet.shader.uniforms.ShaderFrameState live =
+                new org.soutalab.facet.shader.uniforms.ShaderFrameState();
+        org.soutalab.facet.shader.uniforms.ShaderFrameState frozen =
+                new org.soutalab.facet.shader.uniforms.ShaderFrameState();
+        live.centerDepthSmooth = 0.25f;
+        live.frameCounter = 7;
+        live.cameraPosition.set(1.0, 64.0, 2.0);
+        live.biomeIdsByDefine.put("BIOME_PLAINS", 1);
+        live.biomeIdsByDefine.put("BIOME_DESERT", 2);
+        Object cameraStorage = frozen.cameraPosition;
+        live.copyInto(frozen);
+        assertSame(cameraStorage, frozen.cameraPosition,
+                "copyInto reuses the target's own vector storage");
+        assertEquals(0.25f, frozen.centerDepthSmooth);
+        assertEquals(7, frozen.frameCounter);
+        assertEquals(1.0, frozen.cameraPosition.x);
+        assertEquals(2, frozen.biomeIdsByDefine.size());
+        assertNotSame(live.cameraPosition, frozen.cameraPosition);
+        // Second cycle: every field is overwritten and the stale map entry is gone.
+        live.centerDepthSmooth = 0.9f;
+        live.frameCounter = 8;
+        live.cameraPosition.set(99.0, 64.0, 99.0);
+        live.biomeIdsByDefine.remove("BIOME_DESERT");
+        org.soutalab.facet.shader.uniforms.ShaderFrameState same = frozen;
+        live.copyInto(frozen);
+        assertSame(same, frozen, "the reused instance keeps its identity across cycles");
+        assertEquals(0.9f, frozen.centerDepthSmooth);
+        assertEquals(8, frozen.frameCounter);
+        assertEquals(99.0, frozen.cameraPosition.x);
+        assertEquals(1, frozen.biomeIdsByDefine.size(),
+                "no stale biome entry carries over after the source map shrinks");
+        assertFalse(frozen.biomeIdsByDefine.containsKey("BIOME_DESERT"));
+        // Frozen against later live mutation, like deepCopy.
+        live.centerDepthSmooth = 0.1f;
+        live.biomeIdsByDefine.put("BIOME_OCEAN", 3);
+        assertEquals(0.9f, frozen.centerDepthSmooth);
+        assertEquals(1, frozen.biomeIdsByDefine.size());
+        // copyFrom is the same copy in the other direction.
+        org.soutalab.facet.shader.uniforms.ShaderFrameState viaFrom =
+                new org.soutalab.facet.shader.uniforms.ShaderFrameState();
+        viaFrom.copyFrom(live);
+        assertEquals(0.1f, viaFrom.centerDepthSmooth);
+        assertEquals(2, viaFrom.biomeIdsByDefine.size());
+    }
 }
