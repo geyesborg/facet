@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static org.lwjgl.vulkan.VK13.*;
 
@@ -215,6 +216,17 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private final PackUniformBuffer uniforms;
     private final PackAttachments attachments;
+    /**
+     * Bound method references reused across passes (#1822): a bound
+     * {@code attachments::dontCareAttachmentView} / {@code this::windowAttributes}
+     * expression allocates a fresh lambda object at every evaluation, so the
+     * two hot ones are captured once in the constructor and the same instance
+     * is handed to every pass.
+     */
+    private final DontCareViewLookup dontCareViewLookup;
+    private final Function<String, List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute>>
+            windowAttributesLookup;
+    private final EarlyZWrapCache earlyZWrapCache = new EarlyZWrapCache();
     private final PrewarmPipelineKeyMemo prewarmKeys;
     private final PackDescriptorManager descriptors;
     private final PackPipelineFactory pipelines;
@@ -790,6 +802,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         this.uniforms = builtUniforms;
         this.attachments = builtAttachments;
+        this.dontCareViewLookup = builtAttachments::dontCareAttachmentView;
+        this.windowAttributesLookup = this::windowAttributes;
         this.prewarmKeys = new PrewarmPipelineKeyMemo(builtAttachments::formatShapeOf);
         this.descriptors = builtDescriptors;
         this.pipelines = builtPipelines;
@@ -2008,7 +2022,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // once per frame with a single COMPUTE -> VERTEX_INPUT barrier.
         if (env.lane2() instanceof PackLane2Windows windows) {
             ensureGpuVertexRepack().prepareAndDispatch(cmd, slot, ctx.frameId(), windows.session(),
-                    this::windowAttributes, hasShadow && !reuseShadowThisFrame);
+                    windowAttributesLookup, hasShadow && !reuseShadowThisFrame);
         }
         // Flush any deferred DEVICE_LOCAL persistent repack-cache uploads outside any render pass.
         if (repackCache != null) {
@@ -3156,7 +3170,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     + " outputs=" + pass.outputTargets()
                     + " diag=[" + activeTerrainDriver().diagnosticsSummary() + "]");
         }
-        alternateOutputs.forEach(attachments::flip);
+        for (int flipIdx = 0; flipIdx < alternateOutputs.size(); flipIdx++) {
+            attachments.flip(alternateOutputs.get(flipIdx));
+        }
         org.soutalab.facet.vulkan.FramePassTimings.end("gbEnd");
 
         // The depth snapshot (depthtex1, ahead of the deferred passes - the
@@ -3209,7 +3225,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets load = attachments.activeTargets(
                 pass.outputTargets(), false, alternateOutputs, activeColors);
         runHandWindow(cmd, load, slot, env);
-        alternateOutputs.forEach(attachments::flip);
+        for (int flipIdx = 0; flipIdx < alternateOutputs.size(); flipIdx++) {
+            attachments.flip(alternateOutputs.get(flipIdx));
+        }
         // R-333 Plan D (hand depth echo): when the pack consumes both depthtex1
         // and depthtex2 and hand inputs exist this frame, replay hand geometry
         // depth-only into depthtex1 so depthtex1 = opaque + hand (no translucent)
@@ -3964,6 +3982,52 @@ public final class PackFrameExecutor implements AutoCloseable {
         return mask == 0 ? -1 : mask;
     }
 
+    /**
+     * Single-entry cache of the read-only Early-Z depth wrap built in
+     * {@code runFullscreenPass} (#1822). The wrapped targets are a pure
+     * function of the base pass' colour list (compared by value - the views
+     * are records), the read-only depth view's handle and format, and the
+     * render area: on a hit the same {@link ActiveRenderTargets} instance
+     * (32 B) and the same read-only depth {@code RenderTargetView} (32 B)
+     * are served again instead of allocating both per eligible fullscreen
+     * pass. Any component change rebuilds the entry, so a stale wrap is
+     * never returned. The base pass' own depth attachment plays no part:
+     * the wrap replaces it unconditionally, exactly as the uncached build
+     * did.
+     */
+    static final class EarlyZWrapCache {
+        private List<ActiveRenderTargets.RenderTargetView> colors;
+        private long depthHandle;
+        private int depthFormat;
+        private int width;
+        private int height;
+        private ActiveRenderTargets wrapped;
+
+        ActiveRenderTargets wrap(ActiveRenderTargets base, long readViewHandle, int readFormat) {
+            ActiveRenderTargets hit = wrapped;
+            if (hit != null
+                    && depthHandle == readViewHandle
+                    && depthFormat == readFormat
+                    && width == base.width()
+                    && height == base.height()
+                    && colors.equals(base.colorAttachments())) {
+                return hit;
+            }
+            ActiveRenderTargets.RenderTargetView roDepth = new ActiveRenderTargets.RenderTargetView(
+                    readViewHandle, readFormat,
+                    ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.NONE);
+            ActiveRenderTargets built = new ActiveRenderTargets(
+                    base.colorAttachments(), roDepth, base.width(), base.height());
+            colors = base.colorAttachments();
+            depthHandle = readViewHandle;
+            depthFormat = readFormat;
+            width = base.width();
+            height = base.height();
+            wrapped = built;
+            return built;
+        }
+    }
+
     private ActiveRenderTargets discardClearLoadsWhenOpaque(String programKey,
                                                             ActiveRenderTargets targets,
                                                             List<String> outputs,
@@ -3976,7 +4040,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         int outputMask = info == null ? -1 : info.fragmentOutputMask;
         return optimizeFullscreenColorTargets(
                 targets, outputs, flipTargets, blendSpec, fullViewport, hasDiscard, outputMask,
-                deadOutputs, attachments::dontCareAttachmentView);
+                deadOutputs, dontCareViewLookup);
     }
 
     /**
@@ -4622,13 +4686,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             // build always downgraded an armed LOAD_OP_CLEAR to LOAD_OP_LOAD;
             // reusing the first build restores the intended clear semantics.
             if (useReadOnlyDepthEarlyZ) {
-                ActiveRenderTargets.RenderTargetView roDepth = new ActiveRenderTargets.RenderTargetView(
+                targets = earlyZWrapCache.wrap(targets,
                         attachments.readView(earlyZDepthTarget),
-                        attachments.formatOf(earlyZDepthTarget),
-                        ActiveRenderTargets.LoadOp.LOAD,
-                        ActiveRenderTargets.StoreOp.NONE);
-                targets = new ActiveRenderTargets(
-                        targets.colorAttachments(), roDepth, targets.width(), targets.height());
+                        attachments.formatOf(earlyZDepthTarget));
             }
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
@@ -4726,7 +4786,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 endRendering(cmd);
             }
         }
-        flipTargets.forEach(attachments::flip);
+        // Indexed loop, not forEach(attachments::flip): the bound method
+        // reference and the list iterator both allocated per pass (#1822).
+        for (int flipIdx = 0; flipIdx < flipTargets.size(); flipIdx++) {
+            attachments.flip(flipTargets.get(flipIdx));
+        }
         return true;
     }
 
@@ -4990,7 +5054,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                     nearPlane, farPlane);
         }
 
-        flipTargets.forEach(attachments::flip);
+        // Indexed loop, not forEach(attachments::flip): the bound method
+        // reference and the list iterator both allocated per pass (#1822).
+        for (int flipIdx = 0; flipIdx < flipTargets.size(); flipIdx++) {
+            attachments.flip(flipTargets.get(flipIdx));
+        }
         return true;
     }
 
