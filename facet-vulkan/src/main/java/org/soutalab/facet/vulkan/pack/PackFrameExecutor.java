@@ -2544,16 +2544,26 @@ public final class PackFrameExecutor implements AutoCloseable {
      * never touches depth. Recorded through the tracked begin/end helpers, like
      * every stage, so the rendering depth returns to 0 even if recording throws.
      */
-    private void applyFinalPoison(VkCommandBuffer cmd, ActiveRenderTargets swapchain,
-                                  PackFinalPoison.Spec poison) {
-        List<ActiveRenderTargets.RenderTargetView> views = new ArrayList<>();
-        float[][] clearColors = new float[swapchain.colorAttachments().size()][];
-        for (int i = 0; i < swapchain.colorAttachments().size(); i++) {
+    /**
+     * The targets {@link #applyFinalPoison} renders into: the swapchain's colour
+     * views re-declared with a CLEAR load op, and its depth view re-declared
+     * LOAD when it is not already. Pure function of the input record, extracted
+     * so the shape is testable without a device. The colour list is built into a
+     * plain array and finished through
+     * {@link ActiveRenderTargets#immutableColorList} (#1822): the previous
+     * {@code ArrayList} plus the record constructor's defensive
+     * {@code List.copyOf} paid a list object and two backing arrays per poison
+     * application; the trusted array is the list's only backing store.
+     */
+    static ActiveRenderTargets finalPoisonTargets(ActiveRenderTargets swapchain) {
+        int count = swapchain.colorAttachments().size();
+        ActiveRenderTargets.RenderTargetView[] views =
+                new ActiveRenderTargets.RenderTargetView[count];
+        for (int i = 0; i < count; i++) {
             ActiveRenderTargets.RenderTargetView view = swapchain.colorAttachments().get(i);
-            views.add(new ActiveRenderTargets.RenderTargetView(
+            views[i] = new ActiveRenderTargets.RenderTargetView(
                     view.imageViewHandle(), view.format(),
-                    ActiveRenderTargets.LoadOp.CLEAR, view.storeOp()));
-            clearColors[i] = poison.rgba();
+                    ActiveRenderTargets.LoadOp.CLEAR, view.storeOp());
         }
         ActiveRenderTargets.RenderTargetView depth = swapchain.depthAttachment();
         if (depth != null && depth.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
@@ -2561,8 +2571,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                     depth.imageViewHandle(), depth.format(),
                     ActiveRenderTargets.LoadOp.LOAD, depth.storeOp());
         }
-        ActiveRenderTargets targets = new ActiveRenderTargets(
-                views, depth, swapchain.width(), swapchain.height());
+        return new ActiveRenderTargets(
+                ActiveRenderTargets.immutableColorList(views, count),
+                depth, swapchain.width(), swapchain.height());
+    }
+
+    private void applyFinalPoison(VkCommandBuffer cmd, ActiveRenderTargets swapchain,
+                                  PackFinalPoison.Spec poison) {
+        float[][] clearColors = new float[swapchain.colorAttachments().size()][];
+        for (int i = 0; i < clearColors.length; i++) {
+            clearColors[i] = poison.rgba();
+        }
+        ActiveRenderTargets targets = finalPoisonTargets(swapchain);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // The poison scope renders into the same shared frame target as the
             // final stage, so it declares the same GENERAL colour layout.

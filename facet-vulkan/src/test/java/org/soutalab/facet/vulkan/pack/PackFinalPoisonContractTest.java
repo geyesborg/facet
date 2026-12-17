@@ -155,8 +155,14 @@ class PackFinalPoisonContractTest {
         int start = executor.indexOf("private void applyFinalPoison");
         assertTrue(start >= 0, "the application seat exists");
         String body = executor.substring(start, executor.indexOf("\n    }", start));
-        assertTrue(body.contains("ActiveRenderTargets.LoadOp.CLEAR"),
+        int targetsStart = executor.indexOf("static ActiveRenderTargets finalPoisonTargets");
+        assertTrue(targetsStart >= 0, "the target-building seat exists");
+        String targetsBody = executor.substring(targetsStart,
+                executor.indexOf("\n    }", targetsStart));
+        assertTrue(targetsBody.contains("ActiveRenderTargets.LoadOp.CLEAR"),
                 "the colour views are re-declared CLEAR - the clear is the application");
+        assertTrue(body.contains("finalPoisonTargets(swapchain)"),
+                "the application renders into the targets the builder re-declared");
         assertTrue(body.contains("beginRendering(cmd, stack, targets, clearColors, FRAME_TARGET_COLOR_LAYOUT)"),
                 "the scope goes through the tracked begin helper, declaring the frame target's colour layout");
         assertTrue(body.contains("endRendering(cmd)"),
