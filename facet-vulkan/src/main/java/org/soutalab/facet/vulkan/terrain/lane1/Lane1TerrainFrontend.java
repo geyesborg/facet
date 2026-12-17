@@ -224,8 +224,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     static final int LIGHT_LUT_BINDING = 11;
     private static final int LIGHTMAP_SIDE = 16;
     private static final int LIGHT_LUT_BYTES = LIGHTMAP_SIDE * LIGHTMAP_SIDE * 16;
-    /** Texture-cell table capacity: one uvec2 (cellU, cellV) per sprite texture index. */
-    private static final int MAX_TEXTURE_CELLS = 8192;
+    /**
+     * Texture-cell table capacity: one uvec2 (cellU, cellV) per sprite texture index. An index
+     * past it resolves to cell 0, the atlas's first sprite, so it must hold every sprite a face
+     * can name: a large pack, or CTM tiles Facet composes itself, can pass 8192 sprites.
+     * 65536 is what a full 4096x4096 atlas of 16-pixel sprites holds; the entries cost 512 KiB
+     * here and 1 MiB in the rectangle table. The tables are not grown in place: their buffers
+     * are bound once and their handles must stay fixed for the frontend's lifetime (C-8).
+     */
+    static final int MAX_TEXTURE_CELLS = 1 << 16;
+    /** The largest usage step {@link #setTextureCellTable} has logged, see {@link #textureTableStep}. */
+    private int textureTableReportedStep;
     private static final long TEXTURE_CELL_BYTES = (long) MAX_TEXTURE_CELLS * 8L;
     /** Sprite-rectangle table capacity: one vec4 (uvMin, uvSize) per sprite texture index. */
     private static final long TEXTURE_RECT_BYTES = (long) MAX_TEXTURE_CELLS * 16L;
@@ -1425,8 +1434,32 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * {@code (cellU, cellV)} pair per texture index, unpacked from the driver's
      * {@link org.soutalab.facet.core.geometry.PackedAxisQuad#packCell} packing. Indices past the table resolve to cell 0 in the shader.
      */
+    /**
+     * The usage step to log for {@code inUse} indexed sprites after {@code reported}: each power
+     * of two from 1024 up, and past {@link #MAX_TEXTURE_CELLS} once more as an overflow, so a
+     * session logs a handful of lines however often the table grows.
+     */
+    static int textureTableStep(int reported, int inUse) {
+        if (inUse > MAX_TEXTURE_CELLS) {
+            return MAX_TEXTURE_CELLS + 1;
+        }
+        int step = inUse < 1024 ? 0 : Integer.highestOneBit(inUse);
+        return Math.max(step, reported);
+    }
+
     public synchronized void setTextureCellTable(int[] packedCells) {
         int count = Math.min(packedCells.length, MAX_TEXTURE_CELLS);
+        int step = textureTableStep(textureTableReportedStep, packedCells.length);
+        if (step != textureTableReportedStep) {
+            textureTableReportedStep = step;
+            if (packedCells.length > MAX_TEXTURE_CELLS) {
+                System.err.println("[Facet] texture table holds " + MAX_TEXTURE_CELLS + " sprites but "
+                        + packedCells.length + " are in use: faces past it draw the atlas's first sprite.");
+            } else {
+                System.out.println("[Facet] texture table: " + packedCells.length + " of " + MAX_TEXTURE_CELLS
+                        + " sprites in use.");
+            }
+        }
         if (textureCellBuffer.isHostMapped()) {
             MemorySegment segment = MemorySegment.ofAddress(textureCellBuffer.mappedAddress())
                     .reinterpret(TEXTURE_CELL_BYTES);
