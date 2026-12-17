@@ -466,6 +466,18 @@ public final class VulkanGlTexture {
      * and {@link SamplerAnisotropy#resolve} is applied where the sampler is built.
      */
     private float samplerAnisotropy = SamplerAnisotropy.DISABLED;
+    /**
+     * The LOD range and bias this texture's sampler is asked for - the values the game recorded in
+     * {@code GL_TEXTURE_MIN_LOD} / {@code GL_TEXTURE_MAX_LOD} / {@code GL_TEXTURE_LOD_BIAS}, read by
+     * {@link #confirmSamplerStateFromRecord} like the anisotropy above. GL's initial values (-1000,
+     * 1000, 0) resolve to the historical sampler (minLod 0, maxLod = {@link #samplerMaxLod}, bias 0),
+     * so a texture whose parameters were never recorded keeps exactly its historical sampler. The raw
+     * requests are kept, not the resolved values: the resolution depends on the reach and the device's
+     * bias limit, and {@link SamplerLodRange#resolve} is applied where the sampler is built.
+     */
+    private float samplerMinLodRequest = SamplerLodRange.MIN_LOD_DEFAULT;
+    private float samplerMaxLodRequest = SamplerLodRange.MAX_LOD_DEFAULT;
+    private float samplerLodBiasRequest = SamplerLodRange.LOD_BIAS_DEFAULT;
     /** How many sampler builds enabled anisotropy, so the census can show the wiring is live. */
     private static final java.util.concurrent.atomic.AtomicLong SAMPLER_ANISOTROPY_ENABLED =
             new java.util.concurrent.atomic.AtomicLong();
@@ -2782,6 +2794,24 @@ public final class VulkanGlTexture {
                 context.samplerAnisotropyEnabled(), context.maxSamplerAnisotropy()).maxAnisotropy();
     }
 
+    /**
+     * The LOD range and bias this texture's sampler is built with: the recorded requests resolved
+     * against the mirror's reach and the device's bias limit (see {@link SamplerLodRange}). The
+     * {@link #FORCE_SAMPLER_MAX_LOD_0} probe arm narrows the reach to 0 exactly as it did before.
+     */
+    private SamplerLodRange.Resolved lodResolved() {
+        return SamplerLodRange.resolve(FORCE_SAMPLER_MAX_LOD_0 ? 0 : this.samplerMaxLod,
+                this.samplerMinLodRequest, this.samplerMaxLodRequest, this.samplerLodBiasRequest,
+                context.maxSamplerLodBias());
+    }
+
+    /** {@return the recorded value of {@code pname} for {@code glTextureId}, or {@code fallback} when unrecorded}. */
+    private static float recordedFloatOr(int glTextureId, int pname, float fallback) {
+        return VulkanTextureRegistry.captureStore().textureParameterRecorded(glTextureId, pname)
+                ? VulkanTextureRegistry.captureStore().textureParameter(glTextureId, pname)
+                : fallback;
+    }
+
     /** The recorded-parameter version this texture's sampler state was last confirmed against. */
     private int confirmedParameterVersion = -1;
 
@@ -2879,9 +2909,20 @@ public final class VulkanGlTexture {
                         SamplerAnisotropy.GL_TEXTURE_MAX_ANISOTROPY_EXT)
                 : SamplerAnisotropy.DISABLED;
         boolean anisotropyChanges = recordedAnisotropy != this.samplerAnisotropy;
+        // The LOD range and bias, from the same record and with the same int rounding. Unrecorded
+        // parameters are GL's initial values, which resolve to the historical range (0..reach, bias 0).
+        float recordedMinLod = recordedFloatOr(glTextureId, SamplerLodRange.GL_TEXTURE_MIN_LOD,
+                SamplerLodRange.MIN_LOD_DEFAULT);
+        float recordedMaxLod = recordedFloatOr(glTextureId, SamplerLodRange.GL_TEXTURE_MAX_LOD,
+                SamplerLodRange.MAX_LOD_DEFAULT);
+        float recordedLodBias = recordedFloatOr(glTextureId, SamplerLodRange.GL_TEXTURE_LOD_BIAS,
+                SamplerLodRange.LOD_BIAS_DEFAULT);
+        boolean lodChanges = recordedMinLod != this.samplerMinLodRequest
+                || recordedMaxLod != this.samplerMaxLodRequest
+                || recordedLodBias != this.samplerLodBiasRequest;
         if (repeatU == this.wrapRepeatU && repeatV == this.wrapRepeatV
                 && magNearest == this.nearestFilter && minNearest == this.nearestMinFilter
-                && mipmapNearest == this.mipmapNearest && !reachChanges && !anisotropyChanges) {
+                && mipmapNearest == this.mipmapNearest && !reachChanges && !anisotropyChanges && !lodChanges) {
             holdReach(nonMipmapMinFilter, this.samplerMaxLod);
             this.confirmedParameterVersion = parameterVersion;
             return;
@@ -2900,6 +2941,9 @@ public final class VulkanGlTexture {
         boolean prevNearestMinFilter = this.nearestMinFilter;
         boolean prevMipmapNearest = this.mipmapNearest;
         float prevAnisotropy = this.samplerAnisotropy;
+        float prevMinLodRequest = this.samplerMinLodRequest;
+        float prevMaxLodRequest = this.samplerMaxLodRequest;
+        float prevLodBiasRequest = this.samplerLodBiasRequest;
         int reachWas = this.samplerMaxLod;
         int prevReachHeldByMinFilter = this.reachHeldByMinFilter;
         SamplerConfig replaced = samplerConfig();
@@ -2909,6 +2953,9 @@ public final class VulkanGlTexture {
         this.nearestMinFilter = minNearest;
         this.mipmapNearest = mipmapNearest;
         this.samplerAnisotropy = recordedAnisotropy;
+        this.samplerMinLodRequest = recordedMinLod;
+        this.samplerMaxLodRequest = recordedMaxLod;
+        this.samplerLodBiasRequest = recordedLodBias;
         if (reachChanges) {
             this.samplerMaxLod = desiredReach;
         }
@@ -2925,6 +2972,9 @@ public final class VulkanGlTexture {
             this.nearestMinFilter = prevNearestMinFilter;
             this.mipmapNearest = prevMipmapNearest;
             this.samplerAnisotropy = prevAnisotropy;
+            this.samplerMinLodRequest = prevMinLodRequest;
+            this.samplerMaxLodRequest = prevMaxLodRequest;
+            this.samplerLodBiasRequest = prevLodBiasRequest;
             this.samplerMaxLod = reachWas;
             this.reachHeldByMinFilter = prevReachHeldByMinFilter;
             throw failure;
@@ -2959,11 +3009,14 @@ public final class VulkanGlTexture {
         if (swapped) {
             return;
         }
+        SamplerLodRange.Resolved lod = lodResolved();
         FacetLogLimiter.emit("[Facet] FACET_SAMPLER_FILTER glTexture=" + glTextureId + " repeatU=" + repeatU
                 + " repeatV=" + repeatV + " mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
                 + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
                 + " mipmapMode=" + (this.mipmapNearest ? "NEAREST" : "LINEAR") + " maxLod=" + this.samplerMaxLod
                 + " aniso=" + this.samplerAnisotropy
+                + " lod=" + lod.minLod() + ".." + lod.maxLod() + " bias=" + lod.mipLodBias()
+                + " (requested " + recordedMinLod + ".." + recordedMaxLod + " bias " + recordedLodBias + ")"
                 + (reachChanges ? " (maxLod was " + reachWas + ", now " + desiredReach
                         + (nonMipmapMinFilter ? " from the recorded non-mipmap min filter"
                                 : " from the record's GL_TEXTURE_MAX_LEVEL " + recordedMaxLevel) + ")" : "")
@@ -3019,12 +3072,14 @@ public final class VulkanGlTexture {
 
     /** Everything a texture-parameter change can move in {@link #createSamplerHandle}. */
     private record SamplerConfig(boolean repeatU, boolean repeatV, boolean magNearest, boolean minNearest,
-            boolean mipmapNearest, float anisotropy, int maxLod) {
+            boolean mipmapNearest, float anisotropy, int maxLod, float minLodRequest, float maxLodRequest,
+            float lodBiasRequest) {
     }
 
     private SamplerConfig samplerConfig() {
         return new SamplerConfig(this.wrapRepeatU, this.wrapRepeatV, this.nearestFilter, this.nearestMinFilter,
-                this.mipmapNearest, this.samplerAnisotropy, this.samplerMaxLod);
+                this.mipmapNearest, this.samplerAnisotropy, this.samplerMaxLod, this.samplerMinLodRequest,
+                this.samplerMaxLodRequest, this.samplerLodBiasRequest);
     }
 
     /**
@@ -3413,6 +3468,10 @@ public final class VulkanGlTexture {
         // 1.0 (GL's initial value, and every unrecorded texture) resolves to disabled with the
         // neutral 1.0 below - the exact configuration this builder used unconditionally before.
         SamplerAnisotropy.Resolved anisotropy = anisotropyResolved();
+        // The recorded LOD range and bias, resolved against the reach and the device's bias limit.
+        // GL's initial values (and every unrecorded texture) resolve to minLod 0, maxLod = the
+        // reach and bias 0 - the exact configuration this builder used unconditionally before.
+        SamplerLodRange.Resolved lod = lodResolved();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo create = VkSamplerCreateInfo.calloc(stack).sType$Default()
                     // Minecraft's block atlas is a pixel-art texture: the OpenGL texture uses GL_NEAREST for
@@ -3430,7 +3489,7 @@ public final class VulkanGlTexture {
                     .addressModeV(this.wrapRepeatV ? VK_SAMPLER_ADDRESS_MODE_REPEAT
                             : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .addressModeW(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
-                    .mipLodBias(0.0f)
+                    .mipLodBias(lod.mipLodBias())
                     .anisotropyEnable(anisotropy.enabled())
                     // Ignored while anisotropy is disabled, but set to the neutral value so the struct never
                     // contains the zero that calloc leaves behind: the resolution answers exactly 1.0
@@ -3443,7 +3502,7 @@ public final class VulkanGlTexture {
                     // VkSampler itself, or the comparison the GL side promised silently does not happen.
                     .compareEnable(this.samplerCompareEnable)
                     .compareOp(this.samplerCompareOp)
-                    .minLod(0.0f)
+                    .minLod(lod.minLod())
                     // Measured law, five configurations against the same GL reference: 1.0 gives 0.21-0.28%; the full
                     // chain's highest level (8 or 9) gives 8.77-8.82%; four levels give 7.37%; 0.0 gives 13.51% both with a
                     // nine-level image and with a single-level one. The driver was then asked directly, and it reports the
@@ -3470,8 +3529,9 @@ public final class VulkanGlTexture {
                     // compare the numbers rather than the frame (audit S23).
                     // The same number the patch census reports as the sampler's reach (SAMPLER_MAX_LOD): the clamp and
                     // the claim about which levels must not be stale move together or neither is a statement about
-                    // this sampler.
-                    .maxLod(FORCE_SAMPLER_MAX_LOD_0 ? 0.0f : (float) this.samplerMaxLod)
+                    // this sampler. A recorded GL_TEXTURE_MAX_LOD may only narrow this clamp below the reach,
+                    // never widen it past the levels the reach claims are defined (SamplerLodRange).
+                    .maxLod(lod.maxLod())
                     .borderColor(VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK)
                     .unnormalizedCoordinates(false);
             LongBuffer handle = stack.mallocLong(1);
