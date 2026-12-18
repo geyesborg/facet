@@ -69,6 +69,38 @@ class FontGlyphProbeTest {
     }
 
     @Test
+    void localQuadRangeReportsSubmittedVertexExtents() {
+        // One glyph quad in vanilla strip order: (x, y), (x, y+7.99), (x+w, y), (x+w, y+7.99).
+        float[] positions = {10.0F, 20.0F, 0.0F, 10.0F, 27.99F, 0.0F, 15.5F, 20.0F, 0.0F, 15.5F, 27.99F, 0.0F};
+        assertArrayEquals(new float[]{10.0F, 20.0F, 15.5F, 27.99F},
+                FontGlyphProbe.localQuadRange(positions, 4), 1.0e-6F);
+        assertNull(FontGlyphProbe.localQuadRange(positions, 0));
+        assertNull(FontGlyphProbe.localQuadRange(null, 4));
+    }
+
+    @Test
+    void translationCheckMatchesThePreregShadowOffsetExactly() {
+        // The #1724 PREREG pair: the foreground quad and its shadow, which vanilla draws as
+        // the same string at (+1, +1). A faithful pair is a pure (+1, +1) translation; a
+        // width divergence (the atlas fast path's differing glyph-width formula) is not.
+        float[] foreground = {10.0F, 20.0F, 15.5F, 27.99F};
+        float[] shadow = {11.0F, 21.0F, 16.5F, 28.99F};
+        float[] shadowWider = {11.0F, 21.0F, 16.48F, 28.99F};
+        assertTrue(FontGlyphProbe.isTranslationOf(foreground, shadow, 1.0F, 1.0F));
+        assertTrue(!FontGlyphProbe.isTranslationOf(foreground, shadowWider, 1.0F, 1.0F));
+        assertTrue(!FontGlyphProbe.isTranslationOf(foreground, null, 1.0F, 1.0F));
+    }
+
+    @Test
+    void glyphPathAttributionIsThreadLocalAndDefaultsToUnknown() {
+        assertEquals(FontGlyphProbe.GlyphPath.UNKNOWN, FontGlyphProbe.currentGlyphPath());
+        FontGlyphProbe.noteGlyphPath(FontGlyphProbe.GlyphPath.ATLAS);
+        assertEquals(FontGlyphProbe.GlyphPath.ATLAS, FontGlyphProbe.currentGlyphPath());
+        FontGlyphProbe.noteGlyphPath(null);
+        assertEquals(FontGlyphProbe.GlyphPath.UNKNOWN, FontGlyphProbe.currentGlyphPath());
+    }
+
+    @Test
     void parseSizeAcceptsOnlyPositiveWxH() {
         assertArrayEquals(new int[]{1920, 1080}, FontGlyphProbe.parseSize("1920x1080"));
         assertNull(FontGlyphProbe.parseSize(null));

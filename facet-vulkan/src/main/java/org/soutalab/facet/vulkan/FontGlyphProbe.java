@@ -43,6 +43,51 @@ import java.io.PrintWriter;
  */
 public final class FontGlyphProbe {
 
+    /**
+     * Issue #1724 two-pass attribution (facet-1724audit-1218 PREREG): the splash shadow is
+     * submitted directly while the foreground glyphs close as one coalesced FontBatch run, so
+     * every capture now names which of the two routes it was taken on. {@code FONT_RUN} is the
+     * coalesced run's append (the existing {@link FontBatch} hook); {@code DIRECT} is the
+     * per-glyph submission branch of the capture, instrumented with the same capture call.
+     */
+    public enum Route {
+        FONT_RUN,
+        DIRECT
+    }
+
+    /**
+     * The capture sub-path a glyph actually took, as attributed by the forge-side capture at
+     * glyph entry: {@code ATLAS} (whole-atlas fast path), {@code SHEET} (default-page fast
+     * path), {@code UNICODE} (unicode-page-0 fast path), {@code WINDOW} (the verbatim window
+     * path). The atlas fast path's glyph-width formula differs from the sheet path's, so a
+     * route split between the shadow and foreground passes is exactly the divergence the
+     * #1724 phase leg has to see; {@code UNKNOWN} is an unattributed glyph.
+     */
+    public enum GlyphPath {
+        ATLAS,
+        SHEET,
+        UNICODE,
+        WINDOW,
+        UNKNOWN
+    }
+
+    private static final ThreadLocal<GlyphPath> CURRENT_PATH = new ThreadLocal<>();
+
+    /** Attributes the glyphs captured from here on (this thread) to one capture sub-path. */
+    public static void noteGlyphPath(GlyphPath path) {
+        if (path == null) {
+            CURRENT_PATH.remove();
+        } else {
+            CURRENT_PATH.set(path);
+        }
+    }
+
+    /** The sub-path the current thread's glyphs were last attributed to, or {@code UNKNOWN}. */
+    public static GlyphPath currentGlyphPath() {
+        GlyphPath path = CURRENT_PATH.get();
+        return path == null ? GlyphPath.UNKNOWN : path;
+    }
+
     private static final String DIR = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.fontGlyphProbe");
     private static final boolean ARMED = DIR != null && !DIR.isEmpty();
     private static final int LIMIT = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.fontGlyphProbe.limit", 8);
@@ -120,12 +165,61 @@ public final class FontGlyphProbe {
     }
 
     /**
+     * The glyph's local quad range {@code {xMin, yMin, xMax, yMax}} over the submitted
+     * vertex positions (xyz per vertex), or {@code null} for an empty quad. Local means
+     * pre-transform: two passes of the same string differ here only by the vanilla
+     * (+1, +1) shadow offset when Facet's local geometry is faithful, which is the
+     * comparison the #1724 PREREG fixes in advance.
+     */
+    static float[] localQuadRange(float[] positions, int vertexCount) {
+        if (positions == null || vertexCount <= 0) {
+            return null;
+        }
+        float xMin = Float.POSITIVE_INFINITY, yMin = Float.POSITIVE_INFINITY;
+        float xMax = Float.NEGATIVE_INFINITY, yMax = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < vertexCount; i++) {
+            xMin = Math.min(xMin, positions[i * 3]);
+            xMax = Math.max(xMax, positions[i * 3]);
+            yMin = Math.min(yMin, positions[i * 3 + 1]);
+            yMax = Math.max(yMax, positions[i * 3 + 1]);
+        }
+        return new float[]{xMin, yMin, xMax, yMax};
+    }
+
+    /**
+     * Whether quad range {@code b} is exactly quad range {@code a} translated by
+     * {@code (dx, dy)} — the PREREG's fixed pass/fail shape for a shadow/foreground pair
+     * (a faithful pair matches at {@code dx = dy = 1}). Null ranges never match.
+     */
+    static boolean isTranslationOf(float[] a, float[] b, float dx, float dy) {
+        if (a == null || b == null) {
+            return false;
+        }
+        float eps = 1.0e-6F;
+        return Math.abs(b[0] - (a[0] + dx)) <= eps && Math.abs(b[2] - (a[2] + dx)) <= eps
+                && Math.abs(b[1] - (a[1] + dy)) <= eps && Math.abs(b[3] - (a[3] + dy)) <= eps;
+    }
+
+    /**
      * Records one appended glyph quad. {@code positions} is xyz per vertex as submitted,
      * {@code uvPre}/{@code uvPost} are the UVs before/after the atlas remap (the same
      * array content when the segment was not remapped). Never throws.
      */
     public static synchronized void capture(int atlasTexture, int pageTexture, float[] positions, float[] uvPre,
                                             float[] uvPost, int vertexCount, float[] projection, float[] modelView) {
+        capture(Route.FONT_RUN, currentGlyphPath(), atlasTexture, pageTexture, positions, uvPre, uvPost,
+                vertexCount, projection, modelView);
+    }
+
+    /**
+     * The two-pass form of {@link #capture}: the same record, prefixed with the submission
+     * route and the glyph's capture sub-path attribution, and carrying the glyph's local
+     * quad range so a leg can pair the shadow (DIRECT) and foreground (FONT_RUN) records of
+     * one glyph and test them against the (+1, +1) translation. Never throws.
+     */
+    public static synchronized void capture(Route route, GlyphPath glyphPath, int atlasTexture, int pageTexture,
+                                            float[] positions, float[] uvPre, float[] uvPost, int vertexCount,
+                                            float[] projection, float[] modelView) {
         if (!ARMED || captured >= LIMIT || vertexCount <= 0) {
             return;
         }
@@ -133,8 +227,15 @@ public final class FontGlyphProbe {
         try {
             StringBuilder line = new StringBuilder(512);
             line.append("quad=").append(captured)
+                    .append("\troute=").append(route)
+                    .append("\tglyphPath=").append(glyphPath)
                     .append("\tatlasTexture=").append(atlasTexture)
                     .append("\tpageTexture=").append(pageTexture);
+            float[] quad = localQuadRange(positions, vertexCount);
+            if (quad != null) {
+                line.append("\tlocalQuad=").append(quad[0]).append(',').append(quad[1])
+                        .append(',').append(quad[2]).append(',').append(quad[3]);
+            }
             for (int i = 0; i < vertexCount; i++) {
                 float[] d = devicePosition(projection, modelView,
                         positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2], FB);
