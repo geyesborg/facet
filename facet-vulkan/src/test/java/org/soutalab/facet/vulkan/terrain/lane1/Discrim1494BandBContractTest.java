@@ -43,7 +43,7 @@ class Discrim1494BandBContractTest {
     @Test
     void drawPassGuardsOnSlotCullRecord() throws IOException {
         String src = sourceOf("Lane1TerrainFrontend.java");
-        int drawPass = src.indexOf("TerrainStageProgram program) {");
+        int drawPass = src.indexOf("public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer,");
         assertTrue(drawPass >= 0, "drawPass body must exist");
         int guard = src.indexOf("gpuCullDrawReady(", drawPass);
         int issue = src.indexOf("vkCmdDrawIndexedIndirectCount", drawPass);
