@@ -39,6 +39,11 @@ class Discrim1494K20ContractTest {
         other[3] = 1;
         assertFalse(Discrim1494PresentProbe.k20DescMatches(desc, other));
         assertFalse(Discrim1494PresentProbe.k20DescMatches(desc, null));
+        assertEquals(-1, Discrim1494PresentProbe.k20DescFirstDiff(desc, desc.clone()));
+        assertEquals(3, Discrim1494PresentProbe.k20DescFirstDiff(desc, other));
+        assertEquals(-1, Discrim1494PresentProbe.k20DescFirstDiff(desc, null));
+        assertEquals("NA", Discrim1494PresentProbe.k20DescWordsText(null));
+        assertTrue(Discrim1494PresentProbe.k20DescWordsText(desc).startsWith("0,0,0,0,0,0,0,0,5,7"));
     }
 
     @Test
@@ -64,6 +69,10 @@ class Discrim1494K20ContractTest {
     void auditTextCarriesK20Fields() throws IOException {
         String src = sourceOf("Discrim1494PresentProbe.java");
         assertTrue(src.contains("k20DescWords="), "K20a words must ride the audit text");
+        assertTrue(src.contains("k20DescExpectedWords="),
+                "K20a expected words must ride the audit text so a mismatch is self-locating");
+        assertTrue(src.contains("k20DescFirstDiff="),
+                "K20a first differing word must ride the audit text");
         assertTrue(src.contains("k20DescGen="), "K20a generation must ride the audit text");
         assertTrue(src.contains("k20DescMatch="), "K20a match must ride the audit text");
         assertTrue(src.contains("k20Bracket="), "K20b bracket must ride the audit text");
@@ -79,6 +88,14 @@ class Discrim1494K20ContractTest {
         String lane1 = sourceOf("terrain/lane1/Lane1TerrainFrontend.java");
         assertTrue(lane1.contains("noteK20Desc"),
                 "the sink-indirect seat must snapshot the descriptor");
+        // facet-1494seat289-1219: the expected side must be read from the
+        // stable slot table. store.descriptors() is key-ordered; indexing it
+        // by section slot made k20DescMatch=false an instrument artifact.
+        assertTrue(lane1.contains("store.slotDescriptor(s)"),
+                "the K20a expected descriptor must come from the slot table");
+        String store = sourceOf("terrain/lane1/TerrainSectionStore.java");
+        assertTrue(store.contains("slotDescriptor(int slot)"),
+                "the store must expose a slot-indexed descriptor accessor");
         assertTrue(lane1.contains("k20Occlusion.begin"),
                 "the sink-indirect seat must open the occlusion query");
         assertTrue(lane1.contains("k20Occlusion.pollAndReset"),

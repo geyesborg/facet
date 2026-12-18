@@ -1520,6 +1520,17 @@ public final class TerrainSectionStore {
         return new LayerRangeCapacity(axisQuads, generalQuads);
     }
 
+    /**
+     * The descriptor currently resident in stable slot {@code slot}, or {@code null}
+     * when the slot is vacant or out of range. Slot-indexed, unlike
+     * {@link #descriptors()} (key order): callers holding a section slot - the
+     * indirect commands' firstInstance, the GPU descriptor array index - must
+     * read expected state through here, never through the key-ordered list.
+     */
+    public synchronized SectionDesc slotDescriptor(int slot) {
+        return slot >= 0 && slot < slotDescs.length ? slotDescs[slot] : null;
+    }
+
     /** Snapshot of the resident descriptors, in key order - the cull stage's CPU-side input. */
     public synchronized List<SectionDesc> descriptors() {
         if (cachedDescriptors == null) {
