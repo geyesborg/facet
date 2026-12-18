@@ -67,7 +67,7 @@ class PackCompositionOrderWiringContractTest {
         String source = attachments();
         assertTrue(source.contains("void copyReadToOwnWrite(VkCommandBuffer cmd, String name)"),
                 "the read-to-own-write snapshot seat exists");
-        int seat = source.indexOf("void copyReadsToOwnWrites");
+        int seat = source.indexOf("private void copyReadsToOwnWrites");
         assertTrue(seat >= 0, "the batched read-to-own-write snapshot seat exists");
         String body = source.substring(seat, source.indexOf("\n    }", seat));
         assertTrue(body.contains("vkCmdCopyImage"),
