@@ -317,6 +317,47 @@ class SectionMesherGeneralLightContractTest {
         }
     }
 
+    /** The doorway stub with the door drawn per cell: its row pools nothing and keeps the
+     * table's AO-on default, and the snapshot carries the captured quad and the capture's
+     * own AO answer. */
+    private static MeshBuffers dynamicDoorway(boolean capturedModelAo) {
+        SectionMesherTest.Stub stub = doorwayStub(true);
+        stub.rows[PLANT].quads = new float[0][];
+        stub.rows[PLANT].dynamic = true;
+        WorldSectionSnapshot snap = doorwaySnapshot();
+        snap.setDynamicCellQuads(WorldSectionSnapshot.index(9, 9, 9),
+                new it.unimi.dsi.fastutil.floats.FloatArrayList(QUAD),
+                new it.unimi.dsi.fastutil.ints.IntArrayList(
+                        new int[]{0, GeneralQuad.packNormal(0, 1, 0), -1, 0xFFFF}),
+                new it.unimi.dsi.fastutil.ints.IntArrayList(GeneralQuad.FULL_SPRITE_UV_PACKED),
+                new it.unimi.dsi.fastutil.bytes.ByteArrayList(new byte[]{(byte) TerrainDirs.EAST}),
+                new it.unimi.dsi.fastutil.bytes.ByteArrayList(new byte[]{-1}),
+                capturedModelAo);
+        return meshOut(snap, stub);
+    }
+
+    @Test
+    void aoOffPerCellModelIsLitFlatLikeTheDoor() {
+        // #2026: a model on the per-cell route (CTM's, for Chisel's block_no_ao blocks) is
+        // never asked at table build, so its row keeps the AO-on default; vanilla asks it per
+        // block in BlockModelRenderer.renderModel. The capture's answer must reach the mesher.
+        MeshBuffers out = dynamicDoorway(false);
+        for (int c = 0; c < 4; c++) {
+            int field = cornerField(out, c);
+            assertEquals(60, skySum(field), "corner " + c + " sky sum is four times the face cell");
+            assertEquals(12, blockSum(field), "corner " + c + " block sum is four times the face cell");
+            assertEquals(15, aoStep(field), "corner " + c + " AO step is unoccluded");
+        }
+    }
+
+    @Test
+    void aoOnPerCellModelKeepsSmoothAo() {
+        MeshBuffers out = dynamicDoorway(true);
+        for (int c = 0; c < 4; c++) {
+            assertEquals(6, aoStep(cornerField(out, c)), "corner " + c + " AO step is the smooth average");
+        }
+    }
+
     @Test
     void facingQuadTakesCullFaceCellLightNotNormalCellLight() {
         // An EAST-baked quad whose normal points up: the light comes from the

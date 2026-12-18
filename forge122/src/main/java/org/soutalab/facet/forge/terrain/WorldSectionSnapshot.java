@@ -82,6 +82,8 @@ public final class WorldSectionSnapshot {
     private int dynQuadTotal;
     private int[] dynCellOffset;
     private int[] dynCellCount;
+    // Per cell: the captured model answered isAmbientOcclusion(extended) == false (#2026).
+    private boolean[] dynFlat;
     private int[] dynTouched = new int[16];
     private int dynTouchedCount;
     /** Set when a fill captured any dynamic quad; only then does the next fill clear the cell map. */
@@ -144,6 +146,7 @@ public final class WorldSectionSnapshot {
             for (int t = 0; t < dynTouchedCount; t++) {
                 dynCellOffset[dynTouched[t]] = 0;
                 dynCellCount[dynTouched[t]] = 0;
+                dynFlat[dynTouched[t]] = false;
             }
             dynTouchedCount = 0;
             dynQuadTotal = 0;
@@ -221,6 +224,18 @@ public final class WorldSectionSnapshot {
      */
     public void setDynamicCellQuads(int index, FloatList positions, IntList meta,
                                     IntList uvs, ByteList cullFaces, ByteList layerFaces) {
+        setDynamicCellQuads(index, positions, meta, uvs, cullFaces, layerFaces, true);
+    }
+
+    /**
+     * {@link #setDynamicCellQuads(int, FloatList, IntList, IntList, ByteList, ByteList)} with
+     * the captured model's own {@code isAmbientOcclusion(extendedState)} answer, which vanilla's
+     * {@code BlockModelRenderer.renderModel} asks per block: {@code false} sends the cell
+     * through the flat lighter (see {@link #dynamicModelAmbientOcclusion}).
+     */
+    public void setDynamicCellQuads(int index, FloatList positions, IntList meta,
+                                    IntList uvs, ByteList cullFaces, ByteList layerFaces,
+                                    boolean modelAmbientOcclusion) {
         int count = cullFaces.size();
         if (count == 0) {
             return;
@@ -228,6 +243,7 @@ public final class WorldSectionSnapshot {
         if (dynCellOffset == null) {
             dynCellOffset = new int[VOLUME];
             dynCellCount = new int[VOLUME];
+            dynFlat = new boolean[VOLUME];
         }
         if (dynCellCount[index] == 0) {
             if (dynTouchedCount == dynTouched.length) {
@@ -246,6 +262,7 @@ public final class WorldSectionSnapshot {
         }
         dynCellOffset[index] = dynQuadTotal;
         dynCellCount[index] = count;
+        dynFlat[index] = !modelAmbientOcclusion;
         int positionBase = dynQuadTotal * 12;
         for (int k = 0; k < count * 12; k++) {
             dynPositions[positionBase + k] = positions.getFloat(k);
@@ -261,6 +278,16 @@ public final class WorldSectionSnapshot {
         }
         dynQuadTotal = need;
         dynWritten = true;
+    }
+
+    /**
+     * Whether the model captured for the cell at {@code index} in this fill opts into ambient
+     * occlusion; {@code true} for a cell with no capture. A dynamic state's table row keeps the
+     * AO-on default (its model is never asked at table build), so this per-cell answer is the
+     * one the mesher must use for the captured records (#2026).
+     */
+    public boolean dynamicModelAmbientOcclusion(int index) {
+        return dynFlat == null || !dynFlat[index];
     }
 
     /** The number of dynamic-model quads captured for the cell at {@code index} in this fill. */
