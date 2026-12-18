@@ -70,6 +70,61 @@ final class DirectGlProgramStore {
         return scratch.length >= needed ? scratch : new int[needed];
     }
 
+    // #1822 next85: the bound-program Buffer-form uniform setters
+    // (uniform1fv / uniform1iv / uniform2 / uniform2iv / uniform3 /
+    // uniform3iv / uniform4 / uniform4iv) refill these grow-only store
+    // scratches instead of allocating a fresh array per call through
+    // readFloats / readInts. The consumers (putFloats / putInts /
+    // putSamplerOrInts) copy the values synchronously into the program's
+    // uniform block / sampler table and never retain the array, and no
+    // consumer re-enters a Buffer-form setter, so one shared scratch per
+    // element type is equivalence-only - the same discipline as the
+    // next65 scalar and next84 bulk scratches. The explicit value count
+    // travels with the call because the bulk writers size the write from
+    // the count, not the scratch length.
+    private float[] bufferFloatScratch = new float[0];
+    private int[] bufferIntScratch = new int[0];
+
+    static float[] growBufferFloatScratch(float[] scratch, int needed) {
+        return scratch.length >= needed ? scratch : new float[needed];
+    }
+
+    static int[] growBufferIntScratch(int[] scratch, int needed) {
+        return scratch.length >= needed ? scratch : new int[needed];
+    }
+
+    static int fillBufferFloatScratch(float[] scratch, FloatBuffer buffer, int components) {
+        if (buffer == null) {
+            return 0;
+        }
+        FloatBuffer view = buffer.duplicate();
+        int count = Math.min(view.remaining(), components * 256);
+        view.get(scratch, 0, count);
+        return count;
+    }
+
+    static int fillBufferIntScratch(int[] scratch, IntBuffer buffer, int components) {
+        if (buffer == null) {
+            return 0;
+        }
+        IntBuffer view = buffer.duplicate();
+        int count = Math.min(view.remaining(), components * 256);
+        view.get(scratch, 0, count);
+        return count;
+    }
+
+    private int readFloatsIntoScratch(FloatBuffer buffer, int components) {
+        int needed = buffer == null ? 0 : Math.min(buffer.remaining(), components * 256);
+        this.bufferFloatScratch = growBufferFloatScratch(this.bufferFloatScratch, needed);
+        return fillBufferFloatScratch(this.bufferFloatScratch, buffer, components);
+    }
+
+    private int readIntsIntoScratch(IntBuffer buffer, int components) {
+        int needed = buffer == null ? 0 : Math.min(buffer.remaining(), components * 256);
+        this.bufferIntScratch = growBufferIntScratch(this.bufferIntScratch, needed);
+        return fillBufferIntScratch(this.bufferIntScratch, buffer, components);
+    }
+
     /**
      * The one name space for shader and program objects. Real GL draws both from a
      * single pool of names, so an id names at most one object of either kind; two
@@ -1406,7 +1461,8 @@ final class DirectGlProgramStore {
     }
 
     public void uniform1fv(int location, FloatBuffer values) {
-        putFloats(location, readFloats(values, 1));
+        int count = readFloatsIntoScratch(values, 1);
+        putFloats(this.programs.get(this.currentProgram), location, this.bufferFloatScratch, count);
     }
 
     public void uniform1fv(int location, float[] values) {
@@ -1414,19 +1470,23 @@ final class DirectGlProgramStore {
     }
 
     public void uniform1iv(int location, IntBuffer value) {
-        putSamplerOrInts(this.programs.get(this.currentProgram), location, readInts(value, 1));
+        int count = readIntsIntoScratch(value, 1);
+        putSamplerOrInts(this.programs.get(this.currentProgram), location, this.bufferIntScratch, count);
     }
 
     public void uniform2(int location, FloatBuffer value) {
-        putFloats(location, readFloats(value, 2));
+        int count = readFloatsIntoScratch(value, 2);
+        putFloats(this.programs.get(this.currentProgram), location, this.bufferFloatScratch, count);
     }
 
     public void uniform2iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 2));
+        int count = readIntsIntoScratch(value, 2);
+        putInts(this.programs.get(this.currentProgram), location, this.bufferIntScratch, count);
     }
 
     public void uniform3(int location, FloatBuffer value) {
-        putFloats(location, readFloats(value, 3));
+        int count = readFloatsIntoScratch(value, 3);
+        putFloats(this.programs.get(this.currentProgram), location, this.bufferFloatScratch, count);
     }
 
     public void uniform3fv(int location, float[] values) {
@@ -1434,11 +1494,13 @@ final class DirectGlProgramStore {
     }
 
     public void uniform3iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 3));
+        int count = readIntsIntoScratch(value, 3);
+        putInts(this.programs.get(this.currentProgram), location, this.bufferIntScratch, count);
     }
 
     public void uniform4(int location, FloatBuffer value) {
-        putFloats(location, readFloats(value, 4));
+        int count = readFloatsIntoScratch(value, 4);
+        putFloats(this.programs.get(this.currentProgram), location, this.bufferFloatScratch, count);
     }
 
     public void uniform4fv(int location, float[] values) {
@@ -1446,27 +1508,8 @@ final class DirectGlProgramStore {
     }
 
     public void uniform4iv(int location, IntBuffer value) {
-        putInts(location, readInts(value, 4));
-    }
-
-    private static float[] readFloats(FloatBuffer buffer, int components) {
-        if (buffer == null) {
-            return new float[0];
-        }
-        FloatBuffer view = buffer.duplicate();
-        float[] out = new float[Math.min(view.remaining(), components * 256)];
-        view.get(out);
-        return out;
-    }
-
-    private static int[] readInts(IntBuffer buffer, int components) {
-        if (buffer == null) {
-            return new int[0];
-        }
-        IntBuffer view = buffer.duplicate();
-        int[] out = new int[Math.min(view.remaining(), components * 256)];
-        view.get(out);
-        return out;
+        int count = readIntsIntoScratch(value, 4);
+        putInts(this.programs.get(this.currentProgram), location, this.bufferIntScratch, count);
     }
 
     public void uniformMatrix2(int location, boolean transpose, FloatBuffer matrices) {
