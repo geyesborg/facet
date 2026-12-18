@@ -3627,6 +3627,84 @@ public final class VulkanContext {
     private int submitChunkFrameEntries;
     private int submitChunkSemaphoreEntries;
 
+    /**
+     * Issue #1878 instrument: the failing batch's composition, formatted by
+     * {@link #formatBatchSubmitDetail} at the head of {@link #submitBatch} (after the
+     * deferred-batch expansion and the timeline allocation, so it describes exactly what
+     * is about to reach the queue) and printed as {@code FACET_BATCH_SUBMIT_DETAIL} when a
+     * chunk submit fails. The PR #2029 line names the failing batch's serial and timeline
+     * value but not what the batch waited on or carried, so a submit that returns
+     * VK_ERROR_DEVICE_LOST could not be separated into "the batch waited on a compute
+     * timeline value that was never submitted/signalled" versus "a command buffer in the
+     * batch faulted" versus "the device was already lost". Access follows the same
+     * single-submitter discipline as {@link #flushBatchScratch}.
+     */
+    private String lastSubmitDetail;
+
+    /**
+     * Formats one batched submit's composition for the failure line: the batch identity,
+     * the cross-queue timeline wait it carries (semaphore handle, value, stage mask), and
+     * per entry its kind (frame slot / external / plain deferred), command buffer address
+     * (0 when none), and wait/signal semaphore counts. Pure and device-free so the format
+     * stays unit-testable.
+     */
+    static String formatBatchSubmitDetail(long serial, long timelineValue,
+            long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask,
+            boolean resolverBatch, int[] frameSlots, boolean[] externalFlags,
+            long[] commandBufferAddresses, int[] waitCounts, int[] signalCounts) {
+        StringBuilder detail = new StringBuilder(256);
+        detail.append("serial=").append(serial)
+                .append(" timelineValue=").append(timelineValue)
+                .append(" waitTimeline{sem=").append(waitTimelineSemaphore)
+                .append(" value=").append(waitTimelineValue)
+                .append(" stage=0x").append(Integer.toHexString(waitTimelineStageMask)).append('}')
+                .append(" resolverBatch=").append(resolverBatch)
+                .append(" entries=").append(frameSlots.length).append(" [");
+        for (int i = 0; i < frameSlots.length; i++) {
+            if (i > 0) {
+                detail.append(' ');
+            }
+            detail.append(i).append(':');
+            if (frameSlots[i] >= 0) {
+                detail.append("frame").append(frameSlots[i]);
+            } else if (externalFlags[i]) {
+                detail.append("external");
+            } else {
+                detail.append("deferred");
+            }
+            detail.append("/cb=").append(commandBufferAddresses[i] == 0L
+                    ? "null" : "0x" + Long.toHexString(commandBufferAddresses[i]))
+                    .append("/w").append(waitCounts[i])
+                    .append("/s").append(signalCounts[i]);
+        }
+        detail.append(']');
+        return detail.toString();
+    }
+
+    /** Frame timeline counter for the failure line; -1 when the read itself fails. */
+    private long guardedCompletedValue() {
+        if (this.frameTimeline == null) {
+            return -1L;
+        }
+        try {
+            return this.frameTimeline.completedValue();
+        } catch (Throwable unreadable) {
+            return -1L;
+        }
+    }
+
+    /** Async compute timeline counter for the failure line; -1 when absent or unreadable. */
+    private long guardedComputeCompletedValue() {
+        if (this.asyncComputeQueue == null) {
+            return -1L;
+        }
+        try {
+            return this.asyncComputeQueue.completedValue();
+        } catch (Throwable unreadable) {
+            return -1L;
+        }
+    }
+
     private Throwable submitChunk(java.util.ArrayList<DeferredSubmit> entries, int from, int to, long fence,
             long timelineSemaphore, long timelineValue,
             long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask) {
@@ -3833,6 +3911,29 @@ public final class VulkanContext {
             }
             Discrim1494PresentProbe.noteSubmittedBatch(batch.serial, cbHandles, cbHandles.length);
         }
+        // Issue #1878 instrument: describe this batch as it is about to reach the queue
+        // (post-expansion, post-allocation), so a chunk failure below can print what the
+        // batch waited on and carried instead of only its serial.
+        if (batch != null) {
+            int count = entries.size();
+            int[] frameSlots = new int[count];
+            boolean[] externalFlags = new boolean[count];
+            long[] commandBufferAddresses = new long[count];
+            int[] waitCounts = new int[count];
+            int[] signalCounts = new int[count];
+            for (int i = 0; i < count; i++) {
+                DeferredSubmit e = entries.get(i);
+                frameSlots[i] = e.frameSlot;
+                externalFlags[i] = e.externalBuffer;
+                commandBufferAddresses[i] = e.commandBuffer == null ? 0L : e.commandBuffer.address();
+                waitCounts[i] = e.waitSemaphores == null ? 0 : e.waitSemaphores.length;
+                signalCounts[i] = e.signalSemaphores == null ? 0 : e.signalSemaphores.length;
+            }
+            this.lastSubmitDetail = formatBatchSubmitDetail(batch.serial, batch.timelineValue,
+                    batch.waitTimelineSemaphore, batch.waitTimelineValue, batch.waitTimelineStageMask,
+                    batch.hasDeferredCommandBatches, frameSlots, externalFlags,
+                    commandBufferAddresses, waitCounts, signalCounts);
+        }
         long waitTimelineSemaphore = batch.waitTimelineSemaphore;
         long waitTimelineValue = batch.waitTimelineValue;
         int waitTimelineStageMask = batch.waitTimelineStageMask;
@@ -3862,6 +3963,23 @@ public final class VulkanContext {
                     firstChunk ? waitTimelineValue : 0L,
                     firstChunk ? waitTimelineStageMask : 0);
             if (failure != null) {
+                // Issue #1878 instrument: print the failing batch's composition and the two
+                // timeline counters the separation turns on. A batch whose cross-queue wait
+                // value exceeds the compute queue's last submitted value waited on a signal
+                // that was never submitted; one within the submitted range but past the
+                // completed value waited on a wedged compute queue; one with no wait (or a
+                // satisfied wait) puts the fault inside the batch's own command buffers or
+                // in an earlier submission. The counter reads are guarded: on a lost device
+                // they can themselves fail, and the instrument must never mask the failure.
+                System.err.println("[Facet] FACET_BATCH_SUBMIT_DETAIL " + this.lastSubmitDetail
+                        + " frameTimeline{lastAllocated=" + (this.frameTimeline == null
+                                ? -1L : this.frameTimeline.lastAllocatedValue())
+                        + " completed=" + guardedCompletedValue() + "}"
+                        + " computeTimeline{lastSubmitted=" + (this.asyncComputeQueue == null
+                                ? -1L : this.asyncComputeQueue.lastSubmittedValue())
+                        + " completed=" + guardedComputeCompletedValue()
+                        + " deviceLost=" + (this.asyncComputeQueue != null
+                                && this.asyncComputeQueue.isDeviceLost()) + "}");
                 // A failure after an earlier chunk reached the queue is a device-level error (the same call with the
                 // same kind of entries just succeeded); the caller's free-everything path is then the lost-device one.
                 return failure;
