@@ -3019,8 +3019,10 @@ public final class VulkanSwapchain {
                     && unconsumedAcquire == VK_NULL_HANDLE
                     && this.context.facet$attachPresentSignalToLastPending(renderFinished);
             // #1494 K3: join this present's fold outcome to the BLACK_AUDIT lines below.
+            // K4: the presented frame's recording generation joins it there too.
             if (Discrim1494PresentProbe.enabled()) {
-                Discrim1494PresentProbe.noteFoldOutcome(foldedIntoFrame, this.context.directGlFrameSlot());
+                Discrim1494PresentProbe.noteFoldOutcome(foldedIntoFrame, this.context.directGlFrameSlot(),
+                        org.soutalab.facet.vulkan.FrameCoordinator.lastFinishedFrameId);
             }
             VkCommandBuffer transition = null;
             if (!foldedIntoFrame) {
@@ -3431,6 +3433,13 @@ public final class VulkanSwapchain {
                 }
             } else {
                 this.flickerSamples++;
+                // #1494 K4: the BLACK_AUDIT lines below carry the audit-time pending
+                // count and the last submitted batch serial (via foldSummary).
+                if (Discrim1494PresentProbe.enabled()) {
+                    Discrim1494PresentProbe.noteAuditContext(
+                            this.context.facet$pendingBatchedSubmitCount(),
+                            this.context.facet$lastSubmittedBatchSerial());
+                }
                 if (this.flickerPrevious == null) {
                     this.flickerPrevious = pixels;
                     if (facet$isPureBlackFrame(pixels, pixels.length)) {

@@ -138,6 +138,79 @@ public final class Discrim1494PresentProbe {
         return foldSlot >= 0 && presentSlot >= 0 && foldSlot == presentSlot;
     }
 
+    // --- #1494 K4-K6 instruments (facet-1494instr-next-1218, PREREG in
+    // facet-1494seat2169-1218/RESULT.md) ---
+    // K4: the folded entry's batch serial and the recording frame generation it was
+    // recorded for, joined against the presented frame's own generation: slot
+    // equality (K1) cannot separate a previous generation's entry on the same
+    // slot, a generation mismatch can (seat C').
+    // K5: every borrow pass begin in the present interval records the acquire
+    // serial of the borrow live at that moment, so begins carried over an
+    // invalid/dropped present (whose early return skips the K2 counter reset)
+    // name a different generation than the presented borrow (seat E').
+    // K6: whether the folded entry carried a deferred (worker-resolved) command
+    // batch, the last static check on seat D'.
+    private static long lastFoldBatchSerial;
+    private static long lastFoldEntryRecordingFrameId = -1L;
+    private static long lastFoldPresentRecordingFrameId = -1L;
+    private static boolean lastFoldHasDeferredBatch;
+    private static int auditPendingCount = -1;
+    private static long auditLastSubmittedBatchSerial;
+    private static long borrowAcquireSequence;
+    private static long currentBorrowAcquireSerial;
+    private static long currentBorrowImage;
+    private static final int BEGIN_GENERATION_CAP = 8;
+    private static final long[] beginAcquireSerials = new long[BEGIN_GENERATION_CAP];
+    private static int beginAcquireSerialCount;
+    private static boolean beginAcquireSerialOverflow;
+
+    /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
+    static boolean generationMatch(long entryRecordingFrameId, long presentRecordingFrameId) {
+        return entryRecordingFrameId >= 0L && presentRecordingFrameId >= 0L
+                && entryRecordingFrameId == presentRecordingFrameId;
+    }
+
+    /**
+     * Pure: whether every distinct begin generation in the interval is the presented
+     * borrow's generation (K5 verdict). An empty or overflowed set cannot acquit.
+     */
+    static boolean beginsAllInGeneration(long[] distinctSerials, int distinctCount,
+            boolean overflow, long presentSerial) {
+        if (overflow || distinctCount <= 0 || presentSerial <= 0L) return false;
+        for (int i = 0; i < distinctCount; i++) {
+            if (distinctSerials[i] != presentSerial) return false;
+        }
+        return true;
+    }
+
+    private static String beginGenerationsText() {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < beginAcquireSerialCount; i++) {
+            if (i > 0) out.append(',');
+            out.append(beginAcquireSerials[i]);
+        }
+        if (beginAcquireSerialOverflow) out.append(",+");
+        return out.toString();
+    }
+
+    /**
+     * K5: records that a new present borrow became live, minting its acquire serial.
+     * Called only at the seats where {@code GllessFrameTarget} installs the borrow
+     * (a speculative pre-acquire is not a borrow until it is installed).
+     */
+    public static synchronized void noteBorrowAcquired(long image) {
+        if (!enabled()) return;
+        currentBorrowAcquireSerial = ++borrowAcquireSequence;
+        currentBorrowImage = image;
+    }
+
+    /** K4/K6: the audit context a BLACK_AUDIT line appends, sampled at audit time. */
+    public static synchronized void noteAuditContext(int pendingCount, long lastSubmittedBatchSerial) {
+        if (!enabled()) return;
+        auditPendingCount = pendingCount;
+        auditLastSubmittedBatchSerial = lastSubmittedBatchSerial;
+    }
+
     /** Sets the seat hint for the acquire/begin recorded immediately after; returns the previous hint. */
     public static synchronized int pushDeclareSeatHint(int seat) {
         int previous = declareSeatHint;
@@ -161,17 +234,37 @@ public final class Discrim1494PresentProbe {
      * present; this call only joins it with the presented frame's slot.
      */
     public static synchronized void noteFoldOutcome(boolean folded, int presentSlot) {
-        if (!enabled()) return;
-        lastFolded = folded;
-        if (!folded) lastFoldSlot = -1;
-        lastFoldPresentSlot = presentSlot;
+        noteFoldOutcome(folded, presentSlot, -1L);
     }
 
-    /** K3: the fold summary a BLACK_AUDIT line appends (pure text form of the last outcome). */
+    /** K4: as {@link #noteFoldOutcome(boolean, int)}, with the presented frame's recording generation. */
+    public static synchronized void noteFoldOutcome(boolean folded, int presentSlot,
+            long presentRecordingFrameId) {
+        if (!enabled()) return;
+        lastFolded = folded;
+        if (!folded) {
+            lastFoldSlot = -1;
+            lastFoldBatchSerial = 0L;
+            lastFoldEntryRecordingFrameId = -1L;
+            lastFoldHasDeferredBatch = false;
+        }
+        lastFoldPresentSlot = presentSlot;
+        lastFoldPresentRecordingFrameId = presentRecordingFrameId;
+    }
+
+    /** K3+K4+K6: the fold summary a BLACK_AUDIT line appends (pure text form of the last outcome). */
     public static synchronized String foldSummary() {
         return "folded=" + lastFolded + " foldSlot=" + lastFoldSlot
                 + " presentSlot=" + lastFoldPresentSlot
-                + " slotsMatch=" + slotsMatch(lastFoldSlot, lastFoldPresentSlot);
+                + " slotsMatch=" + slotsMatch(lastFoldSlot, lastFoldPresentSlot)
+                + " foldBatchSerial=" + lastFoldBatchSerial
+                + " foldEntryFrame=" + lastFoldEntryRecordingFrameId
+                + " presentFrame=" + lastFoldPresentRecordingFrameId
+                + " generationsMatch=" + generationMatch(
+                        lastFoldEntryRecordingFrameId, lastFoldPresentRecordingFrameId)
+                + " foldHasDeferredBatch=" + lastFoldHasDeferredBatch
+                + " auditPending=" + auditPendingCount
+                + " lastSubmittedBatchSerial=" + auditLastSubmittedBatchSerial;
     }
 
     private static String seatCounts(int[] counts) {
@@ -224,6 +317,16 @@ public final class Discrim1494PresentProbe {
         borrowPassBeginsBySeat[seatCode]++;
         if (clearTarget) borrowPassClearOnly++;
         lastBorrowPassClearTarget = clearTarget;
+        // K5: join this begin to the generation of the borrow live right now.
+        long serial = currentBorrowAcquireSerial;
+        for (int i = 0; i < beginAcquireSerialCount; i++) {
+            if (beginAcquireSerials[i] == serial) return;
+        }
+        if (beginAcquireSerialCount < BEGIN_GENERATION_CAP) {
+            beginAcquireSerials[beginAcquireSerialCount++] = serial;
+        } else {
+            beginAcquireSerialOverflow = true;
+        }
     }
 
     /** Logs which pending entry received the folded present signal. */
@@ -234,16 +337,37 @@ public final class Discrim1494PresentProbe {
     /** K1: as {@link #logFoldedSignal(String, int, int)}, with the fold target's frame slot and the presented frame's slot. */
     public static synchronized void logFoldedSignal(String kind, int index, int pendingCount,
             int foldSlot, int presentSlot) {
+        logFoldedSignal(kind, index, pendingCount, foldSlot, presentSlot, 0L, -1L, false, -1L);
+    }
+
+    /**
+     * K4/K6: as {@link #logFoldedSignal(String, int, int, int, int)}, with the folded
+     * entry's batch serial, the recording generation the entry was recorded for,
+     * whether it carries a deferred command batch, and the presented frame's
+     * recording generation.
+     */
+    public static synchronized void logFoldedSignal(String kind, int index, int pendingCount,
+            int foldSlot, int presentSlot, long batchSerial, long entryRecordingFrameId,
+            boolean hasDeferredBatch, long presentRecordingFrameId) {
         if (!enabled()) return;
         lastFolded = true;
         lastFoldSlot = foldSlot;
         lastFoldPresentSlot = presentSlot;
+        lastFoldBatchSerial = batchSerial;
+        lastFoldEntryRecordingFrameId = entryRecordingFrameId;
+        lastFoldHasDeferredBatch = hasDeferredBatch;
+        lastFoldPresentRecordingFrameId = presentRecordingFrameId;
         if (instrLines >= INSTR_LIMIT) return;
         instrLines++;
         System.out.println("[Facet] FACET_1494_FOLDED_SIGNAL entryKind=" + kind
                 + " entryIndex=" + index + " pendingCount=" + pendingCount
                 + " foldSlot=" + foldSlot + " presentSlot=" + presentSlot
-                + " slotsMatch=" + slotsMatch(foldSlot, presentSlot));
+                + " slotsMatch=" + slotsMatch(foldSlot, presentSlot)
+                + " batchSerial=" + batchSerial
+                + " entryFrame=" + entryRecordingFrameId
+                + " presentFrame=" + presentRecordingFrameId
+                + " generationsMatch=" + generationMatch(entryRecordingFrameId, presentRecordingFrameId)
+                + " hasDeferredBatch=" + hasDeferredBatch);
     }
 
     /**
@@ -266,6 +390,12 @@ public final class Discrim1494PresentProbe {
                     + " borrowPassClearOnly=" + borrowPassClearOnly
                     + " lastBorrowPassClearTarget=" + lastBorrowPassClearTarget
                     + " lastBorrowPassClearColor=" + clearColorText(lastBorrowPassClearTarget)
+                    + " beginAcquireSerials=" + beginGenerationsText()
+                    + " presentAcquireSerial=" + currentBorrowAcquireSerial
+                    + " presentBorrowImage=0x" + Long.toHexString(currentBorrowImage)
+                    + " beginsMatchPresentGeneration=" + beginsAllInGeneration(
+                            beginAcquireSerials, beginAcquireSerialCount,
+                            beginAcquireSerialOverflow, currentBorrowAcquireSerial)
                     + " restingLayout=" + restingLayout);
         }
         attachDeclares = 0;
@@ -276,5 +406,7 @@ public final class Discrim1494PresentProbe {
         borrowPassClearOnly = 0;
         lastAttachClearPending = false;
         lastBorrowPassClearTarget = false;
+        beginAcquireSerialCount = 0;
+        beginAcquireSerialOverflow = false;
     }
 }

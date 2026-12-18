@@ -4679,6 +4679,8 @@ public void setLastFrameReachedQueue(boolean reached) {
             int[] waitStages, long[] signalSemaphores) {
         final int slot = this.frameSlot;
         this.slotSubmitNanos[slot] = System.nanoTime();
+        // #1494 K4 instrument: stamp the entry with this frame's recording generation.
+        this.context.facet$setEntryRecordingFrameHint(this.recordingFrameId());
         this.slotDeferredTokens[slot] = this.context.facet$submitDeferredFrame(
                 commandBuffer, waitSemaphores, waitStages, signalSemaphores, slot,
                 lost -> facet$noteSlotConfirmed(slot, lost.booleanValue()));

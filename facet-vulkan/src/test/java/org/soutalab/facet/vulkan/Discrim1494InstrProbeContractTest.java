@@ -55,6 +55,32 @@ class Discrim1494InstrProbeContractTest {
     }
 
     @Test
+    void generationMatchRequiresBothGenerationsKnownAndEqual() {
+        // K4 verdict: a folded entry from a previous generation on the same slot
+        // (seat C') is named by the mismatch slotsMatch cannot see.
+        assertEquals(true, Discrim1494PresentProbe.generationMatch(102L, 102L));
+        assertEquals(false, Discrim1494PresentProbe.generationMatch(98L, 102L));
+        assertEquals(false, Discrim1494PresentProbe.generationMatch(-1L, 102L));
+        assertEquals(false, Discrim1494PresentProbe.generationMatch(102L, -1L));
+    }
+
+    @Test
+    void beginsAllInGenerationAcquitsOnlyACompleteSingleGenerationSet() {
+        // K5 verdict: begins carried over an invalid present (seat E') name a
+        // foreign acquire serial; an empty or overflowed set cannot acquit.
+        assertEquals(true, Discrim1494PresentProbe.beginsAllInGeneration(
+                new long[] {7L}, 1, false, 7L));
+        assertEquals(false, Discrim1494PresentProbe.beginsAllInGeneration(
+                new long[] {6L, 7L}, 2, false, 7L));
+        assertEquals(false, Discrim1494PresentProbe.beginsAllInGeneration(
+                new long[] {7L}, 0, false, 7L));
+        assertEquals(false, Discrim1494PresentProbe.beginsAllInGeneration(
+                new long[] {7L}, 1, true, 7L));
+        assertEquals(false, Discrim1494PresentProbe.beginsAllInGeneration(
+                new long[] {0L}, 1, false, 0L));
+    }
+
+    @Test
     void clearColorTextNamesTheFixedBlackClear() {
         // The C1 hazard shape: a clear-only pass on the borrowed image writes (0,0,0,0).
         assertEquals("(0,0,0,0)", Discrim1494PresentProbe.clearColorText(true));
