@@ -29,43 +29,42 @@ class ModCtmTextureContractTest {
 
     @Test
     void onlyTheSupportedSubsetIsDrawnByFacet() {
-        assertEquals(ModCtmTexture.Type.CTM, ModCtmTexture.supportedType("ctm", 1, Set.of(), false));
-        assertEquals(ModCtmTexture.Type.CTM, ModCtmTexture.supportedType("CTM", 1, Set.of(), false));
+        assertEquals(ModCtmTexture.Type.CTM, ModCtmTexture.supportedType("ctm", 1, Set.of()));
+        assertEquals(ModCtmTexture.Type.CTM, ModCtmTexture.supportedType("CTM", 1, Set.of()));
         assertEquals(ModCtmTexture.Type.PATTERN,
-                ModCtmTexture.supportedType("pattern", 0, Set.of("size"), false));
+                ModCtmTexture.supportedType("pattern", 0, Set.of("size")));
         assertEquals(ModCtmTexture.Type.RANDOM,
-                ModCtmTexture.supportedType("random", 0, Set.of("width", "height"), false));
-        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType(null, 0, Set.of(), true));
-        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType("normal", 0, Set.of(), false));
+                ModCtmTexture.supportedType("random", 0, Set.of("width", "height")));
+        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType(null, 0, Set.of()));
+        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType("normal", 0, Set.of()));
 
         // CTM's other names for its grids, and Chisel's alternating random.
-        assertEquals(ModCtmTexture.Type.RANDOM, ModCtmTexture.supportedType("r", 0, Set.of("size"), false));
-        assertEquals(ModCtmTexture.Type.PATTERN, ModCtmTexture.supportedType("V", 0, Set.of("size"), false));
-        assertEquals(ModCtmTexture.Type.ALTERNATE, ModCtmTexture.supportedType("ar", 0, Set.of(), false));
+        assertEquals(ModCtmTexture.Type.RANDOM, ModCtmTexture.supportedType("r", 0, Set.of("size")));
+        assertEquals(ModCtmTexture.Type.PATTERN, ModCtmTexture.supportedType("V", 0, Set.of("size")));
+        assertEquals(ModCtmTexture.Type.ALTERNATE, ModCtmTexture.supportedType("ar", 0, Set.of()));
 
-        // Glow, connect_to, offsets, animation on a grid or sheet, and other types stay with the mod.
-        assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of(), true));
-        assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "x_offset"), false));
-        assertNull(ModCtmTexture.supportedType("random", 0, Set.of("size"), true));
-        assertNull(ModCtmTexture.supportedType("ar", 0, Set.of(), true));
+        // Offsets and other types stay with the mod. An animated picture is no bar for any
+        // supported type, ctmh/sctm/ctmv included: its tiles are composed per frame and
+        // registered as animated sprites (CtmAtlas), which refuses only what it cannot compose.
+        assertNull(ModCtmTexture.supportedType("pattern", 0, Set.of("size", "x_offset")));
         for (String other : List.of("edges", "edges_full", "eldritch", "map")) {
-            assertNull(ModCtmTexture.supportedType(other, 0, Set.of(), false), other);
+            assertNull(ModCtmTexture.supportedType(other, 0, Set.of()), other);
         }
     }
 
     @Test
     void lightAndTheJoinOptionsAreCarried() {
         // Every type the mod lights takes a light level; only a ctm texture takes the join options.
-        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType("normal", 0, Set.of("light"), false));
-        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType(null, 0, Set.of("light"), true));
+        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType("normal", 0, Set.of("light")));
+        assertEquals(ModCtmTexture.Type.PLAIN, ModCtmTexture.supportedType(null, 0, Set.of("light")));
         assertEquals(ModCtmTexture.Type.PATTERN,
-                ModCtmTexture.supportedType("pattern", 0, Set.of("size", "light"), false));
-        assertEquals(ModCtmTexture.Type.ALTERNATE, ModCtmTexture.supportedType("ar", 0, Set.of("light"), false));
+                ModCtmTexture.supportedType("pattern", 0, Set.of("size", "light")));
+        assertEquals(ModCtmTexture.Type.ALTERNATE, ModCtmTexture.supportedType("ar", 0, Set.of("light")));
         assertEquals(ModCtmTexture.Type.CTM, ModCtmTexture.supportedType("ctm", 1,
-                Set.of("light", "ignore_states", "connect_inside", "connect_to", "use_actual_state"), false));
-        assertNull(ModCtmTexture.supportedType("normal", 0, Set.of("connect_to"), false));
-        assertNull(ModCtmTexture.supportedType("random", 0, Set.of("size", "ignore_states"), false));
-        assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of("light", "offset"), false));
+                Set.of("light", "ignore_states", "connect_inside", "connect_to", "use_actual_state")));
+        assertNull(ModCtmTexture.supportedType("normal", 0, Set.of("connect_to")));
+        assertNull(ModCtmTexture.supportedType("random", 0, Set.of("size", "ignore_states")));
+        assertNull(ModCtmTexture.supportedType("ctm", 1, Set.of("light", "offset")));
     }
 
     @Test
@@ -78,13 +77,12 @@ class ModCtmTextureContractTest {
 
     @Test
     void ctmhAndSctmAreQuarteredJoinedTextures() {
-        assertEquals(ModCtmTexture.Type.HORIZONTAL, ModCtmTexture.supportedType("ctmh", 0, Set.of(), false));
+        assertEquals(ModCtmTexture.Type.HORIZONTAL, ModCtmTexture.supportedType("ctmh", 0, Set.of()));
         assertEquals(ModCtmTexture.Type.HORIZONTAL,
-                ModCtmTexture.supportedType("ctm_horizontal", 0, Set.of("ignore_states"), false));
+                ModCtmTexture.supportedType("ctm_horizontal", 0, Set.of("ignore_states")));
         assertEquals(ModCtmTexture.Type.SIMPLE,
-                ModCtmTexture.supportedType("sctm", 0, Set.of("connect_to", "light"), false));
-        assertNull(ModCtmTexture.supportedType("sctm", 0, Set.of("light"), true));
-        assertNull(ModCtmTexture.supportedType("ctmh", 1, Set.of(), false));
+                ModCtmTexture.supportedType("sctm", 0, Set.of("connect_to", "light")));
+        assertNull(ModCtmTexture.supportedType("ctmh", 1, Set.of()));
     }
 
     @Test
@@ -161,17 +159,17 @@ class ModCtmTextureContractTest {
 
     @Test
     void pillarIsSupportedOnlyWithItsSheetAndLight() {
-        assertEquals(ModCtmTexture.Type.PILLAR, ModCtmTexture.supportedType("ctmv", 1, Set.of(), false));
+        assertEquals(ModCtmTexture.Type.PILLAR, ModCtmTexture.supportedType("ctmv", 1, Set.of()));
         assertEquals(ModCtmTexture.Type.PILLAR,
-                ModCtmTexture.supportedType("pillar", 1, Set.of("light"), false));
-        // Anything TextureCTMV does not read, a missing or second sheet, or animation
-        // keeps the texture with the CTM mod.
-        assertNull(ModCtmTexture.supportedType("ctmv", 0, Set.of(), false));
-        assertNull(ModCtmTexture.supportedType("ctmv", 2, Set.of(), false));
-        assertNull(ModCtmTexture.supportedType("pillar", 1, Set.of(), true));
+                ModCtmTexture.supportedType("pillar", 1, Set.of("light")));
+        // Anything TextureCTMV does not read, or a missing or second sheet, keeps the
+        // texture with the CTM mod. An animated cap or sheet does not: both compose per
+        // frame on their shared timeline (CtmAtlas).
+        assertNull(ModCtmTexture.supportedType("ctmv", 0, Set.of()));
+        assertNull(ModCtmTexture.supportedType("ctmv", 2, Set.of()));
         for (String key : List.of("connect_to", "ignore_states", "connect_inside",
                 "use_actual_state", "offset", "size")) {
-            assertNull(ModCtmTexture.supportedType("pillar", 1, Set.of(key), false), key);
+            assertNull(ModCtmTexture.supportedType("pillar", 1, Set.of(key)), key);
         }
         var tiles = List.of(TileRef.sprite("cap.png"), TileRef.sprite("tl.png"),
                 TileRef.sprite("tr.png"), TileRef.sprite("bl.png"), TileRef.sprite("br.png"));

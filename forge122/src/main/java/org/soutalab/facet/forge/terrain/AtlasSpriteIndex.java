@@ -73,11 +73,16 @@ public final class AtlasSpriteIndex {
             }
         }
         try {
-            if (sprite.getFrameCount() != 1) return false;
-            int[][] frame0 = sprite.getFrameTextureData(0);
-            if (frame0 == null || frame0.length == 0 || frame0[0] == null || frame0[0].length == 0) return false;
-            for (int argb : frame0[0]) {
-                if ((argb >>> 24) < 255) return false;
+            // Every frame, not only the first: an animated sprite whose frames are all opaque
+            // promotes like a static one (vanilla interpolation keeps the current frame's alpha,
+            // so a blend of opaque frames is opaque too).
+            if (sprite.getFrameCount() < 1) return false;
+            for (int frame = 0; frame < sprite.getFrameCount(); frame++) {
+                int[][] data = sprite.getFrameTextureData(frame);
+                if (data == null || data.length == 0 || data[0] == null || data[0].length == 0) return false;
+                for (int argb : data[0]) {
+                    if ((argb >>> 24) < 255) return false;
+                }
             }
             return true;
         } catch (Throwable ignored) {

@@ -36,7 +36,7 @@ import java.util.Set;
  * {@code ignore_states}, {@code connect_inside} and {@code connect_to}. A
  * render {@code layer} and a {@code light} level are properties of the block's
  * quads, not of the tile, and are judged where the block is. Anything else
- * ({@code use_actual_state}, offsets, other types, animated grids) is
+ * ({@code use_actual_state}, offsets, other types) is
  * unsupported and keeps the block on the dynamic route, which asks the CTM mod
  * for its quads.
  *
@@ -117,26 +117,29 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
 
     /**
      * The supported type of one {@code "ctm"} metadata section, or {@code null}
-     * when the section uses anything Facet does not draw itself.
+     * when the section uses anything Facet does not draw itself. An animated
+     * picture is no bar for any type: its tiles are composed per frame and
+     * registered as animated sprites where the atlas is built, and a picture
+     * that cannot be composed that way (sources on different timelines, frame
+     * data past the budget) is refused there instead.
      *
      * @param type      the section's {@code type}, or {@code null} when absent
      * @param textures  how many extra textures the section lists
      * @param extraKeys the keys of the section's {@code extra} object
-     * @param animated  whether the sprite is animated
      */
-    public static Type supportedType(String type, int textures, Set<String> extraKeys, boolean animated) {
+    public static Type supportedType(String type, int textures, Set<String> extraKeys) {
         String name = type == null ? "normal" : type.toLowerCase(Locale.ROOT);
         return switch (name) {
             case "normal" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 0 ? Type.PLAIN : null;
-            case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 && !animated ? Type.CTM : null;
-            case "ctmh", "ctm_horizontal" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 && !animated
+            case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 ? Type.CTM : null;
+            case "ctmh", "ctm_horizontal" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0
                     ? Type.HORIZONTAL : null;
-            case "sctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 && !animated ? Type.SIMPLE : null;
-            case "ctmv", "pillar" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 1 && !animated
+            case "sctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 ? Type.SIMPLE : null;
+            case "ctmv", "pillar" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 1
                     ? Type.PILLAR : null;
-            case "pattern", "v", "random", "r" -> textures == 0 && !animated && GRID_KEYS.containsAll(extraKeys)
+            case "pattern", "v", "random", "r" -> textures == 0 && GRID_KEYS.containsAll(extraKeys)
                     ? (name.equals("pattern") || name.equals("v") ? Type.PATTERN : Type.RANDOM) : null;
-            case "ar" -> textures == 0 && !animated && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
+            case "ar" -> textures == 0 && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
             default -> null;
         };
     }
