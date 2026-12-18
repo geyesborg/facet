@@ -323,6 +323,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         int axisBase;
         int generalBase;
         int[] packedRuns;
+        /** Valid words in {@link #packedRuns}; the array itself is high-water grown. */
+        int packedRunWords;
     }
 
     private final TranslucentOrder mainTranslucent = new TranslucentOrder();
@@ -2071,13 +2073,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 double mdz = state.originZ - cached.originZ;
                 double moveSq = mdx * mdx + mdy * mdy + mdz * mdz;
                 if (moveSq == 0.0 || moveSq < cached.safeRadiusSq) {
-                    int runCount = cached.packedRuns.length >>> 2;
+                    int runCount = cached.packedRunWords >>> 2;
                     int neededInts = (planUsed + runCount) * 4;
                     if (state.plan.length < neededInts) {
                         int capacity = Math.max(neededInts, Math.max(64, state.plan.length * 2));
                         state.plan = Arrays.copyOf(state.plan, capacity);
                     }
-                    System.arraycopy(cached.packedRuns, 0, state.plan, planUsed * 4, cached.packedRuns.length);
+                    System.arraycopy(cached.packedRuns, 0, state.plan, planUsed * 4, cached.packedRunWords);
                     state.planStart[e] = planUsed;
                     state.planCount[e] = runCount;
                     state.planQuads[e] = quadCount;
@@ -2180,9 +2182,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 entry.axisBase = axisBase;
                 entry.generalBase = generalBase;
                 int packedLen = runCount * 4;
-                if (entry.packedRuns == null || entry.packedRuns.length != packedLen) {
-                    entry.packedRuns = new int[packedLen];
+                if (entry.packedRuns == null || entry.packedRuns.length < packedLen) {
+                    int capacity = Math.max(packedLen,
+                            Math.max(16, (entry.packedRuns == null ? 0 : entry.packedRuns.length) * 2));
+                    entry.packedRuns = new int[capacity];
                 }
+                entry.packedRunWords = packedLen;
                 System.arraycopy(state.plan, start * 4, entry.packedRuns, 0, packedLen);
                 state.sectionPlanCache[slot] = entry;
             }
