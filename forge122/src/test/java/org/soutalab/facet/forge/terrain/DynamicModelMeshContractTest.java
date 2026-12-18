@@ -176,6 +176,15 @@ class DynamicModelMeshContractTest {
     }
 
     @Test
+    void plainModelLinkedToTheModelLoaderIsNotCtm() {
+        // Without VintageFix, Forge bakes a plain model as VanillaModelWrapper$1, which links to
+        // its unbaked model and through it to the ModelLoader's map of every model in the game.
+        assertFalse(ForgeBlockFaceData.isCtmContextModel(new net.minecraftforge.client.model.LoaderLinkedModelStub(
+                java.util.Map.of("chisel:andesite", new team.chisel.ctm.client.model.CtmShapedModelStub()))),
+                "an unbaked model or the model loader is never a submodel the baked model draws");
+    }
+
+    @Test
     void plainModelIsNotCtmContextModel() {
         assertFalse(ForgeBlockFaceData.isCtmContextModel(model(null, null)));
         assertFalse(ForgeBlockFaceData.isCtmContextModel(null));

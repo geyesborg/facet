@@ -493,6 +493,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (isCtmType(node.getClass())) {
             return true;
         }
+        // An unbaked model or the model loader is never a submodel the baked model draws. Without
+        // VintageFix, Forge's plain baked model (VanillaModelWrapper$1) links to its unbaked model,
+        // and that to the ModelLoader holding every model of the game, CTM mod models included.
+        if (node instanceof net.minecraftforge.client.model.IModel
+                || node instanceof net.minecraft.client.renderer.block.model.ModelBakery) {
+            return false;
+        }
         if (node instanceof Map) {
             for (Object value : ((Map<?, ?>) node).values()) {
                 if (containsCtmContextModel(value, seen, depth + 1)) {
