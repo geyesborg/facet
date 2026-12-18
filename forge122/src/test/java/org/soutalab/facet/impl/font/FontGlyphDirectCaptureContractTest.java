@@ -76,7 +76,7 @@ class FontGlyphDirectCaptureContractTest {
         int at = 0;
         while ((at = source.indexOf("Route.DIRECT", at)) >= 0) {
             occurrences++;
-            at += "Route.DIRECT".length;
+            at += "Route.DIRECT".length();
         }
         assertEquals(1, occurrences,
                 "all DIRECT captures go through the single gated helper (no stale second call site)");
@@ -84,7 +84,7 @@ class FontGlyphDirectCaptureContractTest {
         at = 0;
         while ((at = source.indexOf("captureDirectProbe(backend", at)) >= 0) {
             calls++;
-            at += "captureDirectProbe(backend".length();
+            at += "captureDirectProbe(backend".length()();
         }
         assertEquals(3, calls,
                 "three call sites: bufferQuad, submit's buffered branch, and the per-glyph fallback");
