@@ -315,7 +315,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             // A glowing block worn on the head (a jack o'lantern, a lit lamp) rides at eye
             // height, and Baubles slots are worn too; both count like a held stack.
             level = Math.max(level, stackLight(living.getItemStackFromSlot(EntityEquipmentSlot.HEAD), policy));
-            level = Math.max(level, BaublesDynamicLightCompat.baublesLight(living));
+            level = Math.max(level, BaublesDynamicLightCompat.baublesLight(living, policy));
             return level;
         }
         return 0;
