@@ -26975,16 +26975,28 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$issueGroupDynamicState(group, false);
             vkCmdBindVertexBuffers(this.frame.commandBuffer, 0, stack.longs(ringBuffer),
                     stack.longs(emission.vertexOffset));
+            // #1494 K19a: this draw's identity for the probe's content-draw
+            // join (the group's sampled texture is in scope at this seat).
+            long k19SampledImage = group.textureImage != null ? group.textureImage.image() : 0L;
+            long k19SampledView = group.textureImage != null ? group.textureImage.view() : 0L;
+            int k19SampledWidth = group.textureImage != null ? group.textureImage.width() : 0;
+            int k19SampledHeight = group.textureImage != null ? group.textureImage.height() : 0;
             if (emission.indexed()) {
                 vkCmdBindIndexBuffer(this.frame.commandBuffer, ringBuffer, emission.indexOffset,
                         VK_INDEX_TYPE_UINT32);
                 org.lwjgl.vulkan.VK10.vkCmdDrawIndexed(this.frame.commandBuffer, emission.indexCount,
                         1, 0, 0, recordIndex);
                 DrawCounters.noteLane2Draw(this.frame.commandBuffer.address());
+                Discrim1494PresentProbe.noteK19Draw(this.frame.commandBuffer.address(), twin.handle,
+                        k19SampledImage, k19SampledView, emission.indexCount, 1L,
+                        Discrim1494PresentProbe.K19_CLASS_LANE2, k19SampledWidth, k19SampledHeight);
             } else {
                 org.lwjgl.vulkan.VK10.vkCmdDraw(this.frame.commandBuffer, emission.vertexCount, 1, 0,
                         recordIndex);
                 DrawCounters.noteLane2Draw(this.frame.commandBuffer.address());
+                Discrim1494PresentProbe.noteK19Draw(this.frame.commandBuffer.address(), twin.handle,
+                        k19SampledImage, k19SampledView, emission.vertexCount, 1L,
+                        Discrim1494PresentProbe.K19_CLASS_LANE2, k19SampledWidth, k19SampledHeight);
             }
         }
         // The emitter drew this group itself: the direct-draw delegations above return before this
@@ -27461,11 +27473,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 vkCmdDrawIndexed(cmd, this.singleIndexCount, this.singleInstanceCount,
                         this.singleFirstIndex, this.singleVertexOffset, this.singleFirstInstance);
                 DrawCounters.noteLane2Draw(cmd.address());
+                // #1494 K19a: identity of the flushed draw (per-group sampled
+                // texture is not retained at flush time; the pipeline is).
+                Discrim1494PresentProbe.noteK19Draw(cmd.address(),
+                        this.twin != null ? this.twin.pipeline : 0L, 0L, 0L,
+                        this.singleIndexCount, this.singleInstanceCount,
+                        Discrim1494PresentProbe.K19_CLASS_LANE2, 0, 0);
                 batchSingleDraws++;
             } else {
                 org.lwjgl.vulkan.VK10.vkCmdDrawIndexedIndirect(cmd, this.indirectBufHandle,
                         (long) this.runStartSlot * BATCH_MDI_CMD_BYTES, count, BATCH_MDI_CMD_BYTES);
                 DrawCounters.noteLane2Draw(cmd.address());
+                Discrim1494PresentProbe.noteK19Draw(cmd.address(),
+                        this.twin != null ? this.twin.pipeline : 0L, 0L, 0L,
+                        0L, count,
+                        Discrim1494PresentProbe.K19_CLASS_LANE2, 0, 0);
                 batchMdiCalls++;
                 batchMdiDraws += count;
             }
@@ -27690,6 +27712,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             vkCmdDrawIndexed(Lane2ImmediateRecorder.this.frame.commandBuffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
             DrawCounters.noteLane2Draw(Lane2ImmediateRecorder.this.frame.commandBuffer.address());
+            // #1494 K19a: identity of this direct batched draw.
+            Discrim1494PresentProbe.noteK19Draw(Lane2ImmediateRecorder.this.frame.commandBuffer.address(),
+                    this.twin != null ? this.twin.pipeline : 0L, 0L, 0L,
+                    indexCount, instanceCount,
+                    Discrim1494PresentProbe.K19_CLASS_LANE2, 0, 0);
             batchSingleDraws++;
             return true;
         }
