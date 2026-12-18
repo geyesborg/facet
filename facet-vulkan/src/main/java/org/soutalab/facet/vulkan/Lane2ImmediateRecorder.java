@@ -20698,7 +20698,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 double depthVal = FramebufferClearState.current().depth();
                                 long maskedBeforeHandoff = offTarget.facet$maskedClearDraw().maskedDraws();
                                 if (offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
-                                        0x0100, new float[4], depthVal)) {
+                                        0x0100, fillRoutedClearColour(pairClearColourScratch, 0.0f, 0.0f, 0.0f, 0.0f), depthVal)) {
                                     offTarget.noteSharedDepthCleared(windowDepthKey, facet$frameSerial());
                                 }
                                 facet$resetTrackersIfMaskedClearRecorded(offTarget, maskedBeforeHandoff);
@@ -20743,8 +20743,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 GlsmFrameState.PendingClear latched =
                                         facet$pendingClear(chainIdentityValue);
                                 int latchedMask = latched.mask;
-                                float[] latchedColour = new float[] {latched.red, latched.green,
-                                        latched.blue, latched.alpha};
+                                float[] latchedColour = fillRoutedClearColour(pairClearColourScratch,
+                                        latched.red, latched.green, latched.blue, latched.alpha);
                                 double latchedDepth = latched.depth;
                                 facet$noteClearApplied(chainIdentityValue,
                                         RenderTargetRegistry.ImageSlot.CHAIN_PAIR,
@@ -20768,7 +20768,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 this.pendingChainPairClearColors = windowColorCount;
                             } else {
                                 pairClearAuditRoute = "standalone-live";
-                                pairClearAuditRgba = new float[4];
+                                pairClearAuditRgba = pairClearColourScratch;
                                 FramebufferClearState.current().clearColor(pairClearAuditRgba);
                                 offTarget.clearChainPair(chainIdentityValue, this.frame.commandBuffer);
                             }
@@ -22436,6 +22436,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * one recorder-owned scratch refilled on every consume yields identical values.
      */
     final float[] routedClearColourScratch = new float[4];
+
+    /**
+     * The pair-clear colour scratch for {@code recordImmediateOnlyPass}'s three allocating
+     * arms (#1822 next64, next57 census candidate 3): the shared-depth handoff arm's
+     * depth-only array (mask {@code 0x0100}, whose colour half {@code Pair.clearWith}
+     * never reads), the latched arm's pending-clear colour, and the standalone arm's
+     * live clear colour read target. The three arms run sequentially inside one window
+     * flush, each consumer ({@code applyGameClearToChainPair} into {@code Pair.clearWith},
+     * which copies the components into the recorded clear values synchronously, and the
+     * pair-clear audit print) reads the array before any later arm can refill it, and
+     * nothing on the clear path re-enters {@code recordImmediateOnlyPass}. The handoff arm
+     * refills with zeros, matching the fresh array it replaces. Deliberately separate
+     * from {@link #routedClearColourScratch}: the routed consume is a different seat
+     * whose fill could interleave with a window flush.
+     */
+    final float[] pairClearColourScratch = new float[4];
 
     /** Fills {@code scratch} with one clear colour, in GL component order, and returns it. */
     static float[] fillRoutedClearColour(float[] scratch, float red, float green, float blue, float alpha) {
