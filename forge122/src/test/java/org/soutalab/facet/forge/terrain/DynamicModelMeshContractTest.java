@@ -357,6 +357,42 @@ class DynamicModelMeshContractTest {
         assertEquals(java.util.Set.of(net.minecraft.util.math.MathHelper.getPositionRandom(pos)), seeds);
     }
 
+    /** #2026: the capture asks the model's AO opt-out per cell, as BlockModelRenderer does. */
+    @Test
+    void captureRecordsTheModelsAoAnswerForItsCell() throws Exception {
+        IBlockState state = extendedBlock(UNLISTED).getDefaultState();
+        BakedQuad quad = quad(sprite("chisel:blocks/bookshelf/default", 0, 0), -1, EnumFacing.UP, 127 << 8);
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        snapshot.fill(0, 0, 0);
+        int flat = WorldSectionSnapshot.index(3, 4, 5);
+        int smooth = WorldSectionSnapshot.index(6, 7, 8);
+        net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(0, 64, 0);
+        ForgeBlockFaceData table = table(state);
+        table.captureDynamicCell(snapshot, flat, 0, state, aoModel(quad, false), null, pos);
+        table.captureDynamicCell(snapshot, smooth, 0, state, aoModel(quad, true), null, pos);
+        assertEquals(1, snapshot.dynamicQuadCount(flat));
+        assertFalse(snapshot.dynamicModelAmbientOcclusion(flat));
+        assertTrue(snapshot.dynamicModelAmbientOcclusion(smooth));
+        snapshot.fill(0, 0, 0);
+        assertTrue(snapshot.dynamicModelAmbientOcclusion(flat), "the next fill clears the answer");
+    }
+
+    /** A model with one unculled quad whose AO answer is {@code ao}, for either overload. */
+    private static IBakedModel aoModel(BakedQuad quad, boolean ao) {
+        return (IBakedModel) java.lang.reflect.Proxy.newProxyInstance(
+                IBakedModel.class.getClassLoader(), new Class<?>[] {IBakedModel.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("isAmbientOcclusion")
+                            || method.getName().equals("func_177555_b")) {
+                        return ao;
+                    }
+                    if (method.getReturnType() == List.class) {
+                        return args[1] == null ? List.of(quad) : List.of();
+                    }
+                    return method.getReturnType() == boolean.class ? Boolean.FALSE : null;
+                });
+    }
+
     private static IBakedModel model(BakedQuad unculled, BakedQuad up) {
         return new IBakedModel() {
             @Override

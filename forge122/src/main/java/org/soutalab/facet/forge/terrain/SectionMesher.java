@@ -1568,7 +1568,9 @@ public final class SectionMesher {
             // lighter interpolates its 3x3x3 matrix at the shifted position,
             // so their light does lean into the facing cell.
             boolean cullDerived = cullFace >= 0 && cullFace < TerrainDirs.COUNT;
-            boolean flatModel = !data.modelAmbientOcclusion(state);
+            // A dynamic cell's answer is its capture's (#2026): its state row keeps the default.
+            boolean flatModel = !data.modelAmbientOcclusion(state)
+                    || (dynamic && !snapshot.dynamicModelAmbientOcclusion(i));
             int faceDir = cullDerived ? cullFace
                     : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
                             ? quadView.layerFace : -1;

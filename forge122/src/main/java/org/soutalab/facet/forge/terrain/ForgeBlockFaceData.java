@@ -1747,7 +1747,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // so the mesher's corner fields must take the flat form for this state (see
         // BlockFaceData.modelAmbientOcclusion). A dynamic model's flag is a function
         // of its per-cell inputs and is never queried here (the R-143 discipline);
-        // those states keep the AO-on default the array was filled with.
+        // those states keep the AO-on default the array was filled with, and the
+        // capture records the model's per-cell answer instead (captureDynamicCell).
         if (model != null && !t.dynamicModel[id]) {
             try {
                 t.modelAo[id] = model.isAmbientOcclusion(state);
@@ -3538,8 +3539,17 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 // is acceptable: the census speaks for the pool, not the capture.
                 correctMisdeclaredSprites(sprites, dynMeta, dynUvs, dynAtlasUvs,
                         dynNeedsCorrection);
+                // The AO opt-out the table build leaves at its default for this state
+                // (#2026): asked here, per cell, with the extended state, exactly as
+                // BlockModelRenderer.renderModel asks it.
+                boolean modelAo = true;
+                try {
+                    modelAo = model.isAmbientOcclusion(extended);
+                } catch (Throwable ignored) {
+                    // The AO-on default stands, as at table build.
+                }
                 snapshot.setDynamicCellQuads(cellIndex, dynPositions, dynMeta, dynUvs,
-                        dynCullFaces, dynLayerFaces);
+                        dynCullFaces, dynLayerFaces, modelAo);
                 // The state's tint-index set is discovered here, from the
                 // captured records - the table build must not query the model
                 // for it (see the fillRow bypass), and each record carries its
