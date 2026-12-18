@@ -212,41 +212,131 @@ public final class CtmAtlas {
         }
     }
 
-    /**
-     * Registers one composed tile, or aliases it to an identical tile already registered this
-     * registration (same size, byte-identical frames, and animated the same timeline and strip
-     * positions, so {@link CompactSprite#sourceImage()} would read back the same source).
-     * Returns the tile faces should name: the canonical tile on a hit, {@code tile} otherwise.
-     * Exact bytes decide - the hash only buckets, every hit is verified frame by frame, alpha
-     * included - so an aliased tile draws pixel-identically.
-     */
-    static TileRef registerComposed(TextureMap atlas, TileRef tile, int size,
-                                    List<int[]> framePixels, ComposedAnimation composed) {
-        return dedupComposed(tile, size, framePixels, composed, atlas::setTextureEntry);
+    /** One texture's unique composed tiles would cross the aggregate budget; it stays with the mod. */
+    static final class ComposedBudgetExceeded extends RuntimeException {
     }
 
-    /** {@link #registerComposed} with the atlas entry made by {@code register} (contract test). */
-    static TileRef dedupComposed(TileRef tile, int size, List<int[]> framePixels,
-                                 ComposedAnimation composed,
-                                 java.util.function.Consumer<CompactSprite> register) {
-        var key = new DedupKey(size, contentHash(framePixels), timelineKey(composed));
-        var bucket = dedupedTiles.computeIfAbsent(key, unused -> new ArrayList<>());
-        for (DedupedTile earlier : bucket) {
-            if (sameFrames(earlier.framePixels(), framePixels)) {
-                dedupedTileFrames += framePixels.size();
-                // The texture's reservation counted this tile before composing (#2105);
-                // aliasing pins no new frame bytes, so its share returns to the budget.
-                refundComposed(framePixels.size(), size);
-                return earlier.tile();
-            }
+    /**
+     * One texture's composed tiles, staged until the whole texture fits the aggregate budget
+     * ({@link #MAX_AGGREGATE_COMPOSED_BYTES}). A tile that is not a dedup alias charges its
+     * frame bytes as it composes; {@link #commit} registers the staged sprites with the atlas
+     * only when every tile fit, and {@link #abort} discards them - staged sprites never reach
+     * the atlas, their dedup entries, charges and alias count are undone, and the texture
+     * stays with the CTM mod. Charging per unique tile instead of reserving a texture's gross
+     * tile count before composing (#2105, refunded per alias by #2115) admits a
+     * duplicate-heavy texture whose unique tiles fit even when its gross count does not.
+     * Staging retains only unique tiles, charged against the cap, plus the one tile being
+     * composed; the per-texture gross guard ({@link #composedFits}) still bounds one
+     * texture's composing work before it starts. Registration is single-threaded (atlas
+     * stitch), so no synchronisation.
+     */
+    static final class ComposedScope {
+        private final java.util.function.Consumer<CompactSprite> register;
+        private final String label;
+        private final List<CompactSprite> staged = new ArrayList<>();
+        private final Map<String, CompactSprite> stagedByName = new HashMap<>();
+        private final List<Runnable> deferred = new ArrayList<>();
+        private final List<Map.Entry<DedupKey, DedupedTile>> added = new ArrayList<>();
+        private final long aliasedFramesAtStart = dedupedTileFrames;
+        private long chargedBytes;
+        private boolean finished;
+
+        ComposedScope(java.util.function.Consumer<CompactSprite> register, String label) {
+            this.register = register;
+            this.label = label;
         }
-        var sprite = composed == null
-                ? new CompactSprite(spriteName(location(tile.path())), size, framePixels.get(0))
-                : new CompactSprite(spriteName(location(tile.path())), size, framePixels, composed);
-        register.accept(sprite);
-        composedSprites.add(sprite);
-        bucket.add(new DedupedTile(tile, framePixels));
-        return tile;
+
+        /**
+         * Stages one composed tile, or aliases it to an identical tile already staged or
+         * registered this registration (same size, byte-identical frames, and animated the
+         * same timeline and strip positions, so {@link CompactSprite#sourceImage()} would
+         * read back the same source). Returns the tile faces should name: the canonical tile
+         * on a hit, {@code tile} otherwise. Exact bytes decide - the hash only buckets,
+         * every hit is verified frame by frame, alpha included - so an aliased tile draws
+         * pixel-identically and, pinning no new frame bytes, charges nothing. A unique tile
+         * charges its frame bytes; past the aggregate cap this throws
+         * {@link ComposedBudgetExceeded} and the caller aborts the scope.
+         */
+        TileRef register(TileRef tile, int size, List<int[]> framePixels,
+                         ComposedAnimation composed) {
+            var key = new DedupKey(size, contentHash(framePixels), timelineKey(composed));
+            var bucket = dedupedTiles.computeIfAbsent(key, unused -> new ArrayList<>());
+            for (DedupedTile earlier : bucket) {
+                if (sameFrames(earlier.framePixels(), framePixels)) {
+                    dedupedTileFrames += framePixels.size();
+                    return earlier.tile();
+                }
+            }
+            long bytes = (long) framePixels.size() * 4L * size * size;
+            if (bytes > MAX_AGGREGATE_COMPOSED_BYTES - composedBytesReserved) {
+                LOGGER.info("CTM composed budget exhausted: {} of {} bytes reserved, "
+                                + "refusing {} ({} more for one unique tile)",
+                        composedBytesReserved, MAX_AGGREGATE_COMPOSED_BYTES, label, bytes);
+                throw new ComposedBudgetExceeded();
+            }
+            composedBytesReserved += bytes;
+            chargedBytes += bytes;
+            var sprite = composed == null
+                    ? new CompactSprite(spriteName(location(tile.path())), size, framePixels.get(0))
+                    : new CompactSprite(spriteName(location(tile.path())), size, framePixels, composed);
+            staged.add(sprite);
+            stagedByName.put(sprite.getIconName(), sprite);
+            var entry = new DedupedTile(tile, framePixels);
+            bucket.add(entry);
+            added.add(Map.entry(key, entry));
+            return tile;
+        }
+
+        /** An atlas entry to make only if the texture commits (a joined texture's base sprite). */
+        void defer(Runnable entry) {
+            deferred.add(entry);
+        }
+
+        /** A staged sprite by atlas name, for reading a source back before commit; null if none. */
+        CompactSprite stagedSprite(String name) {
+            return stagedByName.get(name);
+        }
+
+        /** Registers every staged sprite with the atlas; the charges stay reserved. */
+        void commit() {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            for (CompactSprite sprite : staged) {
+                register.accept(sprite);
+                composedSprites.add(sprite);
+            }
+            deferred.forEach(Runnable::run);
+            staged.clear();
+            stagedByName.clear();
+            deferred.clear();
+            added.clear();
+        }
+
+        /**
+         * Undoes the texture: staged sprites are dropped unregistered, their dedup entries
+         * removed (a later texture composing the same tile registers and charges it itself),
+         * and their charges and alias count returned. Nothing of a refused texture is kept.
+         */
+        void abort() {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            for (var entry : added) {
+                var bucket = dedupedTiles.get(entry.getKey());
+                if (bucket != null) {
+                    bucket.removeIf(tile -> tile == entry.getValue());
+                }
+            }
+            composedBytesReserved -= chargedBytes;
+            dedupedTileFrames = aliasedFramesAtStart;
+            staged.clear();
+            stagedByName.clear();
+            deferred.clear();
+            added.clear();
+        }
     }
 
     private static boolean sameFrames(List<int[]> one, List<int[]> other) {
@@ -655,9 +745,9 @@ public final class CtmAtlas {
      * 28 MiB. Past it a texture stays with the CTM mod (or a pack rule is dropped) instead of
      * each texture passing the per-texture guard while the total grows without bound. Scope
      * flagged for Souta in the PR: level-0 frame bytes only, mip pyramid and atlas area extra.
-     * Reservations count a texture's tiles gross, before composing; a tile dedup aliases to
-     * an identical one refunds its share ({@link #refundComposed}), so what stays reserved
-     * is the unique tiles actually pinned.
+     * Charged per unique tile as it composes ({@link ComposedScope}): an aliased tile pins
+     * no new bytes and charges nothing, a refused texture's staged tiles are discarded and
+     * their charges undone, so what stays reserved is exactly the unique tiles pinned.
      */
     private static final long MAX_AGGREGATE_COMPOSED_BYTES = 28L * 1024 * 1024;
 
@@ -669,36 +759,6 @@ public final class CtmAtlas {
 
     static long composedBytesReserved() {
         return composedBytesReserved;
-    }
-
-    /**
-     * Reserves one texture's composed frame bytes against the aggregate budget; false when it
-     * does not fit what remains, leaving the texture with the CTM mod. Registration is
-     * single-threaded (atlas stitch), so no synchronisation.
-     */
-    static boolean reserveComposed(long tileFrames, int size) {
-        if (!composedFits(tileFrames, size)) {
-            return false;
-        }
-        long bytes = tileFrames * 4L * size * size;
-        if (bytes > MAX_AGGREGATE_COMPOSED_BYTES - composedBytesReserved) {
-            LOGGER.info("CTM composed budget exhausted: {} of {} bytes reserved, refusing {} more",
-                    composedBytesReserved, MAX_AGGREGATE_COMPOSED_BYTES, bytes);
-            return false;
-        }
-        composedBytesReserved += bytes;
-        return true;
-    }
-
-    /**
-     * Returns one aliased tile's share of its texture's reservation: the reservation counted
-     * every composed tile before dedup could alias duplicates (#2108), and an aliased tile
-     * registers no sprite, so the aggregate budget should count unique tiles only. Clamped at
-     * zero so a tile registered without a reservation (contract tests) cannot drive the
-     * budget negative and admit more than the cap later.
-     */
-    static void refundComposed(long tileFrames, int size) {
-        composedBytesReserved = Math.max(0, composedBytesReserved - tileFrames * 4L * size * size);
     }
 
     /**
@@ -743,14 +803,27 @@ public final class CtmAtlas {
         }
         AnimationPlan plan = animationPlan(images, size);
         if (plan.conflict() || (plan.composed() != null && !animatedTilesSupported())
-                || !reserveComposed(47L * plan.frameCount(), size)) {
+                || !composedFits(47L * plan.frameCount(), size)) {
             return sources;
         }
-        return composeImages(atlas, sources, images, size, String.valueOf(set));
+        var scope = new ComposedScope(atlas::setTextureEntry, sources.get(0).path());
+        try {
+            var tiles = composeImages(scope, sources, images, size, String.valueOf(set));
+            scope.commit();
+            return tiles;
+        } catch (RuntimeException e) {
+            // Past the aggregate budget (or a compose failure) the rule keeps its sources;
+            // no partial tile set is registered.
+            scope.abort();
+            if (e instanceof ComposedBudgetExceeded) {
+                return sources;
+            }
+            throw e;
+        }
     }
 
     /** The 47 {@code method=ctm} tiles composed from five compact sources (see CtmNeighbourhood). */
-    private static List<TileRef> composeImages(TextureMap atlas, List<TileRef> sources,
+    private static List<TileRef> composeImages(ComposedScope scope, List<TileRef> sources,
                                                List<SourceImage> images, int size, String set) {
         ComposedAnimation composed = animationPlan(images, size).composed();
         var tiles = new ArrayList<TileRef>(47);
@@ -772,7 +845,7 @@ public final class CtmAtlas {
                     images.get(CtmNeighbourhood.compactTile(slot, q)).frameFor(0)
                             .getRGB(x, y, half, half, pixels, y * size + x, size);
                 }
-                tile = registerComposed(atlas, tile, size, List.of(pixels), null);
+                tile = scope.register(tile, size, List.of(pixels), null);
             } else {
                 var framePixels = new ArrayList<int[]>(composed.frameCount());
                 for (var frame : composed.frames()) {
@@ -801,7 +874,7 @@ public final class CtmAtlas {
                     }
                     framePixels.add(pixels);
                 }
-                tile = registerComposed(atlas, tile, size, framePixels, composed);
+                tile = scope.register(tile, size, framePixels, composed);
             }
             tiles.add(tile);
         }
@@ -896,16 +969,19 @@ public final class CtmAtlas {
                 known.put(sprite, false);
                 continue;
             }
-            ModCtmTexture texture = null;
+            ReadModTexture read = null;
             try {
-                texture = readModTexture(atlas, resources, root, png, sprite, "mod" + known.size(), mipLevels);
+                read = readModTexture(atlas, resources, root, png, sprite, "mod" + known.size(), mipLevels);
             } catch (IOException | RuntimeException e) {
+                // A read or compose failure leaves the texture to the CTM mod; it must not
+                // escape atlas registration.
                 LOGGER.debug("Leaving CTM texture {} to the CTM mod", sprite, e);
             }
-            known.put(sprite, texture != null);
-            if (texture == null) {
+            known.put(sprite, read != null);
+            if (read == null) {
                 continue;
             }
+            ModCtmTexture texture = read.texture();
             if (texture.type() == ModCtmTexture.Type.PATTERN || texture.type() == ModCtmTexture.Type.RANDOM
                     || texture.type() == ModCtmTexture.Type.ALTERNATE
                     || texture.type() == ModCtmTexture.Type.PILLAR) {
@@ -916,19 +992,11 @@ public final class CtmAtlas {
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(texture.slotTiles()));
             } else if (texture.type() == ModCtmTexture.Type.CTM) {
-                try {
-                    var composed = composeModSources(atlas, resources, texture, "mod" + (known.size() - 1));
-                    for (TileRef tile : composed) {
-                        atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
-                    }
-                    drawn.put(sprite, texture);
-                    rules.put(sprite, texture.rule(composed));
-                } catch (RuntimeException e) {
-                    // A compose failure leaves the texture to the CTM mod, like a read failure;
-                    // it must not escape atlas registration.
-                    known.put(sprite, false);
-                    LOGGER.debug("Leaving CTM texture {} to the CTM mod", sprite, e);
+                for (TileRef tile : read.composed()) {
+                    atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
                 }
+                drawn.put(sprite, texture);
+                rules.put(sprite, texture.rule(read.composed()));
             }
         }
         resolveProxies(atlas, resources, proxies, drawn, rules, known, mipLevels);
@@ -958,18 +1026,28 @@ public final class CtmAtlas {
                         continue;
                     }
                 }
-                ModCtmTexture texture = joinedTexture(atlas, resources,
-                        readSourceImage(resources, location(png)), png,
-                        base, entry.getValue()[1], set, mipLevels, ModCtmTexture.Type.CTM);
-                if (texture == null) {
-                    continue;
+                var scope = new ComposedScope(atlas::setTextureEntry, entry.getKey());
+                try {
+                    ModCtmTexture texture = joinedTexture(atlas, resources,
+                            readSourceImage(resources, location(png)), png,
+                            base, entry.getValue()[1], set, mipLevels, ModCtmTexture.Type.CTM, scope);
+                    if (texture == null) {
+                        scope.abort();
+                        continue;
+                    }
+                    var composed = composeModSources(atlas, resources, texture, set, scope);
+                    scope.commit();
+                    for (TileRef tile : composed) {
+                        atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
+                    }
+                    pairDrawn.put(entry.getKey(), texture);
+                    pairRules.put(entry.getKey(), texture.rule(composed));
+                } catch (IOException | RuntimeException e) {
+                    scope.abort();
+                    if (!(e instanceof ComposedBudgetExceeded)) {
+                        throw e;
+                    }
                 }
-                var composed = composeModSources(atlas, resources, texture, set);
-                for (TileRef tile : composed) {
-                    atlas.setTextureEntry(new PackSprite(location(tile.path()), mipLevels));
-                }
-                pairDrawn.put(entry.getKey(), texture);
-                pairRules.put(entry.getKey(), texture.rule(composed));
             } catch (IOException | RuntimeException e) {
                 LOGGER.debug("Leaving CTM model override {} to the CTM mod", entry.getKey(), e);
             }
@@ -1074,8 +1152,16 @@ public final class CtmAtlas {
         }
     }
 
-    /** One CTM mod texture in the subset Facet draws itself, with its tiles registered; null otherwise. */
-    private static ModCtmTexture readModTexture(TextureMap atlas, IResourceManager resources, JsonObject root,
+    /** A drawn CTM mod texture, plus a joined texture's 47 composed tiles (null otherwise). */
+    private record ReadModTexture(ModCtmTexture texture, List<TileRef> composed) {
+    }
+
+    /**
+     * One CTM mod texture in the subset Facet draws itself, with its tiles registered; null
+     * otherwise - including past the aggregate composed budget, where the staged tiles are
+     * discarded and the texture stays with the CTM mod.
+     */
+    private static ReadModTexture readModTexture(TextureMap atlas, IResourceManager resources, JsonObject root,
                                                 String png, String sprite, String set, int mipLevels)
             throws IOException {
         JsonObject ctm = root.getAsJsonObject("ctm");
@@ -1094,7 +1180,7 @@ public final class CtmAtlas {
             return null;
         }
         if (supported == ModCtmTexture.Type.PLAIN) {
-            return new ModCtmTexture(supported, sprite, 1, 1, List.of());
+            return new ReadModTexture(new ModCtmTexture(supported, sprite, 1, 1, List.of()), null);
         }
         if (extra.has("light") && !lightValue(extra.get("light"))) {
             return null;
@@ -1108,10 +1194,32 @@ public final class CtmAtlas {
             if (joins == null) {
                 return null;
             }
-            ModCtmTexture joined = joinedTexture(atlas, resources, image, png, sprite, textures.get(0).getAsString(),
-                    set, mipLevels, supported);
-            return joined == null ? null : new ModCtmTexture(joined.type(), joined.sprite(), joined.width(),
-                    joined.height(), joined.tiles(), joins);
+            // One scope spans the sources and, for a joined texture, its 47 composed tiles:
+            // the texture commits whole or not at all.
+            var scope = new ComposedScope(atlas::setTextureEntry, sprite);
+            try {
+                ModCtmTexture joined = joinedTexture(atlas, resources, image, png, sprite,
+                        textures.get(0).getAsString(), set, mipLevels, supported, scope);
+                if (joined == null) {
+                    scope.abort();
+                    return null;
+                }
+                var texture = new ModCtmTexture(joined.type(), joined.sprite(), joined.width(),
+                        joined.height(), joined.tiles(), joins);
+                if (supported == ModCtmTexture.Type.PILLAR) {
+                    scope.commit();
+                    return new ReadModTexture(texture, null);
+                }
+                var composed = composeModSources(atlas, resources, texture, set, scope);
+                scope.commit();
+                return new ReadModTexture(texture, composed);
+            } catch (IOException | RuntimeException e) {
+                scope.abort();
+                if (e instanceof ComposedBudgetExceeded) {
+                    return null;
+                }
+                throw e;
+            }
         }
         // ar, ctmh and sctm draw quarters of a 2x2 texture; an animated one composes
         // each quarter per frame on its timeline, like a grid cell.
@@ -1134,17 +1242,28 @@ public final class CtmAtlas {
         }
         AnimationPlan plan = animationPlan(List.of(image), cell);
         if ((plan.composed() != null && !animatedTilesSupported())
-                || !reserveComposed((long) width * height * plan.frameCount(), cell)) {
+                || !composedFits((long) width * height * plan.frameCount(), cell)) {
             return null;
         }
-        var tiles = new ArrayList<TileRef>(width * height);
-        for (int row = 0; row < height; row++) {
-            for (int column = 0; column < width; column++) {
-                tiles.add(cellSprite(atlas, image, column * cell, row * cell, cell, cell, set,
-                        row + "_" + column));
+        var scope = new ComposedScope(atlas::setTextureEntry, sprite);
+        try {
+            var tiles = new ArrayList<TileRef>(width * height);
+            for (int row = 0; row < height; row++) {
+                for (int column = 0; column < width; column++) {
+                    tiles.add(cellSprite(scope, image, column * cell, row * cell, cell, cell, set,
+                            row + "_" + column));
+                }
             }
+            scope.commit();
+            return new ReadModTexture(new ModCtmTexture(supported, sprite, width, height, tiles, joins),
+                    null);
+        } catch (RuntimeException e) {
+            scope.abort();
+            if (e instanceof ComposedBudgetExceeded) {
+                return null;
+            }
+            throw e;
         }
-        return new ModCtmTexture(supported, sprite, width, height, tiles, joins);
     }
 
     /**
@@ -1296,11 +1415,13 @@ public final class CtmAtlas {
      * are the compact sources, in row-major order. The CTM mod samples both by fraction of the
      * sprite, so their sizes need not match: the tiles are built at {@link #joinedTileSize},
      * the smaller picture enlarged pixel for pixel. Null when either picture is missing or the
-     * sizes do not fit, which leaves the texture with the CTM mod.
+     * sizes do not fit, which leaves the texture with the CTM mod. The sources are staged in
+     * {@code scope} with the rest of the texture, charged per unique tile like any composed
+     * sprite they pin.
      */
     private static ModCtmTexture joinedTexture(TextureMap atlas, IResourceManager resources, SourceImage image,
                                                String png, String sprite, String sheet, String set, int mipLevels,
-                                               ModCtmTexture.Type type)
+                                               ModCtmTexture.Type type, ComposedScope scope)
             throws IOException {
         ResourceLocation sheetName = new ResourceLocation(sheet);
         ResourceLocation sheetPng = new ResourceLocation(sheetName.getNamespace(),
@@ -1315,8 +1436,8 @@ public final class CtmAtlas {
         }
         // A joined texture composes 47 tiles from its two sources, on their shared or combined
         // timeline; a pillar draws its five sources directly, each on its own timeline, so
-        // differing cap and sheet timelines need no combining and its frame budget is the
-        // cap's frames plus four quarters of the sheet's.
+        // differing cap and sheet timelines need no combining and its gross frame guard is
+        // the cap's frames plus four quarters of the sheet's.
         boolean pillar = type == ModCtmTexture.Type.PILLAR;
         AnimationPlan plan = animationPlan(List.of(image, joined), size);
         long tileFrames = pillar
@@ -1326,7 +1447,7 @@ public final class CtmAtlas {
         if ((!pillar && plan.conflict())
                 || ((image.animation() != null || joined.animation() != null)
                         && !animatedTilesSupported())
-                || !reserveComposed(tileFrames, size)) {
+                || !composedFits(tileFrames, size)) {
             return null;
         }
         var tiles = new ArrayList<TileRef>(5);
@@ -1334,9 +1455,9 @@ public final class CtmAtlas {
             // The base sprite itself, animating on its own timeline; a joined texture's
             // composed tiles combine it with the sheet's, a pillar's cap is drawn as it is.
             tiles.add(TileRef.sprite(png));
-            atlas.setTextureEntry(new PackSprite(location(png), mipLevels));
+            scope.defer(() -> atlas.setTextureEntry(new PackSprite(location(png), mipLevels)));
         } else {
-            tiles.add(cellSprite(atlas, image, 0, 0, image.width(), size, set, "base"));
+            tiles.add(cellSprite(scope, image, 0, 0, image.width(), size, set, "base"));
         }
         // The sheet's quarters in row-major order: for a joined texture the compact sources
         // (joined, vertical, horizontal, inner corner), for a pillar its four quarters. Each
@@ -1345,7 +1466,7 @@ public final class CtmAtlas {
         // the two differ.
         int quarter = joined.width() / 2;
         for (int q = 0; q < 4; q++) {
-            tiles.add(cellSprite(atlas, joined, (q & 1) * quarter, (q >> 1) * quarter, quarter, size, set,
+            tiles.add(cellSprite(scope, joined, (q & 1) * quarter, (q >> 1) * quarter, quarter, size, set,
                     "source" + q));
         }
         return new ModCtmTexture(type, sprite, 1, 1, tiles);
@@ -1664,12 +1785,12 @@ public final class CtmAtlas {
      * visible-only gate's ledger (which keys on the sampled texture index) covers it like any
      * animated sprite.
      */
-    private static TileRef cellSprite(TextureMap atlas, SourceImage image, int x, int y, int cell, int size,
+    private static TileRef cellSprite(ComposedScope scope, SourceImage image, int x, int y, int cell, int size,
                                       String set, String name) {
         var tile = TileRef.sprite("assets/facet/ctm_mod/" + set + "/" + name + ".png");
         ComposedAnimation composed = animationPlan(List.of(image), size).composed();
         if (composed == null) {
-            return registerComposed(atlas, tile, size,
+            return scope.register(tile, size,
                     List.of(enlargedCell(image.frameFor(0), x, y, cell, size)), null);
         } else {
             var framePixels = new ArrayList<int[]>(composed.frameCount());
@@ -1683,19 +1804,23 @@ public final class CtmAtlas {
                 }
                 framePixels.add(pixels);
             }
-            return registerComposed(atlas, tile, size, framePixels, composed);
+            return scope.register(tile, size, framePixels, composed);
         }
     }
 
     private static List<TileRef> composeModSources(TextureMap atlas, IResourceManager resources,
-                                                   ModCtmTexture texture, String set) {
+                                                   ModCtmTexture texture, String set, ComposedScope scope) {
         var images = new ArrayList<SourceImage>(5);
         for (TileRef tile : texture.tiles()) {
             TextureAtlasSprite source = null;
-            // A deduped source may alias a composed tile from either generated tree.
+            // A deduped source may alias a composed tile from either generated tree. This
+            // texture's own sources are still staged, not yet in the atlas.
             if (tile.path().startsWith("assets/facet/ctm_mod/")
                     || tile.path().startsWith("assets/facet/ctm_generated/")) {
-                source = atlas.getTextureExtry(spriteName(location(tile.path())));
+                source = scope.stagedSprite(spriteName(location(tile.path())));
+                if (source == null) {
+                    source = atlas.getTextureExtry(spriteName(location(tile.path())));
+                }
             }
             if (source instanceof CompactSprite compact) {
                 images.add(compact.sourceImage());
@@ -1722,7 +1847,7 @@ public final class CtmAtlas {
             throw new IllegalStateException(
                     "CTM sources whose animation timelines cannot be combined in set " + set + ".");
         }
-        return composeImages(atlas, texture.tiles(), images, size, set);
+        return composeImages(scope, texture.tiles(), images, size, set);
     }
 
     /**
