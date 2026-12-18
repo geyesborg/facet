@@ -303,6 +303,52 @@ class CtmAnimatedTextureContractTest {
     }
 
     @Test
+    void aliasedTilesRefundTheirShareOfTheAggregateBudget() {
+        CtmAtlas.resetComposedBudget();
+        CtmAtlas.releaseComposedSources();
+        // An alias with no reservation behind it must not drive the budget negative.
+        int[] tiny = {0xFF000001, 0xFF000002, 0xFF000003, 0xFF000004};
+        var stray = TileRef.sprite("assets/facet/ctm_generated/stray/0.png");
+        CtmAtlas.dedupComposed(stray, 2, List.of(tiny), null, sprite -> {});
+        CtmAtlas.dedupComposed(TileRef.sprite("assets/facet/ctm_generated/stray/1.png"), 2,
+                List.of(tiny.clone()), null, sprite -> {});
+        assertEquals(0, CtmAtlas.composedBytesReserved());
+        CtmAtlas.releaseComposedSources();
+
+        // Four duplicate-heavy joined textures: each reserves gross like a unique one
+        // (47 tiles, 32 frames, 32px), but every tile is byte-identical, so dedup aliases
+        // all but the first tile overall and refunds the rest. Gross counting refused a
+        // fifth such texture (see the aggregate test above); unique counting admits it.
+        var frames = new ArrayList<int[]>();
+        for (int frame = 0; frame < 32; frame++) {
+            int[] pixels = new int[32 * 32];
+            java.util.Arrays.fill(pixels, 0xFF000000 | frame);
+            frames.add(pixels);
+        }
+        var registered = new ArrayList<CtmAtlas.CompactSprite>();
+        for (int texture = 0; texture < 4; texture++) {
+            assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "texture " + texture);
+            for (int slot = 0; slot < 47; slot++) {
+                CtmAtlas.dedupComposed(TileRef.sprite(
+                        "assets/facet/ctm_generated/dup" + texture + "/" + slot + ".png"),
+                        32, frames, null, registered::add);
+            }
+        }
+        assertEquals(1, registered.size(), "one unique tile pinned across all four textures");
+        assertEquals(32L * 4 * 32 * 32, CtmAtlas.composedBytesReserved(),
+                "only the unique tile's frames stay reserved");
+        // The budget the duplicates freed admits unique textures again - four gross
+        // reservations fit beside the one unique tile, the fifth is still refused.
+        for (int texture = 0; texture < 4; texture++) {
+            assertTrue(CtmAtlas.reserveComposed(47L * 32, 32), "unique texture " + texture);
+        }
+        assertFalse(CtmAtlas.reserveComposed(47L * 32, 32),
+                "unique tiles past 28 MiB are still refused");
+        CtmAtlas.releaseComposedSources();
+        CtmAtlas.resetComposedBudget();
+    }
+
+    @Test
     void aComposedTileIsAnAnimatedSpriteOnTheSourceTimeline() {
         var timeline = section(2, true, new AnimationFrame(1), new AnimationFrame(0, 3));
         var composed = CtmAtlas.animationPlan(
