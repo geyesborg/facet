@@ -163,8 +163,8 @@ public final class CtmAtlas {
         return new ResourceLocation(path.substring("assets/".length(), slash), path.substring(slash + 1));
     }
 
-    private static String spriteName(ResourceLocation png) {
-        return "facet:ctm/" + png.getNamespace() + "/" + png.getPath();
+    static String spriteName(ResourceLocation png) {
+        return org.soutalab.facet.forge.util.MipmapHelper.CTM_TILE_PREFIX + png.getNamespace() + "/" + png.getPath();
     }
 
     private static List<TileRef> composeCompact(TextureMap atlas, IResourceManager resources,

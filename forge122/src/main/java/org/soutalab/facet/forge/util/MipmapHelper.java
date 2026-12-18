@@ -21,6 +21,26 @@ package org.soutalab.facet.forge.util;
  * This Mixin is ported from Iris at <a href="https://github.com/IrisShaders/Iris/blob/41095ac23ea0add664afd1b85c414d1f1ed94066/src/main/java/net/coderbot/iris/mixin/bettermipmaps/MixinMipmapGenerator.java">MixinMipmapGenerator</a>.
  */
 public class MipmapHelper {
+    /**
+     * The sprite-name prefix of the tiles Facet registers for connected textures, from resource
+     * packs and from the CTM mod ({@code CtmAtlas}). They are block textures under Facet's own
+     * name, so {@link #rewritesTransparentColors} takes them like the sprites they are cut from.
+     */
+    public static final String CTM_TILE_PREFIX = "facet:ctm/";
+
+    /**
+     * Whether a sprite's fully transparent pixels take the average colour of its other pixels
+     * before mipmapping ({@code TextureAtlasSpriteMixin}): block textures, Facet's connected-texture
+     * tiles among them, except leaves. Without it, filtering blends the colour those pixels happen
+     * to hold - often white - into the edges of a cutout texture.
+     */
+    public static boolean rewritesTransparentColors(String iconName) {
+        if (iconName == null || iconName.contains("leaves")) {
+            return false;
+        }
+        return iconName.startsWith("block", iconName.indexOf(':') + 1) || iconName.startsWith(CTM_TILE_PREFIX);
+    }
+
     public static int weightedAverageColor(int one, int two) {
         int alphaOne = ColorARGB.unpackAlpha(one);
         int alphaTwo = ColorARGB.unpackAlpha(two);
