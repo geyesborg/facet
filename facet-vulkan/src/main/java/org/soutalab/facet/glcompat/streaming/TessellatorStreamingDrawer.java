@@ -244,24 +244,67 @@ public class TessellatorStreamingDrawer {
             defaultTexV = Float.floatToRawIntBits(tc.y);
         }
 
-        // {slot index, default} for each attribute the caller did not supply.
-        final int[][] fills = new int[5][];
-        int fillCount = 0;
-        if (!tess.hasTexture()) {
-            fills[fillCount++] = new int[] {ModelQuadUtil.TEX_X_INDEX, defaultTexU};
-            fills[fillCount++] = new int[] {ModelQuadUtil.TEX_Y_INDEX, defaultTexV};
+        // {slot index, default} for each attribute the caller did not supply, packed into one
+        // flat scratch (slot at [2f], default at [2f + 1]) instead of an array of per-pair
+        // arrays: the table is method-local and consumed synchronously by the fill loop, so
+        // the packing shape is unobservable (#1822 next66).
+        final int[] fills = new int[MAX_FILL_PAIRS * 2];
+        final int fillCount = packFillPairs(fills, tess.hasTexture(), defaultTexU, defaultTexV,
+            tess.hasColor(), defaultColor, fillNormal, defaultNormal,
+            tess.hasBrightness(), defaultBrightness);
+        applyFillPairs(rawBuffer, vertexCount, fills, fillCount);
+        if (faceNormals) {
+            normalHandler.writeFaceNormals(rawBuffer, vertexCount);
         }
-        if (!tess.hasColor()) fills[fillCount++] = new int[] {ModelQuadUtil.COLOR_INDEX, defaultColor};
-        if (fillNormal) fills[fillCount++] = new int[] {ModelQuadUtil.NORMAL_INDEX, defaultNormal};
-        if (!tess.hasBrightness()) fills[fillCount++] = new int[] {ModelQuadUtil.LIGHT_INDEX, defaultBrightness};
+    }
+
+    /** Most {slot, default} pairs {@link #fillMissingAttributes} can owe a vertex: texture U/V, colour, normal, light. */
+    static final int MAX_FILL_PAIRS = 5;
+
+    /**
+     * Packs the {slot index, default} pairs for the attributes the caller did not supply into
+     * {@code flat} (slot at {@code [2f]}, default at {@code [2f + 1]}), in the order the fill
+     * loop has always applied them: texture U, texture V, colour, normal, light.
+     *
+     * @return the number of pairs packed
+     */
+    static int packFillPairs(int[] flat, boolean hasTexture, int defaultTexU, int defaultTexV,
+                             boolean hasColor, int defaultColor, boolean fillNormal, int defaultNormal,
+                             boolean hasBrightness, int defaultBrightness) {
+        int fillCount = 0;
+        if (!hasTexture) {
+            flat[fillCount * 2] = ModelQuadUtil.TEX_X_INDEX;
+            flat[fillCount * 2 + 1] = defaultTexU;
+            fillCount++;
+            flat[fillCount * 2] = ModelQuadUtil.TEX_Y_INDEX;
+            flat[fillCount * 2 + 1] = defaultTexV;
+            fillCount++;
+        }
+        if (!hasColor) {
+            flat[fillCount * 2] = ModelQuadUtil.COLOR_INDEX;
+            flat[fillCount * 2 + 1] = defaultColor;
+            fillCount++;
+        }
+        if (fillNormal) {
+            flat[fillCount * 2] = ModelQuadUtil.NORMAL_INDEX;
+            flat[fillCount * 2 + 1] = defaultNormal;
+            fillCount++;
+        }
+        if (!hasBrightness) {
+            flat[fillCount * 2] = ModelQuadUtil.LIGHT_INDEX;
+            flat[fillCount * 2 + 1] = defaultBrightness;
+            fillCount++;
+        }
+        return fillCount;
+    }
+
+    /** Writes each packed pair's default into its slot of every vertex in the packed buffer. */
+    static void applyFillPairs(int[] rawBuffer, int vertexCount, int[] flat, int fillCount) {
         for (int i = 0; i < vertexCount; i++) {
             final int base = i * ModelQuadUtil.VERTEX_SIZE;
             for (int f = 0; f < fillCount; f++) {
-                rawBuffer[base | fills[f][0]] = fills[f][1];
+                rawBuffer[base | flat[f * 2]] = flat[f * 2 + 1];
             }
-        }
-        if (faceNormals) {
-            normalHandler.writeFaceNormals(rawBuffer, vertexCount);
         }
     }
 
