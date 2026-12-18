@@ -1,6 +1,6 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 
@@ -17,8 +17,19 @@ public final class TerrainWorld {
     }
 
     private final TerrainSectionStore store;
-    private final Long2ObjectOpenHashMap<BlockEntityEntry> blockEntities =
-            new Long2ObjectOpenHashMap<>();
+    // #1822 next37: the registry is a dense snapshot maintained on the
+    // (rare) put/remove path, not a fastutil values() walk on the
+    // (per-frame) gather path. indexByKey maps blockKey -> dense slot;
+    // denseEntries[0..denseSize) holds exactly the live entries, so the
+    // gather is a plain array scan with no iterator allocation. Removal
+    // is swap-remove: the last entry fills the vacated slot and its
+    // index is rewritten. Iteration order was already unspecified (the
+    // previous order was fastutil hash order), so swap-remove changes
+    // no observable contract beyond order.
+    private final Long2IntOpenHashMap indexByKey = new Long2IntOpenHashMap();
+    private BlockEntityEntry[] denseEntries = new BlockEntityEntry[8];
+    private long[] denseKeys = new long[8];
+    private int denseSize;
 
     private CameraPose mainPose;
     private FrustumPlanes mainFrustum;
@@ -32,6 +43,7 @@ public final class TerrainWorld {
 
     public TerrainWorld(TerrainSectionStore store) {
         this.store = store;
+        this.indexByKey.defaultReturnValue(-1);
     }
 
     public TerrainSectionStore store() {
@@ -56,16 +68,44 @@ public final class TerrainWorld {
     }
 
     public synchronized void putBlockEntity(int blockX, int blockY, int blockZ, int typeId) {
-        blockEntities.put(blockKey(blockX, blockY, blockZ),
-                new BlockEntityEntry(blockX, blockY, blockZ, typeId));
+        long key = blockKey(blockX, blockY, blockZ);
+        BlockEntityEntry entry = new BlockEntityEntry(blockX, blockY, blockZ, typeId);
+        int idx = indexByKey.get(key);
+        if (idx >= 0) {
+            denseEntries[idx] = entry;
+            return;
+        }
+        if (denseSize == denseEntries.length) {
+            int cap = denseEntries.length * 2;
+            denseEntries = java.util.Arrays.copyOf(denseEntries, cap);
+            denseKeys = java.util.Arrays.copyOf(denseKeys, cap);
+        }
+        denseEntries[denseSize] = entry;
+        denseKeys[denseSize] = key;
+        indexByKey.put(key, denseSize);
+        denseSize++;
     }
 
     public synchronized boolean removeBlockEntity(int blockX, int blockY, int blockZ) {
-        return blockEntities.remove(blockKey(blockX, blockY, blockZ)) != null;
+        long key = blockKey(blockX, blockY, blockZ);
+        int idx = indexByKey.get(key);
+        if (idx < 0) {
+            return false;
+        }
+        indexByKey.remove(key);
+        int last = --denseSize;
+        if (idx != last) {
+            denseEntries[idx] = denseEntries[last];
+            denseKeys[idx] = denseKeys[last];
+            indexByKey.put(denseKeys[idx], idx);
+        }
+        denseEntries[last] = null;
+        denseKeys[last] = 0L;
+        return true;
     }
 
     public synchronized int blockEntityCount() {
-        return blockEntities.size();
+        return denseSize;
     }
 
     /** Every registered block entity within the origin-relative frustum's culling tolerance. */
@@ -83,7 +123,10 @@ public final class TerrainWorld {
      */
     public synchronized void forEachBlockEntityIn(FrustumPlanes frustum, CameraPose origin,
             java.util.function.Consumer<BlockEntityEntry> consumer) {
-        for (BlockEntityEntry entry : blockEntities.values()) {
+        // #1822 next37: array scan over the dense snapshot - no
+        // fastutil values() iterator is allocated per call.
+        for (int i = 0; i < denseSize; i++) {
+            BlockEntityEntry entry = denseEntries[i];
             double x = entry.blockX() + 0.5 - origin.x();
             double y = entry.blockY() + 0.5 - origin.y();
             double z = entry.blockZ() + 0.5 - origin.z();
