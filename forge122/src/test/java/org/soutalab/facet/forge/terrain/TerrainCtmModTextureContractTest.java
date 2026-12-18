@@ -249,4 +249,36 @@ class TerrainCtmModTextureContractTest {
     void aSpriteWithoutAModTextureIsLeftAlone() {
         assertNull(ctm().replacement(row(), new FakeData(), WorldSectionSnapshot.index(6, 6, 6), SOUTH, 3));
     }
+
+    @Test
+    void proxySectionsNameOneTargetAndNothingElse() {
+        var parse = new com.google.gson.JsonParser();
+        assertEquals("mekanism:blocks/ctm/thermal_evaporation_block",
+                CtmAtlas.proxyTarget(parse.parse(
+                        "{\"ctm\":{\"ctm_version\":1,\"proxy\":\"mekanism:blocks/ctm/thermal_evaporation_block\"}}")
+                        .getAsJsonObject()));
+        // Anything beside ctm_version, or a non-string target, is not a proxy
+        // section Facet draws: the sprite stays with the CTM mod.
+        assertNull(CtmAtlas.proxyTarget(parse.parse(
+                "{\"ctm\":{\"proxy\":\"a:b\",\"type\":\"ctm\"}}").getAsJsonObject()));
+        assertNull(CtmAtlas.proxyTarget(parse.parse(
+                "{\"ctm\":{\"proxy\":\"a:b\",\"layer\":\"CUTOUT\"}}").getAsJsonObject()));
+        assertNull(CtmAtlas.proxyTarget(parse.parse(
+                "{\"ctm\":{\"proxy\":7}}").getAsJsonObject()));
+    }
+
+    @Test
+    void aProxyTextureDrawsItsSwappedTile() {
+        var ref = TileRef.sprite("assets/mekanism/textures/blocks/ctm/side.png");
+        var texture = new ModCtmTexture(ModCtmTexture.Type.PROXY,
+                "mekanism:blocks/side", 1, 1, List.of(ref));
+        var mods = Map.of(JOINED_SPRITE, new TerrainCtm.ModTexture(texture, List.of(ref), null, null));
+        var ctm = new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
+                i -> "mekanism:blocks/side", i -> "mekanism:thermal_evaporation",
+                i -> 0, i -> null, Map.of(), mods, Map.of(),
+                tile -> new TerrainCtm.Tile(500, 0), TerrainCtm.ModSettings.DEFAULT);
+        assertEquals(new TerrainCtm.Tile(500, 0),
+                ctm.replacement(row(), new FakeData(), WorldSectionSnapshot.index(6, 6, 6),
+                        SOUTH, JOINED_SPRITE));
+    }
 }

@@ -30,7 +30,12 @@ import java.util.Set;
  *   <li>{@code ctmv} (or {@code pillar}) - a cap sprite plus one quarter of a
  *       2x2 sheet, chosen from the same-state neighbours (and theirs) by
  *       {@link #pillarFace}, with the quad rotation the mod applies;</li>
- *   <li>{@code normal} (or no type) - the plain sprite.</li>
+ *   <li>{@code normal} (or no type) - the plain sprite;</li>
+ *   <li>a {@code proxy} key instead of a type - the face draws another
+ *       texture entirely, with that texture's own {@code "ctm"} section
+ *       (Mekanism's multiblock sides). Facet draws it when the target is a
+ *       texture it already draws, or a plain sprite it can swap in; see
+ *       {@link #resolveProxy}.</li>
  * </ul>
  * A joined texture also takes the mod's join options ({@link Joins}):
  * {@code ignore_states}, {@code connect_inside} and {@code connect_to}. A
@@ -59,7 +64,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * Chisel's {@code sctm}: both draw one quarter of a 2x2 sheet, chosen from the face's
      * neighbours.
      */
-    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR }
+    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE, PILLAR, PROXY }
 
     /** The {@code extra} keys the CTM mod reads for every texture type, which Facet carries too. */
     private static final Set<String> ANY_TYPE_KEYS = Set.of("light");
@@ -144,9 +149,56 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         };
     }
 
+    /** Whether a {@code "ctm"} section is a proxy section: a {@code proxy} key and nothing
+     *  else beside {@code ctm_version}, as the CTM mod's metadata format requires. */
+    public static boolean proxySection(Set<String> ctmKeys) {
+        return ctmKeys.contains("proxy")
+                && Set.of("ctm_version", "proxy").containsAll(ctmKeys);
+    }
+
+    /** How a proxy texture resolves: draw the target's own texture, swap in its plain
+     *  sprite, or leave the face with the CTM mod. */
+    public enum ProxyOutcome { DRAWN, PLAIN, REFUSED }
+
+    /** A proxy resolution: the outcome and the final target sprite it names. */
+    public record ProxyResolution(ProxyOutcome outcome, String target) {
+    }
+
+    /**
+     * Resolves one proxy sprite through any chain of proxies to its final
+     * target. The target is drawn as itself when Facet already draws it
+     * ({@code drawn}: joined, grid, quartered or pillar textures, whose
+     * tiles the alias reuses, so a proxy adds no atlas cost of its own), or
+     * swapped in as a plain sprite when it has no {@code "ctm"} section or a
+     * plain one ({@code known} true without being drawn). A cycle, or a
+     * target Facet leaves with the CTM mod ({@code known} false), refuses:
+     * drawing the target's base sprite there would lose the joining the mod
+     * would have drawn. Whether a plain target's picture exists is the
+     * caller's check.
+     */
+    public static ProxyResolution resolveProxy(String sprite, Map<String, String> proxies,
+                                               Set<String> drawn, Map<String, Boolean> known) {
+        var seen = new java.util.HashSet<String>();
+        String target = sprite;
+        while (proxies.containsKey(target)) {
+            if (!seen.add(target)) {
+                return new ProxyResolution(ProxyOutcome.REFUSED, target);
+            }
+            target = proxies.get(target);
+        }
+        if (drawn.contains(target)) {
+            return new ProxyResolution(ProxyOutcome.DRAWN, target);
+        }
+        Boolean targetKnown = known.get(target);
+        return new ProxyResolution(
+                targetKnown == null || targetKnown ? ProxyOutcome.PLAIN : ProxyOutcome.REFUSED,
+                target);
+    }
+
     /** The tile index for one face of the block at {@code (x, y, z)}; {@code -1} for types without a grid. */
     public int gridTile(int face, int x, int y, int z, long positionRandom) {
         return switch (type) {
+            case PROXY -> 0;
             case PATTERN -> patternTile(face, x, y, z, width, height);
             case RANDOM -> randomTile(positionRandom, face, width, height);
             case ALTERNATE -> alternateTile(positionRandom, x, y, z);
