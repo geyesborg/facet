@@ -161,9 +161,20 @@ final class TerrainCtm {
                 .anyMatch(mod -> mod.texture().type() == ModCtmTexture.Type.PILLAR);
     }
 
+    /**
+     * A pack rule won with a {@code <default>} slot: the face keeps its own
+     * texture. Internal to {@link #resolve}; never returned to the mesher.
+     * Without it the win read as "no pack rule" and the face fell through
+     * to the CTM mod texture the pack rule had just overridden.
+     */
+    private static final Tile DEFAULT_TILE = new Tile(-1, -1);
+
     Tile replacement(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
         boolean anyMod = !mods.isEmpty() || !pairs.isEmpty();
         Tile tile = packRules || !anyMod ? resolve(resolver, snapshot, data, i, dir, original) : null;
+        if (tile == DEFAULT_TILE) {
+            return null;
+        }
         if (tile != null || !anyMod) {
             return tile;
         }
@@ -310,7 +321,8 @@ final class TerrainCtm {
     }
 
     Tile overlay(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int dir, int original) {
-        return overlays == null ? null : resolve(overlays, snapshot, data, i, dir, original);
+        Tile tile = overlays == null ? null : resolve(overlays, snapshot, data, i, dir, original);
+        return tile == DEFAULT_TILE ? null : tile;
     }
 
     private Tile resolve(CtmResolver rules, WorldSectionSnapshot snapshot, BlockFaceData data,
@@ -339,7 +351,8 @@ final class TerrainCtm {
         return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original, joins),
                         rule -> rule.metadata().isEmpty() || rule.metadata().contains(blockMetadata.applyAsInt(state)),
                         ref -> ref.kind() == TileRef.Kind.DEFAULT || tileFor(ref) != null)
-                .map(result -> tileFor(result.tile())).orElse(null);
+                .map(result -> result.useDefaultTexture() ? DEFAULT_TILE : tileFor(result.tile()))
+                .orElse(null);
     }
 
     /** Face-plane pattern coordinates of one face direction (the repeat method's grid axes). */
@@ -362,7 +375,8 @@ final class TerrainCtm {
      * The representative coordinate a {@code linked=true} rule reads instead
      * of the block's own position (the grammar's BlockOrientation rules).
      * The cases decidable at this seat are applied: a double plant's upper
-     * half reads its lower half, a bed's foot reads its head, and a
+     * half reads its lower half, a door's upper half reads its lower half,
+     * a bed's foot reads its head, and a
      * crossed-squares block (render type 1) reads the base of its column.
      * The render shape the crossed-squares case needs comes from the baked
      * model quads this seat already carries through {@link BlockFaceData}
@@ -375,6 +389,11 @@ final class TerrainCtm {
         String name = blockNames.apply(state);
         int meta = blockMetadata.applyAsInt(state);
         if ("minecraft:double_plant".equals(name) && (meta & 8) != 0) {
+            return new int[]{x, y - 1, z};
+        }
+        // A door's upper half carries metadata bit 8 (BlockDoor's layout, which
+        // mod doors follow); it reads the lower half's position.
+        if (name != null && name.endsWith("_door") && (meta & 8) != 0) {
             return new int[]{x, y - 1, z};
         }
         if (isCrossedSquares(snapshot, data, i, state)) {
@@ -492,9 +511,13 @@ final class TerrainCtm {
         return switch (scanned.rule().connect()) {
             case NONE -> false;
             case STATE -> state == other;
-            case BLOCK -> sameBlock(state, other);
+            // connect=block is the block name alone (the OptiFine grammar: "this block's
+            // name == neighbor block's name"), so wool and stained-glass variants of one
+            // block join each other; connect=state is the form that also compares metadata.
+            case BLOCK -> sameBlockName(state, other);
             case MATERIAL -> materials.apply(state) == materials.apply(other);
-            case BLOCK_OR_MATERIAL -> sameBlock(state, other) || materials.apply(state) == materials.apply(other);
+            case BLOCK_OR_MATERIAL -> sameBlockName(state, other)
+                    || materials.apply(state) == materials.apply(other);
             case TILE -> faceHasTexture(snapshot, data, i, other, dir, original);
         };
     }
@@ -537,6 +560,11 @@ final class TerrainCtm {
         return false;
     }
 
+    private boolean sameBlockName(int state, int other) {
+        return state == other || blockNames.apply(state).equals(blockNames.apply(other));
+    }
+
+    /** Same block and metadata: the crossed-squares column trace, not a connect test. */
     private boolean sameBlock(int state, int other) {
         return state == other || (blockNames.apply(state).equals(blockNames.apply(other))
                 && blockMetadata.applyAsInt(state) == blockMetadata.applyAsInt(other));

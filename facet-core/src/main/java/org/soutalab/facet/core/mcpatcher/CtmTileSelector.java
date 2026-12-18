@@ -60,7 +60,11 @@ public final class CtmTileSelector {
                 int slot = rule.linked()
                         ? rule.randomSlot(linkedX, linkedY, linkedZ, face, seed)
                         : rule.randomSlot(x, y, z, face, seed);
-                yield slot == TileRange.SKIP ? NO_TILE : indexOfTile(rule, slot);
+                // A <skip> slot picked at random does not win, as in every
+                // other method: the resolver walks to the next rule.
+                yield slot < 0 || slot >= scanned.tiles().size()
+                        || scanned.tiles().get(slot).kind() == TileRef.Kind.SKIP
+                        ? NO_TILE : slot;
             }
             case REPEAT -> {
                 int w = scanned.repeatWidth();
@@ -112,13 +116,4 @@ public final class CtmTileSelector {
         return first;
     }
 
-    /** randomSlot returns a tile value; the slot is its position in the expanded list. */
-    private static int indexOfTile(CtmRule rule, int tileValue) {
-        for (int i = 0; i < rule.tiles().size(); i++) {
-            if (rule.tiles().get(i) == tileValue) {
-                return i;
-            }
-        }
-        return NO_TILE;
-    }
 }

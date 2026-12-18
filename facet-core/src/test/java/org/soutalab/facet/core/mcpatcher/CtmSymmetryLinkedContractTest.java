@@ -115,7 +115,7 @@ class CtmSymmetryLinkedContractTest {
         McPatcherPackIndex index = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack)).index();
         CtmResolver resolver = new CtmResolver(index);
         CtmRule scanned = index.ctmRules().get(0).rule();
-        long ruleSeed = 0L ^ (scanned.sourceName().hashCode() & 0xFFFFFFFFL);
+        long ruleSeed = 0L; // linked: no per-file seed, the set shares one
         // Face at (10, 64, 10) with linked representatives below it: the
         // resolved pick must be the pick at the representative, not at the
         // block itself. Sweep several representatives so the equality
@@ -138,5 +138,75 @@ class CtmSymmetryLinkedContractTest {
         }
         assertTrue(representativeEverDiffers,
                 "the sweep contains representatives whose pick differs from the block's own");
+    }
+
+    @Test
+    void linkedHalvesInDifferentFilesPickTheSameSlot() throws IOException {
+        // The double_plant shape: two files, same tile count and weights,
+        // linked=true. The seed must not include the file name, or the top
+        // and bottom halves pick different slots at one position.
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/mcpatcher/ctm/double_plant_bottom.properties", text(
+                "method=random\ntiles=bottom0 bottom1 bottom2 bottom3\n"
+                        + "matchBlocks=double_plant\nlinked=true\n"));
+        pack.put("assets/minecraft/mcpatcher/ctm/double_plant_top.properties", text(
+                "method=random\ntiles=top0 top1 top2 top3\n"
+                        + "matchTiles=double_plant_top\nlinked=true\n"));
+        McPatcherPackIndex index = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack)).index();
+        CtmResolver resolver = new CtmResolver(index);
+        boolean slotEverVaries = false;
+        int firstSlot = -1;
+        for (int x = -16; x < 16; x++) {
+            for (int z = -16; z < 16; z++) {
+                // Bottom half at y=64; top half at y=65 reading the lower
+                // half as its linked representative.
+                var bottom = resolver.resolve(new CtmResolver.FaceQuery(
+                        null, "double_plant", "north", null, 64, 0, x, 64, z, 2, 0L, 0, 0,
+                        x, 64, z, 0, 0));
+                var top = resolver.resolve(new CtmResolver.FaceQuery(
+                        "minecraft:blocks/double_plant_top", "double_plant", "north", null,
+                        65, 0, x, 65, z, 2, 0L, 0, 0, x, 64, z, 0, 0));
+                assertTrue(bottom.isPresent() && top.isPresent());
+                assertEquals(bottom.get().slot(), top.get().slot(),
+                        "linked halves agree at (" + x + ", " + z + ")");
+                if (firstSlot < 0) {
+                    firstSlot = bottom.get().slot();
+                } else if (bottom.get().slot() != firstSlot) {
+                    slotEverVaries = true;
+                }
+            }
+        }
+        assertTrue(slotEverVaries, "the sweep picks more than one slot");
+    }
+
+    @Test
+    void randomWithNamedTilesResolves() throws IOException {
+        // Named tiles have no numeric tile value; the pick is the slot
+        // index. A <skip> slot picked at random does not win.
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/mcpatcher/ctm/r.properties", text(
+                "method=random\ntiles=grass_a <skip> grass_c\nmatchBlocks=stone\n"));
+        CtmResolver resolver = new CtmResolver(
+                McPatcherPackScanner.scan(PackResourceSource.ofMap(pack)).index());
+        boolean sawA = false;
+        boolean sawC = false;
+        boolean sawSkipFallThrough = false;
+        for (int x = -32; x < 32; x++) {
+            for (int z = -32; z < 32; z++) {
+                var resolved = resolver.resolve(new CtmResolver.FaceQuery(
+                        null, "stone", "north", null, 64, 0, x, 64, z, 2, 0L, 0, 0));
+                if (resolved.isEmpty()) {
+                    sawSkipFallThrough = true;
+                    continue;
+                }
+                String path = resolved.get().tile().path();
+                sawA |= path.endsWith("/grass_a.png");
+                sawC |= path.endsWith("/grass_c.png");
+                assertEquals(resolved.get().slot() == 0, path.endsWith("/grass_a.png"),
+                        "slot and tile agree at (" + x + ", " + z + ")");
+            }
+        }
+        assertTrue(sawA && sawC, "both named tiles are picked somewhere");
+        assertTrue(sawSkipFallThrough, "the <skip> slot is picked somewhere and does not win");
     }
 }

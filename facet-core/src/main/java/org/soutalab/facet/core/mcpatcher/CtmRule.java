@@ -1,5 +1,6 @@
 package org.soutalab.facet.core.mcpatcher;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -27,7 +28,9 @@ public record CtmRule(
         String sourceName,
         boolean innerSeams,
         int symmetry,
-        boolean linked) {
+        boolean linked,
+        int weight,
+        List<HeightRange> heights) {
 
     public enum Method {
         CTM, CTM_COMPACT, OVERLAY, OVERLAY_CTM, RANDOM, REPEAT, FIXED,
@@ -75,6 +78,13 @@ public record CtmRule(
         }
     }
 
+    /** One inclusive {@code heights=} range; {@code min <= max}. */
+    public record HeightRange(int min, int max) {
+        boolean contains(int y) {
+            return y >= min && y <= max;
+        }
+    }
+
     public static CtmRule parse(McPatcherProperties props, String sourceName) {
         List<Integer> tiles = TileRange.expand(props.tokens("tiles"));
         int[] weights = TileRange.weights(props.tokens("weights"), tiles.size());
@@ -94,7 +104,9 @@ public record CtmRule(
                 sourceName,
                 props.getBoolean("innerSeams", false),
                 symmetryDivisor(props.get("symmetry")),
-                props.getBoolean("linked", false));
+                props.getBoolean("linked", false),
+                props.getInt("weight", 0),
+                parseHeights(props.tokens("heights")));
     }
 
     /**
@@ -116,14 +128,102 @@ public record CtmRule(
         };
     }
 
-    /** Slot for {@code method=random}: stable per position via {@link WeightedRandomPicker}. */
+    /**
+     * Slot index for {@code method=random}: stable per position via
+     * {@link WeightedRandomPicker}, or {@link TileRange#SKIP} when no slot
+     * can be picked. The index itself, not the tile value at it: a named
+     * tile ({@code tiles=grass_top1 grass_top2}) has no numeric value, and
+     * returning one made every named random rule resolve to no tile.
+     */
     public int randomSlot(int x, int y, int z, int face, long seed) {
         int groupedFace = face < 0 ? 0 : face / symmetry;
         int slot = WeightedRandomPicker.pickForPosition(weights, x, y, z, groupedFace, seed);
-        return slot < 0 || slot >= tiles.size() ? TileRange.SKIP : tiles.get(slot);
+        return slot < 0 || slot >= tiles.size() ? TileRange.SKIP : slot;
     }
 
+    /**
+     * Whether {@code y} is inside the rule's height restriction: the modern
+     * {@code heights=} list when present (it replaces the legacy
+     * {@code minHeight}/{@code maxHeight} pair), else that pair. A
+     * {@code heights=} value that does not parse is {@code null} here and
+     * matches nothing; the scanner skips such a rule outright, so the face
+     * falls back to its normal texture instead of matching at every height.
+     */
     public boolean heightMatches(int y) {
+        if (heights == null) {
+            return false;
+        }
+        if (!heights.isEmpty()) {
+            for (HeightRange range : heights) {
+                if (range.contains(y)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         return y >= minHeight && y <= maxHeight;
+    }
+
+    /**
+     * The {@code heights=} list: space-separated single heights and inclusive
+     * ranges ({@code 64}, {@code 0-16 32-48}), with a negative end in
+     * parentheses as the grammar writes it ({@code (-64)-0}). Empty when the
+     * property is absent; {@code null} when any token does not parse.
+     */
+    static List<HeightRange> parseHeights(List<String> tokens) {
+        if (tokens.isEmpty()) {
+            return List.of();
+        }
+        var out = new ArrayList<HeightRange>(tokens.size());
+        for (String token : tokens) {
+            HeightRange range = parseHeightRange(token.trim());
+            if (range == null) {
+                return null;
+            }
+            out.add(range);
+        }
+        return List.copyOf(out);
+    }
+
+    private static HeightRange parseHeightRange(String token) {
+        // A parenthesised end is one number, sign included: (-64)-(-1).
+        int dash;
+        if (token.startsWith("(")) {
+            int close = token.indexOf(')');
+            if (close < 0) {
+                return null;
+            }
+            if (close == token.length() - 1) {
+                Integer single = parseHeight(token);
+                return single == null ? null : new HeightRange(single, single);
+            }
+            if (token.charAt(close + 1) != '-') {
+                return null;
+            }
+            dash = close + 1;
+        } else {
+            // Find the separator after index 0 so "-64-0" keeps its sign.
+            dash = token.indexOf('-', 1);
+            if (dash < 0) {
+                Integer single = parseHeight(token);
+                return single == null ? null : new HeightRange(single, single);
+            }
+        }
+        Integer min = parseHeight(token.substring(0, dash));
+        Integer max = parseHeight(token.substring(dash + 1));
+        return min == null || max == null ? null
+                : new HeightRange(Math.min(min, max), Math.max(min, max));
+    }
+
+    private static Integer parseHeight(String text) {
+        String t = text.trim();
+        if (t.startsWith("(") && t.endsWith(")") && t.length() > 2) {
+            t = t.substring(1, t.length() - 1);
+        }
+        try {
+            return Integer.parseInt(t);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 }

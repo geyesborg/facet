@@ -9,9 +9,9 @@ import java.util.List;
  * file name when the rule itself names none.
  *
  * <p>Match precedence follows the grammar: tile-based entries are
- * checked before block-based ones, and the first matching rule in
- * alphabetical file order wins (the scanner emits rules in that
- * order).</p>
+ * checked before block-based ones, and within each the highest
+ * {@code weight=} wins, alphabetical file order on a tie (the scanner
+ * emits rules in that order; {@link CtmResolver} applies the weight).</p>
  */
 public record ScannedCtmRule(
         CtmRule rule,

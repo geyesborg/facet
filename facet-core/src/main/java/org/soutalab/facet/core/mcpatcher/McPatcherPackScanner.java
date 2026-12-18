@@ -74,7 +74,7 @@ public final class McPatcherPackScanner {
                     colors = CustomColors.parse(props);
                 }
             } else if (l.kind().equals("ctm")) {
-                if (props.get("name") != null || props.get("heights") != null
+                if (props.get("name") != null
                         || props.asMap().keySet().stream().anyMatch(key -> key.startsWith("ctm."))) {
                     skipped.add(path);
                     continue;
@@ -83,6 +83,13 @@ public final class McPatcherPackScanner {
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
                 CtmRule parsed = CtmRule.parse(props, path);
+                // An unparseable heights= drops the rule: matching at every
+                // height would render a broken pack wrong instead of falling
+                // back to the face's normal texture.
+                if (parsed.heights() == null) {
+                    skipped.add(path);
+                    continue;
+                }
                 int repeatWidth = props.getInt("width", 1);
                 int repeatHeight = props.getInt("height", 1);
                 // method=repeat is the one grammar form whose dimensions are
