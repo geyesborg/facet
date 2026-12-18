@@ -51,6 +51,16 @@ class CtmModOptionsContractTest {
     }
 
     @Test
+    void sctmAlwaysJoinsThroughACoveredFace() {
+        assertEquals(new ModCtmTexture.Joins(false, true, List.of()),
+                CtmAtlas.joinsOf(ModCtmTexture.Type.SIMPLE, json("{}")));
+        assertEquals(new ModCtmTexture.Joins(true, true, List.of()),
+                CtmAtlas.joinsOf(ModCtmTexture.Type.SIMPLE, json("{\"ignore_states\": true, \"connect_inside\": false}")));
+        assertEquals(ModCtmTexture.Joins.DEFAULT, CtmAtlas.joinsOf(ModCtmTexture.Type.HORIZONTAL, json("{}")));
+        assertNull(CtmAtlas.joinsOf(ModCtmTexture.Type.SIMPLE, json("{\"use_actual_state\": true}")));
+    }
+
+    @Test
     void joinFormsFacetCannotMatchAreRefused() {
         // Facet compares stored states; the mod would compare actual states.
         assertNull(CtmAtlas.joinsOf(json("{\"use_actual_state\": true}")));

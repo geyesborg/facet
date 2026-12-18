@@ -311,6 +311,10 @@ public final class CtmAtlas {
                     || texture.type() == ModCtmTexture.Type.ALTERNATE) {
                 drawn.put(sprite, texture);
                 rules.put(sprite, texture.rule(texture.tiles()));
+            } else if (texture.type() == ModCtmTexture.Type.HORIZONTAL
+                    || texture.type() == ModCtmTexture.Type.SIMPLE) {
+                drawn.put(sprite, texture);
+                rules.put(sprite, texture.rule(texture.slotTiles()));
             } else if (texture.type() == ModCtmTexture.Type.CTM) {
                 var composed = composeModSources(atlas, resources, texture, "mod" + (known.size() - 1));
                 for (TileRef tile : composed) {
@@ -417,10 +421,19 @@ public final class CtmAtlas {
             return joined == null ? null : new ModCtmTexture(joined.type(), joined.sprite(), joined.width(),
                     joined.height(), joined.tiles(), joins);
         }
-        boolean alternate = supported == ModCtmTexture.Type.ALTERNATE;
-        int width = alternate ? 2 : extra.has("width") ? extra.get("width").getAsInt()
+        // ar, ctmh and sctm draw quarters of a 2x2 texture.
+        boolean quartered = supported == ModCtmTexture.Type.ALTERNATE || supported == ModCtmTexture.Type.HORIZONTAL
+                || supported == ModCtmTexture.Type.SIMPLE;
+        ModCtmTexture.Joins joins = ModCtmTexture.Joins.DEFAULT;
+        if (supported == ModCtmTexture.Type.HORIZONTAL || supported == ModCtmTexture.Type.SIMPLE) {
+            joins = joinsOf(supported, extra);
+            if (joins == null) {
+                return null;
+            }
+        }
+        int width = quartered ? 2 : extra.has("width") ? extra.get("width").getAsInt()
                 : extra.has("size") ? extra.get("size").getAsInt() : 0;
-        int height = alternate ? 2 : extra.has("height") ? extra.get("height").getAsInt()
+        int height = quartered ? 2 : extra.has("height") ? extra.get("height").getAsInt()
                 : extra.has("size") ? extra.get("size").getAsInt() : 0;
         int cell = image == null ? 0 : gridCellSize(image.getWidth(), image.getHeight(), width, height);
         if (cell == 0) {
@@ -432,7 +445,7 @@ public final class CtmAtlas {
                 tiles.add(cellSprite(atlas, image, column * cell, row * cell, cell, cell, set, row + "_" + column));
             }
         }
-        return new ModCtmTexture(supported, sprite, width, height, tiles);
+        return new ModCtmTexture(supported, sprite, width, height, tiles, joins);
     }
 
     /**
@@ -492,6 +505,19 @@ public final class CtmAtlas {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    /**
+     * {@link #joinsOf(JsonObject)} for a texture of the given type: Chisel's {@code sctm}
+     * ({@code BlockRenderTypeSimpleCTM}) turns the obscured-face check off whatever the texture or
+     * the mod's setting says, so it always joins through a covered face.
+     */
+    static ModCtmTexture.Joins joinsOf(ModCtmTexture.Type type, JsonObject extra) {
+        ModCtmTexture.Joins joins = joinsOf(extra);
+        if (joins == null || type != ModCtmTexture.Type.SIMPLE) {
+            return joins;
+        }
+        return new ModCtmTexture.Joins(joins.ignoreStates(), true, joins.connectTo());
     }
 
     /** One {@code connect_to} entry: {@code {"block": name}} with an optional {@code "predicate"}. */

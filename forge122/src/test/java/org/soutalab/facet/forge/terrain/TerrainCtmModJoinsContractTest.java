@@ -72,6 +72,42 @@ class TerrainCtmModJoinsContractTest {
                         ? (state == FACTORY ? "0" : "1") : null);
     }
 
+    /** A ctmh texture on {@link #SPRITE}: quarter q is tile 300 + q. */
+    private static TerrainCtm horizontal() {
+        var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
+        var quarters = new ArrayList<TileRef>();
+        for (int quarter = 0; quarter < 4; quarter++) {
+            var ref = TileRef.sprite("assets/facet/ctm_mod/mod2/" + quarter + ".png");
+            quarters.add(ref);
+            tiles.put(ref, new TerrainCtm.Tile(300 + quarter, quarter));
+        }
+        var texture = new ModCtmTexture(ModCtmTexture.Type.HORIZONTAL, "chisel:blocks/bookshelf/redtomes", 2, 2,
+                quarters);
+        var slots = texture.slotTiles();
+        var mods = Map.of(SPRITE, new TerrainCtm.ModTexture(texture, slots,
+                new CtmResolver(new McPatcherPackIndex(List.of(texture.rule(slots)), List.of(), List.of())),
+                new CtmResolver(new McPatcherPackIndex(List.of(texture.rule(slots, true)), List.of(), List.of()))));
+        return new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
+                i -> i == SPRITE ? "chisel:blocks/bookshelf/redtomes" : "minecraft:blocks/stone",
+                i -> i == FACTORY ? "chisel:bookshelf" : "minecraft:stone",
+                i -> 0, i -> null, Map.of(), mods, Map.of(), tiles::get, TerrainCtm.ModSettings.DEFAULT);
+    }
+
+    @Test
+    void ctmhDrawsTheQuarterOfItsLeftAndRightNeighbours() {
+        TerrainCtm ctm = horizontal();
+        WorldSectionSnapshot row = row(FACTORY, FACTORY, FACTORY);
+        var data = new FakeBlockData();
+        // On the south face, the face's left is west.
+        assertEquals(new TerrainCtm.Tile(301, 1), ctm.replacement(row, data, MIDDLE, SOUTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(302, 2),
+                ctm.replacement(row, data, WorldSectionSnapshot.index(5, 6, 6), SOUTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(303, 3),
+                ctm.replacement(row, data, WorldSectionSnapshot.index(7, 6, 6), SOUTH, SPRITE));
+        assertEquals(new TerrainCtm.Tile(300, 0),
+                ctm.replacement(row(STONE, FACTORY, STONE), data, MIDDLE, SOUTH, SPRITE));
+    }
+
     /** A row of three along x with the given west, middle and east states. */
     private static WorldSectionSnapshot row(int west, int middle, int east) {
         WorldSectionSnapshot snap = new WorldSectionSnapshot();

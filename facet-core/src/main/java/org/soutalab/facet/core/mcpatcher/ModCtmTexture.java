@@ -13,8 +13,7 @@ import java.util.Set;
  * quads cell by cell on the main thread.
  *
  * <p>The supported subset is the part of the CTM mod whose output is a pure
- * function of the block position and the block states around it, with no
- * per-texture options beyond the grid size:</p>
+ * function of the block position and the block states around it:</p>
  * <ul>
  *   <li>{@code ctm} - joined textures from the base sprite plus one sheet
  *       twice its size; drawn as a {@link CtmRule.Method#CTM_COMPACT} rule
@@ -24,9 +23,13 @@ import java.util.Set;
  *   <li>{@code random} (or {@code r}) - a grid cell chosen per block face;</li>
  *   <li>{@code ar} - Chisel's alternating random: one quarter of a 2x2
  *       texture chosen per block;</li>
+ *   <li>{@code ctmh} (or {@code ctm_horizontal}) and Chisel's {@code sctm} -
+ *       one quarter of a 2x2 texture chosen from the face's neighbours, drawn
+ *       as a 47-slot {@link CtmRule.Method#CTM_COMPACT} rule whose slots name
+ *       the quarters; {@code sctm} always joins through a covered face;</li>
  *   <li>{@code normal} (or no type) - the plain sprite.</li>
  * </ul>
- * A {@code ctm} texture also takes the mod's join options ({@link Joins}):
+ * A joined texture also takes the mod's join options ({@link Joins}):
  * {@code ignore_states}, {@code connect_inside} and {@code connect_to}. A
  * render {@code layer} and a {@code light} level are properties of the block's
  * quads, not of the tile, and are judged where the block is. Anything else
@@ -47,7 +50,12 @@ import java.util.Set;
  */
 public record ModCtmTexture(Type type, String sprite, int width, int height, List<TileRef> tiles, Joins joins) {
 
-    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE }
+    /**
+     * {@code HORIZONTAL} is the mod's {@code ctmh} ({@code ctm_horizontal}) and {@code SIMPLE} is
+     * Chisel's {@code sctm}: both draw one quarter of a 2x2 sheet, chosen from the face's
+     * neighbours.
+     */
+    public enum Type { PLAIN, CTM, PATTERN, RANDOM, ALTERNATE, HORIZONTAL, SIMPLE }
 
     /** The {@code extra} keys the CTM mod reads for every texture type, which Facet carries too. */
     private static final Set<String> ANY_TYPE_KEYS = Set.of("light");
@@ -117,6 +125,9 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         return switch (name) {
             case "normal" -> ANY_TYPE_KEYS.containsAll(extraKeys) && textures == 0 ? Type.PLAIN : null;
             case "ctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 1 && !animated ? Type.CTM : null;
+            case "ctmh", "ctm_horizontal" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 && !animated
+                    ? Type.HORIZONTAL : null;
+            case "sctm" -> JOINED_KEYS.containsAll(extraKeys) && textures == 0 && !animated ? Type.SIMPLE : null;
             case "pattern", "v", "random", "r" -> textures == 0 && !animated && GRID_KEYS.containsAll(extraKeys)
                     ? (name.equals("pattern") || name.equals("v") ? Type.PATTERN : Type.RANDOM) : null;
             case "ar" -> textures == 0 && !animated && ANY_TYPE_KEYS.containsAll(extraKeys) ? Type.ALTERNATE : null;
@@ -200,6 +211,59 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         return row * 2 + (even ? 0 : 1);
     }
 
+    /** Whether the texture joins its neighbours: {@code ctm}, {@code ctmh} and {@code sctm}. */
+    public boolean isJoined() {
+        return type == Type.CTM || type == Type.HORIZONTAL || type == Type.SIMPLE;
+    }
+
+    /**
+     * The tile of each of the 47 neighbour slots ({@link CtmNeighbourhood}) for a quartered
+     * texture: the quarter of {@link #tiles} (top left, top right, bottom left, bottom right) the
+     * mod draws for that slot's neighbours.
+     */
+    public List<TileRef> slotTiles() {
+        if (type != Type.HORIZONTAL && type != Type.SIMPLE) {
+            throw new IllegalStateException("Only a ctmh or sctm texture is drawn by quarters.");
+        }
+        var slots = new java.util.ArrayList<TileRef>(CtmNeighbourhood.distinctTiles());
+        for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
+            slots.add(tiles.get(quarter(type, CtmNeighbourhood.slotMask(slot))));
+        }
+        return List.copyOf(slots);
+    }
+
+    /**
+     * The quarter (0 top left, 1 top right, 2 bottom left, 3 bottom right) a quartered texture
+     * draws for a face's neighbour mask: CTM 1.0.2.31's {@code TextureCTMH.getQuad} reads the left
+     * and right neighbours only, and Chisel 1.0.2.45's {@code ChiselTextureSimpleCTM.getQuad} the
+     * four sides and, for its last quarter, all eight neighbours.
+     */
+    static int quarter(Type type, int mask) {
+        boolean left = (mask & CtmNeighbourhood.W) != 0;
+        boolean right = (mask & CtmNeighbourhood.E) != 0;
+        if (type == Type.HORIZONTAL) {
+            if (left && right) {
+                return 1;
+            }
+            return left ? 3 : right ? 2 : 0;
+        }
+        boolean top = (mask & CtmNeighbourhood.N) != 0;
+        boolean bottom = (mask & CtmNeighbourhood.S) != 0;
+        if (!left && !right && !top && !bottom) {
+            return 0;
+        }
+        if ((mask & 0xFF) == 0xFF) {
+            return 3;
+        }
+        if (left && right && top && bottom) {
+            return 0;
+        }
+        if (left && right) {
+            return 1;
+        }
+        return top && bottom ? 2 : 0;
+    }
+
     /**
      * The rule that carries this texture's stitched tiles. For {@code ctm} it is
      * the rule Facet's CTM engine draws the texture with: compact joined tiles
@@ -222,7 +286,7 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         if (type == Type.PLAIN) {
             throw new IllegalStateException("A plain texture has no tiles.");
         }
-        boolean joined = type == Type.CTM;
+        boolean joined = isJoined();
         var rule = new CtmRule(joined ? CtmRule.Method.CTM_COMPACT : CtmRule.Method.REPEAT,
                 joined ? List.of(0, 1, 2, 3, 4) : List.of(), joined ? CtmRule.Connect.STATE : CtmRule.Connect.NONE,
                 List.of(), List.of(sprite), List.of(), List.of(), List.of(),
