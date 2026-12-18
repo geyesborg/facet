@@ -2247,23 +2247,28 @@ final class PackAttachments implements AutoCloseable {
         if (shadowTerrainSnapshots.isEmpty() || shadowOutputTargets.isEmpty()) {
             return false;
         }
-        List<String> names = new ArrayList<>(shadowOutputTargets.size());
-        for (String name : shadowOutputTargets) {
+        // #1822 next38: plain exact-size array scratch instead of an ArrayList
+        // plus its iterators; the names are consumed synchronously in this call.
+        String[] names = new String[shadowOutputTargets.size()];
+        int nameCount = 0;
+        for (int i = 0; i < shadowOutputTargets.size(); i++) {
+            String name = shadowOutputTargets.get(i);
             Target src = targets.get(name);
             Target dst = shadowTerrainSnapshots.get(name);
             if (src != null && dst != null && src.read().image != 0L && dst.write().image != 0L) {
                 transition(cmd, src, src.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                 transition(cmd, dst, dst.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                names.add(name);
+                names[nameCount++] = name;
             }
         }
-        if (names.isEmpty()) {
+        if (nameCount == 0) {
             return false;
         }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            for (String name : names) {
+            for (int i = 0; i < nameCount; i++) {
+                String name = names[i];
                 Target src = targets.get(name);
                 Target dst = shadowTerrainSnapshots.get(name);
                 int aspect = isDepth(src.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -2301,23 +2306,26 @@ final class PackAttachments implements AutoCloseable {
         if (!terrainShadowSnapshotValid || shadowTerrainSnapshots.isEmpty() || shadowOutputTargets.isEmpty()) {
             return false;
         }
-        List<String> names = new ArrayList<>(shadowOutputTargets.size());
-        for (String name : shadowOutputTargets) {
+        String[] names = new String[shadowOutputTargets.size()];
+        int nameCount = 0;
+        for (int i = 0; i < shadowOutputTargets.size(); i++) {
+            String name = shadowOutputTargets.get(i);
             Target src = shadowTerrainSnapshots.get(name);
             Target dst = targets.get(name);
             if (src != null && dst != null && src.read().image != 0L && dst.write().image != 0L) {
                 transition(cmd, src, src.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
                 transition(cmd, dst, dst.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-                names.add(name);
+                names[nameCount++] = name;
             }
         }
-        if (names.isEmpty()) {
+        if (nameCount == 0) {
             return false;
         }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            for (String name : names) {
+            for (int i = 0; i < nameCount; i++) {
+                String name = names[i];
                 Target src = shadowTerrainSnapshots.get(name);
                 Target dst = targets.get(name);
                 int aspect = isDepth(dst.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -2343,7 +2351,7 @@ final class PackAttachments implements AutoCloseable {
 
     /** Copies one target's read image into another target's write image (the depthtex copies). */
     void copyReadToWrite(VkCommandBuffer cmd, String sourceName, String destName) {
-        copyReadToWrites(cmd, sourceName, List.of(destName));
+        copyReadToWrites(cmd, sourceName, new String[]{destName}, 1);
     }
 
     /**
@@ -2353,29 +2361,39 @@ final class PackAttachments implements AutoCloseable {
      * {@code depthtex2}).
      */
     void copyReadToWrites(VkCommandBuffer cmd, String sourceName, List<String> destNames) {
+        // #1822 next38: copy the caller's list into the array scratch once;
+        // the single-destination entry point passes its array directly.
+        copyReadToWrites(cmd, sourceName,
+                destNames.toArray(new String[destNames.size()]), destNames.size());
+    }
+
+    private void copyReadToWrites(VkCommandBuffer cmd, String sourceName, String[] destNames, int destNameCount) {
         Target source = targets.get(sourceName);
-        if (source == null || destNames.isEmpty()) {
+        if (source == null || destNameCount == 0) {
             return;
         }
-        List<Target> dests = new ArrayList<>(destNames.size());
-        for (String destName : destNames) {
-            Target dest = targets.get(destName);
+        Target[] dests = new Target[destNameCount];
+        int destCount = 0;
+        for (int i = 0; i < destNameCount; i++) {
+            Target dest = targets.get(destNames[i]);
             if (dest != null) {
-                dests.add(dest);
+                dests[destCount++] = dest;
             }
         }
-        if (dests.isEmpty()) {
+        if (destCount == 0) {
             return;
         }
         transition(cmd, source, source.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        for (Target dest : dests) {
+        for (int i = 0; i < destCount; i++) {
+            Target dest = dests[i];
             transition(cmd, dest, dest.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
             int srcAspect = isDepth(source.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-            for (Target dest : dests) {
+            for (int di = 0; di < destCount; di++) {
+                Target dest = dests[di];
                 regions.get(0).srcSubresource()
                         .aspectMask(srcAspect)
                         .mipLevel(0).baseArrayLayer(0).layerCount(1);
@@ -2403,7 +2421,7 @@ final class PackAttachments implements AutoCloseable {
      * carries it on. No-op for single-image targets.
      */
     void copyReadToOwnWrite(VkCommandBuffer cmd, String name) {
-        copyReadsToOwnWrites(cmd, List.of(name));
+        copyReadsToOwnWrites(cmd, new String[]{name}, 1);
     }
 
     /**
@@ -2412,27 +2430,34 @@ final class PackAttachments implements AutoCloseable {
      * barrier per target (V040-FINAL-PLAN §2.2 P3/P4).
      */
     void copyReadsToOwnWrites(VkCommandBuffer cmd, List<String> names) {
-        if (names.isEmpty()) {
+        copyReadsToOwnWrites(cmd, names.toArray(new String[names.size()]), names.size());
+    }
+
+    private void copyReadsToOwnWrites(VkCommandBuffer cmd, String[] names, int nameCount) {
+        if (nameCount == 0) {
             return;
         }
-        List<Target> eligible = new ArrayList<>(names.size());
-        for (String name : names) {
-            Target target = targets.get(name);
+        Target[] eligible = new Target[nameCount];
+        int eligibleCount = 0;
+        for (int i = 0; i < nameCount; i++) {
+            Target target = targets.get(names[i]);
             if (target != null && target.images.length >= 2) {
-                eligible.add(target);
+                eligible[eligibleCount++] = target;
             }
         }
-        if (eligible.isEmpty()) {
+        if (eligibleCount == 0) {
             return;
         }
-        for (Target target : eligible) {
+        for (int i = 0; i < eligibleCount; i++) {
+            Target target = eligible[i];
             transition(cmd, target, target.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
             transition(cmd, target, target.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            for (Target target : eligible) {
+            for (int ei = 0; ei < eligibleCount; ei++) {
+                Target target = eligible[ei];
                 TargetImage read = target.read();
                 TargetImage write = target.write();
                 int aspect = isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
