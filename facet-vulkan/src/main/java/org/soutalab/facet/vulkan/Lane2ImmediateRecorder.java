@@ -21143,7 +21143,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (Discrim1494PresentProbe.enabled() && this.frameTarget != null
                 && this.frameTarget.borrowedPresentImage() != null
                 && this.passAttachedColorImage == this.frameTarget.borrowedPresentImage().image()) {
-            Discrim1494PresentProbe.noteBorrowPassBegin(hudCacheClear,
+            // #1494 K13a: pass the window's real colour loadOp, read back from
+            // the rendering info vkCmdBeginRendering just consumed - not
+            // hudCacheClear, a HUD-cache flag that is not this window's loadOp.
+            Discrim1494PresentProbe.noteBorrowPassBeginLoadOp(
+                    begin.pColorAttachments().get(0).loadOp(),
                     Discrim1494PresentProbe.SEAT_LANE2, this.frame.commandBuffer.address());
             // #1494 K11: this window begin does not pass through the shared
             // funnel, so it enters the CB attribution table here, with the
@@ -27795,6 +27799,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         op.targetWidth, op.targetHeight, dstDisplayOrder);
                 if (composited) {
                     org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteCompositeRowOrder(dstDisplayOrder);
+                    // #1494 K13b: the deferred-replay seat never passes the K12
+                    // HUD note seat, so note the replay composite here, split
+                    // out as writer kind REPLAY.
+                    Discrim1494PresentProbe.noteK12HudReplayComposite(
+                            this.frame.commandBuffer.address(), this.frameTarget.colorImage());
                     facet$resetDynamicStateTrackers();
                 }
                 return;
@@ -27807,6 +27816,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     op.targetWidth, op.targetHeight, dstDisplayOrder);
             if (composited) {
                 org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteCompositeRowOrder(dstDisplayOrder);
+                // #1494 K13b: as the coalesced branch above.
+                Discrim1494PresentProbe.noteK12HudReplayComposite(
+                        this.frame.commandBuffer.address(), this.frameTarget.colorImage());
                 facet$resetDynamicStateTrackers();
             }
             gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);

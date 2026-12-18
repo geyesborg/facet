@@ -374,6 +374,10 @@ public final class Discrim1494PresentProbe {
     // target-late / other-target / unknown-target.
     static final int K12_WRITER_LANE3 = 1;
     static final int K12_WRITER_HUD = 2;
+    // K13b: the deferred-replay HUD composite seat (writer kind REPLAY) records
+    // through the same K12 event table but is reported in its own fields, so the
+    // pre-registered K12 band over LANE3/HUD sums is unchanged.
+    static final int K12_WRITER_REPLAY = 3;
     private static final int K12_EVENT_CAP = 4096;
     private static final int[] k12EventWriters = new int[K12_EVENT_CAP];
     private static final long[] k12EventCbs = new long[K12_EVENT_CAP];
@@ -415,12 +419,17 @@ public final class Discrim1494PresentProbe {
         noteK12Event(K12_WRITER_HUD, cbHandle, image);
     }
 
+    /** K13b: one deferred-replay HUD composite that actually composited. */
+    public static void noteK12HudReplayComposite(long cbHandle, long image) {
+        noteK12Event(K12_WRITER_REPLAY, cbHandle, image);
+    }
+
     private static String computeK12Text() {
         // Per writer: [targetByFold, targetNotSubmitted, targetLate, other, unknown]
-        long[][] sums = new long[3][5];
+        long[][] sums = new long[4][5];
         for (int i = 0; i < k12EventCount; i++) {
             int w = k12EventWriters[i];
-            if (w < 1 || w > 2) continue;
+            if (w < 1 || w > 3) continue;
             long image = k12EventImages[i];
             int slot;
             if (image == 0L) {
@@ -449,6 +458,11 @@ public final class Discrim1494PresentProbe {
                 + " k12HudTargetLate=" + sums[2][2]
                 + " k12HudOther=" + sums[2][3]
                 + " k12HudUnknown=" + sums[2][4]
+                + " k12ReplayTargetByFold=" + sums[3][0]
+                + " k12ReplayTargetNotSubmitted=" + sums[3][1]
+                + " k12ReplayTargetLate=" + sums[3][2]
+                + " k12ReplayOther=" + sums[3][3]
+                + " k12ReplayUnknown=" + sums[3][4]
                 + " k12Overflow=" + k12Overflow
                 + " k12Band=" + k12Band(targetByFold, targetNot, targetLate, other, unknown);
     }
@@ -683,10 +697,109 @@ public final class Discrim1494PresentProbe {
                 + " borrowPassOpen=" + open;
     }
 
+
+    // --- #1494 K13 instruments (facet-1494k13-1218, PREREG in
+    // facet-1494seat2217-1218/RESULT.md) ---
+    // K13a: every borrow pass begin records the *actual* VkAttachmentLoadOp its
+    // rendering info carried (not a proxy flag: the Lane 2 window seat used to
+    // pass hudCacheClear, a HUD-cache flag, so a Lane 2 window that opened the
+    // borrowed image with loadOp=CLEAR was invisible). The last 8 windows of
+    // the interval are kept as a ledger (sequence x seat x loadOp x draws
+    // recorded while the window was open, draws from the recorded-draw census
+    // delta to the next window's snapshot), so the BLACK_AUDIT line names the
+    // interval's final borrow window: seat F is a last window with
+    // loadOp=CLEAR and at most one draw.
+    public static final int LOADOP_LOAD = 0;
+    public static final int LOADOP_CLEAR = 1;
+    public static final int LOADOP_DONT_CARE = 2;
+    private static final int K13_LEDGER_CAP = 8;
+    private static final int[] k13Seqs = new int[K13_LEDGER_CAP];
+    private static final int[] k13Seats = new int[K13_LEDGER_CAP];
+    private static final int[] k13LoadOps = new int[K13_LEDGER_CAP];
+    private static final long[] k13Snapshots = new long[K13_LEDGER_CAP];
+    private static int k13LedgerCount;
+    private static int k13NextSeq;
+    private static boolean k13LedgerOverflow;
+    private static String auditK13Text = "k13Windows=none k13LastLoadOp=NONE k13LastDraws=0"
+            + " k13Band=NO_WINDOWS k13LedgerOverflow=false";
+
+    /** Pure: names a VkAttachmentLoadOp value. */
+    static String loadOpName(int vkLoadOp) {
+        switch (vkLoadOp) {
+            case LOADOP_CLEAR: return "CLEAR";
+            case LOADOP_LOAD: return "LOAD";
+            case LOADOP_DONT_CARE: return "DONT_CARE";
+            default: return "UNKNOWN(" + vkLoadOp + ")";
+        }
+    }
+
+    /** Pure: the PREREG K13 verdict band for the interval's last borrow window. */
+    static String k13Band(boolean anyWindow, int lastLoadOp, long lastDraws) {
+        if (!anyWindow) return "NO_WINDOWS";
+        if (lastLoadOp == LOADOP_CLEAR && lastDraws <= 1L) return "LAST_CLEAR_EMPTY";
+        if (lastLoadOp == LOADOP_LOAD && lastDraws > 1L) return "LAST_LOAD_CONTENT";
+        return "INDETERMINATE";
+    }
+
+    /** Pure: one ledger entry's text form (sequence, seat, loadOp, draws). */
+    static String k13EntryText(int seq, int seat, int loadOp, long draws) {
+        return seq + ":" + seatName(seat) + ":" + loadOpName(loadOp) + ":" + draws;
+    }
+
+    /**
+     * K13a: a borrow pass begin with the rendering info's real colour loadOp.
+     * Delegates to the boolean form (CLEAR == clearTarget) and appends the
+     * window to the interval ledger.
+     */
+    public static synchronized void noteBorrowPassBeginLoadOp(int vkLoadOp, int seat, long cbHandle) {
+        noteBorrowPassBegin(vkLoadOp == LOADOP_CLEAR, seat, cbHandle);
+        if (!enabled()) return;
+        int idx;
+        if (k13LedgerCount < K13_LEDGER_CAP) {
+            idx = k13LedgerCount++;
+        } else {
+            // Ring: shift out the oldest entry; only the last 8 are kept.
+            System.arraycopy(k13Seqs, 1, k13Seqs, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k13Seats, 1, k13Seats, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k13LoadOps, 1, k13LoadOps, 0, K13_LEDGER_CAP - 1);
+            System.arraycopy(k13Snapshots, 1, k13Snapshots, 0, K13_LEDGER_CAP - 1);
+            idx = K13_LEDGER_CAP - 1;
+            k13LedgerOverflow = true;
+        }
+        k13Seqs[idx] = k13NextSeq++;
+        k13Seats[idx] = seat >= 0 && seat < SEAT_COUNT ? seat : SEAT_OTHER;
+        k13LoadOps[idx] = vkLoadOp;
+        k13Snapshots[idx] = DrawCounters.recordedDraws();
+    }
+
+    private static String computeK13Text() {
+        if (k13LedgerCount <= 0) {
+            return "k13Windows=none k13LastLoadOp=NONE k13LastDraws=0"
+                    + " k13Band=" + k13Band(false, LOADOP_LOAD, 0L)
+                    + " k13LedgerOverflow=" + k13LedgerOverflow;
+        }
+        StringBuilder windows = new StringBuilder();
+        long now = DrawCounters.recordedDraws();
+        long lastDraws = 0L;
+        for (int i = 0; i < k13LedgerCount; i++) {
+            long end = i + 1 < k13LedgerCount ? k13Snapshots[i + 1] : now;
+            long draws = Math.max(0L, end - k13Snapshots[i]);
+            if (i == k13LedgerCount - 1) lastDraws = draws;
+            if (i > 0) windows.append(',');
+            windows.append(k13EntryText(k13Seqs[i], k13Seats[i], k13LoadOps[i], draws));
+        }
+        int lastLoadOp = k13LoadOps[k13LedgerCount - 1];
+        return "k13Windows=" + windows
+                + " k13LastLoadOp=" + loadOpName(lastLoadOp)
+                + " k13LastDraws=" + lastDraws
+                + " k13Band=" + k13Band(true, lastLoadOp, lastDraws)
+                + " k13LedgerOverflow=" + k13LedgerOverflow;
+    }
+
     /** K7-K9: the audit snapshot a BLACK_AUDIT line appends (via foldSummary). */
     public static synchronized String k789Summary() {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
-                + " " + auditK11Text + " " + auditK12Text;
+                + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -962,6 +1075,7 @@ public final class Discrim1494PresentProbe {
                     + " " + computeK7Text() + " " + computeK8Text() + " " + computeK9Text()
                     + " " + computeK9bText() + " " + computeK10Text()
                     + " " + computeK11Text() + " " + computeK12Text()
+                    + " " + computeK13Text()
                     + " restingLayout=" + restingLayout);
         }
         auditK7Text = computeK7Text();
@@ -970,6 +1084,10 @@ public final class Discrim1494PresentProbe {
         auditK10Text = computeK10Text();
         auditK11Text = computeK11Text();
         auditK12Text = computeK12Text();
+        auditK13Text = computeK13Text();
+        k13LedgerCount = 0;
+        k13NextSeq = 0;
+        k13LedgerOverflow = false;
         k12EventCount = 0;
         k12Overflow = false;
         k11BeginCount = 0;
