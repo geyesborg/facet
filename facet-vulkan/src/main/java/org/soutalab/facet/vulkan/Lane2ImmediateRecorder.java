@@ -25331,8 +25331,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // time) one stage later, in the presentation of the run rather than in its recording.
         int[] runViewport = facet$viewportOrArea(this.pendingModelViewportValues, this.passAreaWidth,
                 this.passAreaHeight, this.fullAreaViewportScratch);
-        int[] rect = facet$viewportScissorRect(runViewport, this.pendingModelScissorBox,
-                this.pendingModelScissorEnabled, this.passAreaWidth, this.passAreaHeight);
+        // #1822 next55: the rectangle goes through the into-form on the recorder's scratch, not the
+        // allocating form - facet$issueViewportScissor below reads all eight components synchronously
+        // into locals and retains nothing, and no other scratch user runs between the fill and that
+        // read (the group path and the donor-segment flush consume their fills the same way), so the
+        // reused scratch yields identical values and one int[8] per deferred model-run flush is gone.
+        int[] rect = facet$viewportScissorRectInto(runViewport, this.pendingModelScissorBox,
+                this.pendingModelScissorEnabled, this.passAreaWidth, this.passAreaHeight,
+                this.viewportRectScratch);
         // #1822: with the run's own depth range - the viewport carries it.
         facet$issueViewportScissor(rect, this.pendingModelDepthRangeNear, this.pendingModelDepthRangeFar);
         if (this.passBiasC != 0.0F || this.passBiasS != 0.0F) {
