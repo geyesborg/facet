@@ -101,6 +101,35 @@ class FontGlyphProbeTest {
     }
 
     @Test
+    void outputFileNameIsUniquePerRunAndHonoursTheStagedRunId() {
+        // The 2158 leg's probe file mixed an older generation's rows into the evidence
+        // because every run appended to one fixed name. The staged run id wins when
+        // present; otherwise the class-load time separates two JVM runs.
+        assertEquals("font-glyph-probe-leg2160.tsv", FontGlyphProbe.outputFileName("leg2160", 123L));
+        assertEquals("font-glyph-probe-123.tsv", FontGlyphProbe.outputFileName(null, 123L));
+        assertEquals("font-glyph-probe-123.tsv", FontGlyphProbe.outputFileName("  ", 123L));
+        assertTrue(!FontGlyphProbe.outputFileName(null, 123L)
+                .equals(FontGlyphProbe.outputFileName(null, 456L)));
+    }
+
+    @Test
+    void routeLimitAppliesPerRouteSoNeitherPassStarvesTheOther() {
+        // With a shared counter the FONT_RUN route consumed all 8 slots of the 2158 leg
+        // and no DIRECT record existed to pair against. Each route gets the full limit.
+        assertTrue(FontGlyphProbe.withinRouteLimit(0, 8));
+        assertTrue(FontGlyphProbe.withinRouteLimit(7, 8));
+        assertTrue(!FontGlyphProbe.withinRouteLimit(8, 8));
+    }
+
+    @Test
+    void formatColorKeepsSubmissionOrderAndComponents() {
+        // Splash foreground yellow (1, 1, 0) against its dark shadow: the colour field is
+        // what attributes a captured quad to one pass or the other.
+        assertEquals("1.0,1.0,0.0,1.0", FontGlyphProbe.formatColor(1.0F, 1.0F, 0.0F, 1.0F));
+        assertEquals("0.25,0.5,0.75,0.5", FontGlyphProbe.formatColor(0.25F, 0.5F, 0.75F, 0.5F));
+    }
+
+    @Test
     void parseSizeAcceptsOnlyPositiveWxH() {
         assertArrayEquals(new int[]{1920, 1080}, FontGlyphProbe.parseSize("1920x1080"));
         assertNull(FontGlyphProbe.parseSize(null));

@@ -660,8 +660,10 @@ public final class FontBatch {
                     probeUvPost[i * 2] = org.lwjgl.system.MemoryUtil.memGetFloat(uv);
                     probeUvPost[i * 2 + 1] = org.lwjgl.system.MemoryUtil.memGetFloat(uv + 4L);
                 }
-                FontGlyphProbe.capture(texture, pageTexture, probePositions, probeUvPre,
-                        probeUvPost, vertexCount, view.projection(), view.modelView());
+                FontGlyphProbe.capture(FontGlyphProbe.Route.FONT_RUN, FontGlyphProbe.currentGlyphPath(),
+                        texture, pageTexture, probePositions, probeUvPre,
+                        probeUvPost, vertexCount, view.projection(), view.modelView(),
+                        view.colorRed(), view.colorGreen(), view.colorBlue(), view.colorAlpha());
             }
             this.pendingBytesUsed += bytes;
             this.pendingVertexCount += vertexCount;

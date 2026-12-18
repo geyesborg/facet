@@ -1407,7 +1407,8 @@ public final class FacetFontGlyphCapture {
                     org.soutalab.facet.vulkan.FontGlyphProbe.currentGlyphPath(),
                     boundTextureName(), boundTextureName(), probePositions, probeUv, probeUv,
                     MAX_VERTICES, probeBackend.facet$mirroredProjection(),
-                    probeBackend.facet$mirroredModelView());
+                    probeBackend.facet$mirroredModelView(),
+                    colorRed, colorGreen, colorBlue, colorAlpha);
         }
         boolean taken;
         long submitStarted = TIMINGS ? System.nanoTime() : 0L;
