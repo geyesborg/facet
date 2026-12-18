@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.mixin.features.mipmaps;
 
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import org.soutalab.facet.forge.util.ColorARGB;
+import org.soutalab.facet.forge.util.MipmapHelper;
 import org.soutalab.facet.forge.util.SpriteTransparencyLevel;
 import org.soutalab.facet.forge.util.ColorSRGB;
 import org.spongepowered.asm.mixin.Final;
@@ -31,17 +32,13 @@ public abstract class TextureAtlasSpriteMixin implements SpriteExtension, Sprite
             return;
         }
         SpriteTransparencyLevel level = SpriteTransparencyLevel.OPAQUE;
-        boolean shouldRewriteColors = mipLevel > 0 && iconName != null && isBlockTexture(iconName) && !iconName.contains("leaves");
+        boolean shouldRewriteColors = mipLevel > 0 && MipmapHelper.rewritesTransparentColors(iconName);
         for (int[][] frame : this.framesTextureData) {
             if (frame != null && frame[0] != null) {
                 level = embeddium$processTransparentImages(level, frame[0], shouldRewriteColors);
             }
         }
         this.embeddium$transparencyLevel = level;
-    }
-
-    private static boolean isBlockTexture(String iconName) {
-        return iconName.startsWith("block", iconName.indexOf(':') + 1);
     }
 
     private SpriteTransparencyLevel embeddium$processTransparentImages(SpriteTransparencyLevel prevLevel, int[] nativeImage, boolean shouldRewriteColors) {
