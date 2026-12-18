@@ -967,7 +967,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     this.presentAcquireSemaphoreUsed = preSem;
                     this.presentAcquireWaitPending = true;
                     // #1494 K5 instrument: the installed borrow mints its acquire serial.
-                    Discrim1494PresentProbe.noteBorrowAcquired(pre.image());
+                    Discrim1494PresentProbe.noteBorrowAcquired(pre.image(), pre.view());
                     return true;
                 }
                 engine.abandon(pre);
@@ -1026,7 +1026,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.presentAcquireSemaphoreUsed = acquireSemaphore;
         this.presentAcquireWaitPending = true;
         // #1494 K5 instrument: the installed borrow mints its acquire serial.
-        Discrim1494PresentProbe.noteBorrowAcquired(borrowed.image());
+        Discrim1494PresentProbe.noteBorrowAcquired(borrowed.image(), borrowed.view());
         return true;
     }
 

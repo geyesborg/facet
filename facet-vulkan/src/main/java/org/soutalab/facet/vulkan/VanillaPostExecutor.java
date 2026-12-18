@@ -51,6 +51,13 @@ final class VanillaPostExecutor {
     private long unsupportedRefusals;
     private String lastRefusalReason;
 
+    // #1494 K11: process-wide pass total, so the present probe can take an
+    // interval delta without holding an executor instance (the per-instance
+    // passes() above remains the diagnostics source).
+    private static long totalPassesExecuted;
+
+    public static long totalPassesExecuted() { return totalPassesExecuted; }
+
     static boolean isBundled(String program) { return program != null && PROGRAMS.containsKey(program); }
 
     long runs() { return runs; }
@@ -127,6 +134,7 @@ final class VanillaPostExecutor {
                     try (MemoryStack passStack = MemoryStack.stackPush()) {
                         record(cmd, passStack, pass, layouts);
                         passes++;
+                        totalPassesExecuted++;
                     }
                 }
             } finally {

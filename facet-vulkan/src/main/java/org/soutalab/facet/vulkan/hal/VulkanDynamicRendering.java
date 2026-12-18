@@ -116,6 +116,15 @@ public final class VulkanDynamicRendering {
             }
         }
         VK13.vkCmdBeginRendering(cmd, rendering);
+        // #1494 K11: every funnel begin enters the CB attribution table (begin
+        // CB x first colour attachment view x per-CB draw count), so the probe
+        // can split an interval's draws by target at present time. The image
+        // handle is resolved by the probe against the live borrow's view.
+        if (!targets.colorAttachments().isEmpty()
+                && org.soutalab.facet.vulkan.Discrim1494PresentProbe.enabled()) {
+            org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK11Begin(cmd.address(), 0L,
+                    targets.colorAttachments().get(0).imageViewHandle());
+        }
         // #1494 K2: a real pass begin on the borrowed image through this shared funnel
         // (Lane 1 stream and pack executor stages) counts under the caller's seat hint,
         // extending the Lane 2-only begin count the discrimination leg reads.
