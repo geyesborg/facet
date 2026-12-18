@@ -93,7 +93,7 @@ class FrustumExtractPlanesContractTest {
     @Test
     void singularTransformFallsBackToPermissivePlanes() {
         float[] scratch = new float[16];
-        FrustumPlanes planes = FrustumExtractor.extractPlanes(POSE, new Matrix4f(), modelView(),
+        FrustumPlanes planes = FrustumExtractor.extractPlanes(POSE, new Matrix4f().zero(), modelView(),
                 FrustumExtractor.DepthConvention.VULKAN_ZERO_TO_ONE, scratch);
         assertEquals(FrustumPlanes.permissive(), planes);
     }
