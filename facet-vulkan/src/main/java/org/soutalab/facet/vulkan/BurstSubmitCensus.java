@@ -51,6 +51,24 @@ package org.soutalab.facet.vulkan;
  * against the v2 definitions before any further leg fires (measurement
  * honesty - no retroactive re-scoring).
  *
+ * <p><b>Sub-window census (U2, after PREREG-2276X Band C-match).</b> The
+ * 30 s aggregate hid the one interval that matters for this issue: the
+ * reproducing run lost the device about 10 s after world join, yet a
+ * non-reproduction run whose 30 s totals matched (M1-M4) could still have
+ * differed inside that first-10 s interval, because the aggregate sums it
+ * together with the following 20 s. This census therefore also folds every
+ * batch into a 5-second sub-window of the current window and emits one
+ * {@code FACET_BURST_SUBCENSUS} line per completed sub-window, with the
+ * same fields as the window line, so the M metrics can be computed per
+ * sub-window by any later PREREG that registers them. Two sub-windows are
+ * never emitted directly and are instead exact differences of emitted
+ * lines: the final sub-window of a window (the window line minus the
+ * window's earlier sub-window lines) and the partial sub-window a device
+ * loss lands in (the device-lost window line minus the sub-window lines
+ * already emitted for that window). That keeps the single-line return
+ * contract of {@link #noteBatch} and {@link #noteDeviceLost} intact and
+ * adds no formatting beyond one line per 5 s.
+ *
  * <p>Device-free and clock-injected so the window arithmetic and the line
  * format stay unit-testable. Access follows the single-submitter discipline
  * of the submit path it rides: every call happens inside
@@ -61,6 +79,9 @@ final class BurstSubmitCensus {
 
     /** The burst window: 30 s from the window's first noted batch. */
     static final long WINDOW_NANOS = 30_000_000_000L;
+
+    /** The sub-window inside a burst window: 5 s from its first noted batch. */
+    static final long SUBWINDOW_NANOS = 5_000_000_000L;
 
     private boolean windowOpen;
     private long windowIndex;
@@ -79,6 +100,23 @@ final class BurstSubmitCensus {
     private long resolver;
     private long frameGeneration;
     private long unflagged;
+    private boolean subwindowOpen;
+    private long subwindowIndex;
+    private long subwindowStartNanos;
+    private long subBatches;
+    private long subEntries;
+    private long subFrameEntries;
+    private long subDeferredEntries;
+    private long subPresentsAtStart;
+    private long subPresentsAtLastNote;
+    private long subTimelineAtStart;
+    private long subTimelineAtLastNote;
+    private long subLastTimelineValue;
+    private long subTextureStaging;
+    private long subUploadRing;
+    private long subResolver;
+    private long subFrameGeneration;
+    private long subUnflagged;
 
     /**
      * Notes one batch about to reach the queue. {@code presentsTotal} is the
@@ -109,6 +147,15 @@ final class BurstSubmitCensus {
             closed = format("schedule", nowNanos);
             resetWindow();
             this.windowStartNanos = nowNanos;
+            this.subwindowStartNanos = nowNanos;
+        } else if (this.subwindowOpen
+                && nowNanos - this.subwindowStartNanos >= SUBWINDOW_NANOS) {
+            // A batch that crosses both boundaries reports the window line;
+            // its final sub-window is the exact difference documented in
+            // the class header, so no second line is needed here.
+            closed = formatSub("schedule", nowNanos);
+            resetSubwindow();
+            this.subwindowStartNanos = nowNanos;
         }
         if (!this.windowOpen) {
             this.windowOpen = true;
@@ -116,20 +163,38 @@ final class BurstSubmitCensus {
             this.presentsAtWindowStart = presentsTotal;
             this.timelineAtWindowStart = timelineAllocatedTotal;
         }
+        if (!this.subwindowOpen) {
+            this.subwindowOpen = true;
+            this.subwindowStartNanos = nowNanos;
+            this.subPresentsAtStart = presentsTotal;
+            this.subTimelineAtStart = timelineAllocatedTotal;
+        }
         this.presentsAtLastNote = presentsTotal;
         this.timelineAtLastNote = timelineAllocatedTotal;
+        this.subPresentsAtLastNote = presentsTotal;
+        this.subTimelineAtLastNote = timelineAllocatedTotal;
         this.batches++;
         this.entries += entryCount;
         this.frameEntries += frameCount;
         this.deferredEntries += deferredCount;
+        this.subBatches++;
+        this.subEntries += entryCount;
+        this.subFrameEntries += frameCount;
+        this.subDeferredEntries += deferredCount;
         if (timelineValue != 0L) {
             this.lastTimelineValue = timelineValue;
+            this.subLastTimelineValue = timelineValue;
         }
         this.textureStaging += textureCount;
         this.uploadRing += uploadCount;
         this.resolver += resolverCount;
         this.frameGeneration += generationCount;
         this.unflagged += unflaggedCount;
+        this.subTextureStaging += textureCount;
+        this.subUploadRing += uploadCount;
+        this.subResolver += resolverCount;
+        this.subFrameGeneration += generationCount;
+        this.subUnflagged += unflaggedCount;
         return closed;
     }
 
@@ -150,6 +215,7 @@ final class BurstSubmitCensus {
         String line = format("deviceLost", nowNanos);
         resetWindow();
         this.windowOpen = false;
+        this.subwindowOpen = false;
         return line;
     }
 
@@ -167,6 +233,38 @@ final class BurstSubmitCensus {
         this.resolver = 0L;
         this.frameGeneration = 0L;
         this.unflagged = 0L;
+        resetSubwindow();
+        this.subwindowIndex = 0L;
+        this.subPresentsAtStart = this.presentsAtWindowStart;
+        this.subTimelineAtStart = this.timelineAtWindowStart;
+    }
+
+    private void resetSubwindow() {
+        this.subwindowIndex++;
+        this.subBatches = 0L;
+        this.subEntries = 0L;
+        this.subFrameEntries = 0L;
+        this.subDeferredEntries = 0L;
+        this.subPresentsAtStart = this.subPresentsAtLastNote;
+        this.subTimelineAtStart = this.subTimelineAtLastNote;
+        this.subLastTimelineValue = 0L;
+        this.subTextureStaging = 0L;
+        this.subUploadRing = 0L;
+        this.subResolver = 0L;
+        this.subFrameGeneration = 0L;
+        this.subUnflagged = 0L;
+    }
+
+    private String formatSub(String closedBy, long nowNanos) {
+        return formatSubCensus(this.windowIndex, this.subwindowIndex,
+                (nowNanos - this.subwindowStartNanos) / 1_000_000L,
+                closedBy, this.subBatches, this.subEntries, this.subFrameEntries,
+                this.subDeferredEntries,
+                this.subPresentsAtLastNote - this.subPresentsAtStart,
+                this.subTimelineAtLastNote - this.subTimelineAtStart,
+                this.subLastTimelineValue,
+                this.subTextureStaging, this.subUploadRing, this.subResolver,
+                this.subFrameGeneration, this.subUnflagged);
     }
 
     private String format(String closedBy, long nowNanos) {
@@ -185,6 +283,30 @@ final class BurstSubmitCensus {
             long textureStaging, long uploadRing, long resolver, long frameGeneration,
             long unflagged) {
         return "FACET_BURST_CENSUS window=" + windowIndex
+                + " windowMs=" + windowMillis
+                + " closedBy=" + closedBy
+                + " batches=" + batches
+                + " entries=" + entries
+                + " frame=" + frameEntries
+                + " deferred=" + deferredEntries
+                + " presents=" + presentEntries
+                + " timelineAllocations=" + timelineAllocations
+                + " lastTimelineValue=" + lastTimelineValue
+                + " content{T=" + textureStaging
+                + " U=" + uploadRing
+                + " R=" + resolver
+                + " G=" + frameGeneration
+                + " none=" + unflagged + "}";
+    }
+
+    /** Pure formatter for the sub-window line, with the window line's fields. */
+    static String formatSubCensus(long windowIndex, long subwindowIndex, long windowMillis,
+            String closedBy, long batches, long entries, long frameEntries,
+            long deferredEntries, long presentEntries, long timelineAllocations,
+            long lastTimelineValue, long textureStaging, long uploadRing, long resolver,
+            long frameGeneration, long unflagged) {
+        return "FACET_BURST_SUBCENSUS window=" + windowIndex
+                + " sub=" + subwindowIndex
                 + " windowMs=" + windowMillis
                 + " closedBy=" + closedBy
                 + " batches=" + batches
