@@ -247,8 +247,12 @@ public class TessellatorStreamingDrawer {
         // {slot index, default} for each attribute the caller did not supply, packed into one
         // flat scratch (slot at [2f], default at [2f + 1]) instead of an array of per-pair
         // arrays: the table is method-local and consumed synchronously by the fill loop, so
-        // the packing shape is unobservable (#1822 next66).
-        final int[] fills = new int[MAX_FILL_PAIRS * 2];
+        // the packing shape is unobservable (#1822 next66). The scratch itself is the shared
+        // FILL_PAIRS_SCRATCH rather than a per-call array (#1822 next67): packFillPairs
+        // rewrites [0, 2 * fillCount) on every call and applyFillPairs reads only that range,
+        // neither helper re-enters this method, and the face-normal write below runs only
+        // after the apply has finished, so no reader can observe another call's table.
+        final int[] fills = FILL_PAIRS_SCRATCH;
         final int fillCount = packFillPairs(fills, tess.hasTexture(), defaultTexU, defaultTexV,
             tess.hasColor(), defaultColor, fillNormal, defaultNormal,
             tess.hasBrightness(), defaultBrightness);
@@ -260,6 +264,14 @@ public class TessellatorStreamingDrawer {
 
     /** Most {slot, default} pairs {@link #fillMissingAttributes} can owe a vertex: texture U/V, colour, normal, light. */
     static final int MAX_FILL_PAIRS = 5;
+
+    /**
+     * The shared fill table for {@link #fillMissingAttributes} (#1822 next67). The table is
+     * packed and consumed inside that one call, {@code packFillPairs} rewrites exactly the
+     * range {@code applyFillPairs} reads, and neither helper re-enters the entry point, so a
+     * single scratch serves every call on the render thread instead of one array per call.
+     */
+    static final int[] FILL_PAIRS_SCRATCH = new int[MAX_FILL_PAIRS * 2];
 
     /**
      * Packs the {slot index, default} pairs for the attributes the caller did not supply into
