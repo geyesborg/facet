@@ -42,6 +42,32 @@ class Discrim1494K19ContractTest {
     }
 
     @Test
+    void k19SeatNames() {
+        // facet-1494sinkfix-1219: the bandb2 PREREG seat tags - the audit
+        // names the issuing seat directly (k19DrawSeat=) instead of leaving
+        // the seat to be inferred from per-window draw counts.
+        assertEquals("GPUCULL", Discrim1494PresentProbe.k19SeatName(
+                Discrim1494PresentProbe.K19_SEAT_GPUCULL));
+        assertEquals("SINK_INDIRECT", Discrim1494PresentProbe.k19SeatName(
+                Discrim1494PresentProbe.K19_SEAT_SINK_INDIRECT));
+        assertEquals("SINK_DIRECT", Discrim1494PresentProbe.k19SeatName(
+                Discrim1494PresentProbe.K19_SEAT_SINK_DIRECT));
+        assertEquals("NONE", Discrim1494PresentProbe.k19SeatName(
+                Discrim1494PresentProbe.K19_SEAT_NONE));
+        assertEquals("NONE", Discrim1494PresentProbe.k19SeatName(99));
+    }
+
+    @Test
+    void auditTextCarriesSeatTagAndSinkIdentity() throws IOException {
+        String src = sourceOf("Discrim1494PresentProbe.java");
+        assertTrue(src.contains("k19DrawSeat="), "the seat tag must ride the audit text");
+        assertTrue(src.contains("k19SinkIndexCount="),
+                "the sink seat's first staged indexCount must ride the audit text");
+        assertTrue(src.contains("k19SinkFirstInstance="),
+                "the sink seat's first staged firstInstance must ride the audit text");
+    }
+
+    @Test
     void k19DrawJoinPicksTheDrawInsideTheWindowOnItsOwnCb() {
         // Census ordinals 11 and 13 were recorded into the content CB,
         // 12 into another CB; the window covers ordinals (10, 12].
