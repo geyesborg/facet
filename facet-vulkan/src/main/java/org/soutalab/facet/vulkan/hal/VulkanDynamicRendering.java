@@ -134,7 +134,8 @@ public final class VulkanDynamicRendering {
                         targets.colorAttachments().get(0).imageViewHandle())) {
             org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteBorrowPassBeginLoadOp(
                     loadOp(targets.colorAttachments().get(0).loadOp()),
-                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.declareSeatHint(), cmd.address());
+                    org.soutalab.facet.vulkan.Discrim1494PresentProbe.declareSeatHint(), cmd.address(),
+                    colorLayout, storeOp(targets.colorAttachments().get(0).storeOp()));
         }
     }
 
