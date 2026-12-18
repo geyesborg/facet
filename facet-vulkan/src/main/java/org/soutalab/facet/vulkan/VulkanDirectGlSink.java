@@ -335,6 +335,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final BlitAxis blitAxisYScratch = new BlitAxis();
 
     /**
+     * The two {@link BlitTransfer} slots of the framebuffer-blit conversion
+     * (#1822 next73): the colour transfer and the depth/stencil transfer are
+     * both built before either is recorded, so both are live at once and each
+     * needs its own slot. {@code recordFramebufferBlit} reads a slot
+     * synchronously through {@code recordBlitTransfer} and retains nothing, so
+     * the next blit's refill cannot disturb a live reader.
+     */
+    private final BlitTransfer blitColorScratch = new BlitTransfer();
+    private final BlitTransfer blitDepthStencilScratch = new BlitTransfer();
+
+    /**
      * Refills {@code scratch} with the attachment formats of {@code attachments} in
      * order, returning the scratch (a fresh exact-size array only when the scratch is
      * absent or the attachment count changed). Equivalence-only: the returned array
@@ -3700,16 +3711,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     src.targets.height(), dst.targets.height());
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            BlitTransfer color = blitTransfer(cmd, stack, src.color, dst.color, region, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
-                    forceBlit);
-            BlitTransfer depthStencil = blitTransfer(cmd, stack, src.depth, dst.depth, region,
-                    VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT, forceBlit);
-            if (color == null && depthStencil == null) {
+            boolean hasColor = facet$blitTransferInto(this.blitColorScratch, cmd, stack, src.color, dst.color,
+                    region, VK10.VK_IMAGE_ASPECT_COLOR_BIT, forceBlit);
+            boolean hasDepthStencil = facet$blitTransferInto(this.blitDepthStencilScratch, cmd, stack, src.depth,
+                    dst.depth, region, VK10.VK_IMAGE_ASPECT_DEPTH_BIT | VK10.VK_IMAGE_ASPECT_STENCIL_BIT, forceBlit);
+            if (!hasColor && !hasDepthStencil) {
                 return;
             }
             closeOpenMainRendering(cmd);
-            recordBlitTransfer(cmd, stack, color, region);
-            recordBlitTransfer(cmd, stack, depthStencil, region);
+            recordBlitTransfer(cmd, stack, hasColor ? this.blitColorScratch : null, region);
+            recordBlitTransfer(cmd, stack, hasDepthStencil ? this.blitDepthStencilScratch : null, region);
             // The main instance is not resumed after a blit: the next main entrance
             // reopens it through ensureMainRendering, which runs the resume construction.
         }
@@ -3822,8 +3833,72 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return Math.abs(value - Math.rint(value)) < 0.000001;
     }
 
-    private record BlitTransfer(FramebufferImage source, FramebufferImage destination, int aspects,
-                                int sourceLayout, int destinationLayout, boolean copy, int filter) {
+    /**
+     * One framebuffer-blit transfer as a reusable scratch (#1822 next73): the
+     * seven values {@link #facet$blitTransferInto} last filled, read by value
+     * only. The sole production consumer is {@code recordBlitTransfer}, which
+     * reads the values synchronously while recording and never stores the
+     * transfer, so the next refill cannot disturb a live reader.
+     * Equivalence-only: a refilled scratch carries exactly the values a fresh
+     * record would have carried.
+     */
+    static final class BlitTransfer {
+        private FramebufferImage source;
+        private FramebufferImage destination;
+        private int aspects;
+        private int sourceLayout;
+        private int destinationLayout;
+        private boolean copy;
+        private int filter;
+
+        FramebufferImage source() {
+            return this.source;
+        }
+
+        FramebufferImage destination() {
+            return this.destination;
+        }
+
+        int aspects() {
+            return this.aspects;
+        }
+
+        int sourceLayout() {
+            return this.sourceLayout;
+        }
+
+        int destinationLayout() {
+            return this.destinationLayout;
+        }
+
+        boolean copy() {
+            return this.copy;
+        }
+
+        int filter() {
+            return this.filter;
+        }
+    }
+
+    /**
+     * The single write path into a {@link BlitTransfer} scratch (#1822
+     * next73): overwrites all seven values at once, so a refill never leaves a
+     * stale component behind. {@link #facet$blitTransferInto} calls this only
+     * after every rejection check has passed, which is what makes a rejected
+     * transfer leave its scratch untouched, matching the allocating form's
+     * null. Static and pure apart from the refill itself, so the rule is
+     * pinned without a device.
+     */
+    static void facet$refillBlitTransfer(BlitTransfer target, FramebufferImage source,
+                                         FramebufferImage destination, int aspects, int sourceLayout,
+                                         int destinationLayout, boolean copy, int filter) {
+        target.source = source;
+        target.destination = destination;
+        target.aspects = aspects;
+        target.sourceLayout = sourceLayout;
+        target.destinationLayout = destinationLayout;
+        target.copy = copy;
+        target.filter = filter;
     }
 
     /**
@@ -3851,27 +3926,38 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 region.aspectMask(), region.linearFilter());
     }
 
-    private BlitTransfer blitTransfer(VkCommandBuffer cmd, MemoryStack stack, FramebufferImage source,
-                                      FramebufferImage destination, BlitRegion region, int requestedAspects,
-                                      boolean forceBlit) {
+    /**
+     * The refill form of the blit-transfer conversion (#1822 next73): runs the
+     * same checks, in the same order, the allocating form ran and, only when
+     * the transfer survives them all, writes all seven values into
+     * {@code target} through {@link #facet$refillBlitTransfer} and returns
+     * true. A rejected transfer returns false and leaves {@code target}
+     * untouched, matching the allocating form's null; callers must not read a
+     * scratch whose fill returned false. The generation side only reads
+     * device state (resting layouts and format properties), so deferring the
+     * write to the end changes no observable behaviour.
+     */
+    private boolean facet$blitTransferInto(BlitTransfer target, VkCommandBuffer cmd, MemoryStack stack,
+                                           FramebufferImage source, FramebufferImage destination, BlitRegion region,
+                                           int requestedAspects, boolean forceBlit) {
         if (source == null || destination == null || source.handle() == destination.handle()) {
-            return null;
+            return false;
         }
         int aspects = requestedAspects & vkAspects(region.aspectMask()) & source.aspects() & destination.aspects();
         int sourceLayout = restingLayout(cmd, source);
         if (aspects == 0 || sourceLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
-            return null;
+            return false;
         }
         boolean color = aspects == VK10.VK_IMAGE_ASPECT_COLOR_BIT;
         boolean sameFormat = source.format() == destination.format();
         if (!color && !sameFormat) {
-            return null; // Vulkan requires identical depth/stencil formats.
+            return false; // Vulkan requires identical depth/stencil formats.
         }
         int srcFeatures = formatFeatures(stack, source.format());
         int dstFeatures = sameFormat ? srcFeatures : formatFeatures(stack, destination.format());
         if ((srcFeatures & VK11.VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) == 0
                 || (dstFeatures & VK11.VK_FORMAT_FEATURE_TRANSFER_DST_BIT) == 0) {
-            return null;
+            return false;
         }
         boolean copy = !forceBlit && sameFormat && region.srcX1() - region.srcX0() == region.dstX1() - region.dstX0()
                 && region.srcY1() - region.srcY0() == region.dstY1() - region.dstY0();
@@ -3879,10 +3965,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (!copy && ((srcFeatures & VK10.VK_FORMAT_FEATURE_BLIT_SRC_BIT) == 0
                 || (dstFeatures & VK10.VK_FORMAT_FEATURE_BLIT_DST_BIT) == 0
                 || linear && (srcFeatures & VK10.VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) == 0)) {
-            return null;
+            return false;
         }
-        return new BlitTransfer(source, destination, aspects, sourceLayout, restingLayout(cmd, destination), copy,
+        facet$refillBlitTransfer(target, source, destination, aspects, sourceLayout,
+                restingLayout(cmd, destination), copy,
                 linear ? VK10.VK_FILTER_LINEAR : VK10.VK_FILTER_NEAREST);
+        return true;
     }
 
     private int formatFeatures(MemoryStack stack, int format) {
