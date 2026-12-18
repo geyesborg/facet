@@ -109,11 +109,124 @@ public final class Lane2CaptureLedger {
      * it exists for the shadow window alone, its {@link #window()} is
      * {@link Window#SHADOW} ahead of every kind classification, and the main windows
      * refuse it - it was never part of the game's own main pass.
+     *
+     * <p>A mutable carrier with the former record's accessor shape and value
+     * equality, like {@code LightGridBuilder.PointLight} (#1822 next33): the
+     * ledger re-arms the slots of its reused slot pool through {@link #set}
+     * instead of allocating one record per captured input per frame.
      */
-    public record Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
-                        int formatId, int vertexCount, int drawMode,
-                        int boundTextureName, boolean texture2dEnabled,
-                        SkySubStage skySubStage, boolean shadowOnly) {
+    public static final class Input {
+        private long id;
+        private InputKind kind;
+        private boolean translucent;
+        private boolean samplesTexture;
+        private int formatId;
+        private int vertexCount;
+        private int drawMode;
+        private int boundTextureName;
+        private boolean texture2dEnabled;
+        private SkySubStage skySubStage;
+        private boolean shadowOnly;
+
+        public Input(long id, InputKind kind, boolean translucent, boolean samplesTexture,
+                     int formatId, int vertexCount, int drawMode,
+                     int boundTextureName, boolean texture2dEnabled,
+                     SkySubStage skySubStage, boolean shadowOnly) {
+            set(id, kind, translucent, samplesTexture, formatId, vertexCount, drawMode,
+                    boundTextureName, texture2dEnabled, skySubStage, shadowOnly);
+        }
+
+        /**
+         * Re-arms this slot with a new captured input's facts (#1822 next77).
+         * The ledger owns a slot pool indexed by capture position: a frame's
+         * inputs are simultaneously live in the ledger's list until the frame
+         * settles, so each position keeps its own slot, and {@link #reset()}
+         * returning the list to empty is what makes the slots reusable for the
+         * next frame - no consumer reads an input after its frame's reset
+         * (the windows, the repack and the counters all run inside the frame,
+         * and the ledger's own {@code inputs()} view is cleared by the same
+         * reset). The public constructor still allocates a standalone
+         * instance, for tests and oracles that hold values side by side.
+         * Callers must not retain a pooled instance across a reset.
+         */
+        void set(long id, InputKind kind, boolean translucent, boolean samplesTexture,
+                 int formatId, int vertexCount, int drawMode,
+                 int boundTextureName, boolean texture2dEnabled,
+                 SkySubStage skySubStage, boolean shadowOnly) {
+            this.id = id;
+            this.kind = kind;
+            this.translucent = translucent;
+            this.samplesTexture = samplesTexture;
+            this.formatId = formatId;
+            this.vertexCount = vertexCount;
+            this.drawMode = drawMode;
+            this.boundTextureName = boundTextureName;
+            this.texture2dEnabled = texture2dEnabled;
+            this.skySubStage = skySubStage;
+            this.shadowOnly = shadowOnly;
+        }
+
+        public long id() { return this.id; }
+        public InputKind kind() { return this.kind; }
+        public boolean translucent() { return this.translucent; }
+        public boolean samplesTexture() { return this.samplesTexture; }
+        public int formatId() { return this.formatId; }
+        public int vertexCount() { return this.vertexCount; }
+        public int drawMode() { return this.drawMode; }
+        public int boundTextureName() { return this.boundTextureName; }
+        public boolean texture2dEnabled() { return this.texture2dEnabled; }
+        public SkySubStage skySubStage() { return this.skySubStage; }
+        public boolean shadowOnly() { return this.shadowOnly; }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof Input that)) {
+                return false;
+            }
+            return this.id == that.id && this.kind == that.kind
+                    && this.translucent == that.translucent
+                    && this.samplesTexture == that.samplesTexture
+                    && this.formatId == that.formatId
+                    && this.vertexCount == that.vertexCount
+                    && this.drawMode == that.drawMode
+                    && this.boundTextureName == that.boundTextureName
+                    && this.texture2dEnabled == that.texture2dEnabled
+                    && this.skySubStage == that.skySubStage
+                    && this.shadowOnly == that.shadowOnly;
+        }
+
+        @Override
+        public int hashCode() {
+            int h = Long.hashCode(this.id);
+            h = 31 * h + (this.kind == null ? 0 : this.kind.hashCode());
+            h = 31 * h + Boolean.hashCode(this.translucent);
+            h = 31 * h + Boolean.hashCode(this.samplesTexture);
+            h = 31 * h + this.formatId;
+            h = 31 * h + this.vertexCount;
+            h = 31 * h + this.drawMode;
+            h = 31 * h + this.boundTextureName;
+            h = 31 * h + Boolean.hashCode(this.texture2dEnabled);
+            h = 31 * h + (this.skySubStage == null ? 0 : this.skySubStage.hashCode());
+            h = 31 * h + Boolean.hashCode(this.shadowOnly);
+            return h;
+        }
+
+        @Override
+        public String toString() {
+            return "Input[id=" + this.id + ", kind=" + this.kind
+                    + ", translucent=" + this.translucent
+                    + ", samplesTexture=" + this.samplesTexture
+                    + ", formatId=" + this.formatId
+                    + ", vertexCount=" + this.vertexCount
+                    + ", drawMode=" + this.drawMode
+                    + ", boundTextureName=" + this.boundTextureName
+                    + ", texture2dEnabled=" + this.texture2dEnabled
+                    + ", skySubStage=" + this.skySubStage
+                    + ", shadowOnly=" + this.shadowOnly + "]";
+        }
 
         /** The window of the main view this input is consumed by. */
         public Window window() {
@@ -231,6 +344,11 @@ public final class Lane2CaptureLedger {
 
     private final List<Input> inputs = new ArrayList<>();
     private final List<Input> inputsView = java.util.Collections.unmodifiableList(inputs);
+    // The slot pool behind {@link #inputs} (#1822 next77): slot i is re-armed
+    // for the i-th capture of a frame and returned to the pool by
+    // {@link #reset()} clearing the live list, so steady state allocates no
+    // Input per capture. The pool only grows to a frame's high-water count.
+    private final List<Input> inputSlotPool = new ArrayList<>();
     private boolean[] consumedMain;
     private boolean[] consumedShadow;
     private State state = State.OPEN;
@@ -298,9 +416,21 @@ public final class Lane2CaptureLedger {
         }
         long id = nextId++;
         ensureMarkCapacity((int) (id - 1L));
-        inputs.add(new Input(id, kind, translucent, samplesTexture,
-                formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled,
-                skySubStage == null ? SkySubStage.NONE : skySubStage, shadowOnly));
+        SkySubStage stage = skySubStage == null ? SkySubStage.NONE : skySubStage;
+        int index = inputs.size();
+        Input slot;
+        if (index < inputSlotPool.size()) {
+            slot = inputSlotPool.get(index);
+            slot.set(id, kind, translucent, samplesTexture,
+                    formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled,
+                    stage, shadowOnly);
+        } else {
+            slot = new Input(id, kind, translucent, samplesTexture,
+                    formatId, vertexCount, drawMode, boundTextureName, texture2dEnabled,
+                    stage, shadowOnly);
+            inputSlotPool.add(slot);
+        }
+        inputs.add(slot);
         return id;
     }
 
