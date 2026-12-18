@@ -480,6 +480,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final MemorySegment descStaging;
     private MemorySegment rangesStaging;
     private final GpuOrHostBuffer[] frameDescs = new GpuOrHostBuffer[FRAME_SLOTS];
+    /** #1494 K20c occlusion probe (facet-k20impl-1219); inert unless the present probe is enabled. */
+    private final K20OcclusionProbe k20Occlusion;
     private final GpuOrHostBuffer[] frameRanges = new GpuOrHostBuffer[FRAME_SLOTS];
     /**
      * Per-slot cache for {@link #terrainFetchBuffers(int)} (C-8, q-facet-v040-0526).
@@ -986,6 +988,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     public Lane1TerrainFrontend(VulkanContext context) {
         this.context = context;
+        this.k20Occlusion = new K20OcclusionProbe(context);
         // q-facet-v040-1695: the occlusion census line carries the vanilla Hi-Z
         // gate's buildsAllowed/buildsSkipped/state, so a leg can judge how much
         // of the vanilla frame the HIZ_BUILD stage actually ran.
@@ -2719,6 +2722,44 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     }
                 }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkIssue");
+                // #1494 K20a/K20c (facet-k20impl-1219, PREREG-K20): snapshot
+                // descs[firstInstance] as uploaded for this frame beside the
+                // store's CPU-side expectation, and wrap this draw in the
+                // occlusion query. Both are inert unless the probe is on.
+                if (org.soutalab.facet.vulkan.Discrim1494PresentProbe.enabled()
+                        && firstInstance >= 0L && firstInstance < MAX_SECTIONS && store != null) {
+                    try {
+                        int s = (int) firstInstance;
+                        long descOff = (long) s
+                                * org.soutalab.facet.core.geometry.SectionDesc.BYTE_SIZE;
+                        MemorySegment uploadedSeg = frameDescs[slot].isHostMapped()
+                                ? frameDescs[slot].mappedSegment(DESC_BYTES) : descStaging;
+                        int[] uploadedWords = new int[org.soutalab.facet.vulkan
+                                .Discrim1494PresentProbe.K20_DESC_WORDS];
+                        for (int w = 0; w < uploadedWords.length; w++) {
+                            uploadedWords[w] = uploadedSeg.get(ValueLayout.JAVA_INT,
+                                    descOff + (long) w * Integer.BYTES);
+                        }
+                        int[] expectedWords = null;
+                        java.util.List<org.soutalab.facet.core.geometry.SectionDesc> descs =
+                                store.descriptors();
+                        if (s < descs.size() && descs.get(s) != null) {
+                            org.soutalab.facet.core.geometry.SectionDesc d = descs.get(s);
+                            expectedWords = new int[]{d.sectionX(), d.sectionY(), d.sectionZ(),
+                                    d.flags(), (int) d.axisSlabOffset(),
+                                    (int) (d.axisSlabOffset() >>> 32), (int) d.generalSlabOffset(),
+                                    (int) (d.generalSlabOffset() >>> 32), d.axisQuadCount(),
+                                    d.generalQuadCount(), d.lightDataBase(), d.mcEntityBase(),
+                                    d.midTexCoordBase(), d.midBlockBase(), 0, 0};
+                        }
+                        org.soutalab.facet.vulkan.Discrim1494PresentProbe.noteK20Desc(s,
+                                uploadedWords, syncedDescSeq[slot], expectedWords,
+                                store.slotMutationSeq());
+                    } catch (RuntimeException k20aFailure) {
+                        // An instrument must never break the draw path it observes.
+                    }
+                }
+                boolean k20QueryOpen = k20Occlusion.begin(cmd);
                 for (int submitted = 0; submitted < drawCount;) {
                     int batch = indirectBatchSize(drawCount - submitted, maxDrawCount);
                     VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
@@ -2737,6 +2778,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         traceDrawIndirectCalls++;
                     }
                 }
+                if (k20QueryOpen) k20Occlusion.end(cmd);
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
                 indirectCursor[slot] = base + drawCount;
                 index += consumedCommands;
@@ -3475,6 +3517,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return;
         }
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
+        // #1494 K20c: poll/reset the sink occlusion query here, outside
+        // dynamic rendering, before this frame's draws are recorded.
+        k20Occlusion.pollAndReset(commandBuffer);
         if (drawStage.indirectArmed(frameId) && indirectSlot == slot
                 && indirectCommandBuffer == commandBuffer.address()) {
             return;
