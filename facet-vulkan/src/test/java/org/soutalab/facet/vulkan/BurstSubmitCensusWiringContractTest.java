@@ -64,9 +64,55 @@ class BurstSubmitCensusWiringContractTest {
         String queueAccess = read(QUEUE_ACCESS);
         assertTrue(queueAccess.contains("presentsIssued++"),
                 "QueueAccess.present must count every vkQueuePresentKHR call it issues");
-        String census = read(CENSUS);
+        String census = stripComments(read(CENSUS));
         assertFalse(census.contains("rawPresentSubmits"),
                 "the census must not derive presents from the present-accompanying submit counter");
+    }
+
+    /**
+     * Removes block and line comments so a wiring pin checks code, not
+     * documentation: the census javadoc names the v1 counter it replaced,
+     * and that historical mention is not a derivation. String and char
+     * literals are preserved verbatim.
+     */
+    private static String stripComments(String source) {
+        StringBuilder out = new StringBuilder(source.length());
+        boolean inString = false;
+        boolean inChar = false;
+        for (int i = 0; i < source.length(); i++) {
+            char c = source.charAt(i);
+            char next = i + 1 < source.length() ? source.charAt(i + 1) : '\0';
+            if (inString || inChar) {
+                out.append(c);
+                if (c == '\\' && i + 1 < source.length()) {
+                    out.append(source.charAt(++i));
+                } else if (inString && c == '"') {
+                    inString = false;
+                } else if (inChar && c == '\'') {
+                    inChar = false;
+                }
+            } else if (c == '"') {
+                inString = true;
+                out.append(c);
+            } else if (c == '\'') {
+                inChar = true;
+                out.append(c);
+            } else if (c == '/' && next == '*') {
+                while (i + 1 < source.length()
+                        && !(source.charAt(i) == '*' && source.charAt(i + 1) == '/')) {
+                    i++;
+                }
+                i++;
+            } else if (c == '/' && next == '/') {
+                while (i < source.length() && source.charAt(i) != '\n') {
+                    i++;
+                }
+                i--;
+            } else {
+                out.append(c);
+            }
+        }
+        return out.toString();
     }
 
     @Test
