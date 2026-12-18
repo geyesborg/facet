@@ -499,6 +499,13 @@ public final class VulkanContext {
          * before {@code vkQueueSubmit}, eliminating main-thread stalls for pack recording.
          */
         private java.util.function.Supplier<java.util.List<VkCommandBuffer>> deferredCommandBatch;
+        /**
+         * #1494 K4 instrument: the recording frame generation this entry was recorded
+         * for, stamped by {@link #facet$submitDeferredFrame} from the coordinator's
+         * hint; -1 for entries no frame generation claims. Read only by the
+         * discrim1494present probe's fold seat.
+         */
+        private long recordingFrameId = -1L;
     }
 
     /**
@@ -2655,6 +2662,7 @@ public final class VulkanContext {
         entry.waitSemaphores = waitSemaphores;
         entry.waitStages = waitStages;
         entry.signalSemaphores = signalSemaphores;
+        entry.recordingFrameId = this.entryRecordingFrameHint;
         entry.frameSlot = frameSlot;
         entry.slotReclaim = slotReclaim;
         // Final-form Step 3: copies a prelude flush recorded into this buffer read ring slots whose mask the
@@ -2933,6 +2941,7 @@ public final class VulkanContext {
         entry.batch = null;
         entry.slotReclaim = null;
         entry.deferredCommandBatch = null;
+        entry.recordingFrameId = -1L;
         entry.frameSlot = -1;
         entry.externalBuffer = false;
         if (this.deferredEntryPool.size() < DEFERRED_ENTRY_POOL_CAP) {
@@ -3168,7 +3177,9 @@ public final class VulkanContext {
             Discrim1494PresentProbe.logFoldedSignal(Discrim1494PresentProbe.entryKind(
                     last.frameSlot >= 0, last.externalBuffer, last.deferredCommandBatch != null),
                     this.pendingBatchedSubmits.size() - 1, this.pendingBatchedSubmits.size(),
-                    last.frameSlot, this.directGlFrameSlot());
+                    last.frameSlot, this.directGlFrameSlot(),
+                    last.batch != null ? last.batch.serial : 0L, last.recordingFrameId,
+                    last.deferredCommandBatch != null, FrameCoordinator.lastFinishedFrameId);
         }
         if (last.signalSemaphores == null || last.signalSemaphores.length == 0) {
             last.signalSemaphores = new long[] {signalSemaphore};
@@ -6149,6 +6160,23 @@ public final class VulkanContext {
 
     void setDirectGlFrameSlot(int slot) { this.directGlFrameSlot = slot; }
     int directGlFrameSlot() { return this.directGlFrameSlot; }
+
+    /**
+     * #1494 K4 instrument hint: the recording frame generation the coordinator is
+     * about to queue a frame-slot entry for, set at the submit seat immediately
+     * before {@link #facet$submitDeferredFrame}. -1 when no generation is claimed.
+     */
+    private long entryRecordingFrameHint = -1L;
+
+    void facet$setEntryRecordingFrameHint(long recordingFrameId) {
+        this.entryRecordingFrameHint = recordingFrameId;
+    }
+
+    /** {@return the serial of the most recently submitted batch, or 0 when none has been submitted}. */
+    public long facet$lastSubmittedBatchSerial() {
+        SharedBatch batch = this.lastSubmittedBatch;
+        return batch != null ? batch.serial : 0L;
+    }
 
     private org.soutalab.facet.vulkan.hal.FrameLinearRing frameLinearRing;
     /**
