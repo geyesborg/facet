@@ -1201,6 +1201,11 @@ public final class Discrim1494PresentProbe {
         if (!enabled() || pixels == null) return;
         k19PostContentBlack = k17CountBlackPixels(pixels);
         k19PostContentTotal = pixels.length;
+        // K21c: the same post-content sample, normalised to the PREREG's
+        // 64x64 tile denominator, is the post-sink attachment sample.
+        if (pixels.length > 0) {
+            k21PostSinkBlack = k19PostContentBlack * 4096L / pixels.length;
+        }
     }
 
     /** K19c: the audit-time census of the content draw's sampled source image. */
@@ -1377,6 +1382,66 @@ public final class Discrim1494PresentProbe {
                         ? presentCompletedForSerial(presentReturnSerials,
                                 presentReturnCompletedValues, presentReturnCount, serial) : 0L)
                 + " k20Fragments=" + k20Fragments;
+    }
+
+    // --- #1494 K21 instruments (facet-1494k21instr-1219, PREREG-K21 in
+    // facet-1494faild2-1219/PREREG-K21.md): the per-draw fragment join.
+    // K21a: the joined batch identity, noted at the sink seat when the
+    // K20 occlusion probe opens on the frame's first sink-indirect batch
+    // (fixes the K20c last-poll caveat: only that batch is read). K21b:
+    // the joined batch's fragment capture aggregate (K21FragmentCapture).
+    // K21c: the post-sink attachment sample, reusing the K19b post-content
+    // readback restricted to this interval, normalised to the 64x64 tile
+    // denominator the PREREG fixes (k21PostSinkBlack/4096).
+    private static long k21JoinedIndexCount = -1L;
+    private static long k21JoinedFirstInstance = -1L;
+    private static int k21JoinedKind = -1;
+    private static boolean k21JoinedGeneral;
+    private static int k21FragN;
+    private static int k21TexelBlack;
+    private static int k21FragColorBlack;
+    private static int k21Fogged;
+    private static int k21OutBlack;
+    private static long k21PostSinkBlack = -1L;
+    private static String auditK21Text = "k21Joined=(-1,-1,-1,false) k21FragN=0 k21TexelBlack=0"
+            + " k21FragColorBlack=0 k21Fogged=0 k21OutBlack=0 k21PostSinkBlack=-1/4096";
+
+    /** K21a seat: identity of the batch the K20 occlusion query just opened on. */
+    public static synchronized void noteK21Joined(long indexCount, long firstInstance,
+            int kindOrdinal, boolean general) {
+        if (!enabled() || k21JoinedIndexCount >= 0L) return;
+        k21JoinedIndexCount = indexCount;
+        k21JoinedFirstInstance = firstInstance;
+        k21JoinedKind = kindOrdinal;
+        k21JoinedGeneral = general;
+    }
+
+    /** K21b seat: the joined batch's fragment capture aggregate. */
+    public static synchronized void noteK21Capture(
+            org.soutalab.facet.vulkan.terrain.lane1.K21FragmentCapture.Counts counts) {
+        if (!enabled() || counts == null) return;
+        k21FragN = counts.fragN();
+        k21TexelBlack = counts.texelBlack();
+        k21FragColorBlack = counts.fragColorBlack();
+        k21Fogged = counts.fogged();
+        k21OutBlack = counts.outBlack();
+    }
+
+    /** K21c seat: post-sink black count over the 4096-pixel tile denominator. */
+    public static synchronized void noteK21PostSinkBlack(long black) {
+        if (!enabled() || black < 0L) return;
+        k21PostSinkBlack = black;
+    }
+
+    private static String computeK21Text() {
+        return "k21Joined=(" + k21JoinedIndexCount + "," + k21JoinedFirstInstance + ","
+                + k21JoinedKind + "," + k21JoinedGeneral + ")"
+                + " k21FragN=" + k21FragN
+                + " k21TexelBlack=" + k21TexelBlack
+                + " k21FragColorBlack=" + k21FragColorBlack
+                + " k21Fogged=" + k21Fogged
+                + " k21OutBlack=" + k21OutBlack
+                + " k21PostSinkBlack=" + k21PostSinkBlack + "/4096";
     }
 
     /** Pure: names a VkAttachmentLoadOp value. */
@@ -1582,7 +1647,7 @@ public final class Discrim1494PresentProbe {
         return auditK7Text + " " + auditK8Text + " " + auditK9Text + " " + auditK10Text
                 + " " + auditK11Text + " " + auditK12Text + " " + auditK13Text
                 + " " + auditK17Text + " " + auditK18Text + " " + auditK19Text
-                + " " + auditK20Text;
+                + " " + auditK20Text + " " + auditK21Text;
     }
 
     /** Pure: whether a folded entry's recording generation is the presented frame's (K4 verdict). */
@@ -1874,6 +1939,17 @@ public final class Discrim1494PresentProbe {
         auditK18Text = computeK18Text();
         auditK19Text = computeK19Text();
         auditK20Text = computeK20Text();
+        auditK21Text = computeK21Text();
+        k21JoinedIndexCount = -1L;
+        k21JoinedFirstInstance = -1L;
+        k21JoinedKind = -1;
+        k21JoinedGeneral = false;
+        k21FragN = 0;
+        k21TexelBlack = 0;
+        k21FragColorBlack = 0;
+        k21Fogged = 0;
+        k21OutBlack = 0;
+        k21PostSinkBlack = -1L;
         k20DescUploaded.clear();
         k20DescExpected.clear();
         k20DescGens.clear();
